@@ -107,26 +107,33 @@ function resolveSpec(file, spec, names, preset) {
 }
 
 // Whether a config file, or a module it imports, requires or names as its `preset` (three levels deep),
-// reads the variable.
-function reads(file, names, depth = 0, seen = new Set()) {
+// reads the variable or sets a literal maxWorkers of a whole number at or under `cap`. A file's own
+// literal maxWorkers decides, so one overriding its base's is judged by its own value.
+function reads(file, names, cap, depth = 0, seen = new Set()) {
   if (seen.has(file) || depth > 3) return false;
   seen.add(file);
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return false; }
   if (text.includes(VAR)) return true;
+  const set = /["']?\bmaxWorkers["']?\s*:\s*(\d+|'[^'\n]*'|"[^"\n]*")\s*(?=[,}\n]|$)/m.exec(text);
+  if (set) {
+    const n = set[1].replace(/^['"]|['"]$/g, '');
+    return cap != null && /^\d+$/.test(n) && Number(n) >= 1 && Number(n) <= cap;
+  }
   const specs = [...text.matchAll(/(?:from\s+|require\(\s*|import\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm)].map((m) => [m[1], false]);
   specs.push(...[...text.matchAll(/["']?preset["']?\s*:\s*['"]([^'"]+)['"]/g)].map((m) => [m[1], true]));
-  return specs.some(([spec, preset]) => resolveSpec(file, spec, names, preset).some((f) => reads(f, names, depth + 1, seen)));
+  return specs.some(([spec, preset]) => resolveSpec(file, spec, names, preset).some((f) => reads(f, names, cap, depth + 1, seen)));
 }
 
-// Why the Jest config of each package [{ dir, body }] does not read the variable: -> [{ file, why, add }].
-function configDrops(root, pkgs) {
+// Why the Jest config of each package [{ dir, body }] does not read the variable, nor cap Jest at or
+// under `cap` itself: -> [{ file, why, add }].
+function configDrops(root, pkgs, cap) {
   const out = [];
   let names;
   for (const { dir, body } of pkgs) {
     const cfg = jestConfigOf(root, dir, body);
     names ??= new Map(workspacePackages(root).filter((p) => p.name).map((p) => [p.name, join(root, p.dir)]));
-    if (cfg && !cfg.endsWith('package.json') && reads(join(root, cfg), names)) continue;
+    if (cfg && !cfg.endsWith('package.json') && reads(join(root, cfg), names, cap)) continue;
     const file = cfg && !cfg.endsWith('package.json') ? cfg : posix.join(dir, 'jest.config.js');
     const why = cfg ? `${cfg} does not read ${VAR}` : `${dir === '.' ? 'the root' : dir} has no Jest config to read ${VAR}`;
     if (!out.some((x) => x.file === file)) out.push({ file, why, add: CONFIG_READ });
@@ -143,10 +150,11 @@ const startsJest = (root, dir, body) => {
 
 // Why JEST_WORKER_CAP set for the command `ws`, run in `cwd`, would not reach Jest, each with the file
 // and what to add to it: -> [{ file, why, add }], `file` relative to `root` (default `cwd`). None where
-// it reaches every Jest this can find, or the command starts none it can name.
-export function capReach(ws, { cwd = process.cwd(), root = cwd } = {}) {
+// it reaches every Jest this can find, or the command starts none it can name. A Jest config capped at
+// or under `cap`, the test cap, needs no variable.
+export function capReach(ws, { cwd = process.cwd(), root = cwd, cap = null } = {}) {
   const w = unwrap(ws);
-  if (w) return capReach(w.inner, { cwd, root });
+  if (w) return capReach(w.inner, { cwd, root, cap });
   const a = analyse(ws, { cwd });
   const rel = (f) => posix.normalize(relative(root, f).split('\\').join('/') || '.');
   if (a?.tool === 'turbo') {
@@ -158,7 +166,7 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd } = {}) {
     for (const task of tasks) {
       const jest = pkgs.filter((p) => typeof p.scripts?.[task] === 'string' && startsJest(at, p.dir, p.scripts[task]));
       if (!jest.length) continue;
-      out.push(...turboDrops(at, task, jest, args), ...configDrops(at, jest.map((p) => ({ dir: p.dir, body: p.scripts[task] }))));
+      out.push(...turboDrops(at, task, jest, args), ...configDrops(at, jest.map((p) => ({ dir: p.dir, body: p.scripts[task] })), cap));
     }
     const seen = new Set();
     return out.map((x) => ({ ...x, file: rel(join(at, x.file)) })).filter((x) => !seen.has(x.file) && seen.add(x.file));
@@ -170,7 +178,7 @@ export function capReach(ws, { cwd = process.cwd(), root = cwd } = {}) {
     if (typeof s[name] === 'string') body = s[name];
   }
   if (a?.tool !== 'jest' && !startsJest(cwd, '.', body)) return [];
-  return configDrops(cwd, [{ dir: '.', body }]).map((x) => ({ ...x, file: rel(join(cwd, x.file)) }));
+  return configDrops(cwd, [{ dir: '.', body }], cap).map((x) => ({ ...x, file: rel(join(cwd, x.file)) }));
 }
 
 // with-lock.sh's note, or drift's, for capReach's list: "<why>: add <add> to <file>; …".

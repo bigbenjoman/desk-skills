@@ -2978,6 +2978,10 @@ export function wholeLintRuns(parsed, root) {
 export function noCapRuns(parsed, root) {
   const values = driftValues(parsed, 'test-cmd');
   if (!values || isNone(values)) return [];
+  const n = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
+  let cap = null;
+  try { cap = n(configValueIn(parsed, 'test-cap')); } catch { /* unset */ }
+  cap ??= n(machineValue('test-cap'));
   const out = [];
   for (const item of values) {
     const { dir, cmd } = parseCommandItem(item);
@@ -2985,7 +2989,7 @@ export function noCapRuns(parsed, root) {
     const cwd = join(root, dir);
     const r = boundRun(ws, { jest: 4, turbo: 1 }, { cwd });
     if (!r.env) continue;
-    for (const drop of capReach(r.words, { cwd, root })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
+    for (const drop of capReach(r.words, { cwd, root, cap })) out.push({ row: CONFIG_ROWS['test-cmd'].row, item, why: r.why, drop });
   }
   return out;
 }
