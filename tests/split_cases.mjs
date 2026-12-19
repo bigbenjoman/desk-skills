@@ -116,6 +116,7 @@ export const SPLITS = [
       ['DS-1292', 'A lane D ticket whose canvas is saved under §2 Design canvases directory on the base', 1],
       ['DS-1250', 'merged or closed; every 60s, or --interval <s>', 1], // pr-watch waits on the GitHub mirror with mirror reads on
       ['DS-1250', 'exits non-zero. Like the queue\'s watch, each is one plain', 1], // it polls only while the mirror is down
+      ['DS-1759', '`codex` other than `codex exec --sandbox read-only …`', 1], // a worker reaches codex only through desk's wrappers
     ],
   },
   {
@@ -254,6 +255,9 @@ export const SPLITS = [
       ].map((s) => ['DS-405', s, 1]),
       ['DS-398', 'It exits 3: there is none', 1], // desk-env model prints `none` and exits 0
       ['DS-427', '```bash codex exec --sandbox read-only ', 3], // each codex command skips the trusted-directory check
+      ['DS-1759', '| codex | `codex exec`, reading the diff cold (Phase 3) |', 1], // the probe and the route go through codex-exec.mjs review
+      ['DS-1759', 'The probe, as **one `codex`-prefixed command**', 1],
+      ['DS-1759', 'Exit 0 with `CODEX_OK` is usable.', 1],
       ['DS-456', 'Use when reviewing a branch, a PR or the open PR queue in this repo before a human', 1], // the description says when, not how
       ['DS-456', 'Fix it with `! codex login`, or say', 1], // the preflight question leads with its recommended option
       ['DS-584', 'She reads the ticket and the diff, not their output.', 1], // and the calls already taken on it
@@ -342,6 +346,10 @@ export const SPLITS = [
       ['DS-398', 'takes the read subcommands only', 1], // `git -C <worktree>` takes the local writes too
       ['DS-398', '`ps`, `pgrep`. **Not** `sed`', 1], // echo, printf and true join the reading tools
       ['DS-427', '```bash codex exec --sandbox read-only ', 1], // the probe skips the trusted-directory check
+      ['DS-1759', '**`codex` follows config §3 `codex-review`.**', 1], // a worker reaches codex only through desk's wrappers
+      ['DS-1759', '**Keep every codex call a single `codex`-prefixed command.**', 1],
+      ['DS-1759', '- **No output at all**: the harness denied it (the call was compound)', 1],
+      ['DS-1759', '- **`codex`**: only `codex exec --sandbox read-only …` and `codex --version`', 1],
       ['DS-458', 'wording calls park as before.', 1], // the rule as it stands, not against an earlier behaviour
       ['DS-458', 'Nobody is reading live, so drop the running commentary.', 1], // print a stage line, suppress nothing
       ['DS-511', 'check headroom, keep the cap, proceed', 1], // a refused with-lock.sh drops to the lower cap

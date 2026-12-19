@@ -49,7 +49,7 @@ a worker cannot:
 - run the package manager beyond `install` with no arguments and the configured rows (no `add`,
   no `exec`/`dlx`/`x`, no `npx`/`bunx`/`uvx`), or the §4 Command prefix on its own;
 - run `sed`, `awk`, `cp`, `mv`, `sort`, `uniq`, `xargs` or `tee`; `codex` other than
-  `codex exec --sandbox read-only …` / `codex --version`; `psql` other than
+  `codex --version` and desk's wrappers (`desk-codex …`, `codex-exec.mjs review …`); `psql` other than
   `docker exec <container> psql [-U postgres] -d <its database>`;
 - run migrations or seeds (§4 Database migrate, Seed) unless it was given its own per-ticket database;
 - write outside its worktree, except `$DESK_STATE/parks/<TICKET>.json`,

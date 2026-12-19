@@ -99,6 +99,7 @@ t('commandKey: an absolute path is its program', commandKey('Bash', { command: '
     use('n1', 'Bash', { command: 'desk-codex finder --base origin/main \'Read the brief\'' }), done('n1', 77),
     use('p1', 'Bash', { command: 'desk-codex probe' }), done('p1', 0),
     use('p2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs version' }), done('p2', 124),
+    use('p3', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs review "Reply with exactly: CODEX_OK"' }), done('p3', 124),
   ].join('\n'));
   t('DS-1451 AC1 both arms\' Codex seat calls are counted, and their dead ones, never a probe', `${seats.codexCalls} ${seats.codexDead}`, '3 2');
 }

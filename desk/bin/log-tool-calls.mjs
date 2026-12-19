@@ -233,7 +233,10 @@ export function waitCalls(text) {
 // (the codex lever on), or through codex-exec.mjs review (off), so both arms count their dead seats.
 const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
 const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
-export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command) || CODEX_EXEC_REVIEW.test(c.command));
+// The probe runs through the same review form with the lever off, but is no seat, as desk-codex probe is not.
+const CODEX_PROBE = /Reply with exactly: CODEX_OK/;
+const execSeat = (c) => CODEX_EXEC_REVIEW.test(c) && !CODEX_PROBE.test(c);
+export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command) || execSeat(c.command));
 
 // Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
 // (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
@@ -248,7 +251,7 @@ const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;
 // The seat (`finder` or `refuter`) Bash command `cmd` runs as a Codex review call, or null for none.
 export const codexSeat = (cmd) => {
   const c = String(cmd ?? '');
-  return CODEX_CALL.exec(c)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(c) ? (/Refute this/.test(c) ? 'refuter' : 'finder') : null);
+  return CODEX_CALL.exec(c)?.[0].trim().split(/\s+/).at(-1) ?? (execSeat(c) ? (/Refute this/.test(c) ? 'refuter' : 'finder') : null);
 };
 export const codexReviews = (text) => outcomes(text).filter((o) => o.tool === 'Bash').flatMap(({ input, body }) => {
   const seat = codexSeat(input?.command);

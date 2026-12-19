@@ -34,7 +34,7 @@ patterns err wide.
 | frontend | `suki-frontend-architect` | `*.tsx` `*.jsx` `*.vue` `*.svelte` `*.css`, message catalogues |
 | requirements | `bea-business-analyst` | a ticket, or an author-written PR description (Phase 5). **Not counted against the fleet cap.** |
 | simplicity | `general-purpose`, told to read desk-kiss's Phases 2–5 | every target with a diff, so not `path/to/file` (below). **Not counted against the fleet cap.** |
-| codex | `codex exec`, reading the diff cold (Phase 3) | every review, every tier, unless the run is same-vendor (Phase 0). **Not counted against the fleet cap.** |
+| codex | `codex-exec.mjs review` (`desk-codex finder` with the codex lever on), reading the diff cold (Phase 3) | every review, every tier, unless the run is same-vendor (Phase 0). **Not counted against the fleet cap.** |
 
 | Tier | Fleet |
 | --- | --- |
