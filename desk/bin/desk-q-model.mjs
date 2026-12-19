@@ -4544,9 +4544,9 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 // its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
 // installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
 const STALE_TAG = '▲ desk';
+export const shortRelease = (r) => { const c = String(r); return /^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c; }; // cut-ok: a sha
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
-  const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
+  const text = `desk updated to ${shortRelease(installed)} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS

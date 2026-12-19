@@ -274,6 +274,18 @@ t('a re-armed loop is working, timed by its re-arm', [check(loopFlow, ctx)[0].st
 writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z","why":"no /loop in this session"}');
 utimesSync(L, ...at('2026-12-09T09:30:00Z'));
 t('a session that recorded why it could not re-arm is working', check(loopFlow, ctx)[0].state, 'ok');
+// DS-1710: supervisor-code is timed by the tick's write of supervisor.json, as noteCode lays it out.
+const SUP = join(dirs.state, 'supervisor.json'), supWas = readFileSync(SUP, 'utf8');
+const codeFlow = [{ ...flow('supervisor-code'), when: undefined }];
+const tickWrote = (iso) => {
+  writeFileSync(SUP, `${JSON.stringify({ idle: null, code: { installed: 'a', supervisor: { version: 'a', old_code: false }, driver: null, at: iso } }, null, 2)}\n`);
+  utimesSync(SUP, ...at(iso));
+};
+tickWrote('2026-12-09T11:57:00.000Z');
+t('DS-1710 AC1 a supervisor.json the last tick rewrote 3 minutes ago keeps the supervisor-code promise', check(codeFlow, ctx)[0].state, 'ok');
+tickWrote('2026-12-09T11:40:00.000Z');
+t('DS-1710 AC2 one no tick has written for 20 minutes, past its 15-minute window, still reads as stopped', check(codeFlow, ctx)[0].state, 'late');
+writeFileSync(SUP, supWas);
 const H = join(S, 'home', '.config', 'systemd', 'user');
 mkdirSync(H, { recursive: true });
 writeFileSync(join(dirs.desk, 'installed.json'), '{}'); utimesSync(join(dirs.desk, 'installed.json'), ...at('2026-12-09T10:00:00Z'));
