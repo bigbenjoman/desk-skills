@@ -116,9 +116,8 @@ export const limitWord = (type) => (creditKind(type) ? `${endpointRow(creditKind
 export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {
-  const kind = creditKind(type);
-  if (kind) return `the ${endpointRow(kind)?.short ?? kind} credit limit`;
   const n = limitWord(type);
+  if (creditKind(type)) return `the ${n} limit`;
   return n ? `the ${n} usage limit` : 'the usage limit';
 }
 

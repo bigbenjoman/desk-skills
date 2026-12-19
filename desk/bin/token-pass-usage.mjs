@@ -120,11 +120,11 @@ export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
 // its key refused or missing (`kind` 'key'), or its credit under the reserve or not readable ('limit'),
 // held until the credit resets (`resetsAt`, epoch seconds, or null where not known).
 //   -> { why, kind, resetsAt }
-export async function tokenPassGate(sub, { check = checkTokenPassKey, reserve = CREDIT_RESERVE_USD } = {}) {
+export async function tokenPassGate(sub, { check = checkTokenPassKey } = {}) {
   const c = await check(sub);
   if (c.state === 'refused') return { why: `key refused (${c.why})`, kind: 'key', resetsAt: null };
   if (c.state === 'missing') return { why: `no key (${c.why})`, kind: 'key', resetsAt: null };
-  const why = creditWhy(c, reserve);
+  const why = creditWhy(c);
   if (!why) return { why: null, kind: null, resetsAt: null };
   const read = c.state === 'accepted' && c.credit.remaining != null;
   return { why: read ? `at its credit limit (${why})` : `unreadable, so held as at its limit (${why})`, kind: 'limit', resetsAt: c.state === 'accepted' ? c.credit.resetsAt : null };
