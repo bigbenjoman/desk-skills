@@ -193,7 +193,7 @@ const sel7 = rf.selectedKey();
 reset();
 const before = rf.frames();
 await sleep(200);
-t('AC6 the refresh ran', rf.frames() > before, true);
+t('AC6 with nothing changed, a refresh writes nothing', rf.frames(), before);
 t('AC6 and started no subprocess to list the batches, nor asked GitHub of a done one', seen.spawns.filter((s) => /queue\.mjs|^gh\b/.test(s)).length, 0);
 const q7 = JSON.parse(readFileSync(queuePath(SLUG7), 'utf8'));
 q7.tickets[sel7] = { ...q7.tickets[sel7], state: 'triaged', park: null, open_questions: 0 };

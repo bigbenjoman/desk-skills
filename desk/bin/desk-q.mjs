@@ -556,7 +556,8 @@ export function interactive({
   // `widening` from a scoped screen's first draw outside its repo's own views, with reads held, until
   // every repo is read (draw, widen).
   const screens = new Map();
-  let built = 0, reread = false, widening = false;
+  // `builtAt`, the clock's minute at the last build, so an idle tick builds again once it moves.
+  let built = 0, reread = false, widening = false, builtAt = null;
   const reload = (stamp = stateStamp()) => {
     built += 1;
     reread = true;
@@ -616,7 +617,8 @@ export function interactive({
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null, details = false;
+  // `written`, the last frame written; `ticking` while the timer draws, which writes only a frame that differs.
+  let unfold = new Set(), reading = false, held = null, details = false, written = null, ticking = false;
   // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
   // `helpWas`, the selection and scroll under it, put back when it closes.
   let help = false, helpWas = null;
@@ -817,6 +819,7 @@ export function interactive({
     oneBuild(() => {
       if (done) return;
       try { widen(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+      builtAt = hhmm(clock());
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
       screen = withRelease(screen);
       crumbs = crumbParts();
@@ -880,12 +883,19 @@ export function interactive({
   // While desk is installed at another release than this desk-q's, has waited on macOS behind main past MACOS_WAIT_NOTICE_MS,
   // or a timed spawn hold holds new workers, every screen says so: before the head's first blank line, else at its end, each build.
   function withRelease(s) {
-    try { newer = newerRelease(started); } catch { newer = null; }
-    const wait = [...macosWaitLines({ width: width() }), ...spawnHoldLines({ width: width() })];
-    if (!newer && !wait.length) return s;
+    const notes = deskNotes();
+    if (!notes.length) return s;
     const head = [...s.head], at = head.indexOf('');
-    head.splice(at < 0 ? head.length : at, 0, ...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...wait);
+    head.splice(at < 0 ? head.length : at, 0, ...notes);
     return { ...s, head };
+  }
+  // Those notes' lines; `notesShown`, the last build's, which an idle tick compares (tick).
+  let notesShown = null;
+  function deskNotes() {
+    try { newer = newerRelease(started); } catch { newer = null; }
+    const notes = [...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...macosWaitLines({ width: width() }), ...spawnHoldLines({ width: width() })];
+    notesShown = JSON.stringify(notes);
+    return notes;
   }
 
   // Writes the screen last built, reading nothing: all a change of selection, window or command line
@@ -961,7 +971,8 @@ export function interactive({
       } else out.push(l);
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
-    if (reading) held = text; else output.write(text);
+    if (reading) held = text;
+    else if (!(ticking && text === written)) output.write(written = text);
     // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
     if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(readsKey(frameKey, !filesRead), askedKeys()); }
@@ -1798,7 +1809,7 @@ export function interactive({
     reading = true;
     try { fn(); } finally {
       reading = false;
-      if (held != null && !done) output.write(held);
+      if (held != null && !done) output.write(written = held);
       held = null;
     }
   }
@@ -2059,19 +2070,27 @@ export function interactive({
   input.resume?.();
   output.on?.('resize', redraw);
   if (!entered) output.write(ENTER_SCREEN);
-  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, a
-  // listing is all the screen holds, or REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a
-  // countdown still moves. A reread, and a newer listing from the server, marks the held reads stale, so
-  // each is read again in the background as the build asks it. The stamp is taken without blocking, one
-  // at a time, so keys pressed while it is read are drawn at once.
+  // A tick rereads the queues once the state stamp has changed, a listing is all the screen holds, or
+  // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread, and a
+  // newer listing from the server, marks the held reads stale, so each is read again in the background
+  // as the build asks it. It builds only after a reread, a new minute on the clock or a change in desk's
+  // own notes, and writes only a frame that differs from the last. The stamp is taken without blocking,
+  // one at a time, so keys pressed while it is read are drawn at once.
   let stamping = false;
   const tick = (stamp) => oneBuild(() => {
-    built += 1;
+    let due = false;
     try {
       if (stamp instanceof Error) throw stamp;
-      if (listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
-    } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    draw(false);
+      if (listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { due = true; staleReads(); repos = reload(stamp); }
+    } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; due = true; }
+    if (!due && hhmm(clock()) === builtAt) {
+      const was = notesShown;
+      deskNotes();
+      if (notesShown === was) return;
+    }
+    built += 1;
+    ticking = true;
+    try { draw(false); } finally { ticking = false; }
   });
   const fileTick = () => {
     if (stamping) return;
