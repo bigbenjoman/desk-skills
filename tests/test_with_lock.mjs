@@ -13,13 +13,16 @@ import {
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -694,22 +697,42 @@ try {
 // ---- #1382 AC2: a worker's test run keeps its temporary files in the repo's cache folder ---------
 {
   const C = scratch('with-lock-cache-');
-  const cache = join(C, 'cache'), locks = join(C, 'locks');
+  // A state folder deep enough that a socket in the run folder itself would pass sun_path's limit.
+  const cache = join(C, 'a'.repeat(50), 'b'.repeat(50), 'cache'), locks = join(C, 'locks');
   for (const d of ['jest', 'runs/999999999', 'runs/notapid', 'locks']) mkdirSync(d === 'locks' ? locks : join(cache, d), { recursive: true });
-  const base = { ...process.env, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1', DESK_CACHE_DIR: cache };
-  delete base.DESK_AUTOPILOT_WORKER;
-  const tmpOf = (env, cls = 'test') => spawnSync('bash', [script, cls, '--', 'sh', '-c', 'echo "$TMPDIR"; ls -l "$TMPDIR"'], { env, encoding: 'utf8' });
-  const r = tmpOf({ ...base, DESK_AUTOPILOT_WORKER: '1' });
-  const tmp = r.stdout.split('\n')[0];
-  const b36 = Number(spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim()).toString(36);
-  t("#1382 AC2 a worker's test run gets a TMPDIR of its own in the cache folder, named by its pid",
-    [r.status, dirname(tmp) === join(cache, 'runs'), /^\d+$/.test(tmp.split('/').pop())], [0, true, true]);
-  t("#1382 AC2 Jest's default cache there links to the cache folder's jest, so it outlives the run",
-    r.stdout.includes(`jest_${b36} -> ${join(cache, 'jest')}`), true);
-  t('#1382 AC2 a run folder whose pid is gone is removed, anything else in runs is left',
-    [existsSync(join(cache, 'runs', '999999999')), existsSync(join(cache, 'runs', 'notapid'))], [false, true]);
-  t('#1382 AC2 a typecheck, and a run outside a worker, keep the TMPDIR they were given',
-    [tmpOf({ ...base, DESK_AUTOPILOT_WORKER: '1', TMPDIR: C }, 'tsc').stdout.split('\n')[0], tmpOf({ ...base, TMPDIR: C }).stdout.split('\n')[0]], [C, C]);
+  const isLink = (p) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+  const gone = '/tmp/desk-999999999', others = '/tmp/desk-999999998';
+  const made = [gone, others];
+  try {
+    for (const l of made) if (isLink(l)) unlinkSync(l);
+    symlinkSync(join(cache, 'runs', '999999999'), gone);
+    symlinkSync(join(C, 'elsewhere'), others);
+    const base = { ...process.env, DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1', DESK_CACHE_DIR: cache };
+    delete base.DESK_AUTOPILOT_WORKER;
+    const tmpOf = (env, cls = 'test') => spawnSync('bash', [script, cls, '--', 'sh', '-c', 'echo "$TMPDIR"; ls -l "$TMPDIR/"'], { env, encoding: 'utf8' });
+    const r = tmpOf({ ...base, DESK_AUTOPILOT_WORKER: '1' });
+    const tmp = r.stdout.split('\n')[0];
+    made.push(tmp);
+    const pid = tmp.split('desk-').pop();
+    const b36 = Number(spawnSync('id', ['-u'], { encoding: 'utf8' }).stdout.trim()).toString(36);
+    t("#1382 AC2 DS-1690 AC1 a worker's test run gets a TMPDIR of its own, /tmp/desk-<pid> linked to its folder in the cache folder",
+      [r.status, dirname(tmp), /^\d+$/.test(pid), isLink(tmp) && readlinkSync(tmp) === join(cache, 'runs', pid)], [0, '/tmp', true, true]);
+    t('DS-1690 AC3 the TMPDIR a worker run exports is under 100 bytes with a socket name on it, however deep the cache folder is',
+      [join(cache, 'runs', pid, 'desk-test.sock').length >= 108, join(tmp, 'desk-test.sock').length < 100], [true, true]);
+    t("#1382 AC2 Jest's default cache there links to the cache folder's jest, so it outlives the run",
+      r.stdout.includes(`jest_${b36} -> ${join(cache, 'jest')}`), true);
+    t('#1382 AC2 DS-1690 a run folder whose pid is gone is removed with its /tmp link, anything else in runs or /tmp is left',
+      [existsSync(join(cache, 'runs', '999999999')), isLink(gone), existsSync(join(cache, 'runs', 'notapid')), isLink(others)], [false, false, true, true]);
+    const listen = 'const s = require("net").createServer().listen(require("path").join(process.env.TMPDIR, "desk-test.sock"), () => s.close(() => console.log(process.env.TMPDIR, "listened"))).on("error", (e) => console.log(process.env.TMPDIR, e.code))';
+    const sock = spawnSync('bash', [script, 'test', '--', process.execPath, '-e', listen], { env: { ...base, DESK_AUTOPILOT_WORKER: '1' }, encoding: 'utf8' });
+    const [sockTmp, said] = sock.stdout.trim().split(' ');
+    made.push(sockTmp);
+    t('DS-1690 AC2 a Unix socket made in that TMPDIR listens', [sock.status, said], [0, 'listened']);
+    t('#1382 AC2 a typecheck, and a run outside a worker, keep the TMPDIR they were given',
+      [tmpOf({ ...base, DESK_AUTOPILOT_WORKER: '1', TMPDIR: C }, 'tsc').stdout.split('\n')[0], tmpOf({ ...base, TMPDIR: C }).stdout.split('\n')[0]], [C, C]);
+  } finally {
+    for (const l of made) if (isLink(l)) unlinkSync(l);
+  }
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
