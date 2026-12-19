@@ -12,8 +12,13 @@
 //
 // DESK_TEST_VERCEL_GATEWAY_URL names another gateway (a test's), read only under a test HOME, so a
 // key is never sent anywhere else.
+//
+// `node token-pass-usage.mjs credit <key file>` prints one key check (no scope check) as one JSON
+// line, so a synchronous caller (the bench guard) can wait on it in a child process.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { fetchCode, readBearerKey } from './logins.mjs';
-import { testHome } from './endpoint-subscriptions.mjs';
+import { VERCEL_TOKEN_PASS, testHome } from './endpoint-subscriptions.mjs';
 
 export const GATEWAY_URL = 'https://ai-gateway.vercel.sh';
 export const SCOPE_PROBE_MODEL = 'anthropic/claude-haiku-4.5';
@@ -99,3 +104,27 @@ export const checkText = (c) => (c.state === 'accepted' ? creditText(c.credit) :
 export const creditJson = (c) => (c.state === 'accepted'
   ? { remaining_usd: c.credit.remaining, granted_usd: c.credit.granted, resets_at: c.credit.resetsAt == null ? null : new Date(c.credit.resetsAt * 1000).toISOString(), why: null }
   : { remaining_usd: null, granted_usd: null, resets_at: null, why: c.why });
+
+// The least credit, in dollars, a run on Token Pass may start with: about one worker pass at GLM 5.3
+// list prices.
+export const CREDIT_RESERVE_USD = 5;
+// Why a run may not start on a key check's credit, or null: the credit could not be read, Vercel cannot
+// read the balance, or less than `reserve` is left.
+export function creditWhy(c, reserve = CREDIT_RESERVE_USD) {
+  const L = VERCEL_TOKEN_PASS.label;
+  if (c.state !== 'accepted') return `the ${L} credit cannot be read: ${c.why}`;
+  const { remaining, resetsAt } = c.credit;
+  if (remaining == null) return `the ${L} credit is unknown: Vercel cannot read the balance now`;
+  if (remaining >= reserve) return null;
+  const reset = resetsAt == null ? '' : `, until it resets ${new Date(resetsAt * 1000).toISOString().slice(0, 10)}`;
+  return `${L} has ${usd(remaining)} of credit left, under the ${usd(reserve)} reserve${reset}`;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  const [cmd, file] = process.argv.slice(2);
+  if (cmd !== 'credit' || !file) { console.error('usage: node token-pass-usage.mjs credit <key file>'); process.exit(2); }
+  console.log(JSON.stringify(await checkTokenPassKey({ dir: file })));
+}

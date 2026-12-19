@@ -327,6 +327,31 @@ t('AC3 with a run limit set, it runs', d1.why, undefined);
 t('AC3 an unmetered run records no points', JSON.stringify(Q.endRun({ account: deepseek, settings, ledger: limitLedger, entry: d1.entry, label: 'd1', now }).quota), JSON.stringify({ account: 'provider deepseek', points: null, unmetered: true }));
 t('AC3 and stops at the limit', Q.startRun({ account: deepseek, settings, ledger: limitLedger, id: 'd2', arm: dsArm, now }).why, 'the bench has started 1 run(s) on provider deepseek this week, at its 1-run limit');
 
+// Vercel Token Pass: the credit Vercel reports, read with the arm's key before and after each run.
+const { parseCredits } = await import('../desk/bin/token-pass-usage.mjs');
+const credits = JSON.parse(readFileSync(new URL('./fixtures/vercel-token-pass-credits.json', import.meta.url), 'utf8'));
+const tpCredit = (body, remaining) => ({ state: 'accepted', credit: { ...parseCredits(body).credit, ...(remaining === undefined ? {} : { remaining }) }, at: now });
+const tpArm = { name: 'tp-glm', model: 'vercel-token-pass/zai/glm-5.3', runner, endpoint: { keyFile: '/keys/tp.key' } };
+const tpAccount = Q.accountFor(Q.armVendor(tpArm), {}, tpArm);
+const tpLedger = join(T, 'usage', 'token-pass.jsonl');
+const keysRead = [];
+const tpStart = (id, c) => Q.startRun({ account: tpAccount, settings, ledger: tpLedger, id, fields: { task: id, arm: tpArm.name }, arm: tpArm, now, credit: (k) => { keysRead.push(k); return c; } });
+const tp1 = tpStart('tp1', tpCredit(credits.active, 40));
+t('DS-1768 AC1 $40 of credit left: the arm runs, its credit read with the arm\'s key', JSON.stringify([tp1.why ?? null, keysRead.at(-1)]), JSON.stringify([null, '/keys/tp.key']));
+t('DS-1768 AC1 and its line reports the dollars left', tp1.line, 'quota: Vercel Token Pass: $40.00 left of $150.00, resets 2027-01-17');
+const tp1end = Q.endRun({ account: tpAccount, settings, ledger: tpLedger, before: tp1.before, entry: tp1.entry, label: 'tp1', now: now + 1000, credit: () => tpCredit(credits.active, 38.75) });
+t('DS-1768 after the run: the dollars the credit fell by, on its ledger line and in its quota', JSON.stringify([tp1end.stop ?? null, tp1end.quota.usd, Q.readLedger(tpLedger).find((e) => e.id === 'tp1').usd, tp1end.line]),
+  JSON.stringify([null, 1.25, 1.25, 'quota: Vercel Token Pass: $38.75 left of $150.00, resets 2027-01-17']));
+const tp1unknown = Q.endRun({ account: tpAccount, settings, ledger: tpLedger, before: tp1.before, entry: tp1.entry, label: 'tp1', now: now + 2000, credit: () => tpCredit(credits.remaining_null) });
+t('DS-1768 an after-reading that cannot say does not stop the bench', JSON.stringify([tp1unknown.stop ?? null, tp1unknown.quota.usd]), JSON.stringify([null, null]));
+t('DS-1768 AC2 credit under the $5 reserve: refused, naming the amount left and the reset date', tpStart('tp2', tpCredit(credits.active, 3.2)).why,
+  'Vercel Token Pass has $3.20 of credit left, under the $5.00 reserve, until it resets 2027-01-17');
+t('DS-1768 AC3 a balance Vercel cannot read: refused, saying the credit is unknown', tpStart('tp3', tpCredit(credits.remaining_null)).why, 'the Vercel Token Pass credit is unknown: Vercel cannot read the balance now');
+t('DS-1768 AC3 a credit read that failed: refused, naming why', tpStart('tp4', { state: 'error', why: 'Vercel could not be reached: ECONNREFUSED' }).why, 'the Vercel Token Pass credit cannot be read: Vercel could not be reached: ECONNREFUSED');
+t('DS-1768 a refused start leaves no ledger line', Q.readLedger(tpLedger).map((e) => e.id).join(), 'tp1');
+t('DS-1768 with no key file the credit is not read at all', Q.readTokenPassCredit(null).why, 'no key file to read it with');
+t('DS-1768 the credit read in a child names a missing key file', /^the key file .*missing\.key does not exist/.test(Q.readTokenPassCredit(join(T, 'missing.key')).why ?? ''), true);
+
 // An arm on such a provider with no runner of its own would run on claude: refused before any ledger line.
 const before = Q.readLedger(goLedger).length;
 t('a Go arm with no runner is refused', go('r1', now + 40 * 24 * H, { arm: { name: 'kimi', model: 'opencode-go/kimi-k3' } }).why,
