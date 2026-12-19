@@ -328,7 +328,6 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  repoVerdictLogins,
   subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
@@ -401,6 +400,8 @@ import {
 } from './evidence.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
+  approvalHand,
+  approvalOnly,
   feedbackAnswer,
   feedbackItem,
 } from './feedback-options.mjs';
@@ -421,7 +422,6 @@ import {
   reviewGapsHeld,
   stuckFindings,
   treeConflicting,
-  verdictReviewAt,
 } from './fix-tries.mjs';
 import {
   followGit,
@@ -465,8 +465,8 @@ import {
 } from './health.mjs';
 import {
   TRIAL_DAYS,
+  heldLog,
   kindMode,
-  readLog,
   restartTrial,
   trialOf,
 } from './leases.mjs';
@@ -503,6 +503,12 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
+import {
+  draftReviewOf,
+  offHeadNeed,
+  offHeadNow,
+  offHeadResume,
+} from './needs-you-draft.mjs';
 import {
   claimAfter,
   dropHold,
@@ -708,16 +714,6 @@ const STEP_WHY = "a worker can't run the step you approved, so it needs you: run
 const STEP_DONE = ['done', null, 'once you have run the step, done sends the ticket back to a worker with it recorded as done'];
 const STEP_ANSWER = ['answer', null, 'if you did not mean to approve running it, answer again: an answer approving no step makes it an ordinary park you can resume'];
 const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stateDir, queue: r.queuePath }];
-// A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
-// undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
-// cannot be read.
-function draftReviewOf(r, t, reads) {
-  const at = /\bverdict at ([0-9a-f]{7,40})\b/.exec(String(t.undraft?.why ?? ''))?.[1];
-  const logins = repoVerdictLogins(r.slug);
-  if (!reads || t?.result?.pr == null || !at || !logins) return null;
-  const { v } = reads.pr(r, t.result.pr, ',reviews');
-  return verdictReviewAt(v?.reviews, logins, at);
-}
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
 // gap under its gaps heading, cannot be read.
 function draftGapsOf(r, t, reads) {
@@ -935,9 +931,8 @@ const REPAIRED = "desk's own repairs did not fix";
 const UNCHANGED = ': unchanged, it stays on your list, noting what GitHub showed';
 const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there and then: merged, it is off your list; otherwise it stays, noting what GitHub showed';
 
-// An open PR held or stuck on review feedback its fix tries left (feedback-options.mjs): its findings
-// in plain words, the person to hand it to, and the options that settle it. null for any other PR.
-// `reads` lets a review body recorded by its label alone be read from GitHub, so its text is quoted.
+// An open PR held or stuck on review feedback its fix tries left (feedback-options.mjs): its findings in plain words, the person to hand it to,
+// and the options that settle it; null for any other PR, or clean approvals alone. `reads` lets a body recorded by its label alone be quoted.
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
@@ -1027,7 +1022,7 @@ function stuckPlain(r, n, s, t, reads = null) {
     return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}`;
   }
   const fb = /^review feedback still open[^:]*: (.+)$/.exec(why);
-  if (fb) return `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
+  if (fb) return approvalOnly(t, why) ? `${n}'s review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; ${thenMerge(r)}.` : `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
   // Before the conflict test too: this reason ends with what the last review try's worker said.
   if (/^no review verdict/.test(why)) {
     const said = /; the last try said: (.+)$/.exec(why)?.[1];
@@ -1188,12 +1183,11 @@ function approverOf(r) {
   if (rowIsPerson(row)) return 'your approval';
   return `${nameOf(row) || row}'s approval`;
 }
-// The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the
-// others holding the PR beside them; null where no check's error asks for one, or a reason that is not
-// its checks holds the PR.
+// The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the others holding the PR beside
+// them; null where no check's error asks for one, or a reason that is not its checks (nor clean approvals alone: approvalOnly) holds it.
 function approvalAsk(t, w) {
   const held = w.code === 'red' ? w.names : w.code === 'approval' ? []
-    : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) ? [] : null;
+    : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) || approvalOnly(t, w.stuck.why) ? [] : null;
   if (!held) return null;
   const asks = (t.pr_status?.checks ?? []).filter((c) => approvalCause(c.error));
   if (!asks.length) return null;
@@ -1216,7 +1210,8 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'stuck': return `${stuckPlain(r, n, ask ? { ...w.stuck, checks: w.stuck.checks.filter((c) => !ask.names.has(c.name)) } : w.stuck, t, reads)}${also}`;
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
-    case 'draft': return draftPlain(r, n, w.undraft, gapLines, t, reads);
+    // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
+    case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on a person's approval: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. Review and approve it on GitHub; desk then merges it.`;
@@ -2404,10 +2399,10 @@ export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWai
 const LEASE_TRIAL = 'lease-trial';
 const LEASE_ENV = { machineValue, psRows };
 // The trial's facts once it has ended with a kind still in shadow, else null (no log, a log or
-// profile that cannot be read, the trial still running, or no kind in shadow).
+// profile that cannot be read, the trial still running, or no kind in shadow), from the log as heldLog reads it.
 export function leaseTrialAsk(now = Date.now()) {
   let log, modes;
-  try { log = readLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
+  try { log = heldLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
   const trial = trialOf(log);
   const shadow = LEASE_KINDS.filter((k) => modes[k] === 'shadow');
   if (!trial || now < trial.ends || !shadow.length) return null;
@@ -3019,9 +3014,9 @@ function itemOf(r, x, reads = null, finds = reads) {
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
     }
     if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done', null, PR_DONE]);
-    // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
-    const ask = approvalAsk(t, prWhy(r, t) ?? {});
-    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done', null, PR_DONE]), approval: true };
+    // Held by nothing but a person's approval: hand asks the code reviewer for it (approvalFor, what it is for); once asked, wait for it.
+    const ask = approvalAsk(t, prWhy(r, t) ?? {}), me = repoConfigValue(r.slug, 'github-handle'), codeReviewer = repoConfigValue(r.slug, 'code-reviewer');
+    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ...approvalHand({ me, codeReviewer }), ['done', null, PR_DONE]), approval: true, approvalFor: ask.cause.why };
     // Review feedback the fix tries left open: what it says, and the options that settle it.
     const fb = feedbackOf(r, t, stuck, reads);
     if (fb) return { kind: 'pr', need: fb.need, note, feedback: fb.findings, ...(fb.all ? { feedbackAll: true } : {}), actions: [...fb.actions, SEND_BACK, ['done', null, PR_DONE], ['not-now']] };
@@ -3053,6 +3048,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     // A hold with no check whose step an agent can check waits on a config change, not on the person's step.
     const w = prWhy(r, t);
     if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
+    // A draft whose verdict at its head is not clean goes to a worker on the PR, never to another review.
+    const fixAt = w?.code === 'draft' ? offHeadResume(offHeadNow(r, t, w.undraft, reads)) : null;
+    if (fixAt) return { kind: 'pr', need, note, actions: [[...fixAt, SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     return openPr(['done', `only you can do this step; say done once you have, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }
   // A worktree the pass will not spawn into (desk-q worktreeBusy): only the person, or the session in

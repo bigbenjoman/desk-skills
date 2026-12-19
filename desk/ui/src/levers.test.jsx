@@ -176,7 +176,7 @@ describe('Levers', () => {
       ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
       const go = vi.fn();
       render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
-      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(code === 'not_found' ? message : `${message} Try again`));
       expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
       expect(document.querySelector('.stamp')).toBeNull();
       const back = link ? screen.getByText(link) : null;
@@ -281,13 +281,31 @@ describe('Levers', () => {
     await waitFor(() => expect(get.mock.calls.filter(([u]) => u === '/api/levers/overview').length).toBe(reads + 1));
   });
 
-  it('every rule of the static page’s styles is in the screen’s', () => {
+  it('the static page’s styles are present, with old data at full contrast', () => {
     const src = readFileSync(`${ROOT}/desk/bin/levers-page.mjs`, 'utf8');
     const css = src.split('const CSS = `')[1].split('`;')[0];
     const mine = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
     const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
     const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
     expect(missing).toEqual([]);
+  });
+
+  it('old data is drawn at full contrast with the stylesheet loaded', async () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
+    document.head.append(sheet);
+    try {
+      await open('/levers', server({}, '@old'));
+      const body = document.querySelector('main.lv[data-age="old"] [data-body]');
+      expect(body).toBeTruthy();
+      for (const el of [document.querySelector('main.lv'), body]) expect(['', '1']).toContain(getComputedStyle(el).opacity);
+      // The static page's greying rule, loaded too, is seen, so the check above can fail.
+      const greyed = document.createElement('style');
+      greyed.textContent = '[data-age="old"] .pb{opacity:.45}';
+      document.head.append(greyed);
+      expect(getComputedStyle(body).opacity).toBe('0.45');
+      greyed.remove();
+    } finally { sheet.remove(); }
   });
 });
 

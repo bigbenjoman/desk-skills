@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
 import { scratch } from './scratch.mjs';
 const require = createRequire(import.meta.url);
 // This file runs as two CI suites, each with its own CPU budget. Both run its top-level setup and
@@ -112,6 +113,7 @@ function put(name, r) {
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
     (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
+    (r.clean ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Clean review verdict | \`${r.clean}\` |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
     (r.evidence ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Evidence workflow | \`${r.evidence}\` |\n` : '') +
     (r.pattern ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`${r.pattern}\` |\n` : '') +
@@ -769,6 +771,51 @@ t('DS-1233 AC3 a review read and found to list no finding at a file:line still s
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
   'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 
+// ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
+// record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
+// item read "review is for its latest commit, not the head its latest commit", recommending done.
+const HEAD1782 = '782aeaef9300c1d2e3f4a5b6c7d8e9f0a1b2c3d4', OLD1782 = '5f4a0b6120aa11bb22cc33dd44ee55ff66778899', NEW1782 = 'bab3774ce6bce97d982d8845cb0051ca364613fa';
+const verdict1782 = (sha, counts, round, tail = 'unrefuted=0 partial=0') => ({ author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts.replace(' gaps=', ' deferred=0 gaps=')} ${tail} vendor=codex round=${round} -->\n## desk-review: round ${round}\n` });
+const offHead1782 = (pr, why = `its review verdict is for ${OLD1782.slice(0, 9)}, not the head ${HEAD1782.slice(0, 9)}`) => draftPr(pr, passed, { call: 'person', why, action: `review #${pr} at its head` });
+put('d1782', { handle: 'me', port: 4782, beat: 1, supervised: true, tickets: {
+  'V-1': offHead1782(2810), 'V-2': offHead1782(2811), 'V-3': offHead1782(2812), 'V-4': offHead1782(2813), 'V-5': offHead1782(2814), 'V-6': offHead1782(2815),
+  'V-7': offHead1782(2816, 'its latest review is for an unknown commit, not the head ?'),
+} });
+// A repo whose Clean review verdict row leaves P2s out: the pass undrafts a P2-only verdict there.
+put('e1782', { handle: 'me', port: 4783, beat: 1, supervised: true, clean: 'p0=0 p1=0', tickets: { 'W-1': offHead1782(2817) } });
+// V-1: the newest verdict is at the head, with a P0. V-2: at the head, with P0s, P1s and a gap.
+onGitHub(2810, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(OLD1782, 'p0=0 p1=1 p2=0 gaps=0', 2), verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+onGitHub(2811, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=2 p1=1 p2=0 gaps=1', 3)] });
+// V-3: the head moved past the newest verdict. V-4: GitHub cannot be read, so the record's pair is named.
+onGitHub(2812, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: NEW1782, reviews: [verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+// V-5: at the head and clean.
+onGitHub(2814, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=0 gaps=0', 4)] });
+// V-6: at the head with no finding, but part of the review did not run, which the pass holds as not clean.
+onGitHub(2815, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=0 gaps=0', 1, 'unrefuted=0 partial=1')] });
+// W-1: P2s at the head, under a row that leaves them out.
+onGitHub(2817, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=2 gaps=0', 2)] });
+const d1782 = Object.fromEntries([...N.collect({ word: 'd1782' }).items, ...N.collect({ word: 'e1782' }).items].map((i) => [i.t.key, i]));
+const recommended = (i) => (i?.actions ?? []).filter((a) => a[1]).map((a) => a[0]).join();
+t('DS-1782 AC1 a draft whose newest verdict is at its head and not clean names its findings', d1782['V-1']?.need,
+  'PR #2810 is a draft, and its code review at its head found 1 P0 finding. A worker on the PR can fix it: send it back to one with resume, saying what to fix; the review of its new head then says whether it is gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1 and recommends resume, a worker to fix it, not done', `${recommended(d1782['V-1'])} | ${d1782['V-1']?.actions.map((a) => a[0]).join()}`, 'resume | resume,done,not-now');
+t('DS-1782 AC1 it names each count of P0, P1 and P2 findings, and a gap beside them', d1782['V-2']?.need,
+  'PR #2811 is a draft, and its code review at its head found 2 P0 and 1 P1 findings and 1 requirement gap. A worker on the PR can fix them: send it back to one with resume, saying what to fix; the review of its new head then says whether they are gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1/AC2 negative: a verdict at the head is never said to be off it, nor a review asked for, nor a commit named', /not (?:its|the) head|its latest commit|[Rr]eview it at its head|review #28\d\d at its head|\b[0-9a-f]{7,40}\b/.test(`${d1782['V-1']?.need} ${d1782['V-2']?.need} ${d1782['V-5']?.need}`), false);
+t('DS-1782 AC2 a verdict off the head, read on GitHub, names both commits', d1782['V-3']?.need,
+  'PR #2812 is a draft, and its newest review is for commit 782aeae, not its head bab3774. Review #2812 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 with GitHub unread, the recorded commits are named, never "its latest commit" twice', d1782['V-4']?.need,
+  'PR #2813 is a draft, and its newest review is for commit 5f4a0b6, not its head 782aeae. Review #2813 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 an off-head verdict keeps done as its step, recommending no worker', `${recommended(d1782['V-3'])} | ${recommended(d1782['V-4'])}`, 'done | done');
+t('DS-1782 a clean verdict at the head asks for no review', d1782['V-5']?.need,
+  'PR #2814 is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it.');
+t('DS-1782 a review at the head that did not finish is not called clean, and asks for a review, not a worker', `${d1782['V-6']?.need} | ${recommended(d1782['V-6'])}`,
+  'PR #2815 is a draft, and its code review at its head did not finish: it left 1 part of the review that did not run. Review #2815 at its head; the next pass then picks it up. | done');
+t('DS-1782 AC2 a record naming no commit is not garbled', d1782['V-7']?.need,
+  'PR #2816 is a draft, and its newest review is for a commit desk cannot read, not its head. Review #2816 at its head; the next pass then picks it up.');
+t('DS-1782 the verdict is judged by the repo\'s Clean review verdict row: P2s it leaves out read as clean', `${d1782['W-1']?.need} | ${recommended(d1782['W-1'])}`,
+  'PR #2817 is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it. | done');
+
 // ---- An open PR takes the person's instruction for a worker on it; a merged or closed one says why not.
 const readyPr = (pr, extra = {}) => { const d = draftPr(pr, passed); return { ...d, ...extra, pr_status: { ...d.pr_status, isDraft: false } }; };
 // ---- DS-513: a ready PR stuck on gaps only the person can settle takes their call, as a draft does.
@@ -1339,7 +1386,8 @@ t('DS-499 AC3 a line naming neither cause is as today', `${v1['V-5']?.need} | ${
 t('DS-499 AC1 beside a check a person fixes, that check is asked for and the approval said after it', v1['V-6']?.need, `PR #126: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. It also needs Chris Anthony's approval: it changes a database migration and the database schema.`);
 t('DS-499 AC2 beside another red check there is no waiting to do', v1['V-6']?.actions.map(([a]) => a).join(), 'done,resume,not-now');
 t('DS-499 AC1 a §4 State check the driver noted reads the same', v1['V-7']?.need, `PR #127 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
-t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,done,resume,not-now');
+// DS-1711 AC2: with a code reviewer to ask, handing it to them for the approval is offered after waiting.
+t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,hand mousedown,done,resume,not-now');
 t('DS-499 AC2 waiting is not an action on any other PR', N.record({ word: 'phi', ticket: 'V-5', action: 'waiting' }).ok, false);
 t('DS-499 AC2 waiting is recorded', N.record({ word: 'phi', ticket: 'V-1', action: 'waiting' }).ok, true);
 N.record({ word: 'phi', ticket: 'V-8', action: 'waiting' });
@@ -1357,6 +1405,41 @@ put('omega499', { port: 4650, beat: 1, supervised: true, merge: 'yes', people: {
 t('DS-499 AC1 no reviewer falls back to the product owner', N.collect({ word: 'chi' }).items[0]?.need.startsWith('PR #131 needs Sam\'s approval:'), true);
 t('DS-499 AC1 neither row: a person with approval rights', N.collect({ word: 'psi' }).items[0]?.need.startsWith('PR #132 needs approval from a person with approval rights:'), true);
 t('DS-499 AC1 a row that is the user', N.collect({ word: 'omega499' }).items[0]?.need.startsWith('PR #133 needs your approval:'), true);
+t('DS-1711 AC2 no hand is offered where no code reviewer other than you is named', ['chi', 'omega499'].map((w) => N.collect({ word: w }).items[0]?.actions.some(([a]) => a.startsWith('hand'))).join(), 'false,false');
+// ---- DS-1711: a clean PullBot approval quoted in a review feedback stuck reason is no feedback. Beside a
+// review gate asking a person's approval for protected files, that approval is the item, offered to the code reviewer.
+const clean1711 = 'PullBot reviewed 90de3f6 and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot';
+const noSha1711 = clean1711.replace(' 90de3f6', ''); // an item still listed names no commit
+const fbWhy1711 =`review feedback still open after 2 fix tries: agent-pullbot's review body — "${clean1711}"`;
+const fbTry1711 = (pr) => ({ try: 2, kind: 'feedback', pr, head: `h${pr}`, external: { login: 'agent-pullbot', check: GATE }, threads: [{ id: null, body: true, whole: true, open_only: true, text: `agent-pullbot's review body: ${clean1711}` }] });
+put('ds1711', { port: 4671, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)' }, tickets: {
+  'K-1': stuckPr(141, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }),
+  'K-2': { ...stuckPr(142, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries, fix: fbTry1711(142) },
+  'K-3': stuckPr(143, [gateRed('Review gate failed: no approval yet'), ...passed], { why: fbWhy1711 }),
+  'K-4': stuckPr(144, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved, but please rename the helper first: P1=1"` }),
+  'K-5': stuckPr(145, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "This cannot be approved yet: the migration drops users.email with no backfill."` }),
+  'K-6': stuckPr(146, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body, changes requested — "${noSha1711}"` }),
+  'K-7': stuckPr(147, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved. ${'Found no findings. '.repeat(14)}…"` }),
+  'K-8': { ...stuckPr(148, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries,
+    fix: { ...fbTry1711(148), decision: 'COMMENTED', threads: [{ id: null, body: true, whole: true, text: `agent-pullbot's review body: ${noSha1711}` }] } },
+  'K-9': stuckPr(149, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "${PULLBOT_APPROVAL}"` }),
+} });
+const k1711 = Object.fromEntries(N.collect({ word: 'ds1711' }).items.map((i) => [i.t.key, i]));
+t('DS-1711 AC1 AC2 a clean approval is not listed as feedback: the item asks the protected-path approval', k1711['K-1']?.need, `PR #141 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 AC2 the same for PullBot\'s own approval body', k1711['K-9']?.need, `PR #149 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 the same where the last feedback try quoted the approval',k1711['K-2']?.need, `PR #142 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC2 it offers waiting, then handing it to the code reviewer for that approval, and no fix, reply or accept', `${names(k1711['K-1'])} | ${k1711['K-1']?.actions.find(([a]) => a.startsWith('hand'))?.[2]}`,
+  'waiting*,hand mousedown,done,resume,not-now | @mousedown is the code reviewer: hand posts a PR comment asking @mousedown for that approval and requests their review on GitHub, and the PR stays here until their approval clears it');
+t('DS-1711 AC1 with no approval asked, the clean approval is still no feedback, and nothing is offered to fix', `${k1711['K-3']?.need} | ${names(k1711['K-3'])}`,
+  `PR #143's review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; desk then merges it once its checks are green. | done*,resume,not-now`);
+t('DS-1711 a body counting a finding is feedback, as before', k1711['K-4']?.need.startsWith('PR #144 still has review feedback open'), true);
+t('DS-1711 a refusal naming approval, changes requested, a cut quote or a try that read no approval is feedback', ['K-5', 'K-6', 'K-7', 'K-8'].map((k) => /^PR #14\d still has review feedback open/.test(k1711[k]?.need ?? '')).join(), 'true,true,true,true');
+onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h141', reviewRequests: [{ login: 'mousedown' }] });
+ghCalls.length = 0;
+const hand1711 = N.record({ word: 'ds1711', ticket: 'K-1', action: 'hand', reads: fbReads() });
+t('DS-1711 AC3 hand comments asking the code reviewer for the approval and requests their review, read back', `${hand1711.ok} ${ghCalls.map((a) => a.slice(0, 2).join(' ')).join(', ')} ${ghCalls[1]?.at(-1)}`, 'true pr comment, pr edit mousedown');
+t('DS-1711 AC3 the comment asks for the protected-path approval and quotes no review', ghCalls[0]?.at(-1),
+  "@mousedown, PR #141 waits on your approval: it changes a database migration and the database schema. No code change clears it, only an approving review on GitHub at its latest commit. Please review and approve it.\n\nHanded to you through desk-needs-you: your review settles it.");
 // A PR the pass sent to a protected-files try, as applyFix and queue.mjs requeue leave it (triaged, its
 // stuck reason cleared), then running; and one back at done once its worker kept the file.
 const pkgLine = 'Approval required — 1 protected file(s): `apps/portal/apps/web/package.json`.';
@@ -1806,7 +1889,9 @@ t('DS-415 desk-q shows each waiting PR as moving, naming the fix', `${ev1?.k} ${
 
 // AC3 and AC4 across every PR item any fixture repo lists.
 const prItems =N.collect().items.filter((i) => i.kind === 'pr' || /PR #\d+/.test(i.need));
-t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
+// Bar a draft's off-head review, which names both its commits (DS-1782 AC2, needs-you-draft.mjs offHeadNeed).
+const OFF_HEAD_NEED = /its newest review is for (?:commit [0-9a-f]{7}|a commit desk cannot read), not its head(?: [0-9a-f]{7})?\./;
+t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need.replace(OFF_HEAD_NEED, ''))).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 t('DS-378 AC4 every PR item says what is wrong, then what to do and what happens next', prItems.filter((i) => i.kind === 'pr' && !/^PR #\d+[^]*\. [A-Z][^]*; [^]*?\.(?: \([^]*\))?$/.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 // AC1: done on a PR still open says so, and the item comes back with that note.
 onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: sha(141) });

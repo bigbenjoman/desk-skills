@@ -169,7 +169,7 @@ describe('Usage: tokens by day and top tickets', () => {
     await screen.findByText(/Tokens 10\.3M/);
     fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
     const tokensCard = screen.getByRole('region', { name: 'Tokens by day' });
-    expect((await within(tokensCard).findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read.");
+    expect((await within(tokensCard).findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read. Try again");
     expect(document.querySelector('[data-tokens-total]')).toBeNull();
     expect(screen.queryByText('Top tickets by tokens')).toBeNull();
   });

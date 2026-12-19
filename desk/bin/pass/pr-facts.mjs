@@ -48,6 +48,8 @@ function handle() { try { return githubHandle() || null; } catch { return null; 
 // `run(args, opts)` runs `gh args` as the pass does, giving { ok, out }. `repo` is read at each call.
 export function prFacts({ repo, run }) {
   const gh = (args, opts) => { const r = run(args, opts); return r.ok ? r.out : ''; };
+  // `run` as gh-confirm.mjs's reads call it: a fresh read, never a kept or mirrored answer.
+  const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
@@ -89,6 +91,12 @@ export function prFacts({ repo, run }) {
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
+    // Open PR n's head and reviews, from one confirming read (never the mirror's or the tick's copy),
+    // or null where it is unread, merged or closed.
+    liveReviews(n) {
+      const g = confirmPr(repo(), n, { run: viaPass, reviews: true });
+      return g && g.state === 'OPEN' && g.head ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
+    },
     // The readers a parked ticket's condition is checked with (clears-when.mjs checkCond), over `live`,
     // which answers with mirror reads off and for another repo. Its checks reader is `live`'s own
     // (pr-read.mjs checksView), which reads the mirror itself.
@@ -126,7 +134,6 @@ export function prFacts({ repo, run }) {
     // With mirror reads on, the one live read before `write` to PR n: why not to make it, or null.
     confirm(write, n, { head = null, seen = null, reviews = null } = {}) {
       if (readMode().mode === 'off') return null;
-      const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
       const c = beforeWrite({ kind: write, repo: repo(), pr: n, sha: head, seen, reviews, read: (r, p) => confirmPr(r, p, { run: viaPass, reviews: !!reviews }) });
       return c.code === 0 ? null : c.line.slice(c.line.indexOf('\t') + 1);
     },

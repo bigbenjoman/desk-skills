@@ -58,7 +58,13 @@
 // by a usage limit or the maintenance window, or by a machine worker cap set by hand
 // that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
 // call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
-// another batch owes) leaves the row broken.
+// another batch owes) leaves the row broken. A call is held too where the passes its log holds from the
+// call on held its ticket (a timed spawn hold, a worker cap, the memory budget, a usage limit, no login)
+// and were free to start it for no longer than the window (promise-holds.mjs passesHeld): broken only
+// once the passes were free to start it longer than that and did not.
+//
+// An evidence's or trigger's `words` say it plainly in a broken row's why, and so in its finding; the
+// finding's evidence list keeps the paths and pattern.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
@@ -82,6 +88,7 @@ import {
 } from './findings-log.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
+import { EVERY_SPAWN, passesHeld } from './promise-holds.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -290,9 +297,10 @@ export const FLOWS = Object.freeze([
   // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, words: 'fix worker spawned for it, or sent to its cloud session, in the pass log',
       pattern: `^spawned: .*\\(${FIX_TRY_LABEL} on PR #\\d+[),]|(^spawned: | \\| )\\S+: ${FIX_TRY_LABEL} on PR #\\d+ sent to its cloud session ` },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
+    trigger: { kind: 'log', path: BATCH_LOGS, words: 'the pass requeued or sent a fix try for a red PR',
+      pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: (?<key>\\S+) (requeued|sent) for PR #(?<pr>\\d+) — ',
       // pass.mjs fixTryStale: a queued try whose PR merged, closed or moved past its head ends with no worker.
       settled: `its ${FIX_TRY_LABEL} on PR #(?<pr>\\d+) was not (spawned|spawned again|resumed), [^|]*: the try is finished(?![^|]*\\(dry run)` }, when: SUPERVISED, spawns: true },
 ]);
@@ -533,22 +541,27 @@ const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
 // The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
 // `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; notGreen: a
-// PR not green yet), as { at }. Where `held` excuses every open one, the newest of them with those
-// words, { at, held }. With none open, { at: null, ended } (`ended` the count the pass ended), or
-// { error } when GitHub did not say. `held` gets the call and GitHub's read of its PR.
+// PR not green yet), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
+// call GitHub did not answer for as { pr, at, unread: true }. Where `held` excuses every open one, the
+// newest of them with those words, { at, held }. With none open, { at: null, ended } (`ended` the count
+// the pass ended), or { error } when GitHub did not say before an open one was found. `held` gets the
+// call and GitHub's read of its PR.
 function openCall(t, ctx, since, held = () => null) {
   const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
   let excused = null;
+  const open = [];
   for (const c of calls) {
     const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus' : 'state']);
     const state = pr?.state;
+    if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state !== 'OPEN') continue;
     const why = held(c, pr);
-    if (!why) return { at: c.at };
-    excused ??= { at: c.at, held: why };
+    if (!why) open.push({ pr: c.pr, at: c.at });
+    else excused ??= { at: c.at, held: why };
   }
+  if (open.length) return { at: open[0].at, open };
   return excused ?? { at: null, ended };
 }
 
@@ -572,11 +585,6 @@ export function notGreen(c, pr, perm) {
 
 // A named batch's own log: its name is the first group.
 const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\\\\]+$`);
-
-// A pass hold (pass/report.mjs holdOf) that keeps every spawn from starting, a cloud session's and a fix
-// try's included: the maintenance window, or a usage limit (pass/shared.mjs usageHeldText), never the
-// usage pace, which lets fix tries start, nor a timed spawn hold, which holds no cloud session.
-const EVERY_SPAWN = { maintenance: /^the maintenance window holds every spawn/, usage: /holds every spawn and resume, until it lifts/ };
 
 // The words for a hold set on purpose that keeps ticket `key`'s owed spawn from starting in batch queue
 // `q`, else null: the ticket is held there (batch-state.mjs isHeld), or the batch's last pass was held by
@@ -689,9 +697,16 @@ function lastField(path, field) {
 // a bad pattern or window is named rather than thrown or read as a flow that stopped).
 // A broken row's ticket is looked up (`ctx.ticketDone(key)`: true when done, null when unread); one done
 // is moved to `ticket_done`, so the row is uncovered and owes a finding. An unread one stays covering.
+// A broken row names the repo whose check read it (`raised_in`: its state folder, its GitHub repo and
+// whether that is desk's home repo, null when either repo is unknown), since its `<state>` paths are that repo's.
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
   const c = { ...ctx, logs: ctx.logs ?? new Map() };
-  return rowsOf(flows, c, now).map((r) => (broken(r) && r.ticket && c.ticketDone?.(r.ticket) === true ? { ...r, ticket: null, ticket_done: r.ticket } : r));
+  const raisedIn = { state: c.dirs?.state ?? null, repo: c.ghRepo ?? null, home: c.ghRepo && c.homeRepo ? c.ghRepo === c.homeRepo : null };
+  return rowsOf(flows, c, now).map((r) => {
+    if (!broken(r)) return r;
+    const row = { ...r, raised_in: raisedIn };
+    return r.ticket && c.ticketDone?.(r.ticket) === true ? { ...row, ticket: null, ticket_done: r.ticket } : row;
+  });
 }
 
 function rowsOf(flows, ctx, now) {
@@ -721,9 +736,10 @@ function rowsOf(flows, ctx, now) {
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
       // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
       // every open PR is not green yet (notGreen).
-      let hold = null;
+      let hold = null, unanswered = null;
       if (perPr(f.trigger)) {
-        const open = openCall(f.trigger, ctx, e.at, f.spawns ? (c) => spawnRefused(ctx, c) : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
+        const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
+        const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
           const why = open.ended ? 'each try it was called for ended before it started: the pass ended it with no worker, or its PR merged or closed'
@@ -732,6 +748,7 @@ function rowsOf(flows, ctx, now) {
         }
         called = open.at;
         hold = open.held ?? null;
+        unanswered = open.open ?? null;
       } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
@@ -741,9 +758,10 @@ function rowsOf(flows, ctx, now) {
         if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
         called = live.at;
       }
-      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
+      const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
+      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
@@ -767,6 +785,11 @@ function evidenceWords(f) {
   return `${paths} /${ev.pattern}/`;
 }
 
+// The same in plain words, for a sentence a person reads (a finding's What happens): the evidence's own
+// `words` where it has them, else its paths and pattern (evidenceWords), which the finding's evidence
+// list always carries.
+const plainWords = (f) => f.evidence.words ?? evidenceWords(f);
+
 const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
 
 // The report: one line per flow, its last evidence and whether it is inside its window, then a count.
@@ -783,6 +806,17 @@ export function reportLines(rows) {
   return out;
 }
 
+// The evidence lines saying where broken row `r` was read and which calls it left unanswered: a worker
+// in another repo cannot read the raising repo's `<state>` logs, so the finding carries what they hold.
+function raisedWords(r) {
+  const out = [];
+  const x = r.raised_in;
+  const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
+  if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
+  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at)).join(', ')}`);
+  return out;
+}
+
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
 // at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
 // it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
@@ -795,7 +829,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
       source: 'promises', at,
       finding: {
         what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
-        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
+        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
       },
