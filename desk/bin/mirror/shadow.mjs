@@ -26,8 +26,9 @@
 // apart, as one it cannot judge.
 //
 // A field the read carries no data for is not compared: the head commit's time where the read's commits
-// do not hold its head. Nor is a live mergeability or merge state of UNKNOWN, which GitHub answers while
-// it computes them: the record lists those fields as `unjudged`, and the report counts them apart.
+// do not hold its head. Nor is a mergeability or merge state of UNKNOWN, live or stored, which GitHub
+// answers while it computes them: the record lists those fields as `unjudged`, and the report counts
+// them apart.
 //
 // The day files are the GitHub call log's (gh-calls.mjs appendRecord and readCalls), in their own folder.
 //
@@ -61,7 +62,7 @@ const threadLine = (t) => [`${t.id ?? '-'} ${t.resolved ? 'resolved' : 'open'} $
   `first ${t.first?.author ?? '-'} body ${digest(t.first?.body)} review ${t.first?.review?.id ?? '-'} on ${t.first?.review?.commit ?? '-'}`,
   `latest ${t.latest?.author ?? '-'} at ${t.latest?.at ?? '-'} body ${digest(t.latest?.body)}`].join(', ');
 const LIST_FIELDS = new Set(['check_workflows', 'reviews', 'threads']);
-// GitHub answers UNKNOWN while it computes these, so a live UNKNOWN says nothing about the mirror.
+// GitHub answers UNKNOWN while it computes these, so an UNKNOWN on either side is no value to compare.
 const UNKNOWN_FIELDS = new Set(['mergeable', 'merge_state']);
 // gh pr view gives a list; a GraphQL payload (review-threads.mjs THREADS_QUERY) a connection's nodes.
 const nodesOf = (x) => (Array.isArray(x) ? x : x?.nodes ?? []);
@@ -144,15 +145,15 @@ const checksDiff = (live, mirror) => linesDiff(live.map(entry), mirror.map(entry
 
 // Compares a live read's fields with the mirror's stored PR value `p`, fetched at `fetchedAt`.
 // -> { fields, mismatches, unjudged }. The checks and the review threads are compared only where the
-// mirror holds every one of them. A live UNKNOWN mergeability or merge state is not compared: its field
-// goes in `unjudged`.
+// mirror holds every one of them. A mergeability or merge state either side holds as UNKNOWN is not
+// compared: its field goes in `unjudged`.
 export function compareFields(live, p, fetchedAt, normalise) {
   const fields = [], mismatches = [], unjudged = [];
   // null where the read carries no time for the change: the report cannot say either way.
   const after = (t) => (t == null ? null : Date.parse(t) > Date.parse(fetchedAt));
   for (const [field, { value, changed_at: changedAt }] of Object.entries(live)) {
     if (!mirrorWhole(p, field)) continue;
-    if (UNKNOWN_FIELDS.has(field) && value === 'UNKNOWN') { unjudged.push(field); continue; }
+    if (UNKNOWN_FIELDS.has(field) && (value === 'UNKNOWN' || mirrorValue(p, field, normalise) === 'UNKNOWN')) { unjudged.push(field); continue; }
     if (LIST_FIELDS.has(field)) {
       fields.push(field);
       const d = linesDiff(value, mirrorValue(p, field, normalise));
@@ -219,7 +220,7 @@ export function shadowRead({ repo, n, reader, view, normalise, root, now, dir, l
 // -> { fields: { <field>: { compared, mismatched, explained, untimed, unjudged } }, compared, skipped: { <kind>: n },
 //      checkAges: [<age_s>] }
 // `untimed`: the mismatches whose read carried no change time, so the age neither explains them nor not.
-// `unjudged`: the reads whose live value was UNKNOWN, so the field was not compared. `checkAges`: the
+// `unjudged`: the reads whose live or stored value was UNKNOWN, so the field was not compared. `checkAges`: the
 // mirror's age on each read with a checks or check_workflows mismatch.
 export function summarise(records) {
   const fields = {}, skipped = {}, checkAges = [];
@@ -244,7 +245,7 @@ export function summarise(records) {
 const pct = (a, b) => (b ? `${((100 * a) / b).toFixed(2)}%` : '-');
 // The report's lines: per field the comparisons, mismatches, mismatch rate, how many of them the
 // mirror's age explains, how many carried no time to judge by, and how many reads were not compared
-// for a live UNKNOWN; then the reads skipped, by why, and the mirror's lag on mismatched check reads.
+// for an UNKNOWN; then the reads skipped, by why, and the mirror's lag on mismatched check reads.
 export function reportLines(records, { from, to, dir = '' } = {}) {
   const s = summarise(records);
   const skips = Object.values(s.skipped).reduce((a, b) => a + b, 0);
@@ -252,7 +253,7 @@ export function reportLines(records, { from, to, dir = '' } = {}) {
     `${s.compared} read${s.compared === 1 ? '' : 's'} compared, ${skips} skipped${skips ? ` (${Object.entries(s.skipped).map(([k, n]) => `${n} ${k}`).join(', ')})` : ''}`];
   const names = Object.keys(s.fields).sort();
   if (!names.length) return [...lines, '', 'No comparisons in this window.'];
-  const rows = [['field', 'compared', 'mismatched', 'rate', 'explained by age', 'no change time', 'live unknown'],
+  const rows = [['field', 'compared', 'mismatched', 'rate', 'explained by age', 'no change time', 'unknown'],
     ...names.map((f) => { const x = s.fields[f]; return [f, String(x.compared), String(x.mismatched), pct(x.mismatched, x.compared), String(x.explained), String(x.untimed), String(x.unjudged)]; })];
   const w = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const n = s.checkAges.length;
