@@ -15,9 +15,7 @@ const KEY_CHECK_MS = 10_000;
 const TOKEN_PASS = 'vercel-token-pass';
 const KINDS = [['claude', 'Claude', 'Sign in from a terminal'], ['codex', 'Codex', 'Sign in from a terminal'], ['opencode-go', 'OpenCode Go', 'Save an API key'],
   [TOKEN_PASS, 'Vercel Token Pass', 'Save an API key']];
-// The command that makes a Token Pass-scoped key (token-pass-usage.mjs SCOPED_KEY_COMMAND), and the
-// team's Token Pass page on Vercel, which asks for the team.
-const TOKEN_PASS_KEY_COMMAND = 'vercel ai-gateway api-keys create --token-pass';
+// The team's Token Pass page on Vercel, which asks for the team.
 const TOKEN_PASS_PAGE = 'https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass&title=Go+to+Token+Pass';
 // A wall-clock time with its seconds, as "last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
@@ -140,8 +138,9 @@ function GoSteps({ name, setName, added, adding, refusal, check }) {
   );
 }
 
-// Vercel Token Pass: its name, then once desk has said where its key goes, how to make the key and save
-// it. Add <name> has desk check the key with Vercel; `refusal` is why it was not added.
+// Vercel Token Pass: its name, then once desk has said where its key goes and the command that makes it
+// (`keyFile`, { key_file, key_command }), how to make the key and save it. Add <name> has desk check the
+// key with Vercel; `refusal` is why it was not added.
 function TokenPassSteps({ name, setName, keyFile, busy, refusal }) {
   return (
     <>
@@ -151,11 +150,11 @@ function TokenPassSteps({ name, setName, keyFile, busy, refusal }) {
         <ol className="m-0 flex list-none flex-col gap-2.5 p-0 text-[13.5px]">
           <Step n={1}>
             <span>Create a key scoped to Token Pass, signed in to the team whose <a className="font-medium underline underline-offset-3" href={TOKEN_PASS_PAGE} target="_blank" rel="noreferrer">Token Pass</a> you want to add:</span>
-            <CopyLine text={TOKEN_PASS_KEY_COMMAND} label="Copy command" data-key-command="" />
+            <CopyLine text={keyFile.key_command} label="Copy command" data-key-command="" />
           </Step>
           <Step n={2}>
             <span>Save it on its own in this file:</span>
-            <KeyPath path={keyFile} />
+            <KeyPath path={keyFile.key_file} />
             <span className="text-[12.5px] text-muted-fg">{KEY_FILE_HINT}</span>
           </Step>
           <Step n={3}><span>{`Then choose Add ${name}. desk checks the key with Vercel and adds it only if Vercel takes it as a Token Pass key.`}</span></Step>
@@ -179,7 +178,8 @@ export function AddSubscription({ get, onClose, onAdded }) {
   const [codexName, setCodexName] = useState(null);
   const codex = useClaudeAdd(get, undefined, kind === 'codex' && !!codexName, { tool: 'codex', name: codexName });
   const check = useKeyCheck(get, added);
-  // Token Pass: where its key goes, once desk has said, and whether desk is checking its key now.
+  // Token Pass: where its key goes and the command that makes it, once desk has said, and whether desk is
+  // checking its key now.
   const [tpFile, setTpFile] = useState(null);
   const [tpBusy, setTpBusy] = useState(false);
   const box = useRef(null);
@@ -199,8 +199,8 @@ export function AddSubscription({ get, onClose, onAdded }) {
     setRefusal(null);
     const r = await postJson(get, '/api/subscriptions/key-file', { kind: TOKEN_PASS, name });
     setTpBusy(false);
-    if (!r.body?.key_file) { setRefusal(r.message); return; }
-    setTpFile(r.body.key_file);
+    if (!r.body?.key_file || !r.body?.key_command) { setRefusal(r.message ?? "desk couldn't say where its key goes."); return; }
+    setTpFile({ key_file: r.body.key_file, key_command: r.body.key_command });
   };
   // Token Pass's Add <name>: desk-env adds it once Vercel takes its key, else says why and adds nothing.
   const tpAdd = async () => {

@@ -107,7 +107,8 @@
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
 //   POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}   where a Token Pass key goes before
-//                                 its add, {kind: 'vercel-token-pass', name} to POST /api/subscriptions,
+//                                 its add (`key_file`), and the command that makes one (`key_command`),
+//                                 then {kind: 'vercel-token-pass', name} to POST /api/subscriptions,
 //                                 which desk-env refuses, adding nothing, until Vercel takes the key
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
 // and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
@@ -266,6 +267,7 @@ import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs'
 import { GO, claudeAccount, goKeysFolder, goNameWhy, keyPath, keysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { VERCEL_TOKEN_PASS, isEndpointKind, planLabel, testHome, withoutProvider } from './endpoint-subscriptions.mjs';
+import { SCOPED_KEY_COMMAND } from './token-pass-usage.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -1212,8 +1214,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}: where the key of a Token Pass
-  // subscription added under `name` goes, before it is added, with its folder made here, open to you only.
-  // A name desk-env's add would refuse (taken, or its file another subscription's) is refused now (409).
+  // subscription added under `name` goes, before it is added, with its folder made here, open to you only,
+  // and the command that makes a Token Pass-scoped key. A name desk-env's add would refuse (taken, or its
+  // file another subscription's) is refused now (409).
   async function keyFile(req, res, query) {
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
@@ -1227,7 +1230,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: key file: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
     if (why) return refuse(res, 409, 'name', `${why}.`);
     try { mkdirSync(keysFolder(kind), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: key file: ${e.message}`); }
-    return send(res, 200, { kind, name, key_file: tilde(keyPath(kind, name)) });
+    return send(res, 200, { kind, name, key_file: tilde(keyPath(kind, name)), key_command: SCOPED_KEY_COMMAND });
   }
 
   // POST /api/subscriptions/<n>/role {role, kind, name}: desk-env subscription default <role> <n>. The

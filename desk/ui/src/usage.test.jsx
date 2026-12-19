@@ -370,7 +370,7 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
   models = () => jsonOf({ subscription: 6, models: MODELS() }), model = () => ({ exit: 0, stdout: '', stderr: '' }),
   add = () => ({ exit: 0, stdout: '#8 opencode-go work-kimi: added.\n', stderr: '', n: 8, key_file: KEY_FILE }),
   key = () => ({ state: 'missing', label: 'waiting for key', why: `the key file ${KEY_FILE} does not exist: write the provider's key into it, then chmod 600 ${KEY_FILE}` }),
-  keyFile = (b) => jsonOf({ kind: b.kind, name: b.name, key_file: `~/.config/desk/vercel-token-pass-logins/${b.name}.key` }) } = {}) {
+  keyFile = (b) => jsonOf({ kind: b.kind, name: b.name, key_file: `~/.config/desk/vercel-token-pass-logins/${b.name}.key`, key_command: 'vercel ai-gateway api-keys create --token-pass' }) } = {}) {
   const calls = [];
   const get = vi.fn(async (url, init) => {
     if (down) throw new TypeError('fetch failed');
@@ -763,7 +763,7 @@ describe('Add subscription', () => {
   });
 });
 
-// ---- a Vercel Token Pass subscription (DS-1769): its credit row, its models and its add ----
+// ---- a Vercel Token Pass subscription: its credit row, its models and its add ----
 const CREDIT = { remaining_usd: 145.16, granted_usd: 200, resets_at: '2027-01-17T00:00:00.000Z', why: null };
 const tpRow = (more = {}) => row(8, TP, 'team-pass', { model: `${TP}/moonshotai/kimi-k3`, credit: CREDIT,
   reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day'], why: null }, ...more });

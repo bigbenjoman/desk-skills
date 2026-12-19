@@ -431,7 +431,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t(`DS-1284 ${name} is refused by the server and changes nothing`, [r.status, r.json?.error?.code, snapOf() === snap], [status, code, true]);
   }
 
-  // DS-1769: a Vercel Token Pass subscription. Vercel's gateway is a local server: GET /v1/credits answers
+  // A Vercel Token Pass subscription. Vercel's gateway is a local server: GET /v1/credits answers
   // the team's pass by key (tests/fixtures/vercel-token-pass-credits.json's shapes), and the scope check's
   // Messages request is the 403 a Token Pass-scoped key gets.
   const TP = { kind: 'vercel-token-pass', name: 'team-pass' };
@@ -451,6 +451,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   const kf = await api('POST', '/api/subscriptions/key-file', TP);
   t('DS-1769 AC2 Token Pass is told where its key goes before it is added, in a folder open to you only',
     [kf.status, kf.json?.key_file, existsSync(tpKeys) && (statSync(tpKeys).mode & 0o777).toString(8), snapOf() === snap], [200, join(tpKeys, 'team-pass.key'), '700', true]);
+  t('DS-1769 AC2 and the command that makes a Token Pass-scoped key, as desk-env names it', kf.json?.key_command, 'vercel ai-gateway api-keys create --token-pass');
   const noFile = await api('POST', '/api/subscriptions', TP);
   t('DS-1769 AC3 adding it with no key saved is 409 saying so, and adds nothing', [noFile.status, /does not exist/.test(noFile.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
   tpKey('tp-none\n');
