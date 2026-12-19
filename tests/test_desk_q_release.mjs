@@ -298,13 +298,18 @@ await waitFor(() => shows(c));
 t('DS-1640 AC2 a release that cannot start: the status line says why', shows(c), true);
 t('DS-1640 AC2 and it keeps running, neither restarting nor exiting', `${c.restarts.length} ${c.exits.length}`, '0 0');
 await sleep(IDLE * 3);
-// An idle tick draws nothing (DS-1639), so "keeps drawing" is a later queue change reaching the screen.
-const drawn = c.frames(), idleShows = c.last().join('\n');
+// An idle tick draws nothing (DS-1639), so "keeps drawing" is a later queue change reaching rho's Queue.
+const lists = (key) => c.last().some((l) => new RegExp(`\\b${key}\\b`).test(l));
+c.input.write(':rho\r');
+await waitFor(() => lists('R-2'), 5000);
+const drawn = c.frames();
 writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
   tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() },
     'R-2': { key: 'R-2', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 1800000).toISOString() },
-    'R-3': { key: 'R-3', state: 'queued', open_questions: 0, lane: 'A', added_at: new Date(NOW - 900000).toISOString() } } }));
-t('DS-1640 AC2 it keeps drawing: a later queue change reaches the screen', await waitFor(() => c.frames() > drawn && c.last().join('\n') !== idleShows, 5000), true);
+    'R-3': { key: 'R-3', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 900000).toISOString() } } }));
+t('DS-1640 AC2 it keeps drawing: a later queue change reaches the screen', `${await waitFor(() => lists('R-3'), 5000)} ${c.frames() > drawn}`, 'true true');
+c.input.write('\x1b');
+await sleep(REFRESH * 2);
 t('DS-1640 AC2 an idle moment does not try the same release again', c.checks, 1);
 c.input.write('R');
 await waitFor(() => c.checks === 2 && shows(c));
