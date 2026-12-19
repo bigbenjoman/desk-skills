@@ -121,11 +121,11 @@ import {
   verdictHandle,
 } from '../desk/bin/pass/shared.mjs';
 import {
+  THREADS_QUERY,
   externalReview,
   localReviewSet,
   readThreads,
   readVerdict,
-  THREADS_QUERY,
 } from '../desk/bin/review-threads.mjs';
 import {
   buildCall,
