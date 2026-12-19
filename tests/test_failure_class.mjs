@@ -1,14 +1,39 @@
 // suite: failure class (every park and fix try records one class; a red check is read against the base)
 // layer: L1
-import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames, failingSuites } from '../desk/bin/failure-class.mjs';
+import {
+  driverHolds,
+  makeBaseReads,
+} from '../desk/bin/base-reads.mjs';
 import { setupOnly } from '../desk/bin/base-red.mjs';
-import { driverHolds, makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { workflowCallers } from '../desk/bin/desk-ci.mjs';
+import {
+  CLASSES,
+  FIX_RULES,
+  PARK_RULES,
+  WAITING_CLASSES,
+  baseSplit,
+  failingSuites,
+  failingTestNames,
+  fixClass,
+  keptHold,
+  parkClass,
+  releasedHold,
+  runsState,
+} from '../desk/bin/failure-class.mjs';
+import {
+  draftChecksFix,
+  fixBrief,
+  fixCall,
+  parseOperatorChecks,
+  staleCall,
+  staleChecks,
+  workerChecks,
+} from '../desk/bin/fix-tries.mjs';
+import { failureLines } from '../desk/bin/gate.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
-import { join } from 'node:path';
-import { rmSync } from 'node:fs';
 import { scratch } from './scratch.mjs';
-import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -86,6 +111,8 @@ const ok = (name) => ({ name, status: 'completed', conclusion: 'success', runId:
 const pr = (checks) => ({ pr: 700, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', head: HEAD, checks });
 // As the pass reads it, the latest state on the base is the merge base's when no run came since.
 const read = (atMb, latest = {}) => ({ mergeBase: () => MB, atMergeBase: (n) => atMb[n] ?? null, latestOnBase: (n) => (n in latest ? latest[n] : atMb[n] ?? null) });
+// The jq base-reads.mjs gives gh for a job's id and the steps it failed at.
+const STEPS_JQ = '[.id, ((.steps // [])[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name)] | @tsv';
 const ctx = (o = {}) => ({ repo: 'acme/widgets', base: 'main', required: ['tests'], advisory: [], operator: [], reruns: () => 2, cooledDown: true, waived: () => false, ...o });
 
 // AC3: red on the base at the merge base too: base red, held, no try.
@@ -617,13 +644,25 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     ghLine('== tests/test_b.mjs'), ghLine('-- first run'), ghLine('FAIL b flaked: got x'), ghLine('-- retry'), ghLine('ok: 2'), ghLine(''), ghLine('FAILURES above (6 checks passed)'), ghLine('failed suites: test_tz.sh')].join('\n');
   // Compared as a boolean: tests/run.sh fails a suite whose output prints a FAIL line.
   t('DS-1537 AC1 a tests/run.sh log gives the heading each failing line sits under and its failed suites line, a retried first run aside',
-    JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], suites: ['timezone', 'test_tz.sh'] }), true);
+    JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], lineSuites: ['timezone', null], suites: ['timezone', 'test_tz.sh'] }), true);
+  const twoSuites = [ghLine('== test_tz.sh'), ghLine('FAIL tz broke: got 23'), ghLine('== test_cart.sh'), ghLine('FAIL cart broke: got 0'), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n');
+  t('DS-1669 each failing line keeps the suite it sits under, and the failed suites line none', JSON.stringify(failingSuites(twoSuites).lineSuites), '["test_tz.sh","test_cart.sh",null]');
+  const overCap = failingSuites([ghLine('== test_tz.sh'), ...Array.from({ length: 15 }, (_, i) => ghLine(`FAIL tz ${i}: got 23`)), ghLine('== test_cart.sh'),
+    ...Array.from({ length: 10 }, (_, i) => ghLine(`FAIL cart ${i}: got 0`)), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 past the line cap the failed suites line is still kept, last, after the first 20 test lines',
+    `${overCap.lines.length} ${overCap.lines.at(-1)} ${overCap.lineSuites.at(-1)} ${overCap.lineSuites.filter((s) => s === 'test_cart.sh').length}`, '21 failed suites: test_tz.sh test_cart.sh null 5');
+  const cutWhole = failingSuites([ghLine('== test_tz.sh'), ...Array.from({ length: 25 }, (_, i) => ghLine(`FAIL tz ${i}: got 23`)), ghLine('== test_cart.sh'),
+    ...Array.from({ length: 3 }, (_, i) => ghLine(`FAIL cart ${i}: got 0`)), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 a suite past the line cap keeps its first line, so its heading still pairs with its file',
+    `${cutWhole.lines.length} ${JSON.stringify([...new Set(cutWhole.lineSuites)])} ${cutWhole.lines.at(-2) === 'FAIL cart 0: got 0'}`, '22 ["test_tz.sh","test_cart.sh",null] true');
+  const sameText = failingSuites([ghLine('== test_tz.sh'), ghLine('FAIL broke: got 0'), ghLine('== test_cart.sh'), ghLine('FAIL broke: got 0'), ghLine('failed suites: test_tz.sh test_cart.sh')].join('\n'));
+  t('DS-1669 P1 the same line under two suites is kept for each', JSON.stringify(sameText.lineSuites), '["test_tz.sh","test_cart.sh",null]');
   t('DS-1537 AC1 Jest, pytest and go lines give their file, file and test', JSON.stringify(failingSuites(runners).suites), '["tests/test_x.py","TestParse","github.com/acme/parse","src/b.test.ts"]');
   const lastFlaked = [ghLine('== tests/test_c.mjs'), ghLine('FAIL c broke: got y'), ghLine('== tests/test_d.mjs'), ghLine('-- first run'), ghLine('FAIL d flaked: got z'),
     ghLine(''), ghLine('flaked: test_d.mjs'), ghLine('failed suites: test_c.mjs')].join('\n');
   t('DS-1537 the failed suites line after a last suite that flaked is still read', JSON.stringify(failingSuites(lastFlaked).suites), '["tests/test_c.mjs","test_c.mjs"]');
   t('DS-1537 a Vitest failure line gives its file, not the test path after it', JSON.stringify(failingSuites(' FAIL  src/x.test.ts > clock > rolls over').suites), '["src/x.test.ts"]');
-  t('DS-1537 an unread log names none', JSON.stringify(failingSuites(undefined)), '{"lines":[],"suites":[]}');
+  t('DS-1537 an unread log names none', JSON.stringify(failingSuites(undefined)), '{"lines":[],"lineSuites":[],"suites":[]}');
   // The reads, through gh: the PR's job by name in its failed run, the base's by the job in its check run's URL.
   const R = 'acme/widgets', JOB_PR = '140393593637', JOB_BASE = '777';
   const answers = {
@@ -641,9 +680,9 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const gh = (args) => { calls.push(args); const out = answers[args[1]]; return out == null ? { ok: false, out: '' } : { ok: true, out }; };
   const br = makeBaseReads({ gh, repo: R, branch: 'main' }).forHead(HEAD);
   t('issue-1605 the PR\'s failing tests are read from its job of that name', JSON.stringify(br.failingTests(red(SHARD, '45965634008'))), '["DS-226 AC1 FileVault on is reported"]');
-  t('issue-1605 the job is picked by its name', calls.find((a) => a[1].includes('/runs/45965634008/jobs'))?.[3], `[.jobs[] | select(.name == "${SHARD}") | .id][0] // empty`);
+  t('issue-1605 the job is picked by its name, with the steps it failed at', calls.find((a) => a[1].includes('/runs/45965634008/jobs'))?.[3], `[.jobs[] | select(.name == "${SHARD}") | ${STEPS_JQ}][0] // empty`);
   t('issue-1605 the base\'s failing tests are read from every failed job of its failed run at the merge base', JSON.stringify(br.baseTests(SHARD, 'merge-base')), '["DS-763 AC4 the whole pass shell suite","DS-9 another shard\'s test"]');
-  t('issue-1605 the run\'s failed jobs are picked by conclusion', calls.find((a) => a[1] === `repos/${R}/actions/runs/1/jobs?per_page=100`)?.[4], '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .id');
+  t('issue-1605 the run\'s failed jobs are picked by conclusion, each with the steps it failed at', calls.find((a) => a[1] === `repos/${R}/actions/runs/1/jobs?per_page=100`)?.[4], `.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | ${STEPS_JQ}`);
   // A test the base fails in another shard of that run is the base's, whichever shard the PR ran it in.
   const moved = baseSplit([red(SHARD, '45965634008')], HEAD, null, { ...br, failingTests: () => ['DS-9 another shard\'s test'] });
   t('issue-1605 a base test that ran in another shard on the base: base red, held', `${moved.red.length} ${moved.mine.length}`, '1 0');
@@ -651,6 +690,104 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('issue-1605 the base\'s job of that name naming no test (a crash): none, so read by name', JSON.stringify(crashed.baseTests(SHARD, 'merge-base')), '[]');
   const split = baseSplit([red(SHARD, '45965634008')], HEAD, null, br);
   t('issue-1605 AC1 end to end through the reads: not base red', `${split.red.length} ${JSON.stringify(split.mine[0]?.own)}`, '0 ["DS-226 AC1 FileVault on is reported"]');
+}
+
+// DS-1676: a check whose log names no test (a line budget, a gate job) is judged by the step its job fails
+// at. Fixture: PR #2626's plan and tests jobs, and main's tests job red on a shard (ds1676_pr2626_checks.json).
+{
+  const FX = JSON.parse(readFileSync(new URL('./fixtures/ds1676_pr2626_checks.json', import.meta.url), 'utf8'));
+  const R = 'acme/widgets', PR_RUN = FX.pr.run, MAIN_RUN = FX.main.run;
+  // Main's plan red at its static checks (a run of its own: main never runs the line-budget step).
+  const MAIN_PLAN = { run: '9000', job: { name: 'plan', databaseId: 9001, conclusion: 'failure', steps: [{ name: 'Static checks', conclusion: 'failure' }] } };
+  const failedOf = (j) => j.steps.filter((s) => s.conclusion === 'failure').map((s) => s.name);
+  // gh's answer to STEPS_JQ for a job: its id, then the steps it failed at.
+  const tsv = (j) => [j.databaseId, ...failedOf(j)].join('\t');
+  const baseRuns = (plan) => [
+    { name: 'tests', status: 'completed', conclusion: 'failure', details_url: `https://github.com/${R}/actions/runs/${MAIN_RUN}/job/${FX.main.jobs[1].databaseId}` },
+    { name: 'plan', status: 'completed', conclusion: plan, details_url: plan === 'failure' ? `https://github.com/${R}/actions/runs/${MAIN_PLAN.run}/job/${MAIN_PLAN.job.databaseId}` : null },
+  ];
+  const reads = (plan) => makeBaseReads({ repo: R, branch: 'main', gh: (args) => {
+    const path = args[1];
+    if (path === `repos/${R}/compare/main...${HEAD}`) return { ok: true, out: JSON.stringify({ base_commit: { sha: MB }, merge_base_commit: { sha: MB } }) };
+    if (path === `repos/${R}/compare/${MB}...main?per_page=100`) return { ok: true, out: '' };
+    if (path === `repos/${R}/commits/${MB}/check-runs?filter=latest&per_page=100`) return { ok: true, out: baseRuns(plan).map((r) => JSON.stringify(r)).join('\n') };
+    if (path === `repos/${R}/actions/runs/${PR_RUN}/jobs?per_page=100`) {
+      const name = /select\(\.name == "([^"]+)"\)/.exec(args[3])?.[1];
+      const j = FX.pr.jobs.find((x) => x.name === name);
+      return { ok: true, out: j ? tsv(j) : '' };
+    }
+    if (path === `repos/${R}/actions/runs/${MAIN_RUN}/jobs?per_page=100`) return { ok: true, out: FX.main.jobs.map(tsv).join('\n') };
+    if (path === `repos/${R}/actions/runs/${MAIN_PLAN.run}/jobs?per_page=100`) return { ok: true, out: tsv(MAIN_PLAN.job) };
+    // Every job log here names no failing test (a line budget, a gate job): only the steps can tell.
+    if (/\/actions\/jobs\/\d+\/logs$/.test(path)) return { ok: true, out: '##[error]Process completed with exit code 1.\n' };
+    return { ok: false, out: '' };
+  } }).forHead(HEAD);
+  const prCheck = (name) => ({ ...red(name, PR_RUN), errors: failureLines(FX.pr.annotations[name]) });
+  const LINE_BUDGET = 'desk/bin/pass.mjs grows from 10851 lines at the base to 10880, and the base is already over its recorded 10520: new code goes in a module under desk/bin/pass/ or beside the script';
+
+  // AC1: the same step red on main: main's red, held as today.
+  const sameStep = reads('failure');
+  t('DS-1676 AC1 the PR\'s and main\'s failing steps are read from their jobs', `${JSON.stringify(sameStep.failingSteps(red('tests', PR_RUN)))} ${JSON.stringify(sameStep.baseSteps('tests', 'merge-base'))}`, '["Every shard passed"] ["Every shard passed"]');
+  const ac1 = fixCall({ key: 'T-1' }, pr([prCheck('tests')]), ctx({ baseRead: sameStep }));
+  t('DS-1676 AC1 red on main at the same step: held as main\'s, no fix try', `${ac1?.call} ${ac1?.class} ${JSON.stringify(ac1?.base_red?.checks)}`, 'held base red ["tests"]');
+
+  // AC2: red on main at another step: the PR's own, sent to a fix try with the failing step's error line.
+  const otherStep = reads('failure');
+  const split = baseSplit([red('plan', PR_RUN), red('tests', PR_RUN)], HEAD, null, otherStep);
+  t('DS-1676 AC2 red on main at another step: the PR\'s own, naming its step; the gate job at main\'s step stays main\'s',
+    `${split.mine.map((f) => `${f.name}:${JSON.stringify(f.own_steps)}`).join(',')} ${split.red.map((f) => f.name).join(',')}`, 'plan:["The script line counts do not rise"] tests');
+  const ac2 = fixCall({ key: 'T-1' }, pr([prCheck('plan'), prCheck('tests')]), ctx({ baseRead: otherStep }));
+  t('DS-1676 AC2 it goes to a fix try, not to the person', `${ac2?.call} ${ac2?.stuck} ${fixClass(ac2?.fix, { key: 'T-1' }).class}`, 'requeue undefined application defect');
+  t('DS-1676 AC2 AC3 the reason names the step and quotes its error line, the file and its line counts', ac2?.fix.what,
+    `red: plan; failing on its own change: plan (at "The script line counts do not rise", a step main does not fail at): ${LINE_BUDGET}`);
+  t('DS-1676 AC2 the try keeps the step as the check\'s own', JSON.stringify(ac2?.fix.checks.map((c) => c.own_steps)), '[["The script line counts do not rise"]]');
+  t('DS-1676 AC2 the brief tells the worker that failure is theirs', fixBrief({ fix: ac2.fix }).includes('It is red on main too, but at another step: it fails at "The script line counts do not rise", which main does not, so that failure is yours'), true);
+
+  // AC2: passing on main: a fix try with the error line, as the PR's own.
+  const ac2Green = fixCall({ key: 'T-1' }, pr([prCheck('plan')]), ctx({ baseRead: reads('success') }));
+  t('DS-1676 AC2 AC3 passing on main: a fix try whose reason quotes the file and its line counts', `${ac2Green?.call} ${ac2Green?.fix.what}`,
+    `requeue red: plan; failing on its own change: plan (main passes it): ${LINE_BUDGET}`);
+
+  // AC2: #2626 itself. Its tests gate was red on main where it branched and green there since (stale),
+  // beside its own plan: an update or a sync try moves nothing, so no refresh; the fix try takes plan.
+  const stale = { ...read({ tests: 'fail', plan: 'pass' }, { tests: 'pass', plan: 'pass' }), repairedOnBase: () => null };
+  const both = [{ name: 'tests', runId: PR_RUN }, { name: 'plan', runId: PR_RUN }];
+  t('DS-1676 AC2 the stale gate alone is still updated from main', staleCall({ key: 'T-1' }, HEAD, ['tests'], stale)?.call, 'refresh');
+  t('DS-1676 AC2 beside a check that passes on main: no update, no sync try', staleCall({ key: 'T-1' }, HEAD, both, stale), null);
+  const sync = fixCall({ key: 'T-1' }, pr([prCheck('tests'), prCheck('plan')]), ctx({ baseRead: stale, refreshBase: true, formatBase: true }));
+  t('DS-1676 AC2 so the pass sends a fix try, not the sync try that left #2626 stuck', `${sync?.call} ${sync?.fix?.kind} ${/^red: tests, plan|^red: plan/.test(sync?.fix?.what ?? '')}`, 'requeue checks true');
+  // A check red on main where it branched, but at another step there, is not stale: the PR's own.
+  // As base-reads.mjs reads them: the PR's steps from its run, so none for a check with no run id.
+  const steps = { failingSteps: (f) => (f.name === 'plan' && f.runId ? ['The script line counts do not rise'] : null), baseSteps: (n) => (n === 'plan' ? ['Static checks'] : null) };
+  const staleSteps = { ...read({ plan: 'fail' }, { plan: 'pass' }), repairedOnBase: () => null, ...steps };
+  t('DS-1676 AC2 red where it branched at another step than main\'s: not stale, no update', `${JSON.stringify(staleChecks({ key: 'T-1' }, HEAD, [{ name: 'plan', runId: PR_RUN }], staleSteps))} ${staleCall({ key: 'T-1' }, HEAD, [{ name: 'plan', runId: PR_RUN }], staleSteps)}`, '[] null');
+  t('DS-1676 AC2 by name alone (no run to read its steps) it is stale, as before', JSON.stringify(staleChecks({ key: 'T-1' }, HEAD, ['plan'], staleSteps)), '["plan"]');
+  // Either side's steps unread: by the check's name, as before.
+  for (const [label, o] of [['the PR\'s steps unread', { failingSteps: () => null, baseSteps: () => ['Static checks'] }], ['main\'s steps unread', { failingSteps: () => ['x'], baseSteps: () => null }]]) {
+    const r = baseSplit([red('plan', PR_RUN)], HEAD, null, { ...read({ plan: 'fail' }), ...o });
+    t(`DS-1676 AC1 ${label}: main's red by check name, as before`, `${r.red.length} ${r.mine.length}`, '1 0');
+  }
+  // Its failing tests read on both sides and all failing on main too: main's, whatever step it also fails at.
+  const sameTests = { failingTests: () => ['tests/a.mjs'], baseTests: () => ['tests/a.mjs'], failingSteps: () => ['Run tests', 'Upload results'], baseSteps: () => ['Run tests'] };
+  const tied = baseSplit([red('tests', PR_RUN)], HEAD, null, { ...read({ tests: 'fail' }), ...sameTests });
+  t('DS-1676 AC1 the same failing tests as main\'s: main\'s red, its other failing step not read as its own', `${tied.red.length} ${tied.mine.length}`, '1 0');
+  // The stale reading decides as baseSplit does: red where it branched on the same tests as main, at a
+  // step of its own too, and green on main since, it is stale (updated from main), not the PR's own.
+  const tiedStale = { ...read({ tests: 'fail' }, { tests: 'pass' }), repairedOnBase: () => null, ...sameTests };
+  const tiedSplit = baseSplit([red('tests', PR_RUN)], HEAD, null, tiedStale);
+  t('DS-1676 AC1 the same failing tests as main where it branched: stale, and main\'s red to baseSplit alike',
+    `${JSON.stringify(staleChecks({ key: 'T-1' }, HEAD, [{ name: 'tests', runId: PR_RUN }], tiedStale))} ${staleCall({ key: 'T-1' }, HEAD, [{ name: 'tests', runId: PR_RUN }], tiedStale)?.call} ${tiedSplit.red.length} ${tiedSplit.mine.length}`, '["tests"] refresh 1 0');
+
+  // The merge driver hands stale-base.mjs every red check but the state checks; it keeps the ones a worker
+  // fixes (workerChecks), as the pass hands staleBase, so a red check build, operator check or pre-merge
+  // step beside the stale gate does not hold the update off.
+  const opCtx = { builds: [{ name: 'preview', command: 'build it' }], operator: [{ name: 'deploy', command: 'ask ops' }], premerge: [{ name: 'migrate', command: 'run it' }], steps: () => null };
+  const driverRed = [{ name: 'tests', runId: PR_RUN }, { name: 'preview', runId: PR_RUN }, { name: 'deploy', runId: PR_RUN }, { name: 'migrate', runId: PR_RUN }];
+  const kept = workerChecks(driverRed, opCtx);
+  const opPass = { ...read({ tests: 'fail', preview: 'pass', deploy: 'pass', migrate: 'pass' }, { tests: 'pass' }), repairedOnBase: () => null };
+  t('DS-1676 AC2 the driver keeps only the checks a worker fixes', kept.map((f) => f.name).join(','), 'tests');
+  t('DS-1676 AC2 so a red build, operator or pre-merge check (green on main) beside the stale gate leaves the update to the driver as to the pass',
+    `${staleCall({ key: 'T-1' }, HEAD, kept, opPass)?.call} ${staleCall({ key: 'T-1' }, HEAD, driverRed, opPass)}`, 'refresh null');
 }
 
 // Each base commit's check runs are read once and every job answered from that read, so a walk for a

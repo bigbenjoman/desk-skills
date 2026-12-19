@@ -2,7 +2,7 @@
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { cutText } from '../cut-text.mjs';
-import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
+import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
@@ -201,6 +201,11 @@ export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
   return { required: list(required), advisory: list(advisory) };
 }
+// Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
+export function mergeExtra() {
+  const row = configValues('merge-extra-checks');
+  return row && !isNone(row) ? row : [];
+}
 // Whether PR status s is held by a failing reviewer check (`reviewer`, health.mjs: the account desk posts
 // verdicts from is not one §4 Gate reviewers counts, or cannot be read): red only on a §4 State check of
 // kind verdict (`stateChecks`), with nothing pending, under `gate` (gateListsOf). A review or fix try
@@ -234,7 +239,7 @@ export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
-      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
+      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}) }
         : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) }
           : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});
 
@@ -410,7 +415,9 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // goes 'new' too where localConflictCloud holds, `unpushed` its worktree's read. One that
 // conflict try put on the cloud (`cloud.local_pr`) sends only a conflict try there again, on the same
 // test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
-export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
+// The effort lever counts as on, too, for a ticket whose pin carries an effort arm's value (effortDrawn).
+export function cloudFixRoute(t, { effort: on = false, unpushed = () => null } = {}) {
+  const effort = on || effortDrawn(t);
   const f = t?.fix;
   if (!f || f.finished || f.escalate) return null;
   if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
@@ -419,6 +426,9 @@ export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {})
   if (!cloudTakes(f) || toResume(t) || toHandoff(t) || effort) return null;
   return cloudSessionLive(t) ? 'send' : 'new';
 }
+// Whether ticket t's pin carries a value of the effort lever: an arm of its trial, its baseline `medium`
+// included, which is not in the pin's set, or a kept or hand-set value. Every one is a launch effort.
+export const effortDrawn = (t) => typeof t?.levers?.values?.effort === 'string';
 // A conflict-only fix try: a conflict try a cloud session takes (cloudTakes: not one the
 // §4 Merged-tree check holds), on a PR whose last read (pr_status) shows no change requested by a review
 // and no check failed (gate.mjs FAILED, the gate's own set, on the conclusions readPrStatus normalised).
@@ -499,7 +509,7 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
   if (pinnedLocal(t) && t.pinned === LOCAL_SHARE) return no(`it is ${LOCAL_SHARE_WHY}, pinned to this computer`);
   if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
   if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
-  if (effort) return no('the effort lever is on, and a cloud session cannot be given an effort');
+  if (effort || effortDrawn(t)) return no('the effort lever is on, and a cloud session cannot be given an effort');
   if (!t.branch) return no('it has no branch recorded');
   const n = unpushed();
   if (n == null) return no('its worktree could not be read for work origin lacks');
@@ -641,7 +651,10 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
 export const passedOverLine = (t, taker, why) =>
   `${t.key}: passed over for a free local slot ${heldAtFront(t)} (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
 // What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
-export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
+// Given `spawnHeld`, a hold on every spawn that stood (pass/eligibility.mjs's words), a slot the ticket
+// found full was that hold's doing, so the hold is named, with its own end where it gives one, not
+// "waits for a local slot" (pass.mjs REPAIR_HELD, a red base's repair).
+export const frontHeldWhy = (v, spawnHeld = null) => (v?.type === 'skip' ? (v.full && spawnHeld ? spawnHeld : v.why)
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
   : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
   : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);
@@ -693,9 +706,10 @@ export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slo
 // writes cloud_ok; a ticket admitted before that carries location=cloud), no PR of its is read yet, and
 // it has not started on this computer (its work is then in a local worktree, and stays there). Where it
 // runs is decided when it starts (placeAtStart), not at admission. One pinned to this computer
-// (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin.
+// (pinnedLocal) is not, whatever triage's `runs:` said, until `location=auto` clears the pin. Nor is one
+// carrying an effort arm's value (effortDrawn), its baseline included: a cloud session takes no effort.
 export const cloudAble = (t) => (t?.cloud_ok === true || t?.location === 'cloud') && !cloudPrHere(t)
-  && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local';
+  && !pinnedLocal(t) && t.cloud?.pr_at == null && t.result?.pr == null && t.start_place?.where !== 'local' && !effortDrawn(t);
 // ---- trust pins ----
 // The reason a pin to this computer carries when it was made only because `login` (the one cloud
 // sessions start on) had not trusted this checkout: queue.mjs local <KEY> --reason login-trust:<name>.

@@ -18,8 +18,8 @@
 //                               on would have tried the repair lane). A
 //                               lock run's grant line names the release that took it (`release`). With
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
-//                               stays), resume (its resume took it back), offer, miss, requeue and idle
-//                               (the handoff of a freed slot to its resume, below)
+//                               stays), resume (its resume took it back), offer, wake, miss, decline,
+//                               requeue and idle (the handoff of a freed slot to its resume, below)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
 // start time, read inside the store lock, so a lease whose owner has exited, or whose pid now belongs
@@ -42,15 +42,81 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
+import {
+  LOCK_OF,
+  liveAdmits,
+  liveWaiters,
+  lockWaitingDir,
+  poolRows,
+  readLedger,
+  startStamp,
+} from './admit-ledger.mjs';
+import { freshRead } from './build-memo.mjs';
+import {
+  alive,
+  lock,
+  sleepSync,
+  unlock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  DEFAULT_LEASE_MODE,
+  LEASE_KINDS,
+  LOCK_DURABLE_KEY,
+  LOCK_EXIT_KEY,
+  LOCK_HANDOFF_KEY,
+  LOCK_HANDOFF_MIN,
+  LOCK_ORDER_KEY,
+  LOCK_PASS_LIMIT,
+  LOCK_PASS_LIMIT_KEY,
+  LOCK_REPAIR_LANE_KEY,
+  LOCK_STANDING_CAP_KEY,
+  LOCK_STANDING_CAP_MIN,
+  admissionRows,
+  leaseKindsLine,
+  leaseKindsProblem,
+  lockDurableOn,
+  lockExitMode,
+  lockOrderMode,
+  lockRepairLaneMode,
+  olderWaitersProblem,
+  parseLeaseKinds,
+  parseMeminfo,
+  profileValue,
+  slotNamed,
+} from './machine.mjs';
+import {
+  borrow,
+  giveBack,
+} from './marked-lines.mjs';
+import {
+  cacheRound,
+  parsedFile,
+} from './parse-cache.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import {
+  basename,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
-import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -79,6 +145,19 @@ const usage = (m) => new LeaseUsageError(m);
 export const leaseDir = () => expandHome(process.env.DESK_LEASE_DIR || join(HOME, '.desk-autopilot', 'machine'));
 export const storeFile = (dir = leaseDir()) => join(dir, 'leases.json');
 export const logFile = (dir = leaseDir()) => join(dir, 'leases.log.jsonl');
+// The log is rotated once it reaches LOG_ROTATE_BYTES: it becomes rotatedLogFile, replacing the one
+// before, and when its trial began and last restarted (readLog's first and restarted) are kept in
+// logStartFile, with the clashes of the file it replaced since the trial began or within CLASH_DAYS,
+// so the trial outlives the lines it was read from.
+export const LOG_ROTATE_BYTES = 8 * 1024 * 1024;
+export const rotatedLogFile = (dir = leaseDir()) => `${logFile(dir)}.1`;
+export const logStartFile = (dir = leaseDir()) => join(dir, 'leases.log.start.json');
+// The log's text, the rotated file's lines before the live one's, '' with neither: for a reader of its waits.
+export function logText(dir = leaseDir()) {
+  let text = '';
+  for (const f of [rotatedLogFile(dir), logFile(dir)]) try { text += readFileSync(f, 'utf8'); } catch { /* none */ }
+  return text;
+}
 
 export const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) > 0 ? Number(v) : null);
 // The heavy and light slot pools, each { floor, ceiling, current }, as admit-ledger.mjs poolRows gives
@@ -309,8 +388,28 @@ const lockStore = (dir) => {
   return lockDir;
 };
 const appendLog = (dir, entries, hold) => {
-  if (entries.length) appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
+  if (!entries.length) return;
+  try { rotateLog(dir); } catch { /* left to grow: rotated at the next append */ }
+  appendFileSync(logFile(dir), entries.map((e) => `${JSON.stringify({ at: new Date().toISOString(), ...e, hold_ms: hold })}\n`).join(''));
 };
+// Rotates the log once it has reached `cap` bytes, under the store lock: its trial start, and the
+// clashes of the rotated file it replaces that a reader still counts (since the trial began, or within
+// CLASH_DAYS), are written to logStartFile first, so a rotation cut short loses nothing readLog reads.
+// -> whether it rotated.
+export function rotateLog(dir = leaseDir(), cap = LOG_ROTATE_BYTES, now = Date.now()) {
+  let size;
+  try { size = statSync(logFile(dir)).size; } catch { return false; }
+  if (size < cap) return false;
+  const log = readLog({ dir });
+  const since = Math.min(trialOf(log)?.start ?? Infinity, now - CLASH_DAYS * 86_400_000);
+  // `merged`: the rotated log whose clashes these are, so a reader before the rename counts them once.
+  // A retry after a rotation stopped before its rename finds them already kept, and takes them once.
+  const merged = rotatedIno(dir), kept = keptLog(dir);
+  const clashes = [...kept.clashes, ...rotatedClashes(kept, merged, readLogLines(rotatedLogFile(dir)))].filter((e) => Date.parse(e.at) >= since);
+  writeJsonAtomic(logStartFile(dir), { first: log.first, restarted: log.restarted, clashes, ...(merged != null ? { merged } : {}) });
+  renameSync(logFile(dir), rotatedLogFile(dir));
+  return true;
+}
 
 // ---- the machine's load and memory, and a lock run's wait --------------------------------------
 // The longest one reading may take: a reading that does not answer in time is left empty, so the
@@ -393,20 +492,23 @@ export function logEvent(entry, { dir = leaseDir() } = {}) {
 }
 
 // fn(store, log) reads and changes the store under its lock; the store is written after if it changed,
-// and each entry fn logged is appended with how long the lock was held. -> fn's result.
-export function withStore(dir, fn) {
+// and each entry fn logged is appended with how long the lock was held, then handed to `after`, where
+// given, once the lock is let go. -> fn's result.
+export function withStore(dir, fn, after = null) {
   const file = storeFile(dir);
   const lockDir = lockStore(dir);
   const t0 = performance.now();
+  const entries = [];
+  let out;
   try {
     const store = readStore(file);
     const was = JSON.stringify(store);
-    const entries = [];
-    const out = fn(store, (e) => entries.push(e));
+    out = fn(store, (e) => entries.push(e));
     if (JSON.stringify(store) !== was) writeJsonAtomic(file, store);
     appendLog(dir, entries, Math.round(performance.now() - t0));
-    return out;
   } finally { unlock(lockDir); }
+  after?.(entries);
+  return out;
 }
 
 const brief = (l) => ({ id: l.id, kind: l.kind, key: l.key, units: l.units, owner: l.owner, label: l.label });
@@ -451,8 +553,10 @@ const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatM
 // (`requeued`, the time its place now counts from); one that misses again after that is `idle`: it keeps
 // its place for its resume but is offered no more slots, so a request whose pass has stopped cannot hold
 // slots for ever. The pass drops the away wants of tickets
-// that ended (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a
-// resume's start-up must stay well under lock-handoff-min.
+// that ended (dropRequests) and moves their handoffs on each run (advanceRequests). Each offer wakes the
+// batch of the ticket it is held for (wakeOffered), so its resume starts within a tick rather than at the
+// batch's next timed pass; a pass that runs with the offer standing and does not resume the ticket hands
+// the slot on (declineOffers), and an offer whose batch was not woken waits out lock-handoff-min.
 const REJOIN_S = 120;
 const MISSES_BEFORE_BACK = 2;
 const iso = (t) => new Date(t).toISOString();
@@ -548,6 +652,17 @@ function settleOrder(store, log, p, w, order, t) {
     log({ event: 'pass-over', ...wantBrief(x), by: w.want, passed_over: x.passedOver, limit: order.passLimit });
   }
 }
+// Takes the slot offered to away want `w` back at `t` as a missed handoff, logged as `event` with why:
+// it is passed, offered the next slot a grant in its pool frees, or, past MISSES_BEFORE_BACK misses, idle.
+function missOffer(w, log, t, event, why) {
+  w.misses = (w.misses ?? 0) + 1;
+  log({ event, ...wantBrief(w), offered: w.offered, misses: w.misses, why });
+  delete w.offered;
+  if (w.misses > MISSES_BEFORE_BACK) {
+    w.idle = iso(t);
+    log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
+  } else w.passed = iso(t);
+}
 // Moves pool `p`'s away wants on at `t`, with `held` units of it held, and returns the wants that count
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
@@ -572,15 +687,7 @@ function advanceWants(store, log, p, held, t, limit, order, own = 0) {
           continue;
         }
         if (t - Date.parse(w.offered) <= limit) { count(); continue; }
-        w.misses = (w.misses ?? 0) + 1;
-        log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
-        delete w.offered;
-        if (w.misses > MISSES_BEFORE_BACK) {
-          w.idle = iso(t);
-          log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
-          continue;
-        }
-        w.passed = iso(t);
+        missOffer(w, log, t, 'miss', `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request`);
         continue;
       }
       if (w.idle != null) continue;
@@ -605,6 +712,19 @@ function advanceWants(store, log, p, held, t, limit, order, own = 0) {
   const first = walk();
   // A want sent to the back takes its new place before the queue is counted.
   return first.moved ? walk().counted : first.counted;
+}
+// Wakes the batch whose ticket each offer in `entries` is held for (env.wakeBatch, desk-env's: a file in
+// its repo's exits folder, which starts a supervisor tick that passes that batch), so the resume starts
+// at once rather than at the batch's next timed pass. Each wake is logged; one that cannot be made
+// leaves the hold to lock-handoff-min as before. Never throws.
+function wakeOffered(entries, env, dir) {
+  for (const e of entries) {
+    if (e.event !== 'offer' || !e.resumable || typeof env?.wakeBatch !== 'function') continue;
+    const { repo, ticket } = e.resumable;
+    let woke;
+    try { woke = { file: env.wakeBatch(repo, ticket) }; } catch (err) { woke = { failed: String(err?.message ?? err).split('\n')[0] }; }
+    logEvent({ event: 'wake', want: e.want, pool: e.pool, resumable: e.resumable, ...woke }, { dir });
+  }
 }
 // After a grant in pool `p`, each passed want there waits for the slot after it.
 const refill = (store, p) => { for (const w of store.wants ?? []) if (w.pool === p.pool && w.passed != null) w.refilled = true; };
@@ -677,6 +797,21 @@ export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = 
     sweepWants(store, log, starts, t, durableOn(env));
     advanceAway(store, log, env, t, caps, outside);
     return requestRows(store);
+  }, (entries) => wakeOffered(entries, env, dir));
+}
+// Takes back each slot still offered to the requests `declines` names ([{ repo, ticket, offered, why }])
+// under the store lock: the pass their batch ran with that offer standing did not resume the ticket, so
+// the slot goes to the next request rather than waiting out lock-handoff-min. Each counts as a missed
+// handoff (missOffer), logged as `decline` with its why; an offer made since (`offered` differs) stays.
+// -> how many were taken back.
+export function declineOffers(declines, { dir = leaseDir(), now = Date.now } = {}) {
+  return withStore(dir, (store, log) => {
+    let n = 0;
+    for (const w of store.wants ?? []) {
+      const d = w.away != null && w.offered != null && declines.find((x) => sameResume(w.resumable, x) && x.offered === w.offered);
+      if (d) { missOffer(w, log, now(), 'decline', d.why); n++; }
+    }
+    return n;
   });
 }
 // Removes the away wants of the tickets `drops` names ([{ repo, ticket, why }]) under the store lock,
@@ -861,7 +996,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     else if (req.final && w.resumable) goAway(w, log, t, 'gave up waiting, and the request is resumable, so it keeps its place');
     else if (req.final) w.left = new Date(t).toISOString();
     return r.lease ? r : { ...r, at };
-  });
+  }, (entries) => wakeOffered(entries, env, dir));
 }
 
 // Takes a lease, waiting up to `wait` seconds for it (Infinity: until it is granted), trying every
@@ -1033,29 +1168,121 @@ export const RESET_COMMAND = 'desk-env lease reset --reason <why>';
 // lock run's wait line, which with-lock.sh logs with every kind off, so it never starts the trial),
 // the latest trial restart, each would-refuse entry and each locked run's memory peak (locked-run.mjs's
 // release line with peak_rss_gb), oldest first, as logged. A line that is not JSON is skipped; a
-// missing log is an empty one; a log that cannot be read throws LeaseStoreError.
+// missing log is an empty one; a log that cannot be read throws LeaseStoreError. The rotated log comes
+// before the live one, and the trial start kept at the last rotation (logStartFile) counts as well.
+// It reads without the store lock, so a rotation between its reads (the start file written, then the live
+// log renamed over the rotated one) would leave the moved segment out: the rotated log's inode is compared
+// before and after, and the read made again when a rotation moved it (twice more at most). The inode is
+// read from the disk even while desk-q holds its reads (build-memo.mjs freshRead), whose index would
+// answer both with the first.
 export function readLog({ dir = leaseDir() } = {}) {
-  let raw;
-  try { raw = readFileSync(logFile(dir), 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { first: null, restarted: null, clashes: [], peaks: [] };
-    throw new LeaseStoreError(`the lease log ${logFile(dir)} is unreadable: ${e.message}`);
+  return freshRead(() => {
+    for (let i = 0; ; i += 1) {
+      const before = rotatedIno(dir), log = readGeneration(dir, before);
+      if (rotatedIno(dir) === before || i >= 2) return log;
+    }
+  });
+}
+const rotatedIno = (dir) => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
+// The rotated log's clashes that the start file `kept` does not already hold: none where its `merged` is
+// that log's inode `ino`, as a rotation not yet past its rename wrote it.
+const rotatedClashes = (kept, ino, old) => (kept.merged != null && kept.merged === ino ? [] : old.clashes);
+// One generation of the log, `ino` the rotated log's inode. A start file whose `merged` is that inode was
+// written by a rotation not yet past its rename: it already holds that rotated log's clashes, so they
+// are taken from it alone, never twice.
+function readGeneration(dir, ino) {
+  const kept = keptLog(dir);
+  const old = readLogLines(rotatedLogFile(dir)), now = readLogLines(logFile(dir));
+  const oldClashes = rotatedClashes(kept, ino, old);
+  const times = (k) => [kept[k], old[k], now[k]].filter(Number.isFinite);
+  const first = times('first'), restarted = times('restarted');
+  return { first: first.length ? Math.min(...first) : null, restarted: restarted.length ? Math.max(...restarted) : null,
+    clashes: [...kept.clashes, ...oldClashes, ...now.clashes], peaks: [...old.peaks, ...now.peaks] };
+}
+// What the last rotation kept (logStartFile): { first, restarted, clashes }, clashes [] with none.
+const keptLog = (dir) => parsedFile('lease log start', logStartFile(dir), () => {
+  let k;
+  try { k = JSON.parse(readFileSync(logStartFile(dir), 'utf8')) ?? {}; } catch { k = {}; }
+  return { ...k, clashes: Array.isArray(k.clashes) ? k.clashes : [] };
+});
+const emptyLog = () => ({ first: null, restarted: null, clashes: [], peaks: [] });
+// Adds the log lines in `text` to `log` (readLog's shape). Only a line that can change it is parsed: every
+// line until `first` is set, then only those holding one of the marks, found by searching the text for
+// each, never by splitting every line of a log that runs to megabytes. Lines are folded in log order.
+const lineEnd = (text, at) => { const n = text.indexOf('\n', at); return n === -1 ? text.length : n; };
+function foldLog(log, text) {
+  let at = 0;
+  for (; log.first == null && at < text.length; at = lineEnd(text, at) + 1) foldLine(log, text.slice(at, lineEnd(text, at)));
+  const starts = new Set();
+  for (const mark of ['"would-refuse"', `"${TRIAL_EVENT}"`, '"peak_rss_gb"']) {
+    for (let i = text.indexOf(mark, at); i !== -1; i = text.indexOf(mark, i + mark.length)) starts.add(text.lastIndexOf('\n', i) + 1);
   }
-  let first = null, restarted = null;
-  const clashes = [], peaks = [];
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    const at = first == null || line.includes('"would-refuse"') || line.includes(`"${TRIAL_EVENT}"`) || line.includes('"peak_rss_gb"');
-    if (!at) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    const t = Date.parse(e?.at);
-    if (!Number.isFinite(t)) continue;
-    if (!(e.kind === 'slot' && e.id === undefined)) first ??= t;
-    if (e.event === TRIAL_EVENT) restarted = Math.max(restarted ?? t, t);
-    else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) clashes.push(e);
-    else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') peaks.push(e);
+  for (const s of [...starts].sort((a, b) => a - b)) foldLine(log, text.slice(s, lineEnd(text, s)));
+  return log;
+}
+function foldLine(log, line) {
+  if (!line.trim()) return;
+  let e;
+  try { e = JSON.parse(line); } catch { return; }
+  const t = Date.parse(e?.at);
+  if (!Number.isFinite(t)) return;
+  if (!(e.kind === 'slot' && e.id === undefined)) log.first ??= t;
+  if (e.event === TRIAL_EVENT) log.restarted = Math.max(log.restarted ?? t, t);
+  else if (e.event === 'would-refuse' && KINDS.includes(e.kind)) log.clashes.push(e);
+  else if (e.event === 'release' && typeof e.peak_rss_gb === 'number') log.peaks.push(e);
+}
+// What each log file's whole lines held when last read, by path: { round, ino, offset, edge, log }, `edge`
+// the bytes just before `offset`. A read adds only the lines appended since, and starts the file again
+// when it is a new file (a rotation), has shrunk, no longer holds `edge` where it was (rewritten in
+// place), or the parse cache has started a new round (parse-cache.mjs cacheRound).
+const logTails = new Map();
+const EDGE_BYTES = 256;
+const LOG_CHUNK = 1 << 20;
+// Folds `lines` (whole lines, a Buffer read at tail.offset) into `tail`, and moves it past them.
+function foldChunk(tail, lines) {
+  foldLog(tail.log, lines.toString('utf8'));
+  tail.edge = Buffer.concat([tail.edge, lines.subarray(Math.max(0, lines.length - EDGE_BYTES))]).subarray(-EDGE_BYTES);
+  tail.offset += lines.length;
+}
+const sameEdge = (fd, tail) => {
+  if (!tail.offset) return true;
+  const buf = Buffer.alloc(tail.edge.length);
+  return readSync(fd, buf, 0, buf.length, tail.offset - buf.length) === buf.length && buf.equals(tail.edge);
+};
+function readLogLines(file) {
+  let fd;
+  try { fd = openSync(file, 'r'); } catch (e) {
+    if (e.code === 'ENOENT') { logTails.delete(file); return emptyLog(); }
+    throw new LeaseStoreError(`the lease log ${file} is unreadable: ${e.message}`);
   }
-  return { first, restarted, clashes, peaks };
+  try {
+    const st = fstatSync(fd), round = cacheRound();
+    let tail = logTails.get(file);
+    if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
+    let rest = '';
+    // A chunk at a time into one lent buffer (marked-lines.mjs borrow), so a log of tens of MB is never
+    // held whole and its chunks are not left for the sweeper; a chunk holding no line end is read again
+    // twice as long.
+    let buf = null;
+    try {
+      for (let size = LOG_CHUNK; st.size > tail.offset;) {
+        const want = Math.min(size, st.size - tail.offset);
+        if (!buf || buf.length < want) { giveBack(buf); buf = borrow(want); }
+        const got = readSync(fd, buf, 0, want, tail.offset);
+        if (got <= 0) break;
+        // Only whole lines are kept: a line still being written is read, but read again once it ends.
+        const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
+        if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
+        if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
+        size *= 2;
+      }
+    } finally { giveBack(buf); }
+    logTails.set(file, tail);
+    const { first, restarted, clashes, peaks } = tail.log;
+    return foldLog({ first, restarted, clashes: clashes.slice(), peaks: peaks.slice() }, rest);
+  } catch (e) {
+    throw e instanceof LeaseStoreError ? e : new LeaseStoreError(`the lease log ${file} is unreadable: ${e.message}`);
+  } finally { closeSync(fd); }
 }
 
 // The trial: kinds in shadow grant what on would refuse and log each as a would-refuse, for TRIAL_DAYS

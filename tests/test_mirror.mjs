@@ -516,22 +516,26 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 20
 const PEM = privateKey.export({ type: 'pkcs8', format: 'pem' });
 const KEYS = { [A.ID_ITEM]: '6024934', [A.KEY_ITEM]: Buffer.from(PEM).toString('base64') };
 const keyring = (items) => (item) => (items[item] ? { value: items[item] } : { value: null, why: `no ${item} item in the Keychain` });
-function appApi(installs = { acme: 11, globex: 22 }) {
+// The installations hold statuses write as well as their reads (DS-1693's local-gate status); a mint
+// answers with the permissions asked for, or all of the installation's where none were, as GitHub does.
+const INSTALL_PERMS = { pull_requests: 'read', metadata: 'read', statuses: 'write' };
+function appApi(installs = { acme: 11, globex: 22 }, { grant = null } = {}) {
   const g = { calls: [], minted: 0 };
-  g.http = ({ method, url, bearer }) => {
+  g.http = ({ method, url, bearer, body = null }) => {
     const path = url.slice(A.API.length);
     const [h, p, s] = String(bearer).split('.');
     const valid = !!s && createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'));
     const claims = valid ? JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) : null;
-    g.calls.push({ method, path, valid, claims });
+    g.calls.push({ method, path, valid, claims, body, bearer });
+    if (method === 'DELETE' && path === '/installation/token') return { status: 204, json: null };
     if (!valid) return { status: 401, json: { message: 'A JSON web token could not be decoded' } };
     if (method === 'GET' && path.startsWith('/app/installations?')) {
-      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: { pull_requests: 'read' } })) };
+      return { status: 200, json: Object.entries(installs).map(([login, id]) => ({ id, app_id: 6024934, target_type: 'Organization', account: { login, id: id * 10, type: 'Organization' }, permissions: INSTALL_PERMS })) };
     }
     const m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
     if (method === 'POST' && m) {
       g.minted++;
-      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: { pull_requests: 'read' }, repository_selection: 'all' } };
+      return { status: 201, json: { token: `ghs_i${m[1]}_${g.minted}`, expires_at: new Date((claims.iat + 60) * 1000 + 3600 * 1000).toISOString(), permissions: grant ?? body?.permissions ?? INSTALL_PERMS, repository_selection: 'all' } };
     }
     return { status: 404, json: { message: 'Not Found' } };
   };
@@ -574,6 +578,20 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
   t('DS-1255 AC4 at 50 minutes a new token is minted before the read', [g.minted, w.tokens.map((x) => x.token)[0]], [2, 'ghs_i11_2']);
   const reborn = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
   t('DS-1255 AC7 a restarted daemon picks the kept token up rather than minting one', [reborn.as('acme', at(51)).token, g.minted], ['ghs_i11_2', 2]);
+  t('DS-1693 the mirror\'s token asks for the installation\'s permissions at read level, statuses write included',
+    mint.body, { permissions: { pull_requests: 'read', metadata: 'read', statuses: 'read' } });
+}
+
+{
+  // DS-1693: a mirror token that comes back able to write is revoked unused, and the owner reads on gh.
+  const root = join(T, 'app-write');
+  const g = appApi(undefined, { grant: { pull_requests: 'read', statuses: 'write' } });
+  const auth = A.appAuth({ root, read: keyring(KEYS), http: g.http, log });
+  const as = auth.as('acme', at(0));
+  const del = g.calls.at(-1);
+  t('DS-1693 a mirror token that can write is revoked unused and never kept',
+    [as.app, /could write, so it was revoked unused/.test(as.why), del.method, del.path, del.bearer, existsSync(A.tokensFile(root)) && readFileSync(A.tokensFile(root), 'utf8').includes('ghs_i11_1')],
+    [false, true, 'DELETE', '/installation/token', 'ghs_i11_1', false]);
 }
 
 {
@@ -853,7 +871,7 @@ const SLUG = 'acme__widgets';
   const up = S.status({ root, now: at(3) + 5000 });
   t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
     [up.running, up.mode, up.heartbeat_at, up.repos],
-    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null }]]);
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null, base_tip: null }]]);
   daemonAt(root, T0, false, at(3));
   t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
@@ -864,7 +882,7 @@ const SLUG = 'acme__widgets';
   const down = JSON.parse(cli.stdout);
   t('status down: the last heartbeat from disk and a not-running answer', [cli.status, down.running, down.mode, down.heartbeat_at, down.why], [1, false, 'not running', iso(at(3)), `no mirror daemon is running; its last heartbeat was ${iso(at(3))}`]);
   t('status down: within 1 second', took < 1000, true);
-  t('status with no store at all', S.status({ root: join(T, 'status-none') }), { running: false, mode: 'not running', heartbeat_at: null, pid: null, started_at: null, why: 'no mirror daemon has run on this computer', repos: [] });
+  t('status with no store at all', S.status({ root: join(T, 'status-none') }), { running: false, mode: 'not running', heartbeat_at: null, pid: null, started_at: null, why: 'no mirror daemon has run on this computer', repos: [], events: null });
 }
 
 // ---- a refresh or demand while the bucket is empty -------------------------------------------------------

@@ -68,6 +68,19 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(STUB_LANE=D STUB_EXTRA="$SNAP_REASON" STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC4: and a lane D reason waiting on the snapshot is kept" \
   '[ $rc -eq 0 ] && [ "$(jq -r .lane_reason "$T/state/triage/fix-thing.json")" = "a new screen the canvas specifies, parked until boards 3 and 5 are snapshotted; Design board 2 is not snapshotted; size M" ]'
+# DS-1291 AC2: a design with no snapshot but a saved copy (on the base, or a design ref) names that
+# folder and says it is saved, so triage reports no missing copy.
+SAVED_URL=https://claude.ai/design/p/saved-only
+awk '{ print } /^\| Primary repo root \|/ { print "| Design canvases directory | `docs/design/` |" }' "$T/config.md" > "$T/config-design.md"
+mkdir -p "$T/repo/docs/design/fix-thing"
+printf '{"url": "%s", "version": "1", "kind": "canvas"}\n' "$SAVED_URL" > "$T/repo/docs/design/fix-thing/source.json"
+git -C "$T/repo" add docs; git -C "$T/repo" commit -q -m design
+design_ticket "$T/state" "$SAVED_URL"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(DESK_CONFIG="$T/config-design.md" STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1291 AC2: a saved design names its folder and says it is saved, not missing" \
+  '[ $rc -eq 0 ] && P0 | grep -qF "  - $SAVED_URL: saved as docs/design/fix-thing/, the folder a worker" && P0 | grep -qF "raise no unknown, park or" && ! P0 | grep -qF "$SAVED_URL: no snapshot."'
+git -C "$T/repo" rm -rq docs; git -C "$T/repo" commit -q -m undesign
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$T/state/tickets/fix-thing.md"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
@@ -361,8 +374,9 @@ out=$(STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); r
 check "DS-621 AC7: with no subscriptions file, both run as the shell does" '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
 rm -f "$T/queue.json" "$T/logins" "$T/subs.md"; rm -rf "$T/home/.claude-logins"
 
-# issue-1961: triage runs where new workers start. Login a is the default (~/.claude), b its fallback.
-# AC3: a's newest reading is past the 95% switch share, so both passes run with b's config folder.
+# DS-1724: triage runs where new workers start, never on a second Claude login. Login a is the default
+# (~/.claude), b a row an older desk stored as `fallback`, and the config still holds the old switch row.
+# a's newest reading is past 95% of its week: both passes still run on a, the shell's own.
 mkdir -p "$T/home/.claude-logins/b" "$T/usage"
 printf '{"oauthAccount":{"emailAddress":"a@example.com"}}\n' > "$T/home/.claude.json"
 printf '{"oauthAccount":{"emailAddress":"b@example.com"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$T/repo" > "$T/home/.claude-logins/b/.claude.json"
@@ -372,14 +386,13 @@ now=$(date +%s)
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":%s},"seven_day":{"utilization":0.99,"resetsAt":%s}}}}\n' $((now + 3600)) $((now + 86400)) > "$T/usage/probe.log"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
 out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "issue-1961 AC3: with the default over its fallback share, triage and its challenge run with the fallback's config folder" \
-  '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.claude-logins/b $T/home/.claude-logins/b" ]'
-# AC2: a triage on the default refused at the limit names a, and b, the login the fallback rule picks.
-printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":%s},"seven_day":{"utilization":0.5,"resetsAt":%s}}}}\n' $((now + 3600)) $((now + 86400)) > "$T/usage/probe.log"
+check "DS-1724: with the default nearly full and a retired fallback row, triage and its challenge stay on the default" \
+  '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
+# A triage on the default refused at the limit names a alone: it waits for a, never moving to b.
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
 out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=A STUB_LIMIT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "issue-1961 AC2: a triage stopped at the limit names the login it ran on and the one the fallback rule picks" \
-  '[ $rc -eq 3 ] && [ "$(logins)" = "unset" ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login a; the fallback rule now picks fallback login b, as default login a is at the weekly usage limit until" <<< "$out"'
+check "DS-1724: a triage stopped at the limit names only the login it ran on" \
+  '[ $rc -eq 3 ] && [ "$(logins)" = "unset" ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login a, which resets at" <<< "$out" && ! grep -qF "fallback" <<< "$out"'
 rm -f "$T/logins" "$T/subs.md" "$T/config-fb.md" "$T/home/.claude.json"; rm -rf "$T/home/.claude-logins" "$T/usage"
 
 # DS-649 AC1: both passes ask for the 5-minute prompt cache.

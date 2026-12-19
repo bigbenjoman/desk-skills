@@ -39,7 +39,7 @@ budget and whether its worktree holds uncommitted work.
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
 parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
-limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+limit, a limit on one model, pacing, or an escalation waiting on
 it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
 gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
 hours per cause, the tickets affected and the top causes, each with the tracking issue
@@ -81,8 +81,9 @@ hold and the row behind it, and whether a hold on slots disagrees with the worke
 (priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once,
 for the highest ranked ticket it held: at `on` the next pass starts it past those holds where a slot
 and its hard holds allow; at `shadow` (the default) the pass only logs the release it would make. A
-hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, a
-question for the person) is never relaxed. Two passes after the release with still no spawn or merge,
+hard hold (full slots, memory, the usage limit, a red base, an unmerged blocker, the test lock, its
+worktree in use or its push waiting on the preview-build slots, a question for the person) is never
+relaxed. Two passes after the release with still no spawn or merge,
 or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
 and a line in the check-in digest; the same rule is not pushed again in that stall.
 
@@ -436,10 +437,7 @@ repo's login has not trusted the checkout says so: `queue.mjs local <KEY> --reas
 pin on a ticket that has not started and says so in one line. A pin with no reason or any other is
 left for you to clear. `location=null` is refused, and so
 is a pin on a ticket still running in a cloud session (`queue.mjs stop` it first, then pin and requeue). The session starts on the login a local worker for the repo would get, its §3b
-Subscription row or, while new work runs there, its fallback, and the spawn line and the desk-q row
-name its account (the spawn line says `fallback login`). Where the fallback has not trusted the
-checkout, or its cloud start fails, the ticket runs on this computer on the fallback instead, never in
-the cloud on the default, and the pass says why in one line.
+Subscription row, and the spawn line and the desk-q row name its account.
 A start the CLI refuses `--permission-mode auto` on (an older Claude Code, or Auto not available to
 the account) is never retried without it: the ticket runs on this computer, as do the pass's other
 cloud-eligible tickets, and the pass's line names the refused flag. A fix try on a cloud PR refused
@@ -506,8 +504,7 @@ ticket) the pass ends it: it runs `claude archive <id>` where `claude --help` li
 sends it no message, since a session with nothing left to do needs no stop and a message would run on
 the login it started on, which new work may have moved off at its limit. Either way it records it as
 ended in the repo's `cloud-archived.json` with its branch's head on origin then. A fix try for a live
-session whose login is not the one new work starts on, and is at or past the switch to the fallback
-(its limit with no fallback), is not sent to it: the session is recorded abandoned, and the try goes to
+session whose login is not the one new work starts on, and is at its limit, is not sent to it: the session is recorded abandoned, and the try goes to
 a new writer once it is archived. A try held only on that archive for more than 30 minutes (from the
 later of the session's abandon and the try's queueing) runs on this computer once a local slot is free,
 and the pass says so in one line; the session stays on needs-you's archive list, no longer as the
@@ -580,8 +577,9 @@ it as quiet, "running its suite" or "waiting on the test lock", until it has bee
 30 minutes, and then stops and parks it as wedged, naming the ceiling. A worker at a usage limit (5-hour, weekly
 or any other) is not stalled: the pass reports it as paused, holds the repo's spawns and resumes
 until its subscription's reset (no running session moves to another subscription; other subscriptions' work
-carries on, and a repo following the default starts new work on a `fallback` login meanwhile, requeuing
-each worker paused on the default as a fresh session there), and otherwise resumes it in its own session
+carries on, and with `desk-env subscription fallback` on, a repo following the Claude default starts
+new coding work on the first usable vendor of that order meanwhile, requeuing each worker paused on the
+default as a fresh OpenCode Go session, never a Codex one), and otherwise resumes it in its own session
 on the login it started on once the limit lifts, at its reset, or, for a limit that names none, when a
 probe call succeeds; a known reset is never probed before it (orchestrator-recovery.md). Log growth
 alone can lie (a hung `codex exec` heartbeats into the log until the harness moves it to the

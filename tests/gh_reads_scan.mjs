@@ -8,7 +8,7 @@
 // `['api', …]`, or a helper's `gh('pr', 'view', …)`). One line, one read. A .mjs file runs gh from an argument list, so in one the shell
 // spelling counts only where a string opens with it; elsewhere it is a prompt or a message. A comment
 // line in a script is not a read; a line in a skill is, as a skill's text is what a session runs. A
-// line naming desk-jira is that CLI's `api`, not gh's.
+// line naming desk-jira, or calling a `jira(…)` helper that runs it, is that CLI's `api`, not gh's.
 //
 // The allowed homes, which read GitHub for everyone else, are not scanned: desk/bin/mirror/**,
 // desk/bin/gh-confirm.mjs (the one live read before a write) and desk/bin/desk-gh.mjs.
@@ -47,7 +47,7 @@ const COMMENT = { mjs: /^\s*(?:\/\/|\*|\/\*)/, sh: /^\s*#/, skill: null };
 // Whether one line of a file of `kind` (mjs, sh or skill) reads GitHub directly.
 export function isReadLine(line, kind = 'mjs') {
   if (COMMENT[kind]?.test(line)) return false;
-  if (/desk-jira/.test(line)) return false;
+  if (/desk-jira|(?<![\w.$])(?:run)?[jJ]ira\s*\(/.test(line)) return false;
   const [cmd, api] = kind === 'mjs' ? [STRING, STRING_API] : [SHELL, SHELL_API];
   if (cmd.test(line) || ARGS.test(line)) return true;
   if (!api.test(line) && !ARGS_API.test(line)) return false;
