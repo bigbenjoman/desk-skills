@@ -259,6 +259,7 @@ import {
   viewKey,
 } from './desk-q-start.mjs';
 import {
+  draftRerunTail,
   onTestLock,
   readyWaits,
 } from './desk-q-waits.mjs';
@@ -267,7 +268,6 @@ import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
   PROGRESS_CEILING,
-  RATE_LIMIT_LEAD,
   RERUNS_MAX,
   RERUN_COOLDOWN_S,
   budgetOn,
@@ -1158,16 +1158,8 @@ export function draftConflictGone(t) {
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
   if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
-  // A check stuck pending: its job re-run, or its run cancelled so the next pass re-runs it.
-  if (u?.call === 'cancel') return merging(['draft', null], [' · stuck check\'s run cancelled to re-run it, out of draft once green', null]);
-  // A check that failed on a rate limit is re-run once after a wait, not sent to a fix worker (fix-tries.mjs rateLimitCall).
-  if ((u?.call === 'wait' || u?.call === 'rerun') && (u.why ?? '').startsWith(RATE_LIMIT_LEAD)) {
-    const at = u.call === 'wait' ? / re-run once at (\d{4}-\d\d-\d\d \d\d:\d\d UTC)/.exec(u.why)?.[1] : null;
-    return merging(['draft', null], [` · rate-limited check ${at ? `re-run at ${at}` : 're-run'}, out of draft once green`, null]);
-  }
-  if (u?.call === 'rerun' && /so that job is re-run$/.test(u.why ?? '')) return merging(['draft', null], [' · stuck job re-run, out of draft once green', null]);
-  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(u.why ?? '')) return merging(['draft', null], [' · state check re-run once after a GitHub read error, out of draft once green', null]);
-  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(u.why ?? ''))) && /ended by the runner/.test(u.why ?? '')) return merging(['draft', null], [' · checks the runner ended re-run once, out of draft once green', null]);
+  // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
+  if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
   // (fix-tries.mjs classedRerun), after the rest of their run finishes: the ticket waits on them, not on a
   // worker, so it reads as on checks rather than merging.

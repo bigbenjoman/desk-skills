@@ -1,3 +1,23 @@
+import { RATE_LIMIT_LEAD } from './fix-tries.mjs';
+
+// What desk-q's draft line says after `draft` for a check re-run once rather than sent to a fix worker
+// (undraft call `u`), or null for any other call. Read in this order, the first match winning.
+export function draftRerunTail(u) {
+  const why = u?.why ?? '';
+  // A check stuck pending: its run cancelled so the next pass re-runs it.
+  if (u?.call === 'cancel') return ' · stuck check\'s run cancelled to re-run it, out of draft once green';
+  // A check that failed on a rate limit is re-run once after a wait (fix-tries.mjs rateLimitCall).
+  if ((u?.call === 'wait' || u?.call === 'rerun') && why.startsWith(RATE_LIMIT_LEAD)) {
+    const at = u.call === 'wait' ? / re-run once at (\d{4}-\d\d-\d\d \d\d:\d\d UTC)/.exec(why)?.[1] : null;
+    return ` · rate-limited check ${at ? `re-run at ${at}` : 're-run'}, out of draft once green`;
+  }
+  // A check stuck pending: its job re-run.
+  if (u?.call === 'rerun' && /so that job is re-run$/.test(why)) return ' · stuck job re-run, out of draft once green';
+  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(why)) return ' · state check re-run once after a GitHub read error, out of draft once green';
+  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(why))) && /ended by the runner/.test(why)) return ' · checks the runner ended re-run once, out of draft once green';
+  return null;
+}
+
 // A repo's or batch's ready tickets, counted by what holds them. `hold(r, t)` is desk-q-model.mjs
 // startHold and `clock(ms)` its time of day.
 export function readyWaits({ hold, clock }) {

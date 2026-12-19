@@ -410,7 +410,7 @@ const withUnlisted = (split, done, ctx) => {
 // not granted, it is the person's. r: { perm (§3 ci-rerun), reruns(name), rerunsOk(name) }.
 // -> { call: 'wait' | 'rerun', why, gate? } | a stuck call | null.
 export const RATE_LIMIT_WAIT_S = 1800;
-// How a rate-limit wait or re-run's `why` starts, which desk-q reads (desk-q-model.mjs draftNeed).
+// How a rate-limit wait or re-run's `why` starts, which desk-q reads (desk-q-waits.mjs draftRerunTail).
 export const RATE_LIMIT_LEAD = 'rate limit: ';
 const RATE_LIMIT = /\brate[- ]?limit(?:ed)?\b[^\n]{0,40}?\b(?:exceeded|reached|hit)\b|\b(?:secondary|API) rate limit\b|\brate_limit_(?:error|exceeded)\b|\bHTTP:? 429\b/i;
 export const rateLimitLine = (lines) => (lines ?? []).find((l) => RATE_LIMIT.test(String(l))) ?? null;
