@@ -133,17 +133,17 @@ export function loadPolicy(dir = usageDir()) {
 //   where no login here can run it; Codex's codexReading's
 //
 // The Claude login read is the one this repo's new workers start on, picked by call-login.mjs
-// callLogin as the pass picks it: the repo's subscription, or its fallback login while new work runs
-// there, or, with no subscriptions file, the caller's own login (CLAUDE_CONFIG_DIR). A subscription
+// callLogin as the pass picks it: the repo's subscription, or, with no subscriptions file or a
+// subscription that is the caller's own login, the caller's own login (CLAUDE_CONFIG_DIR). A subscription
 // naming an account no login here is signed in to has no login to run on.
 //   -> { login } or { missing: why }
 export function claudeRouteLogin({ env = process.env, now = Date.now(), call = callLogin } = {}) {
   const c = call({ env, now });
   if (c.refuse) return { missing: c.refuse };
-  return { login: c.pick?.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
+  return { login: c.login ?? loginOf(env.CLAUDE_CONFIG_DIR) };
 }
 // A Claude login's newest reading: its worker logs across every state directory and its own probe's
-// output, the sources call-login.mjs newWorkLogin judges it full on.
+// output.
 //   opts: dir (the usage directory), dirs (the state directories; usage-pace.mjs stateDirs when absent)
 export const loginReading = ({ login, now, dir = usageDir(), dirs }) =>
   newestReading({ dirs, files: [loginProbeLog(dir, login)], login, now });

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { readLogFile } from './harvest.mjs';
 import { seededRandom as rng } from './seeded-random.mjs';
 import { quantile as interpolated } from './quantile.mjs';
+import { parsedFile } from './parse-cache.mjs';
 
 export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
@@ -40,19 +41,22 @@ export const historyPath = (state) => join(state, HISTORY_FILE);
 
 // Every line of the history, first line per key kept: two writers racing on one merge can at worst
 // append a key twice, and a reader never counts it twice.
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own shallow copies.
 export function readHistory(state) {
   const path = historyPath(state);
   if (!existsSync(path)) return null;
-  const seen = new Set();
-  const lines = [];
-  for (const raw of readFileSync(path, 'utf8').split('\n')) {
-    let d;
-    try { d = JSON.parse(raw); } catch { continue; }
-    if (!d?.key || seen.has(d.key)) continue;
-    seen.add(d.key);
-    lines.push(d);
-  }
-  return lines;
+  return parsedFile('eta history', path, () => {
+    const seen = new Set();
+    const lines = [];
+    for (const raw of readFileSync(path, 'utf8').split('\n')) {
+      let d;
+      try { d = JSON.parse(raw); } catch { continue; }
+      if (!d?.key || seen.has(d.key)) continue;
+      seen.add(d.key);
+      lines.push(d);
+    }
+    return lines;
+  }).map((d) => ({ ...d }));
 }
 
 // The first stamp in a log, read a chunk at a time: the first one sits a few seconds after the
@@ -194,10 +198,17 @@ export const estimatesPath = (state) => join(state, ESTIMATES_FILE);
 // Each key's saved estimate, with its merged_at once it has one: a Map, empty with no file. Its first
 // line is the estimate the hit rate scores; `steps` holds each step's first ships time, by the step's
 // start (the ticket's requeued_at, '' before any requeue), which overdue is judged by.
+// Parsed once while the file is unchanged (parse-cache.mjs); each read takes its own copy of the map, its
+// entries and their steps.
 export function readEstimates(state) {
   const path = estimatesPath(state);
+  if (!existsSync(path)) return new Map();
+  const kept = parsedFile('eta estimates', path, () => parseEstimates(path));
+  return new Map([...kept].map(([k, e]) => [k, { ...e, steps: { ...e.steps } }]));
+}
+
+function parseEstimates(path) {
   const est = new Map(), merges = new Map();
-  if (!existsSync(path)) return est;
   for (const raw of readFileSync(path, 'utf8').split('\n')) {
     let d;
     try { d = JSON.parse(raw); } catch { continue; }

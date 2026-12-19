@@ -4,9 +4,11 @@
 #
 #   ./install.sh           asks before settings.json, plugins, a foreign desk-jira, the Playwright patch
 #   ./install.sh --yes     accepts those prompts too, except large downloads (scripted re-install)
-#   ./install.sh --check   reports dependencies and any skill ~/.claude/skills cannot reach, changes nothing
+#   ./install.sh --check   reports dependencies and any skill ~/.claude/skills cannot reach, changes nothing; exit 1 if a required tool is missing
 #   ./install.sh --any-branch   installs a checkout that is off the default branch or behind origin
 #   ./install.sh --rollback     makes the release before the current one current, installs nothing
+#   ./install.sh --uninstall    stops the desk app's server and its pty daemon, removes their launchd
+#                               jobs and Desk.app, nothing else (--uninstall-ui is the same)
 #   ./install.sh --accept=<id,...> --decline=<id,...>   answers the prompts named, with or without a
 #                               terminal; each prompt's id is shown in the Skipped list (and below)
 #
@@ -53,15 +55,17 @@ PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook
 CHECK_ONLY=0
 ANY_BRANCH=0
 ROLLBACK=0
+UNINSTALL_UI=0
 for arg in "$@"; do
   case "$arg" in
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
     --any-branch) ANY_BRANCH=1 ;;
     --rollback) ROLLBACK=1 ;;
+    --uninstall|--uninstall-ui) UNINSTALL_UI=1 ;;
     --accept=*) ACCEPT="$ACCEPT,${arg#--accept=}," ;;
     --decline=*) DECLINE="$DECLINE,${arg#--decline=}," ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; printf '\nPrompt ids: %s\n' "$PROMPT_IDS skill-<name>"; exit 0 ;;
     *) echo "unknown option: $arg (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -77,6 +81,23 @@ refresh_pristine() {
   done
 }
 
+# After a rollback to a release older than the desk-ui server (or its pty daemon), its launchd job
+# would restart a script that is no longer there every few seconds: unload it and remove its plist, as
+# --uninstall-ui does.
+ui_after_rollback() {
+  local pair label script what plist
+  for pair in "ui desk-ui.mjs desk-ui server" "ptyd desk-ptyd.mjs pty daemon"; do
+    label="${pair%% *}"; script="${pair#* }"; what="${script#* }"; script="${script%% *}"
+    plist="$HOME/Library/LaunchAgents/com.desk-skills.$label.plist"
+    [ -f "$DESKDIR/bin/$script" ] && continue
+    [ -f "$plist" ] || continue
+    # Not loaded (a failed bootstrap, a port clash, an ssh session) fails the bootout; the plist still goes.
+    launchctl bootout "gui/$(id -u)/com.desk-skills.$label" >/dev/null 2>&1 || true
+    rm -f "$plist"
+    echo "  ${script%.mjs}: removed com.desk-skills.$label: the release now current has no $what"
+  done
+}
+
 # --rollback touches only ~/.claude/desk/current, installed.json and the pristine copies, which then
 # hold the release now current. Then it moves what runs onto it.
 if [ "$ROLLBACK" = 1 ]; then
@@ -84,7 +105,19 @@ if [ "$ROLLBACK" = 1 ]; then
   DESK_HOME="$DESKDIR" node "$DESKDIR/bin/installed.mjs" rollback || exit 1
   if [ -f "$DESKDIR/current/release-files" ]; then refresh_pristine "$DESKDIR/current" < "$DESKDIR/current/release-files"; fi
   DESK_HOME="$DESKDIR" node "$DESKDIR/bin/installed.mjs" restart | sed 's/^/  /'
+  ui_after_rollback
   exit 0
+fi
+
+# --uninstall-ui unloads the desk-ui server's and the pty daemon's launchd jobs, removes their plists,
+# node-pty (~/.claude/desk/ptyd), ~/Applications/Desk.app and the app build (~/.claude/desk/ui).
+# No queue or state file changes.
+if [ "$UNINSTALL_UI" = 1 ]; then
+  rc=0
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-ui.mjs" uninstall || rc=$?
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-ptyd.mjs" uninstall || rc=$?
+  DESK_HOME="$DESKDIR" node "$SRC/desk/bin/desk-app.mjs" uninstall || rc=$?
+  exit $rc
 fi
 
 case "$(uname -s)" in
@@ -500,6 +533,96 @@ if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ]; then
 fi
 # end checkout guard
 
+# ---------------------------------------------------------------------------------------------
+# Before the clean clone below, so a missing required tool stops the install with nothing copied. The
+# clone's re-run skips them: the checkout's run checked them and hands it its warning count.
+if [ -n "${DESK_INSTALL_CHECKOUT:-}" ] && [ -n "${DESK_INSTALL_WARNINGS:-}" ]; then
+  case "$DESK_INSTALL_WARNINGS" in *[!0-9]*) ;; *) WARNINGS="$DESK_INSTALL_WARNINGS" ;; esac
+else
+  section "Dependencies"
+
+  need curl 1 "ships with macOS" "sudo apt install curl" "desk-jira and the Claude Code installer use it" || true
+  need claude 1 "curl -fsSL https://claude.ai/install.sh | bash" "curl -fsSL https://claude.ai/install.sh | bash" || true
+  need git 1 "xcode-select --install" "sudo apt install git" || true
+  need jq 1 "brew install jq" "sudo apt install jq" || true
+  need python3 1 "brew install python" "sudo apt install python3" || true
+  if need node 1 "brew install node, or Node 24 from your version manager (nvm, fnm, mise)" \
+    "Node 24 from your version manager (nvm, fnm, mise) or https://nodejs.org/en/download" \
+    "the autopilot and clearance scripts are Node"; then
+    node_version_check
+  fi
+
+  if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/install_linux.md"; then
+    # Only the active account, the one desk uses: another account's error must not stand in for it.
+    # A gh older than --active (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: read every
+    # account there, as before the flag. desk/bin/health.mjs falls back the same way.
+    gh_rc=0; status="$(gh auth status -h github.com --active 2>&1)" || gh_rc=$?
+    if [ "$gh_rc" != 0 ] && grep -q -- 'unknown flag: --active' <<< "$status"; then
+      gh_rc=0; status="$(gh auth status -h github.com 2>&1)" || gh_rc=$?
+    fi
+    if [ "$gh_rc" = 0 ]; then
+      scopes="$(printf '%s\n' "$status" | sed -n 's/.*Token scopes: //p' | head -n 1)"
+      if [ -z "$scopes" ]; then
+        warn "gh is signed in but its token scopes are unreadable (fine-grained token or GH_TOKEN?). The skills need repo + workflow."
+      else
+        for s in repo workflow; do
+          case "$scopes" in
+            *"'$s'"*) ok "gh token has the $s scope" ;;
+            *) warn "gh token lacks '$s'. Run: gh auth refresh -h github.com -s $s"
+               [ "$s" = workflow ] && note "without it, updating any PR branch that touches .github/workflows fails, merge and rebase alike" ;;
+          esac
+        done
+      fi
+    # Exit 75, the budget exit code: desk's gh wrapper held the read (a refusal hold or an empty bucket,
+    # for a background or worker run such as the supervisor's update), so GitHub was never asked and the
+    # sign-in is unknown, never signed out. desk/bin/health.mjs reads the held exit the same way.
+    elif [ "$gh_rc" = 75 ]; then
+      warn "gh's sign-in was not checked: desk's gh wrapper is holding GitHub reads for the API budget. The install goes on."
+    # The same rule as desk/bin/health.mjs's ghLimited: change both together.
+    elif grep -qi 'rate limit exceeded' <<< "$status" && ! grep -qiE 'HTTP 401|bad credentials' <<< "$status"; then
+      # A spent API budget fails auth status on a valid token; the rate_limit endpoint is not counted against it.
+      # Both reads may fail (set -e is on): an unreadable reset falls back to "its hourly reset".
+      reset="$(gh api rate_limit --hostname github.com --jq .resources.core.reset 2>/dev/null || true)"
+      at=""
+      case "$reset" in ''|*[!0-9]*) ;; *) at="$(date -r "$reset" '+%H:%M' 2>/dev/null || date -d "@$reset" '+%H:%M' 2>/dev/null || true)" ;; esac
+      warn "gh is signed in, but the GitHub API is rate-limited until ${at:-its hourly reset}. The install goes on; gh calls fail until then."
+      warn "gh token scopes are unreadable while the API is rate-limited. The skills need repo + workflow."
+    else
+      bad "gh is not signed in. Run: gh auth login -h github.com -s repo,workflow"
+    fi
+  fi
+
+  # Some repos pin node and other tools through mise; /desk-setup detects that per repo and writes
+  # `mise exec --` as the repo's command prefix, because agent shells often miss mise's PATH injection.
+  need mise 0 "brew install mise" "curl https://mise.run | sh" "only for repos that pin tools through mise" || true
+
+  if need codex 0 "brew install --cask codex, or npm i -g @openai/codex" \
+      "npm i -g @openai/codex" "cross-vendor refutation in local review and autopilot"; then
+    note "codex --version and codex login status pass even on a seat with no usage left; only a real call proves it."
+    if [ "$CHECK_ONLY" = 1 ]; then
+      note "no real codex call under --check; run ./install.sh without it, or /desk-setup, to make one"
+    fi
+  fi
+
+  if [ "$OS" = mac ] && ! has flock; then
+    note "flock not installed: fine on macOS, where with-lock.sh falls back to an atomic mkdir lock (brew install flock to use flock instead)"
+  else
+    need flock 0 "brew install flock" "sudo apt install util-linux" "autopilot serialises test suites box-wide with it" || true
+  fi
+  need lsof 0 "ships with macOS" "sudo apt install lsof" "cleanup and dev find port and worktree owners with it" || true
+
+  if [ "$CHECK_ONLY" = 1 ]; then
+    check_links
+    printf '\n%s missing, %s warnings. Nothing was changed (--check).\n' "$MISSING" "$WARNINGS"
+    [ "$MISSING" = 0 ] && exit 0
+    exit 1
+  fi
+  if [ "$MISSING" -gt 0 ]; then
+    printf '\n%s required tool(s) missing. Install them (hints above) and re-run; nothing was changed.\n' "$MISSING"
+    exit 1
+  fi
+fi
+
 # The clean clone: desk installs from ~/.claude/desk/src, a clone kept at the checkout's committed
 # HEAD, so a change left uncommitted in the checkout never reaches the install. Run from a checkout,
 # install.sh brings the clone to that commit (cloning it the first time) and re-runs itself from
@@ -532,7 +655,7 @@ if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ "$(resolved
   if why="$(sync_clone)"; then
     [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no 2>/dev/null)" ] \
       || note "$SRC has uncommitted changes; they are not installed: desk installs its last commit from $CLONE"
-    DESK_INSTALL_CHECKOUT="$SRC" exec "${BASH:-bash}" "$CLONE/install.sh" "$@"
+    DESK_INSTALL_CHECKOUT="$SRC" DESK_INSTALL_WARNINGS="$WARNINGS" exec "${BASH:-bash}" "$CLONE/install.sh" "$@"
   fi
   if [ "$ANY_BRANCH" = 0 ]; then
     printf '\nNothing installed: %s.\nFix that, or install this checkout as it stands: ./install.sh --any-branch\n' "$why" >&2
@@ -542,96 +665,16 @@ if [ "$CHECK_ONLY" = 0 ] && [ -z "${DESK_INSTALL_CHECKOUT:-}" ] && [ "$(resolved
 fi
 # end clean clone
 
-# ---------------------------------------------------------------------------------------------
-section "Dependencies"
-
-need curl 1 "ships with macOS" "sudo apt install curl" "desk-jira and the Claude Code installer use it" || true
-need claude 1 "curl -fsSL https://claude.ai/install.sh | bash" "curl -fsSL https://claude.ai/install.sh | bash" || true
-need git 1 "xcode-select --install" "sudo apt install git" || true
-need jq 1 "brew install jq" "sudo apt install jq" || true
-need python3 1 "brew install python" "sudo apt install python3" || true
-if need node 1 "brew install node, or Node 24 from your version manager (nvm, fnm, mise)" \
-  "Node 24 from your version manager (nvm, fnm, mise) or https://nodejs.org/en/download" \
-  "the autopilot and clearance scripts are Node"; then
-  node_version_check
-fi
-
-if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/install_linux.md"; then
-  # Only the active account, the one desk uses: another account's error must not stand in for it.
-  # A gh older than --active (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: read every
-  # account there, as before the flag. desk/bin/health.mjs falls back the same way.
-  gh_rc=0; status="$(gh auth status -h github.com --active 2>&1)" || gh_rc=$?
-  if [ "$gh_rc" != 0 ] && grep -q -- 'unknown flag: --active' <<< "$status"; then
-    gh_rc=0; status="$(gh auth status -h github.com 2>&1)" || gh_rc=$?
-  fi
-  if [ "$gh_rc" = 0 ]; then
-    scopes="$(printf '%s\n' "$status" | sed -n 's/.*Token scopes: //p' | head -n 1)"
-    if [ -z "$scopes" ]; then
-      warn "gh is signed in but its token scopes are unreadable (fine-grained token or GH_TOKEN?). The skills need repo + workflow."
-    else
-      for s in repo workflow; do
-        case "$scopes" in
-          *"'$s'"*) ok "gh token has the $s scope" ;;
-          *) warn "gh token lacks '$s'. Run: gh auth refresh -h github.com -s $s"
-             [ "$s" = workflow ] && note "without it, updating any PR branch that touches .github/workflows fails, merge and rebase alike" ;;
-        esac
-      done
-    fi
-  # Exit 75, the budget exit code: desk's gh wrapper held the read (a refusal hold or an empty bucket,
-  # for a background or worker run such as the supervisor's update), so GitHub was never asked and the
-  # sign-in is unknown, never signed out. desk/bin/health.mjs reads the held exit the same way.
-  elif [ "$gh_rc" = 75 ]; then
-    warn "gh's sign-in was not checked: desk's gh wrapper is holding GitHub reads for the API budget. The install goes on."
-  # The same rule as desk/bin/health.mjs's ghLimited: change both together.
-  elif grep -qi 'rate limit exceeded' <<< "$status" && ! grep -qiE 'HTTP 401|bad credentials' <<< "$status"; then
-    # A spent API budget fails auth status on a valid token; the rate_limit endpoint is not counted against it.
-    # Both reads may fail (set -e is on): an unreadable reset falls back to "its hourly reset".
-    reset="$(gh api rate_limit --hostname github.com --jq .resources.core.reset 2>/dev/null || true)"
-    at=""
-    case "$reset" in ''|*[!0-9]*) ;; *) at="$(date -r "$reset" '+%H:%M' 2>/dev/null || date -d "@$reset" '+%H:%M' 2>/dev/null || true)" ;; esac
-    warn "gh is signed in, but the GitHub API is rate-limited until ${at:-its hourly reset}. The install goes on; gh calls fail until then."
-    warn "gh token scopes are unreadable while the API is rate-limited. The skills need repo + workflow."
+# After the clean clone, so the run that prints the "Skipped (no terminal)" summary is the one that asks.
+if [ "$CHECK_ONLY" = 0 ] && has codex && PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
+    "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
+  if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
+      && grep -q CODEX_OK <<< "$out"; then
+    ok "codex answered"
   else
-    bad "gh is not signed in. Run: gh auth login -h github.com -s repo,workflow"
+    warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+    note "run 'codex login' and pick the seat you use for this work; 'start a free trial of Plus' means that seat has no plan"
   fi
-fi
-
-# Some repos pin node and other tools through mise; /desk-setup detects that per repo and writes
-# `mise exec --` as the repo's command prefix, because agent shells often miss mise's PATH injection.
-need mise 0 "brew install mise" "curl https://mise.run | sh" "only for repos that pin tools through mise" || true
-
-if need codex 0 "brew install --cask codex, or npm i -g @openai/codex" \
-    "npm i -g @openai/codex" "cross-vendor refutation in local review and autopilot"; then
-  note "codex --version and codex login status pass even on a seat with no usage left; only a real call proves it."
-  if [ "$CHECK_ONLY" = 1 ]; then
-    note "no real codex call under --check; run ./install.sh without it, or /desk-setup, to make one"
-  elif PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
-      "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
-    if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
-        && grep -q CODEX_OK <<< "$out"; then
-      ok "codex answered"
-    else
-      warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
-      note "run 'codex login' and pick the seat you use for this work; 'start a free trial of Plus' means that seat has no plan"
-    fi
-  fi
-fi
-
-if [ "$OS" = mac ] && ! has flock; then
-  note "flock not installed: fine on macOS, where with-lock.sh falls back to an atomic mkdir lock (brew install flock to use flock instead)"
-else
-  need flock 0 "brew install flock" "sudo apt install util-linux" "autopilot serialises test suites box-wide with it" || true
-fi
-need lsof 0 "ships with macOS" "sudo apt install lsof" "cleanup and dev find port and worktree owners with it" || true
-
-if [ "$CHECK_ONLY" = 1 ]; then
-  check_links
-  printf '\n%s missing, %s warnings. Nothing was changed (--check).\n' "$MISSING" "$WARNINGS"
-  exit 0
-fi
-if [ "$MISSING" -gt 0 ]; then
-  printf '\n%s required tool(s) missing. Install them (hints above) and re-run; nothing was changed.\n' "$MISSING"
-  exit 1
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -1535,6 +1578,85 @@ if [ -f "$SRC/vendor/sources.json" ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
+section "desk-ui server  -> 127.0.0.1:4823 (launchd com.desk-skills.ui)"
+
+# Writes ~/.config/desk/ui-token if missing and (re)loads the job on the release just installed. It
+# never moves to another port: when another process holds 4823 the job is loaded but the server
+# does not start until the port frees, and the rest of the install carries on.
+install_desk_ui() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: the desk app's server runs under macOS launchd only"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-ui.mjs" install 2>&1)"; then
+    ok "$out"
+    wrote "desk-ui  ~/Library/LaunchAgents/com.desk-skills.ui.plist, ~/.config/desk/ui-token (./install.sh --uninstall-ui removes the job)"
+  else
+    warn "the desk-ui server was not started"; show_err "$out"
+  fi
+}
+install_desk_ui
+
+# ---------------------------------------------------------------------------------------------
+section "Desk's terminals  -> pty daemon (launchd com.desk-skills.ptyd, node-pty in ~/.claude/desk/ptyd)"
+
+# node-pty is installed with npm ci from desk/ptyd's committed lockfile, and only when that changed.
+# A native module that does not build leaves terminals unavailable (the app says so) and is a warning,
+# never a failed install. A daemon already running keeps running, and with it every open terminal.
+install_desk_ptyd() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: Desk's terminals run under macOS launchd only"
+  elif ! has npm; then
+    warn "Desk's terminals are unavailable: npm is not on PATH to install node-pty"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-ptyd.mjs" install --src "$SRC/desk/ptyd" 2>&1)"; then
+    ok "$out"
+    case "$out" in *"already running"*) ;; *) wrote "desk-ptyd ~/Library/LaunchAgents/com.desk-skills.ptyd.plist, ~/.claude/desk/ptyd (./install.sh --uninstall removes them)" ;; esac
+  else
+    warn "Desk's terminals are unavailable; the rest of Desk works"; show_err "$out"
+  fi
+}
+install_desk_ptyd
+
+# ---------------------------------------------------------------------------------------------
+section "Desk app  -> ~/.claude/desk/ui/dist (built from desk/ui, served by desk-ui)"
+
+# Rebuilt only when desk/ui changed since the last build; an open window shows the new build once it
+# reloads. A failed build keeps the previous one in service and is a warning, never a failed install.
+install_desk_ui_app() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: the desk app's server runs under macOS launchd only"
+  elif ! has npm; then
+    warn "the desk app was not built: npm is not on PATH"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-app.mjs" install-ui --src "$SRC/desk/ui" 2>&1)"; then
+    ok "$out"
+    case "$out" in *unchanged*) ;; *) wrote "desk app ~/.claude/desk/ui/dist (./install.sh --uninstall-ui removes it)" ;; esac
+  else
+    warn "the desk app was not rebuilt"; show_err "$out"
+  fi
+}
+install_desk_ui_app
+
+# ---------------------------------------------------------------------------------------------
+section "Desk.app  -> ~/Applications/Desk.app (built from desk/shell)"
+
+# Rebuilt only when desk/shell changed since the last build. A failed build keeps the previous
+# Desk.app and is a warning, never a failed install. The first build opens Desk.app, which signs
+# itself in to the server; nothing prints the token.
+install_desk_app() {
+  local out
+  if [ "$OS" != mac ]; then
+    note "skipped: Desk.app is built on macOS only"
+  elif ! has npm; then
+    warn "Desk.app was not built: npm is not on PATH"
+  elif out="$(DESK_HOME="$DESKDIR" node "$DESKDIR/bin/desk-app.mjs" install --src "$SRC/desk/shell" 2>&1)"; then
+    ok "$out"
+    case "$out" in *unchanged*) ;; *) wrote "Desk.app ~/Applications/Desk.app (./install.sh --uninstall-ui removes it)" ;; esac
+  else
+    warn "Desk.app was not rebuilt"; show_err "$out"
+  fi
+}
+install_desk_app
 section "Config drift  -> each repo's needs-you list"
 
 # A release can add config rows a repo's config lacks. Each such repo gets one needs-you ask naming them,
@@ -1597,7 +1719,7 @@ if [ -n "$RUNNING" ]; then
 fi
 echo
 echo "Next:"
-echo "  1. Restart Claude Code so it loads the skills, plugins and hook."
+echo "  1. Restart Claude Code so it loads the skills, plugins and the hooks you accepted."
 echo "  2. cd into a repo and run /desk-setup. It detects that repo's Jira, checks, toolchain and"
 echo "     conventions, has you confirm them, then asks every permission for that repo, one by one."
 echo "     Nothing is granted until you answer it. Repeat per repo (it can start from another repo's answers)."

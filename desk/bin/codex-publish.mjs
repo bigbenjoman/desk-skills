@@ -12,8 +12,9 @@
 // a changed pre-push script running whatever the path is pass.mjs: it commits and pushes with hooks
 // off and runs the default branch's pre-push script, never the worktree's. The commands that script
 // runs (§4 Pre-push checks) run code the patch can change (package scripts, tests), so pass.mjs runs
-// them back inside Codex's sandbox (checksSandbox: no network, writes only to the worktree and a
-// throwaway HOME and TMPDIR) in checksEnv: the worker's own allow-list, with no key or token in it and
+// them back inside Codex's sandbox (checksSandbox: no network, writes only to the worktree, the system
+// temporary folders and a throwaway HOME and TMPDIR, refused unsandboxed when a probe finds those limits
+// not applied) in checksEnv: the worker's own allow-list, with no key or token in it and
 // none of the person's git or gh sign-ins. As a second line, it pushes only while the git config the
 // push runs with reads as it did at the commit (gitConfigDigest), read before any other git command
 // after the checks. And since the sandbox limits writes, not reads, nothing is published whose patch,
@@ -23,7 +24,6 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
-import { SANDBOX_WRITE } from './codex-exec.mjs';
 import { cutText } from './cut-text.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
@@ -59,18 +59,42 @@ export function checksEnv(env = process.env, { ghDir = null, home = null, tmp = 
   };
 }
 
-// The command that runs the pre-push script `script` (`--head`) inside Codex's own sandbox, as the Codex
-// worker ran: workspace-write on the working folder (the worktree) plus `writable` (the run's own HOME and
-// TMPDIR, and the test lock's folder), no network. So the checks, which run code the patch can change,
-// cannot write the repo's shared .git/config (a worktree's git metadata is outside it), the person's own
-// config, ~/.ssh or any folder on PATH, and cannot send anything they read anywhere.
+// The permission profile the pre-push checks run under, defined in the config.toml of the CODEX_HOME the
+// sandbox command runs with: Codex's built-in `:workspace` (writes to the working folder and the system
+// temporary folders, no network) plus `writable` (the run's own HOME and TMPDIR, and the test lock's
+// folder), network off. `codex sandbox -P` ignores the legacy sandbox_workspace_write keys.
+export const CHECKS_PROFILE = 'desk-checks';
+export function checksProfile(writable = []) {
+  const p = `permissions.${CHECKS_PROFILE}`;
+  return [`[${p}]`, 'extends = ":workspace"', '', `[${p}.filesystem]`,
+    ...writable.map((w) => `${JSON.stringify(w)} = "write"`), '', `[${p}.network]`, 'enabled = false', ''].join('\n');
+}
+
+// The command that runs `command` inside Codex's own sandbox under CHECKS_PROFILE, with the worktree `wt`
+// as its working folder. So the checks, which run code the patch can change, cannot write the repo's shared
+// .git/config (a worktree's git metadata is outside it), the person's own config, ~/.ssh or any folder on
+// PATH, and cannot send anything they read anywhere.
 //   -> { bin, args }, or null on a platform Codex has no sandbox command for
-export function checksSandbox({ script, writable = [], platform = process.platform }) {
-  const os = { darwin: 'macos', linux: 'linux' }[platform];
-  if (!os) return null;
-  return { bin: 'codex', args: ['sandbox', os, '--full-auto',
-    ...[...SANDBOX_WRITE, `sandbox_workspace_write.writable_roots=${JSON.stringify(writable)}`].flatMap((c) => ['-c', c]),
-    '--', 'bash', script, '--head'] };
+export function checksSandbox({ command, wt, platform = process.platform }) {
+  if (!['darwin', 'linux'].includes(platform)) return null;
+  return { bin: 'codex', args: ['sandbox', '-P', CHECKS_PROFILE, '-C', wt, '--', ...command] };
+}
+
+// A probe run in the sandbox before the checks: it writes `allowed` (in the run's own folder, which must
+// succeed) and `denied` (in the home folder outside every writable root, which must not). Each write is in
+// a subshell: a POSIX shell (dash, Linux's /bin/sh) exits outright when a redirection on the special
+// builtin `:` fails, so a refused write would end the probe before `exit 0` and read as a sandbox that
+// would not run.
+export const PROBE_MARK = 'desk-sandbox-probe';
+export const probeCommand = (allowed, denied) => ['/bin/sh', '-c', '(: > "$1") && echo wrote; (: > "$2") 2>/dev/null && echo escaped; exit 0', PROBE_MARK, allowed, denied];
+
+// What the sandbox could not apply, from the probe's run (`ran`: it exited 0, `out` its output) and the
+// two files it left (`wrote`, `escaped`), or null when its limits hold.
+export function probeFault({ ran, out, wrote, escaped }) {
+  if (!ran) return `its sandbox command would not run with the ${CHECKS_PROFILE} profile (${firstLines(out, 300) || 'no output'})`;
+  if (escaped) return 'its sandbox let a write outside the worktree and the run\'s own folders through';
+  if (!wrote) return 'its sandbox refused a write to the run\'s own folder';
+  return null;
 }
 
 // A digest of the git config the push will run with, read as the pass reads it (`env`): every value
@@ -300,4 +324,5 @@ export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches 
 // which may have committed or written since, so nothing after that commit is pushed unchecked.
 export const configQuestion = (key, sha) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but the git config its push would run with has changed since (or could not be read), most likely written by its pre-push checks, so nothing was pushed: check the repo's .git/config and your own git config by hand. Not reached: the push, PR, review and Jira steps`;
 export const movedQuestion = (key, sha, tip) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but its worktree has since changed (HEAD ${tip ? String(tip).slice(0, 12) : 'unreadable'}, or files written after it), so nothing was pushed: only the checked commit may be. Not reached: the push, PR, review and Jira steps`;
+export const sandboxQuestion = (key, version, fault, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but ${version || 'codex (its version unreadable)'} cannot run the repo's pre-push checks in its sandbox: ${fault}. Nothing was run unsandboxed or pushed. Not reached: the push, PR, review and Jira steps`;
 export const prePushQuestion =(key, cmd, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but the repo's pre-push check \`${cmd}\` failed, so nothing was pushed. Not reached: the push, PR, review and Jira steps`;

@@ -120,6 +120,22 @@ const rBack = levers('undo', 'ai-agents', 'codex');
 const oBack = events(AA).at(-1);
 t('undo to a plain state: the override goes back to its initial trial with no value, and the lever reads that trial as it did', [rBack.status, oBack.to, Object.hasOwn(oBack, 'value'), leverStatesIn(events(AA)).codex], [0, 'trial', false, { state: 'trial', at: null, id: null }]);
 
+// DS-1633: an effort override from when it had two arms (written raw, as the log refuses one now), by
+// levers decide (`to: off, value: off`) or by the digest (`to: overridden, value: off`), then a value set
+// with levers decide: levers undo restores the legacy override, read back as the same arm.
+for (const [label, e] of [['levers decide', { to: 'off', value: 'off' }], ['the digest', { to: 'overridden', value: 'off' }]]) {
+  reset(AA);
+  mkdirSync(state(AA), { recursive: true });
+  writeFileSync(logFile(AA), line({ id: 'ef1', at: at(5), kind: 'override', lever: 'effort', actor: 'ben', reason_code: 'ben_override', reason: 'legacy', ...e }));
+  const was = leverStatesIn(events(AA)).effort;
+  const rSet = levers('decide', 'ai-agents', 'effort', 'low');
+  const rUndo = levers('undo', 'ai-agents', 'effort');
+  const back = leverStatesIn(events(AA)).effort;
+  t(`DS-1633 a legacy effort off override by ${label}: read as legacy off, and levers undo after a value restores it`,
+    [was.legacy, rSet.status, rUndo.status, rUndo.stderr.trim(), back.state, back.legacy ?? null, back.value ?? null, back.id], ['off', 0, 0, '', 'overridden', 'off', null, 'ef1']);
+  t(`DS-1633 so, after that undo (${label}), an S ticket runs with effort off`, admit('AA-EF1').set.includes('effort'), false);
+}
+
 // Undo back to a trial keeps the trial: the next ticket draws under the trial id it had before the call.
 reset(AA);
 const tidBefore = admit('AA-20').trial_ids.wrappers;

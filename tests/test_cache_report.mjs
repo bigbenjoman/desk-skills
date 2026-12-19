@@ -4,11 +4,11 @@
 // cache-report.mjs on fixture transcripts in a scratch HOME with two Claude logins: one session per
 // caller, a sidechain request, a request logged on two lines, a line that is not JSON, a session no
 // caller claims, a caller with both TTLs, and a before and an after window.
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { cacheReport, callerOf, requestOf, requestUsd, rangeWindow, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
+import { cacheReport, callerOf, callerView, liveFile, listingsFile, requestOf, requestUsd, rangeWindow, shares, windowsFromArgs, windowText, compareText, worktreeDirs } from '../desk/bin/cache-report.mjs';
 import { DECIDER_OPENING } from '../desk/bin/decider.mjs';
 import * as O from '../desk/bin/prompt-openings.mjs';
 import { scratch } from './scratch.mjs';
@@ -126,13 +126,195 @@ t('AC6 per session: triage\'s change in cache-write dollars', /^ {2}triage\s+bef
 t('AC6 per session: the decider\'s is unchanged', /^ {2}decider\s+before .*\n {2}\s+after .* \+\$0\.0000 \(\+0%\)$/m.test(perSession), true);
 t('AC6 a caller with no session in a window has no change', /^ {2}worker\s+before .*\n {2}\s+after .* -$/m.test(perSession), true);
 
+// ---- Usage & costs' caller split: 14 days to 14 Nov, cut at local midnights, the same figures as the report
+const NOV14 = new Date(2026, 10, 14, 23, 0).getTime();
+const cv = callerView({ dirs: DIRS, worktrees: WORKTREES, days: 14, now: NOV14 });
+const byName = Object.fromEntries(cv.callers.map((c) => [c.caller, c]));
+const sum = (r) => r.uncached + r.w1h + r.w5m + r.read + r.output;
+t('the callers in the desk app\'s order, the usage probe as probe, other shown as it has tokens', cv.callers.map((c) => c.caller),
+  ['worker', 'triage', 'decider', 'probe', 'interactive', 'subagent', 'other']);
+t('each caller\'s tokens are the report\'s for the same days', ['worker', 'triage', 'decider', 'usage probe', 'interactive', 'subagent'].map((c) => byName[c === 'usage probe' ? 'probe' : c].total),
+  ['worker', 'triage', 'decider', 'usage probe', 'interactive', 'subagent'].map((c) => sum(rep.windows[0].rows[c])));
+t('a caller\'s cache hit is reads over all its input', byName.decider.hit.toFixed(3), (200 / 810).toFixed(3));
+t('the shares are whole percentages that add up to 100', cv.callers.reduce((n, c) => n + c.share, 0), 100);
+t('the days run from the window\'s first local day to its last, and add up to its total', [cv.by_day.length, cv.by_day[0].day, cv.by_day.at(-1).day, cv.by_day.reduce((n, d) => n + d.total, 0)],
+  [15, '2026-10-31', '2026-11-14', cv.total]);
+t('a day\'s bar splits by caller', cv.by_day.find((d) => d.day === '2026-11-03').callers.worker, sum(rep.windows[0].rows.worker));
+t('with no other session, other is not listed', callerView({ dirs: [DIRS[1]], worktrees: WORKTREES, days: 14, now: NOV14 }).callers.some((c) => c.caller === 'other'), false);
+t('largest remainders make 100: three equal parts', shares([1, 1, 1]), [34, 33, 33]);
+t('nothing to share is no share', shares([0, 0]), [null, null]);
+
 // ---- the CLI reads every login, and refuses a malformed window
-const cli = (args) => spawnSync('node', [join(BIN, 'cache-report.mjs'), ...args], { env: { ...process.env, HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
+const DESK_HOME = join(T, 'desk-home');
+const cli = (args) => spawnSync('node', [join(BIN, 'cache-report.mjs'), ...args], { env: { ...process.env, HOME, DESK_HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
 const out = cli(['--since', '2026-11-01', '--until', '2026-11-14']);
 t('AC5 the CLI prints the window\'s rows, the second login\'s decider included', [out.status, /^ {2}decider\s+1\s+1 /m.test(out.stdout)], [0, true]);
 t('AC5 and finds the worker by the repo configs\' worktrees folders', /^ {2}worker\s+1\s+1 /m.test(out.stdout), true);
 t('a window that does not parse is a usage error', cli(['--since', 'last week']).status, 2);
 t('neither --since nor --before is a usage error', cli([]).status, 2);
+const json = cli(['--json', '--days', '7']);
+t('--json prints the caller split for the days asked', [json.status, JSON.parse(json.stdout || '{}').days, Array.isArray(JSON.parse(json.stdout || '{}').callers)], [0, 7, true]);
+t('--json takes 1 to 31 days', cli(['--json', '--days', '90']).status, 2);
+
+// ---- the saved index: a read parses only what was written since the last, and answers what a full parse does
+const IDX = join(T, 'index', 'callers-index.json');
+const CP = join(T, 'c', 'projects');
+const C = join(CP, '-repo');
+mkdirSync(join(C, 's1', 'subagents'), { recursive: true });
+const line = (l) => `${JSON.stringify(l)}\n`;
+const plain = (r) => JSON.stringify(r, (k, v) => (v instanceof Set ? [...v].sort() : v));
+const LIVE = liveFile(IDX);
+const viaIndex = (liveMax) => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW], index: IDX, liveMax });
+const parsedWhole = () => cacheReport({ dirs: [CP], worktrees: WORKTREES, windows: [WINDOW] });
+const sameAsWhole = (name) => t(name, plain(viaIndex()), plain(parsedWhole()));
+// The entries saved: the base's, with the live part's over them where it was written over that base.
+const savedFiles = () => {
+  const base = JSON.parse(readFileSync(IDX, 'utf8'));
+  let live = {};
+  try { live = JSON.parse(readFileSync(LIVE, 'utf8')); } catch { /* none */ }
+  return { ...base.files, ...(live.base === base.stamp ? live.files : {}) };
+};
+const bothFiles = () => [IDX, LIVE].map((f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } });
+// Each write's mtime set apart, so a rewrite at the same size is seen whatever the filesystem's mtime granularity.
+let clock = Math.floor(Date.now() / 1000) - 3600;
+const touch = (f) => { clock += 10; utimesSync(f, clock, clock); return clock; };
+const put = (f, text) => { writeFileSync(f, text); touch(f); };
+const add = (f, text) => { appendFileSync(f, text); touch(f); };
+const S1 = join(C, 's1.jsonl'), SUB = join(C, 's1', 'subagents', 'agent-x.jsonl'), S2 = join(C, 's2.jsonl'), S3 = join(C, 's3.jsonl');
+const a1 = req('a1', { model: 'claude-sonnet-5-5', w1h: 500, read: 4000, output: 9 });
+put(S1, [user('You are desk-ticket', { cwd: '/x/repo-worktrees/DS-9' }), req('a0', { uncached: 11 }), { ...a1, message: { ...a1.message, usage: { ...a1.message.usage, output_tokens: 2 } } }, a1].map(line).join('') + '{not json\n');
+put(SUB, line(req('x1', { model: 'claude-haiku-5-5', w5m: 70, side: true })));
+// A request before the session's first prompt: the prompt still decides its caller.
+put(S2, [req('d9', { ttl: '5m', w5m: 300 }), user(`${DECIDER_OPENING}acme__widgets.`)].map(line).join(''));
+// A resumed session repeats a1: counted once, under the session it was first seen in.
+put(S3, [user('fix this', { entrypoint: 'cli' }), a1, req('i9', { read: 50 })].map(line).join(''));
+sameAsWhole('built from nothing, the index answers what a full parse does');
+t('and is saved, one entry per transcript', Object.keys(savedFiles()).sort(), [S1, SUB, S2, S3].sort());
+t('the decider named after its first request', viaIndex().windows[0].rows.decider.requests, 1);
+const unchanged = bothFiles();
+sameAsWhole('read again with nothing new, the same answer');
+t('and neither part of the index is rewritten', bothFiles(), unchanged);
+
+// AC2: a line changed in place before the end is not read again, so the index still counts its old
+// figure; the line appended is counted.
+const workerIn = (r) => r.windows[0].rows.worker.uncached;
+const before = workerIn(viaIndex());
+writeFileSync(S1, readFileSync(S1, 'utf8').replace('"input_tokens":11', '"input_tokens":91'));
+add(S1, line(req('a2', { uncached: 5 })));
+const after = workerIn(viaIndex());
+t('AC2 only the new bytes are parsed: the appended request counts, the line changed before it is not re-read',
+  [after - before, workerIn(parsedWhole()) - after], [5, 80]);
+t('AC2 the entry has read up to the end', savedFiles()[S1].offset, statSync(S1).size);
+put(S1, readFileSync(S1, 'utf8').replace('"input_tokens":91', '"input_tokens":11'));
+sameAsWhole('AC4 rewritten at the same size, the transcript is parsed again from its start');
+
+// A line still being written is counted for the read that sees it, and not saved half-read.
+add(S2, JSON.stringify(req('d10', { ttl: '5m', w5m: 40 })));
+sameAsWhole('a line with no newline yet is counted as a full parse counts it');
+t('but the saved entry stops at the last whole line', savedFiles()[S2].offset < statSync(S2).size, true);
+add(S2, `\n${line(req('d11', { ttl: '5m', w5m: 2 }))}`);
+sameAsWhole('once finished, it is counted once with the line after it');
+t('the decider\'s three requests', viaIndex().windows[0].rows.decider.requests, 3);
+
+// AC4: a transcript rewritten shorter, or deleted.
+put(S3, [user('fix this', { entrypoint: 'cli' }), req('i9', { read: 50 })].map(line).join(''));
+sameAsWhole('AC4 a transcript rewritten shorter is rebuilt from that file');
+t('AC4 so a1 is no longer counted twice over: the interactive row is i9 alone', viaIndex().windows[0].rows.interactive.read, 50);
+rmSync(SUB);
+sameAsWhole('AC4 a deleted transcript drops out of the totals');
+t('AC4 and out of the index', Object.hasOwn(savedFiles(), SUB), false);
+// An index from another version, or unreadable, is rebuilt.
+writeFileSync(IDX, '{"version":0,"files":{}}');
+sameAsWhole('an index of another version is rebuilt');
+writeFileSync(IDX, 'not json');
+sameAsWhole('so is one that does not parse');
+
+// AC2: a few bytes appended are counted and saved at once, to the live part alone: the base is not
+// rewritten, and the next read parses nothing of them again.
+const quietBase = readFileSync(IDX, 'utf8');
+add(S2, line(req('d12', { ttl: '5m', w5m: 6 })));
+t('a small append is counted as a full parse counts it', plain(viaIndex()), plain(parsedWhole()));
+t('AC2 and saved by that read, read up to the end', savedFiles()[S2].offset, statSync(S2).size);
+t('to the live part alone, the base not rewritten', [readFileSync(IDX, 'utf8'), Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files)], [quietBase, [S2]]);
+const liveNow = bothFiles();
+sameAsWhole('the next read answers the same');
+t('AC2 having parsed nothing again, so writing nothing', bothFiles(), liveNow);
+add(S3, line(req('i10', { read: 2 })));
+viaIndex();
+t('a second transcript changed joins the live part', Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files).sort(), [S2, S3].sort());
+add(S2, line(req('d13', { ttl: '5m', w5m: 7, uncached: 1, read: 1 })));
+t('once the live part passes its limit the answer is the same', plain(viaIndex(10)), plain(parsedWhole()));
+t('and the base is rewritten with every entry, the live part emptied', [Object.keys(JSON.parse(readFileSync(LIVE, 'utf8')).files), savedFiles()[S2].offset, readFileSync(IDX, 'utf8') !== quietBase],
+  [[], statSync(S2).size, true]);
+
+// A project folder is listed whatever its own mtime, as an append does not change it; only a session's
+// folder beside a transcript last written before the window's start is not. Within the window is now,
+// before it a day ahead of WINDOW's start.
+const OLD_DAY = (WINDOW.from - 864e5) / 1000;
+const OP = join(CP, '-old'), LONG = join(OP, 'long.jsonl'), FRESH = join(OP, 'fresh.jsonl');
+const SESS = join(C, 'gone.jsonl'), SESS_SUB = join(C, 'gone', 'subagents', 'agent-g.jsonl');
+mkdirSync(OP, { recursive: true });
+mkdirSync(dirname(SESS_SUB), { recursive: true });
+// A session last written before the window, in a project folder no session has started in since.
+put(LONG, [user('fix this', { entrypoint: 'cli' }), req('l1', { read: 3 })].map(line).join(''));
+utimesSync(LONG, OLD_DAY, OLD_DAY);
+utimesSync(OP, OLD_DAY, OLD_DAY);
+const interactiveIn = (r) => r.windows[0].rows.interactive.read;
+const sawBefore = interactiveIn(viaIndex());
+// Resumed: appended inside the window, its folder's mtime unchanged. Its whole file now counts, l1 and l2.
+add(LONG, line(req('l2', { read: 4 })));
+utimesSync(OP, OLD_DAY, OLD_DAY);
+const resumed = viaIndex();
+t('a resumed session in a project folder untouched since the window began is read', [interactiveIn(resumed) - sawBefore, plain(resumed)], [3 + 4, plain(parsedWhole())]);
+t('and indexed', savedFiles()[LONG]?.offset, statSync(LONG).size);
+add(LONG, line(req('l3', { read: 5 })));
+utimesSync(OP, OLD_DAY, OLD_DAY);
+t('and read again on its next append', interactiveIn(viaIndex()) - sawBefore, 3 + 4 + 5);
+// That folder, changed before the window, is read from its saved listing, not listed again while its
+// mtime holds; a new transcript changes its mtime, so it is listed again and the transcript read.
+const LISTINGS = listingsFile(IDX);
+const savedListing = () => JSON.parse(readFileSync(LISTINGS, 'utf8')).dirs[OP];
+t('a folder changed before the window has its listing saved', savedListing(), [OLD_DAY * 1000, ['long.jsonl']]);
+put(FRESH, line(req('f1', { read: 1000 })));
+const freshAt = statSync(OP).mtimeMs;
+utimesSync(OP, OLD_DAY, OLD_DAY);
+viaIndex();
+t('and is not listed again while its mtime is the one saved', Object.hasOwn(savedFiles(), FRESH), false);
+utimesSync(OP, freshAt / 1000, freshAt / 1000);
+sameAsWhole('a new transcript in that folder is read too');
+t('its listing dropped once the folder changed in the window', JSON.parse(readFileSync(LISTINGS, 'utf8')).dirs[OP], undefined);
+const listingsNow = readFileSync(LISTINGS, 'utf8');
+viaIndex();
+t('and the saved listings are not rewritten by a read that listed nothing new', readFileSync(LISTINGS, 'utf8'), listingsNow);
+// A session's own folder (its subagents) beside a transcript last written before the window is not listed.
+put(SESS, line(user('fix this', { entrypoint: 'cli' })));
+put(SESS_SUB, line(req('g1', { model: 'claude-haiku-5-5', read: 9, side: true })));
+utimesSync(SESS, OLD_DAY, OLD_DAY);
+viaIndex();
+t('a session\'s subagents beside a transcript older than the window are not listed', Object.hasOwn(savedFiles(), SESS_SUB), false);
+utimesSync(SESS, clock, clock);
+viaIndex();
+t('they are once the session is written in the window', Object.hasOwn(savedFiles(), SESS_SUB), true);
+rmSync(OP, { recursive: true });
+rmSync(join(C, 'gone'), { recursive: true });
+rmSync(SESS);
+sameAsWhole('removed again, the index answers what a full parse does');
+t('and drops them', [LONG, FRESH, SESS, SESS_SUB].map((f) => Object.hasOwn(savedFiles(), f)), [false, false, false, false]);
+
+// AC3: a new process (the server restarted) answers from the index saved on disk. A request an hour
+// ago, so the 1-day window holds it whatever the day; then the line is changed in place with its mtime
+// kept, which only a parse would see.
+const RECENT = join(A, 'recent.jsonl');
+put(RECENT, [user('Triage ticket DS-3 in acme/widgets.'), { ...req('n1', { uncached: 10 }), timestamp: new Date(Date.now() - 3600e3).toISOString() }].map(line).join(''));
+const kept = clock;
+const triageOf = (r) => JSON.parse(r.stdout || '{}').callers?.find((c) => c.caller === 'triage')?.tokens.input;
+// From no index (the --json read above saved one), so the base itself is written and holds it.
+rmSync(join(DESK_HOME, 'cache', 'callers-index.json'), { force: true });
+const first = cli(['--json', '--days', '1']);
+t('AC3 the CLI saves its index under the desk home', [first.status, triageOf(first), Object.hasOwn(JSON.parse(readFileSync(join(DESK_HOME, 'cache', 'callers-index.json'), 'utf8')).files, RECENT)], [0, 10, true]);
+writeFileSync(RECENT, readFileSync(RECENT, 'utf8').replace('"input_tokens":10', '"input_tokens":70'));
+utimesSync(RECENT, kept, kept);
+t('AC3 the next process answers from the saved index, not a parse', [triageOf(cli(['--json', '--days', '1'])), callerView({ dirs: DIRS, worktrees: WORKTREES, days: 1 }).callers.find((c) => c.caller === 'triage').tokens.input], [10, 70]);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

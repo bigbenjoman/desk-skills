@@ -13,7 +13,20 @@ import { createHash } from 'node:crypto';
 import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
-import { changeBytes, changeWhat, claudeTitle } from './levers-page.mjs';
+import { changeBytes, changeWhat, claudeTitle, entryRepos } from './levers-page.mjs';
+import { isStateChange, undoable } from './lever-log.mjs';
+
+// The lever changes `levers undo <repo> <lever>` reverses: each lever's latest state change in a repo,
+// where levers undo would reverse it (lever-log.mjs undoable). -> the set of those changes
+function undoableChanges(all) {
+  const latest = new Map();
+  for (const e of all) {
+    if (!isStateChange(e) || !e.lever || e.repo === '*' || (e.levers ?? []).length > 1) continue;
+    const k = `${e.repo}\t${e.lever}`;
+    if (!latest.has(k) || Date.parse(latest.get(k).at) < Date.parse(e.at)) latest.set(k, e);
+  }
+  return new Set([...latest.values()].filter(undoable));
+}
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
@@ -157,7 +170,7 @@ const noteOf = (e) => (e.kind === 'override' ? e.reason ?? e.wording : e.wording
 const countsOf = (es) => Object.fromEntries([['all', es.length], ...KINDS.map((k) => [k, es.filter((e) => e.kind === k).length])]);
 
 // Every change in `view` (levers-view.mjs buildView) as its pages, page 1 first: [{ v, generated_at, tz,
-// window_days, page, pages, week, part, parts, from_day, to_day, counts, totals, errors?, days: [{ day,
+// window_days, page, pages, week, part, parts, from_day, to_day, counts, totals, repos, errors?, days: [{ day,
 // counts, entries }] }], `from_day` and `to_day` the page's week, `counts` this page's or day's by kind and
 // `totals` every page's, each day and its entries newest first.
 export function changesSlices(view, { now = Date.now() } = {}) {
@@ -165,6 +178,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   const log = view.panels?.change_log ?? {};
   const levers = view.panels?.changes ?? {};
   const fromLog = log.entries ?? [];
+  const undo = undoableChanges(levers.all ?? []);
   const entries = [
     ...fromLog.filter((e) => e.kind === 'pr').map((e) => ({
       id: idOf(e, e.pr ?? e.sha), kind: 'pr', at: e.at, day: e.day, repo: e.repo,
@@ -183,6 +197,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
           id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}|${j(e.to)}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
           note: noteOf(e), change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
+          ...(undo.has(e) ? { undo: true } : {}),
         };
       }),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1));
@@ -194,6 +209,8 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   const weeks = Math.max(1, ...placed.map(([w]) => w));
   const all = placed.map(([, e]) => e);
   const errors = [...(log.errors ?? []), ...(levers.errors ?? [])];
+  // Every repo with a change in the window, for each page's repo filter, so it lists the same on every page.
+  const repos = [...new Set(all.flatMap(entryRepos))].sort();
   // Each week is one page, or several of at most PAGE_BYTES of changes each, newest first, so a busy
   // week never makes a page too big to open: `week` is the week's number, `part` of `parts` the page's
   // place in it.
@@ -219,7 +236,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
     return scrubAll({
       v: VERSION, generated_at: view.generated_at, tz, window_days: PAGE_DAYS, page: i + 1, pages: chunks.length, week, part, parts,
       from_day: addDays(today, -(week * PAGE_DAYS - 1)), to_day: addDays(today, -(week - 1) * PAGE_DAYS),
-      counts: countsOf(mine), totals: countsOf(all), ...(errors.length ? { errors } : {}),
+      counts: countsOf(mine), totals: countsOf(all), repos, ...(errors.length ? { errors } : {}),
       days: days.map((d) => ({ day: d.day, counts: countsOf(d.entries), entries: d.entries })),
     });
   });

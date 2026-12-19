@@ -1,3 +1,23 @@
+import { RATE_LIMIT_LEAD } from './fix-tries.mjs';
+
+// What desk-q's draft line says after `draft` for a check re-run once rather than sent to a fix worker
+// (undraft call `u`), or null for any other call. Read in this order, the first match winning.
+export function draftRerunTail(u) {
+  const why = u?.why ?? '';
+  // A check stuck pending: its run cancelled so the next pass re-runs it.
+  if (u?.call === 'cancel') return ' · stuck check\'s run cancelled to re-run it, out of draft once green';
+  // A check that failed on a rate limit is re-run once after a wait (fix-tries.mjs rateLimitCall).
+  if ((u?.call === 'wait' || u?.call === 'rerun') && why.startsWith(RATE_LIMIT_LEAD)) {
+    const at = u.call === 'wait' ? / re-run once at (\d{4}-\d\d-\d\d \d\d:\d\d UTC)/.exec(why)?.[1] : null;
+    return ` · rate-limited check ${at ? `re-run at ${at}` : 're-run'}, out of draft once green`;
+  }
+  // A check stuck pending: its job re-run.
+  if (u?.call === 'rerun' && /so that job is re-run$/.test(why)) return ' · stuck job re-run, out of draft once green';
+  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(why)) return ' · state check re-run once after a GitHub read error, out of draft once green';
+  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(why))) && /ended by the runner/.test(why)) return ' · checks the runner ended re-run once, out of draft once green';
+  return null;
+}
+
 // A repo's or batch's ready tickets, counted by what holds them. `hold(r, t)` is desk-q-model.mjs
 // startHold and `clock(ms)` its time of day.
 export function readyWaits({ hold, clock }) {
@@ -5,6 +25,10 @@ export function readyWaits({ hold, clock }) {
   const ready = (r) => (r.rows ?? []).filter((x) => x.k === 'ready');
   // Those only a worker or machine slot holds: they start as running workers finish.
   const unslotted = counted((r) => ready(r).filter((x) => hold(r, x.t)?.kind === 'slot').length);
+  // Those the app's "ready, no free slot" callout counts (workers.ready_no_place): unslotted's and those a
+  // shared file's budget holds, whose holders desk-q-model's slotHolders names in its hover card.
+  // workers.ready_no_slot, which scripts read, and desk-q's own "ready with no free slot" stay unslotted's.
+  const placeless = counted((r) => ready(r).filter((x) => ['slot', 'files'].includes(hold(r, x.t)?.kind)).length);
   // Those nothing holds, with a slot free, while passes run: they start at the next pass.
   const nextPassReady = counted((r) => (r.live ? ready(r).filter((x) => !hold(r, x.t)).length : 0));
   // Those the last pass held on the test lock queue: they start as runs finish, whatever slot is free.
@@ -16,7 +40,7 @@ export function readyWaits({ hold, clock }) {
     if (!at.length) return 'next pass';
     return at.length === 1 ? `next pass at ${clock(at[0])}` : `next pass of each batch, from ${clock(Math.min(...at))}`;
   };
-  return { unslotted, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld: (repos) => repos.reduce((a, r) => a + lockHeldReady(r), 0) };
+  return { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld: (repos) => repos.reduce((a, r) => a + lockHeldReady(r), 0) };
 }
 
 // Whether the last pass held ticket `key` on the test lock queue while a run waited on it. Its metrics

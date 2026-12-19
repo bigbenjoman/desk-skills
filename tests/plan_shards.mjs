@@ -168,9 +168,9 @@ export function durationsFromLog(text, fileOf) {
 // by desk's GitHub App (its bot user: type Bot, id DESK_APP_BOT_ID, and the App that bot belongs to has
 // id DESK_APP_ID; both repo variables), and names the tree CI checked out. Any token with status write
 // can post one, so nothing else counts. Suites whose result depends on the machine's tools never
-// count: the lint suite (shellcheck) and the browser suites (Playwright), the ones the shard job
-// requires those tools for.
-export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs'];
+// count: the lint suite (shellcheck), the browser suites (Playwright) and the relay suite (cfn-lint),
+// the ones the shard job requires those tools for.
+export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs', 'test_github_relay.mjs'];
 
 // context: local-gate.mjs's CONTEXT; statuses: the head commit's statuses as GitHub lists them;
 // appIdOf(slug): the id of the App with that slug, or null. -> { suites, why }: the suites passed
