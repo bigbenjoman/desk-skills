@@ -5,15 +5,27 @@
 // repos under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT. One batch is handed to the supervisor, so a
 // read of the files runs launchctl (a fake one on PATH, which also stands in for git and systemctl and
 // notes each start in a log). Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  call as callPort,
+  freePort,
+} from './local-http.mjs';
+import { scratch } from './scratch.mjs';
+import { spawn } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTcp } from 'node:net';
-import { spawn } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
-import { call as callPort, freePort } from './local-http.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

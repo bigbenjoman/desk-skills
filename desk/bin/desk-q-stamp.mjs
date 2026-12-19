@@ -6,12 +6,12 @@
 // or removed) and, for each entry a build has read (a file, or the folder holding one), its time and
 // size. A file only a pass reads changes no stamp; REREAD_MS still rereads everything on the clock.
 // With nothing held (a test, or desk-ui's worker), heldPaths is null and the folder is stamped whole.
+import { heldPaths } from './build-memo.mjs';
+import { quietStateName } from './desk-env.mjs';
 import {
   join,
   sep,
 } from 'node:path';
-import { heldPaths } from './build-memo.mjs';
-import { quietStateName } from './desk-env.mjs';
 
 // Files desk writes many times a second that no view reads: a lock (file or folder, and anything in
 // it), a write's temporary copy, a command's captured stderr, and the merge driver's said.<pid> notes.

@@ -5,13 +5,23 @@
 // every call (git and ps then run the real ones). Nothing touches launchd or your real state.
 // Every synchronous process start (child_process's spawnSync, execFileSync, execSync) is recorded with
 // the functions that made it, so a build that starts one is named.
+import { scratch } from './scratch.mjs';
 import cp from 'node:child_process';
-import fs, { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import fs, {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { delimiter, dirname, join } from 'node:path';
+import {
+  delimiter,
+  dirname,
+  join,
+} from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { PassThrough } from 'node:stream';
-import { scratch } from './scratch.mjs';
 
 // While `guarding`, each synchronous start is kept as { cmd, by }, `by` the desk functions on its stack.
 let guarding = false;

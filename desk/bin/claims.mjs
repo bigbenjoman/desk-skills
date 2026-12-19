@@ -3,13 +3,17 @@
 // ~/.claude/projects has been still, and once it is past config §3b "Release idle claims after
 // (hours)" and the ticket's worktree holds no uncommitted change, the ticket goes back to the workers
 // with its branch kept. A worktree with uncommitted changes keeps the claim, and says so once.
-import { readdirSync, statSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
-import * as E from './desk-env.mjs';
 import { heldFile } from './build-memo.mjs';
 import { projectsDirs } from './claude-logins.mjs';
+import * as E from './desk-env.mjs';
 import { dirtyOf } from './pass/settle.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const CLAIM_ROW = E.CONFIG_ROWS['claim-release'].row;
 export const DEFAULT_CLAIM_HOURS = 12;

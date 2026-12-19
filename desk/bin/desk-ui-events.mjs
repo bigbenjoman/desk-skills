@@ -19,14 +19,20 @@
 // rebuilds when a batch's heartbeat has aged past LIVE_MS (or come back) with no file written.
 // The last RING events are kept, so a window that reconnects with Last-Event-ID (or ?since=) gets only
 // those after it; a revision the ring no longer covers gets a snapshot first.
-import { watch } from 'node:fs';
-import { join, sep } from 'node:path';
-import * as E from './desk-env.mjs';
-import { lastBeat, liveBeat } from './borrow.mjs';
+import {
+  lastBeat,
+  liveBeat,
+} from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import * as E from './desk-env.mjs';
 import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
+import { watch } from 'node:fs';
+import {
+  join,
+  sep,
+} from 'node:path';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;

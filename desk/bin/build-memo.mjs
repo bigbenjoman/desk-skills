@@ -13,6 +13,10 @@
 // the first build after a refresh reads each path once, and every build after it reads none until the
 // next staleReads or freshFiles. A write to a path through fs drops that path and its folder from the index.
 import {
+  keepAnswer,
+  keptAnswer,
+} from './git-answers.mjs';
+import {
   spawn,
   spawnSync,
 } from 'node:child_process';
@@ -23,10 +27,6 @@ import {
   resolve,
 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  keepAnswer,
-  keptAnswer,
-} from './git-answers.mjs';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`

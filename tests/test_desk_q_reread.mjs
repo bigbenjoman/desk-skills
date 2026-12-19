@@ -5,13 +5,20 @@
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT. Its batch is handed to the supervisor, so every
 // reread runs launchctl once (a fake one on PATH): rereads are counted by those starts and by reads of
 // the queue file, never by milliseconds.
+import { scratch } from './scratch.mjs';
 import cp from 'node:child_process';
-import fs, { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import fs, {
+  appendFileSync,
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

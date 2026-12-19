@@ -6,13 +6,19 @@
 // the supervisor, so every reread asks launchctl (a fake one on PATH): rereads are counted by those starts.
 // DS-1639 AC2: a pass replaces files in its state folder every few seconds, which moved the folder's own
 // time, so the whole-folder stamp reread the queues on nearly every tick of a running pass.
+import { scratch } from './scratch.mjs';
 import cp from 'node:child_process';
-import fs, { mkdirSync, writeFileSync } from 'node:fs';
+import fs, {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
