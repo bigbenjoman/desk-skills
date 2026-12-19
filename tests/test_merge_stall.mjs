@@ -103,7 +103,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 }
 // ---- DS-1761: six ready PRs, each waiting behind the PR first in order, read in one pass ---------------
 // Each PR's head, the base commit its checks ran at and the PR first in order are from the driver's line
-// in its finding (11 Dec, before DS-1575 added HELD to that line).
+// in its finding.
 {
   const SIX = [[2531, '89dd848e0', 'candidates.mjs, desk/bin/covered.mjs, desk/bin/intake.mjs and 10', '8ef1b2aff', 2515],
     [2525, '5490b895e', 'desk-q-audit.mjs, desk/bin/desk-q-model.mjs, desk/bin/desk-q.mjs and 7', 'fac7ca360', 2523],
