@@ -2957,7 +2957,7 @@ runSteps({
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
     return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
-      chainTo: LC.chainTo(CHAIN_IN), claudeStill: !!CHAIN_IN.still, now: Date.now() };
+      chainTo: LC.chainTo(CHAIN_IN), claudeStill: !!CHAIN_IN.still, fallbackOn: !!(CHAIN_IN.applies && CHAIN_IN.fallback?.on), now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {

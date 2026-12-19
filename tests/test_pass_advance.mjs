@@ -1103,8 +1103,18 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1767 AC4 with the fallback off it stays paused on its credit limit until the reset, holding nothing else', j([offMoved, off.some((a) => a.type === 'usage-hold'), lines(off, 'paused').some((l) => /^P on the Token Pass credit limit/.test(l))]), j([[], false, true]));
   t('DS-1767 AC4 its pause is marked with the reset', sets(off).includes(`usage_paused=${JSON.stringify({ type: credit.type, resets_at: credit.resetsAt })}`), true);
   const next = [];
-  us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: GO_TO }, { lifted: false, 'move-login': (a) => { next.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
-  t('DS-1767 AC5 with the order on a vendor that has room, it moves there', j(next.filter(([k]) => k === 'P')), j([['P', 'go']]));
+  us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: GO_TO }, { lifted: false, 'move-login': (a) => { next.push([a.key, a.to ?? null, a.limit]); return 'at Stage 4'; } });
+  t('DS-1767 AC5 with the order on a vendor that has room, it moves there', j(next.filter(([k]) => k === 'P').map(([k, to]) => [k, to])), j([['P', 'go']]));
+  t('DS-1767 its credit limit is not noted for the Claude login it leaves', j(next.filter(([k]) => k === 'P').map(([, , l]) => l)), '[null]');
+  // Claude's own limit lifted while the credit ran out: with the order on, it goes back to Claude rather than waiting out the month.
+  const free = [];
+  const waitP = { key: 'Q', state: 'triaged', session_id: 's-q', usage_paused: { type: credit.type, resets_at: credit.resetsAt } };
+  const back = us({ tickets: { P: onTp, Q: waitP }, holds: tpHold, waiting: [{ key: 'Q', login: repo }], chainTo: GO_TO, fallbackOn: true }, { lifted: false, 'move-login': (a) => { free.push([a.key, a.to ?? null, a.limit]); return 'at Stage 4'; } });
+  t('DS-1767 AC5 with Claude not at its limit, a credit-paused worker and one waiting move to a fresh session on Claude', j(free), j([['P', null, null], ['Q', null, null]]));
+  t('DS-1767 AC5 and the batch is not held', back.some((a) => a.type === 'usage-hold'), false);
+  const pinned = [];
+  us({ tickets: { P: onTp, Q: waitP }, holds: tpHold, waiting: [{ key: 'Q', login: repo }], chainTo: null, fallbackOn: false }, { lifted: false, 'move-login': (a) => { pinned.push(a.key); return 'x'; } });
+  t('DS-1767 AC4 with the order off (a repo pinned to Token Pass) neither moves', j(pinned), '[]');
   const same = [];
   us({ tickets: { P: onTp, ...tickets }, holds: [...holds, ...tpHold], chainTo: { vendor: 'vercel-token-pass', label: '#4 Token Pass' } }, { lifted: false, 'move-login': (a) => { same.push(a.key); return 'x'; } });
   t('DS-1767 never back onto the provider whose credit it is waiting for', same.includes('P'), false);

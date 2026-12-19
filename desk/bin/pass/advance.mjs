@@ -905,6 +905,9 @@ function* linksOnDone(t, pr) {
 //              unfinished fix try, which the order never takes: it waits to resume its session.
 //   claudeStill  the fallback order's record says Claude's limit on repoLogin still stands (pass.mjs
 //              CLAUDE_STILL): nothing moves onto that login, as while a limit there holds the batch
+//   fallbackOn the fallback order is on and the repo codes on the Claude default: a worker paused on an
+//              endpoint subscription's credit limit, with Claude not at its limit, moves to a fresh
+//              session on repoLogin
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
@@ -932,7 +935,8 @@ export function* decideUsageLimit(s) {
   function* move(key, from, was, paused = null, limit = null, to = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from, limit, ...(to ? { to: to.vendor } : {}) };
+    // An endpoint subscription's credit limit is not noted for the Claude login the worker leaves.
+    const out = yield { type: 'move-login', key, from, limit: creditKind(limit?.type) ? null : limit, ...(to ? { to: to.vendor } : {}) };
     if (out == null) return false;
     // Marked as the order's move, so only an endpoint provider takes its next start (pass/limit-chain.mjs chainTakes).
     if (to) yield set(key, `login_moved.to=${to.vendor}`);
@@ -965,26 +969,28 @@ export function* decideUsageLimit(s) {
   // A worker on Go or Codex keeps the pass's Claude folder on its row: paused there, it is at its own
   // vendor's limit, not Claude's, and keeps its session.
   // Paused on its endpoint subscription's credit limit, it moves where the order sends work now, unless
-  // that is the same provider.
+  // that is the same provider; with Claude not at its limit and the order on, to a fresh session on Claude.
   const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
   const creditMoves = (limit) => !!creditKind(limit?.type) && !!s.chainTo && s.chainTo.vendor !== vendorWord(creditKind(limit.type));
   const toChain = (key, login, limit) => (blocked && s.chainTo && sameLogin(repoLogin, login) && !fixing(key) && (!onVendor(key) || creditMoves(limit)) ? s.chainTo : null);
+  const creditOff = (key, login, limit) => !blocked && !!s.fallbackOn && !!creditKind(limit?.type) && sameLogin(repoLogin, login) && !fixing(key);
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
     const go = toChain(h.key, h.login, h.limit);
-    const moving = go || (!blocked && off(h.key, h.login));
+    const moving = go || (!blocked && (off(h.key, h.login) || creditOff(h.key, h.login, h.limit)));
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
-    const go = toChain(w.key, w.login, t?.usage_paused ? { type: t.usage_paused.type } : null);
+    const paused = t?.usage_paused ? { type: t.usage_paused.type } : null;
+    const go = toChain(w.key, w.login, paused);
     if (blocked && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
-    if (t?.state === 'triaged' && (go || off(w.key, w.login))) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);
+    if (t?.state === 'triaged' && (go || off(w.key, w.login) || creditOff(w.key, w.login, paused))) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {

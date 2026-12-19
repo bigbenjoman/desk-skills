@@ -176,8 +176,7 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter,
-  checkCredit = checkTokenPassKey, out = process.stdout, err = process.stderr }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   const row = endpointRowWhy(model, config);
   if (row) return refuse(row);
@@ -227,9 +226,9 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
       for (const [sig, h] of handlers) process.off(sig, h);
       update(now());
       // On a line of its own after the command's output, which may not end in a newline.
-      const end = await runEnding(readAllowance(allowanceFile), { kind: vendor, keyFile: ep.endpoint.keyFile && keyFile ? ep.endpoint.keyFile : null, ticket, check: checkCredit, now: now() }).catch(() => null);
-      if (end?.out) out.write(`\n${end.out}\n`);
-      if (end?.err) err.write(`\n${end.err}\n`);
+      const end = await runEnding(readAllowance(allowanceFile), { kind: vendor, keyFile: ep.endpoint.keyFile && keyFile ? ep.endpoint.keyFile : null, ticket, now: now() }).catch(() => null);
+      if (end?.out) process.stdout.write(`\n${end.out}\n`);
+      if (end?.err) process.stderr.write(`\n${end.err}\n`);
       removeRun(runFile);
       done(code);
     };
