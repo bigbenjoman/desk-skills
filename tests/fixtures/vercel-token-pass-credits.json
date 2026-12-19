@@ -1,5 +1,5 @@
 {
-  "_source": "documented is Vercel's sample answer to GET /v1/credits, verbatim (https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api, read 2026-12-18). active adds token_pass.granted, which the Token Pass epic's 2026-12-18 measurement read and that sample leaves out, with this team's figures. no_token_pass and remaining_null are the null cases that page documents. scoped_probe is the 403 a Token Pass-scoped key gets for a model Token Pass does not serve (https://vercel.com/docs/ai-gateway/token-pass), in the AI Gateway error shape.",
+  "_source": "documented is Vercel's sample answer to GET /v1/credits, verbatim (https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api, read 2026-12-18). active adds token_pass.granted, which the Token Pass epic's 2026-12-18 measurement read and that sample leaves out, with this team's figures. no_token_pass and remaining_null are the null cases that page documents. scoped_probe is the 403 a Token Pass-scoped key gets for a model Token Pass does not serve (https://vercel.com/docs/ai-gateway/token-pass), in the AI Gateway error shape. credit_used_up is the 403 a scoped key gets once the month's credit is used up, its type and message as https://vercel.com/docs/ai-gateway/token-pass/models-and-routing (Errors, read 2026-12-19) gives them, in the same shape; exhausted and low are the credits answer at $0 and $3.20 left, in active's shape.",
   "documented": {
     "balance": "95.50",
     "token_pass": {
@@ -19,6 +19,20 @@
     "balance": "0.00",
     "token_pass": { "remaining": null, "granted": "150.00", "resets_at": "2027-01-17T00:00:00.000Z", "window": null },
     "total_used": "4.80"
+  },
+  "exhausted": {
+    "balance": "0.00",
+    "token_pass": { "remaining": "0.00", "granted": "150.00", "resets_at": "2027-01-17T00:00:00.000Z", "window": null },
+    "total_used": "150.00"
+  },
+  "low": {
+    "balance": "0.00",
+    "token_pass": { "remaining": "3.20", "granted": "150.00", "resets_at": "2027-01-17T00:00:00.000Z", "window": null },
+    "total_used": "146.80"
+  },
+  "credit_used_up": {
+    "status": 403,
+    "body": { "error": { "message": "Your Vercel Token Pass credits are used up until your next billing cycle.", "type": "no_providers_available" } }
   },
   "scoped_probe": {
     "status": 403,

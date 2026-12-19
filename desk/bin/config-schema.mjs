@@ -23,7 +23,7 @@
 
 import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
-import { OPENCODE_GO, withoutProvider } from './endpoint-subscriptions.mjs';
+import { OPENCODE_GO, VERCEL_TOKEN_PASS, withoutProvider } from './endpoint-subscriptions.mjs';
 import {
   REGISTRY,
   holdCheckIds,
@@ -433,6 +433,10 @@ export function parseCodexReview(items) {
 const GO_REGIONS = Object.freeze(['eu', 'us']);
 const ZERO_RETENTION = 'zero-retention';
 export const MODEL_SPAN_FORM = `<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}`;
+// A model as kind `kind` names it: one word on OpenCode Go; on a kind whose models are a gateway's ids
+// (Token Pass's `zai/glm-5.3`), words joined by slashes.
+const WORD = '[A-Za-z0-9][A-Za-z0-9._-]*';
+const modelName = (kind) => (kind === OPENCODE_GO.kind ? new RegExp(`^${WORD}$`) : new RegExp(`^${WORD}(?:/${WORD})*$`));
 export function parseOpencodeGo(items, kind = OPENCODE_GO.kind) {
   const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
   if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
@@ -442,7 +446,7 @@ export function parseOpencodeGo(items, kind = OPENCODE_GO.kind) {
     if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
     const [named, region, mark] = words;
     const model = withoutProvider(kind, named);
-    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
+    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !modelName(kind).test(model)) throw bad(span, 'is not one model, its region and the mark;');
     if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
     return { model, region: region.toLowerCase() };
   });
@@ -795,6 +799,7 @@ export const TYPES = Object.freeze({
   'codex-review': cell(refusing(parseCodexReview)),
   'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
   'opencode-go': cell(refusing(parseOpencodeGo)),
+  'vercel-token-pass': cell(refusing((items) => parseOpencodeGo(items, VERCEL_TOKEN_PASS.kind))),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -918,7 +923,8 @@ export const ROWS = Object.freeze([
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
   p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
-  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }), p('ci-protection'),
+  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }),
+  p('vercel-token-pass', { type: 'vercel-token-pass', example: 'zai/glm-5.3 us zero-retention' }), p('ci-protection'),
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),

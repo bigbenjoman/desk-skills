@@ -1,6 +1,6 @@
 // suite: Vercel Token Pass subscriptions (token-pass-usage.mjs; desk-env subscription add, list, models, model; the quota snapshot)
 // layer: L2
-// covers: desk/bin/token-pass-usage.mjs desk/bin/endpoint-subscriptions.mjs desk/bin/quota-snapshot.mjs desk/bin/desk-env-cli.mjs desk/bin/logins.mjs
+// covers: desk/bin/token-pass-usage.mjs desk/bin/endpoint-subscriptions.mjs desk/bin/quota-snapshot.mjs desk/bin/desk-env-cli.mjs desk/bin/logins.mjs desk/bin/go-usage.mjs desk/bin/endpoint-proxy.mjs
 // The credits answer and the scope check read from the recorded answers in
 // tests/fixtures/vercel-token-pass-credits.json, through a fake fetch and, for desk-env, a local stand-in
 // gateway named by DESK_TEST_VERCEL_GATEWAY_URL under a scratch HOME. Nothing reaches Vercel.
@@ -137,6 +137,31 @@ const other = await run('model', '3', 'anthropic/claude-haiku-4.5');
 t('a model that is not one of them is refused', [other.code !== 0, other.err.includes('is not one of #3 vercel-token-pass studia\'s models'), fileNow() === snapModel], [true, true, true]);
 t('AC7 the current one is marked', (await run('models', '3')).out.includes('vercel-token-pass/moonshotai/kimi-k3.1-pro  not benched  (#3 vercel-token-pass studia codes with it)'), true);
 server.close();
+
+// DS-1767: the start gate reads the credit, and only a credit-used-up 403 is a limit.
+const GU = await import(join(BIN, 'go-usage.mjs'));
+const P = await import(join(BIN, 'endpoint-proxy.mjs'));
+const read = (answer) => async () => ({ state: 'accepted', credit: TP.parseCredits(FX[answer]).credit, at: NOW });
+const RESET = Date.parse('2027-01-17T00:00:00.000Z') / 1000;
+const zero = await TP.tokenPassGate({}, { check: read('exhausted') });
+t('DS-1767 AC2 $0 of credit is a limit naming the reset date', zero,
+  { why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', resetsAt: RESET });
+const low = await TP.tokenPassGate({}, { check: read('low') });
+t('DS-1767 AC3 under $5 is a limit naming the amount left', [low.kind, low.why.includes('$3.20 of credit left'), low.resetsAt], ['limit', true, RESET]);
+t('DS-1767 AC1 credit left starts work', await TP.tokenPassGate({}, { check: read('active') }), { why: null, kind: null, resetsAt: null });
+t('DS-1767 a balance Vercel cannot read is held as at its limit', (await TP.tokenPassGate({}, { check: read('remaining_null') })).why,
+  'unreadable, so held as at its limit (the Vercel Token Pass credit is unknown: Vercel cannot read the balance now)');
+t('DS-1767 a refused key is a key failure, not a limit', await TP.tokenPassGate({}, { check: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) }),
+  { why: 'key refused (Vercel answered 401: the key is not valid)', kind: 'key', resetsAt: null });
+const tpRow = { tool: 'vercel-token-pass', name: 'studia', dir: join(CFG, 'scoped.key'), model: 'vercel-token-pass/zai/glm-5.3', n: 3 };
+const gate = await GU.goStartGate(tpRow, { subs: [tpRow], checkTokenPass: read('exhausted'), check: () => { throw new Error('a Token Pass key went to OpenCode'); } });
+t('DS-1767 AC2 the pass\'s start gate holds a Token Pass subscription on its credit', [gate.kind, gate.resetsAt, gate.sub.n], ['limit', RESET, 3]);
+const used = FX.credit_used_up, probe = FX.scoped_probe;
+t('DS-1767 AC4 the credit-used-up 403 is Token Pass\'s credit used up', TP.creditUsedUp(used.status, used.body), true);
+t('DS-1767 AC6 a 403 for a model Token Pass does not serve is not', TP.creditUsedUp(probe.status, probe.body), false);
+t('DS-1767 AC6 nor is another status with the same message', TP.creditUsedUp(429, used.body), false);
+t('DS-1767 AC4 the proxy records the credit-used-up 403 as such', P.responseValue(403, JSON.stringify(used.body), 'application/json'), { error: 403, credit: true });
+t('DS-1767 AC6 and any other 403 as an error alone', [P.responseValue(403, JSON.stringify(probe.body), 'application/json'), P.responseValue(403, '<html>blocked</html>', 'text/html')], [{ error: 403 }, { error: 403 }]);
 
 console.log(fails ? `${fails} FAIL` : 'all checks passed');
 process.exit(fails ? 1 : 0);
