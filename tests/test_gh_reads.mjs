@@ -126,7 +126,7 @@ const BG = { DESK_GH_ROLE: 'background' };
 const READ = ['pr', 'view', '12', '--repo', 'acme/widgets', '--json', 'state'];
 
 // deny
-const DENY = machine({ 'gh-direct-reads': 'deny' }), LDENY = join(T, 'calls-deny');
+const DENY = machine({ 'gh-direct-reads': 'deny', 'gh-call-log': 'off' }), LDENY = join(T, 'calls-deny');
 let r = run(LDENY, DENY, READ, BG);
 t('AC4 deny: a background read outside the mirror is refused with the budget exit code, not sent', [r.status, sent(r)], [BUDGET_EXIT, false]);
 t('AC4 its message names the row', [r.stderr.includes('bypasses the GitHub mirror'), r.stderr.includes('gh-direct-reads row is deny')], [true, true]);
