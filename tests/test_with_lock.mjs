@@ -737,11 +737,17 @@ try {
     r.stdout.includes(`jest_${b36} -> ${join(cache, 'jest')}`), true);
   t('#1382 AC2 DS-1690 a run folder whose pid is gone is removed with its /tmp link, anything else in runs or /tmp is left',
     [existsSync(join(cache, 'runs', dead)), isLink(gone), existsSync(join(cache, 'runs', 'notapid')), isLink(others)], [false, false, true, true]);
-  const listen = 'const s = require("net").createServer().listen(require("path").join(process.env.TMPDIR, "desk-test.sock"), () => s.close(() => console.log(process.env.TMPDIR, "listened"))).on("error", (e) => console.log(process.env.TMPDIR, e.code))';
+  const listen = [
+    'const net = require("net"), at = require("path").join(process.env.TMPDIR, "desk-test.sock"), say = (...w) => console.log(process.env.TMPDIR, ...w);',
+    'const s = net.createServer((c) => c.end()).on("error", (e) => say(e.code)).listen(at, () => {',
+    '  const c = net.connect(at, () => { c.destroy(); s.close(() => say("listened", "connected")); }).on("error", (e) => s.close(() => say("listened", e.code)));',
+    '});',
+  ].join('\n');
   const sock = spawnSync('bash', [script, 'test', '--', process.execPath, '-e', listen], { env: { ...base, DESK_AUTOPILOT_WORKER: '1' }, encoding: 'utf8' });
-  const [sockTmp, said] = sock.stdout.trim().split(' ');
+  const [sockTmp, said, joined] = sock.stdout.trim().split(' ');
   made.push(sockTmp);
   t('DS-1690 AC2 a Unix socket made in that TMPDIR listens', [sock.status, said], [0, 'listened']);
+  t('DS-1775 AC3 a client connects to that socket without error', joined, 'connected');
   t('#1382 AC2 a typecheck, and a run outside a worker, keep the TMPDIR they were given',
     [tmpOf({ ...base, DESK_AUTOPILOT_WORKER: '1', TMPDIR: C }, 'tsc').stdout.split('\n')[0], tmpOf({ ...base, TMPDIR: C }).stdout.split('\n')[0]], [C, C]);
 }

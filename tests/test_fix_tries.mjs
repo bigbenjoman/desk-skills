@@ -17,6 +17,7 @@ import {
   namedSuite,
 } from '../desk/bin/diagnose.mjs';
 import {
+  NO_FAILURE_MARKERS,
   errorLinesIn,
   pathsIn,
   readError,
@@ -46,6 +47,7 @@ import {
   budgetSpent,
   budgetTries,
   captureTry,
+  cleanApprovalText,
   confirmMergeable,
   conflictFix,
   conflictSpent,
@@ -132,6 +134,7 @@ import {
 } from '../desk/bin/undraft.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import {
+  PULLBOT_APPROVAL,
   PULLBOT_CLEAN_COUNTS,
   PULLBOT_SHA,
   pullbotRound,
@@ -1476,6 +1479,18 @@ t('#1249 counts that leave a severity unnamed are feedback', bodyFeedback('p1=0 
 t('#1249 counts all 0 decide, whatever the body lists', bodyFeedback('p0=0 p1=0 p2=0\n- P1 src/a.ts:10 race\n  — refuted. The lock at src/a.ts:20 serialises it.'), false);
 t('#737 externalTry is undefined with no external check red', externalTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE }), undefined);
 t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'tests', status: 'in_progress' }, red('🔐 Review gate', '88')]), extCtx(extPl([bot(HEAD, 'P0')]))), null);
+// DS-1711: a clean PullBot approval in its own words (no counts, no marker) is no feedback.
+const approved1711 = `PullBot reviewed ${HEAD.slice(0, 7)} and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot`;
+const protLine1711 = 'Approval required — 2 protected file(s): `prisma/migrations/1_init/migration.sql`, `prisma/schema.prisma`';
+const ex1711 = externalTry(tk(), pr([ok('tests'), { ...red('🔐 Review gate', '88'), errors: [protLine1711] }]), extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])));
+t('DS-1711 AC1 a clean approval at the head starts no feedback try', ex1711?.call === 'requeue' || ex1711?.feedback === true, false);
+t('DS-1711 AC2 red on a protected-path approval, it is stuck on that approval, as a red check needs-you reads', ex1711?.why, 'still red: its "🔐 Review gate" check asks a person\'s approval for protected files, and agent-pullbot reviewed the head with nothing to work');
+t('DS-1711 with no approval asked, a clean approval is a red check with nothing to work, as before', /re-run the check if its run started before that review/.test(externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])))?.why ?? ''), true);
+t('DS-1711 an approval listing an open finding is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, with one fix first:\n- P1 `src/a.ts:3` drops the row', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 an approval asking for a change in prose is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, but please rename the helper before it merges.', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
+t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
+t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.', 'Approved. No issues apart from the missing null check in parse.', 'Approved. I found no issues in the parser, the retry loop never exits.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false,false,false');
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.
@@ -1731,6 +1746,24 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+
+  // DS-1776: a Playwright job's failed log, passed and skipped titles naming errors beside two failures.
+  const E2E = readFileSync(new URL('./fixtures/ds-1776-e2e-log.txt', import.meta.url), 'utf8');
+  const e2eLines = errorLinesIn(E2E);
+  t('DS-1776 AC1 an end-to-end log\'s error lines are its failure headings, their Error lines, then a failed mark', e2eLines.join('|'), [
+    '1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code', 'Error: expect(received).toBe(expected) // Object.is equality',
+    '2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation', 'Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)',
+    '✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)'].join('|'));
+  t('DS-1776 AC2 no passed or skipped test is quoted', e2eLines.some((l) => /^[✓-]\s|declined|failed upload|validation error|error report|404 page/.test(l)), false);
+  const e2eCall = (lines) => fixCall(tk({ fix_tries: spentTries }), pr([named({ error: null, errors: [], log_errors: lines })]), ctx());
+  t('DS-1776 AC4 the failed test\'s rate limit now reaches the fix call', e2eCall(e2eLines)?.why.includes('names a rate limit ("Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)")'), true);
+  const e2eBrief = fixBrief(tk({ fix: e2eCall(errorLinesIn(E2E.replace('429 Too Many Requests (rate limit exceeded)', 'the inbox stayed empty'))).fix }));
+  t('DS-1776 AC4 the extra try\'s brief quotes the failures', e2eBrief.includes('- tests: Error: Email provider rejected the send: the inbox stayed empty'), true);
+  t('DS-1776 AC4 and no passed or skipped test', /retries a failed upload|emails the error report|card is declined|validation error/.test(e2eBrief), false);
+  const unmarked = errorLinesIn(['Running 2 tests using 1 worker', '  -  1 [chromium] › a.spec.ts:3:7 › a › reports an error', 'Error: worker process exited unexpectedly', '  1 skipped', '  1 interrupted', '##[error]Process completed with exit code 1.']
+    .map((l) => `e2e\tRun\t2026-12-18T10:00:00.0Z ${l}`).join('\n'));
+  t('DS-1776 AC3 with no failure marker, the log\'s last lines and a line saying so', unmarked.join('|'), ['Running 2 tests using 1 worker', 'Error: worker process exited unexpectedly', '1 skipped', '1 interrupted', NO_FAILURE_MARKERS].join('|'));
+  t('DS-1776 out of scope: another runner\'s log is read as before', errorLinesIn('job\tRun\t2026-11-04T10:00:00.000Z ✓ passes\njob\tRun\t2026-11-04T10:00:01.000Z ReferenceError: x').join('|'), 'ReferenceError: x');
 }
 
 // Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the
