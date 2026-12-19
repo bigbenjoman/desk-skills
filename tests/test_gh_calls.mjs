@@ -214,7 +214,7 @@ const n = lines().length;
 r = run(['pr', 'list'], { DESK_MACHINE: OFF, STUB_EXIT: '2' });
 t('AC6 set off while the wrapper is on PATH: gh runs as ever, nothing logged', [r.status, r.stdout, lines().length], [2, 'stub: pr list\n', n]);
 const row = behaviourOf('gh-call-log');
-t('AC6 the behaviour is a machine row, off unless set on', [row?.where, row?.default], ['machine', 'off']);
+t('AC6 the behaviour is a machine row, on unless set off', [row?.where, row?.default], ['machine', 'on']);
 t('AC6 the registry still reads', registryProblems(BEHAVIOURS), []);
 
 // A rate-limit refusal gh cached is deleted before the next call that reaches the API, so gh asks

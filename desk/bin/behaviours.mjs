@@ -69,7 +69,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'while the Claude coding default is at its usage limit, new coding work moves to OpenCode Go or Codex in the order vendor-fallback-order sets, one subscription per vendor, and back to Claude at its reset' },
   { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: true,
     what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
-  { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: true,
+  { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'on', isNew: false,
     what: 'every gh a desk-started process runs is logged by desk\'s gh wrapper, with its caller, role and token identity, to the machine\'s GitHub call log (desk-gh calls); off still runs gh through the wrapper, unlogged' },
   { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: true,
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
