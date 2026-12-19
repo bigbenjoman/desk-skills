@@ -21,6 +21,7 @@
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
 
+import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
 import {
   REGISTRY,
@@ -38,6 +39,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+
+// §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
+// slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
+// caller honours it) wins over the row. Throws on a folder outside the repo.
+export function designDirOf(raw, override) {
+  const given = String(override || [].concat(raw ?? [])[0] || '').trim().replace(/^`|`$/g, '');
+  const v = given && !/^todo\b/i.test(given) ? given : 'docs/design/';
+  if (isNone(v)) return null;
+  const rel = posix.normalize(v.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (rel === '.' || rel === '..' || rel.startsWith('/') || rel.startsWith('../')) {
+    throw new DeskConfigError(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
 
 // ---- the row grammars ------------------------------------------------------------------------
 // desk-env re-exports each under the same name.
@@ -350,6 +365,9 @@ export function parseLevers(items) {
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const RESUME_STAGES = Object.freeze(['3', '4', '4b', '5', '6', '7', '8', '9']);
 export const EFFORT_STARTS = Object.freeze(['0', ...RESUME_STAGES, 'task', 'resume']);
+// The worker starts: every start a worker makes but a review round's (4b) and Stage 7's. The
+// worker-model and effort levers are weighed on these, and the effort lever's arm sets these alone.
+export const WORKER_STARTS = Object.freeze(EFFORT_STARTS.filter((s) => !['4b', '7'].includes(s)));
 export function parseWorkerEffort(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Worker effort" is "${row}" — ${why}want \`none\`, or \`<start>=<effort>\` pairs: a start of ${EFFORT_STARTS.join(', ')}, and an effort of ${EFFORTS.join(', ')}. Refusing to guess.`);
@@ -735,6 +753,7 @@ export const TYPES = Object.freeze({
   concurrency: matching('`<default> / <cap>`', (s) => /^\d+(\s*\/\s*\d+)?$/.test(s), (s) => s.match(/\d+/g).map(Number)),
   times: cell(matching('local HH:MM times', (items) => checkinTimesOf(items).length > 0 && checkinTimesOf(items).every((t) => CHECKIN_TIME.test(t)), checkinTimesOf)),
   'yes-no': oneOf('yes', 'no'),
+  'yes-no-unknown': oneOf('yes', 'no', 'unknown'),
   'on-off': oneOf('on', 'off'),
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
@@ -937,6 +956,7 @@ export const ROWS = Object.freeze([
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
   v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
+  v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
   v('borrow-idle', '3b', 'Borrow idle workers', 'on-off', 'off', behaviour('borrow-idle')),
@@ -953,7 +973,6 @@ export const ROWS = Object.freeze([
   v('clears-when-max-hours', '3b', 'Show a park a pass checks after (hours)', 'number', '24', dflt('24')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
   v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
-  v('fallback-at', '3b', 'Switch to the fallback login at %', 'whole', '95', dflt('100', { machine: 'fallback-login-pct' })),
   v('maintenance-window', '3b', 'Maintenance window', 'text', 'Mon 06:30 UTC', dflt('none')),
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
@@ -1128,6 +1147,7 @@ export const ROWS = Object.freeze([
   l('vercel', '4', 'Vercel', 'text', ['acme-team', 'web: prj_0a1b2c3d']),
   l('slack-channels', '4', 'Slack channels', 'text', ['#widgets-dev']),
   v('checkout-destination', '4', 'Check-out destination', 'text', '#standup'),
+  v('roadmap-page', '4', 'Roadmap page', 'text', 'https://acme.atlassian.net/wiki/spaces/ENG/pages/65870/Roadmap', dflt('none')),
   // §4 Sentry
   v('sentry-org', '4', 'Sentry org', 'text', 'acme'),
   l('sentry-projects', '4', 'Sentry projects', 'text', ['voicepa-web', 'voicepa-api']),

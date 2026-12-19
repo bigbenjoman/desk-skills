@@ -53,7 +53,7 @@ const deskBin = [
   join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'desk', 'bin'),
 ].filter(Boolean).find((d) => DESK_MODULES.every((f) => existsSync(join(d, f))))
 if (!deskBin) { console.error(`groom-scan: ${DESK_MODULES.join(' and ')} not found in desk/bin. Run install.sh from desk-skills.`); process.exit(2) }
-const { sections } = await import(pathToFileURL(join(deskBin, 'desk-design.mjs')).href)
+const { sections, plainText } = await import(pathToFileURL(join(deskBin, 'desk-design.mjs')).href)
 const { namedBatches } = await import(pathToFileURL(join(deskBin, 'batches.mjs')).href)
 const deskEnv = await import(pathToFileURL(join(deskBin, 'desk-env.mjs')).href)
 const { BATCHES_DIR } = deskEnv
@@ -72,8 +72,8 @@ const isEpic = (i) => /^epic$/i.test(i.type) || i.level === 1
 const quote = (s) => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > 140 ? `${t.slice(0, 137)}...` : t }
 const shq = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`)
 
-// Jira wiki text as prose: escapes dropped, {{monospace}} kept as `code` so spans read one way.
-export const plain = (wiki) => String(wiki ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1').replace(/\{\{(.*?)\}\}/g, '`$1`')
+// Jira wiki text as prose: escapes dropped (desk-design plainText), {{monospace}} kept as `code` so spans read one way.
+export const plain = (wiki) => plainText(wiki).replace(/\{\{(.*?)\}\}/g, '`$1`')
 
 // One open ticket from `desk-jira get --json`, reduced to what the checks read.
 export function ticketOf(issue, fieldIds = []) {

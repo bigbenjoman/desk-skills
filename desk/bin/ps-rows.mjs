@@ -27,9 +27,11 @@ export function parsePs(text, columns) {
   return rows;
 }
 
-export const psArgs = (columns) => ['-ww', '-axo', columns];
-// One `ps` for `columns`, as spawnSync's result. `env` adds to ps's environment.
-export const runPs = (columns, env = {}) => spawnSync('ps', psArgs(columns), { encoding: 'utf8', maxBuffer: PS_MAX_BUFFER, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+// Every process, or with `pids` only those.
+export const psArgs = (columns, pids) => (pids ? ['-o', columns, '-p', pids.join(',')] : ['-ww', '-axo', columns]);
+// One `ps` for `columns`, as spawnSync's result. `env` adds to ps's environment; `pids` narrows it
+// (psArgs), and `timeout` (ms) ends a ps that hangs.
+export const runPs = (columns, env = {}, { pids, timeout } = {}) => spawnSync('ps', psArgs(columns, pids), { encoding: 'utf8', maxBuffer: PS_MAX_BUFFER, timeout, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
 
 // Every process, read whole from one `ps`. Throws when ps cannot be read, rather than giving a
 // partial or empty list. `env` adds to ps's environment (e.g. TZ and LC_ALL for lstart); `run` gives

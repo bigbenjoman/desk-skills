@@ -5,8 +5,11 @@
 //   a write's one confirming read       DESK_GH_CONFIRM=1 (gh-confirm.mjs, the merge driver)
 //   a read made live, the mirror down   DESK_GH_MIRROR=degraded (mirror/reads.mjs)
 //   a PR's body or comments             `gh pr view <n> --json` naming only body and comments, or a GET
-//                                       of an issue's or PR's comments (live until DS-1273)
-//   the ci-main-red issue list          `gh issue list --label ci-main-red` (live until DS-1273)
+//                                       of an issue's or PR's comments: those the mirror cannot answer
+//                                       (mirror/reads.mjs textRead: the relay polling, a copy not fresh,
+//                                       comments dirty)
+//   the ci-main-red issue list          `gh issue list --label ci-main-red`, where the mirror holds no
+//                                       current list (mirror/reads.mjs issuesRead)
 //   health's hourly login check         `gh auth status` (health.mjs)
 //
 // Any other background read bypasses the mirror. The machine profile's `gh-direct-reads` row says

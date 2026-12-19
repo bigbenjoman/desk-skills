@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { PULLBOT_APPROVAL } from './fixtures/pullbot-review.mjs';
 import { scratch } from './scratch.mjs';
 const require = createRequire(import.meta.url);
 // This file runs as two CI suites, each with its own CPU budget. Both run its top-level setup and
@@ -319,6 +320,19 @@ t('AC10 nothing anywhere', N.listText(N.collect({ repos: quiet })), 'Nothing nee
 const b1 = cli('record', 'beta', 'B-1', 'resume', 'the v2 one');
 t('AC15 answered, not requeued', `${b1.code} ${queueOf('beta').tickets['B-1'].state} ${answers().at(-1).args.join(' ')}`, '0 parked B-1 --all the v2 one');
 t('AC15 the session to message is named, with the requeue', /^MESSAGE beta-batch: B-1 was answered .*queue\.mjs requeue B-1/m.test(b1.out), true);
+// DS-737: a record that succeeds from the command line goes to the machine's records log, readable
+// only by this user; one refused is not logged.
+const recordsLog = join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl');
+const logged737 = () => (existsSync(recordsLog) ? readFileSync(recordsLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const b1Log = logged737().at(-1);
+t('DS-737 the record is logged with its batch, key, action and first line', JSON.stringify([b1Log?.batch, b1Log?.key, b1Log?.action, b1Log?.line, !Number.isNaN(Date.parse(b1Log?.at))]),
+  JSON.stringify(['beta', 'B-1', 'resume', b1.out.split('\n')[0], true]));
+t('DS-737 the records log is chmod 600', (statSync(recordsLog).mode & 0o777).toString(8), '600');
+t('DS-737 readRecords reads it back', N.readRecords({ path: recordsLog }).at(-1)?.key, 'B-1');
+t('DS-737 readRecords leaves out entries before `since`', N.readRecords({ path: recordsLog, since: Date.now() + 60_000 }).length, 0);
+const nLogged = logged737().length;
+cli('record', 'nosuchrepo', 'Z-1', 'done');
+t('DS-737 a refused record is not logged', logged737().length, nLogged);
 // DS-297 AC1: marked answered, so desk-q shows it waiting on the session, and it is not asked again.
 const betaRow = () => loadRepos().find((r) => r.name === 'beta').rows.find((x) => x.t.key === 'B-1');
 t('DS-297 AC1 the park is marked answered', typeof queueOf('beta').tickets['B-1'].park?.answered, 'string');
@@ -406,6 +420,12 @@ t('DS-310 AC3 the answer went through answer.mjs for the named batch', JSON.stri
 t('DS-310 AC3 the ticket is requeued in the named batch', `${x2.code} ${xQueue().tickets['X-2'].state}`, '0 triaged');
 const x3 = N.record({ word: 'alpha', ticket: 'X-3', action: 'resume', text: 'the plain one' });
 t('DS-310 AC3 a repo\'s name finds the batch that holds the ticket', `${x3.ok} ${answers().at(-1).queue === xq} ${xQueue().tickets['X-3'].state} ${queueOf('alpha').tickets['X-3']}`, 'true true triaged undefined');
+// DS-737: the records log names the batch the answer went to as list --json does, however the repo was typed.
+writeFileSync(xq, JSON.stringify({ ...xQueue(), tickets: { ...xQueue().tickets, 'X-4': { key: 'X-4', added_at: minsAgo(600), ...parked('A', 5, 'Which header?') } } }));
+const x4 = cli('record', 'ALPHA', 'X-4', 'resume', 'the tall one');
+const x4Log = existsSync(join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl'))
+  ? JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'needs-you-records.jsonl'), 'utf8').trim().split('\n').at(-1)) : null;
+t('DS-737 a record typed with the repo\'s name logs the named batch that holds the ticket', `${x4.code} ${x4Log?.key} ${x4Log?.batch}`, '0 X-4 alpha:X-1');
 
 // ---- DS-279: every row desk-q puts in Needs you is asked about: a worker that gave up, and a PR only you move.
 put('eta', { port: 3700, beat: 1, supervised: true, tickets: {
@@ -976,6 +996,9 @@ t('DS-344 AC5 its note names the limit and how many workers wait', /^held on the
 const lambdaText = N.listText(lambdaC);
 t(`DS-1300 AC1 the list says nothing needs you, and when the hold lifts (${lambdaText})`, /^Nothing needs you in lambda\. Lifts by itself: held on the weekly usage limit until .+\.$/.test(lambdaText), true);
 t('DS-1300 AC3 desk-q\'s count agrees with needs-you\'s over the same state', `${N.needsCount(loadRepos().find((r) => r.name === 'lambda')).shown} ${lambda.filter((i) => !N.forSession(i)).length}`, '0 0');
+// DS-737, carried onto DS-1300's note: the hold's JSON carries its reset as an ISO time.
+t('DS-737 a usage hold\'s JSON carries its reset as an ISO time', N.listItems({ word: 'lambda' }).usage.find((u) => u.key === 'usage-limit')?.resets_at, new Date(wreset * 1000).toISOString());
+t('DS-737 an item carries no resets_at', N.listItems({ word: 'beta' }).items.some((i) => 'resets_at' in i), false);
 t('DS-1300 AC2 done on the hold is recorded', N.record({ word: 'lambda', ticket: 'usage-limit', action: 'done' }).ok, true);
 t('DS-1300 AC2 once done, the same hold is not shown again', N.collect({ word: 'lambda' }).usage.length, 0);
 put('lambda', { port: 4100, beat: 1, supervised: true, batch: { usage_hold: { since: minsAgo(1), type: 'seven_day', resets_at: wreset + 7 * 86400, paused: [] } }, tickets: {
@@ -1106,6 +1129,8 @@ t('DS-1521 AC1 a review body the try quoted is said in its own words, never by i
   `PR #98 still has review feedback open desk's own repairs did not fix: agent-pullbot's review: "${waitBody}". It waits on @carol: hand it to them, or fix, reply or accept it yourself; desk then merges it once its checks are green.`);
 t('DS-1521 AC1 a stuck reason from before that names the body by its label reads the body from GitHub', fb['F-2']?.need.includes(`agent-pullbot's review: "${waitBody}"`), true);
 t('DS-1521 AC2 a body that waits on another person recommends handing it to them, then fix, reply and accept', names(fb['F-1']), 'hand carol*,fix,reply,accept,resume,done,not-now');
+t('a feedback item says reply needs text, as record refuses it without, and the other options do not',
+  N.listItems({ word: 'fb1521', reads: null }).items.find((i) => i.key === 'F-3')?.actions.filter((a) => ['fix', 'reply', 'accept'].includes(a.action)).map((a) => `${a.action}=${a.needs_text}`).join(), 'fix=false,reply=true,accept=false');
 t('DS-1521 AC4 the recommended hand says why, and what happens next', fb['F-1']?.actions[0][1],
   'the review waits on @carol, which no code change settles: hand posts a PR comment asking @carol for what is needed and requests their review on GitHub, and the PR stays here until their review clears it');
 t('DS-1521 AC2 threads in the code recommend fix, and number each finding', `${names(fb['F-3'])} | ${fb['F-3']?.need}`,
@@ -1315,7 +1340,8 @@ t('DS-499 AC3 a line naming neither cause is as today', `${v1['V-5']?.need} | ${
 t('DS-499 AC1 beside a check a person fixes, that check is asked for and the approval said after it', v1['V-6']?.need, `PR #126: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. It also needs Chris Anthony's approval: it changes a database migration and the database schema.`);
 t('DS-499 AC2 beside another red check there is no waiting to do', v1['V-6']?.actions.map(([a]) => a).join(), 'done,resume,not-now');
 t('DS-499 AC1 a §4 State check the driver noted reads the same', v1['V-7']?.need, `PR #127 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
-t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,done,resume,not-now');
+// DS-1711 AC2: with a code reviewer to ask, handing it to them for the approval is offered after waiting.
+t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,hand mousedown,done,resume,not-now');
 t('DS-499 AC2 waiting is not an action on any other PR', N.record({ word: 'phi', ticket: 'V-5', action: 'waiting' }).ok, false);
 t('DS-499 AC2 waiting is recorded', N.record({ word: 'phi', ticket: 'V-1', action: 'waiting' }).ok, true);
 N.record({ word: 'phi', ticket: 'V-8', action: 'waiting' });
@@ -1333,6 +1359,41 @@ put('omega499', { port: 4650, beat: 1, supervised: true, merge: 'yes', people: {
 t('DS-499 AC1 no reviewer falls back to the product owner', N.collect({ word: 'chi' }).items[0]?.need.startsWith('PR #131 needs Sam\'s approval:'), true);
 t('DS-499 AC1 neither row: a person with approval rights', N.collect({ word: 'psi' }).items[0]?.need.startsWith('PR #132 needs approval from a person with approval rights:'), true);
 t('DS-499 AC1 a row that is the user', N.collect({ word: 'omega499' }).items[0]?.need.startsWith('PR #133 needs your approval:'), true);
+t('DS-1711 AC2 no hand is offered where no code reviewer other than you is named', ['chi', 'omega499'].map((w) => N.collect({ word: w }).items[0]?.actions.some(([a]) => a.startsWith('hand'))).join(), 'false,false');
+// ---- DS-1711: a clean PullBot approval quoted in a review feedback stuck reason is no feedback. Beside a
+// review gate asking a person's approval for protected files, that approval is the item, offered to the code reviewer.
+const clean1711 = 'PullBot reviewed 90de3f6 and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot';
+const noSha1711 = clean1711.replace(' 90de3f6', ''); // an item still listed names no commit
+const fbWhy1711 =`review feedback still open after 2 fix tries: agent-pullbot's review body — "${clean1711}"`;
+const fbTry1711 = (pr) => ({ try: 2, kind: 'feedback', pr, head: `h${pr}`, external: { login: 'agent-pullbot', check: GATE }, threads: [{ id: null, body: true, whole: true, open_only: true, text: `agent-pullbot's review body: ${clean1711}` }] });
+put('ds1711', { port: 4671, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)' }, tickets: {
+  'K-1': stuckPr(141, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }),
+  'K-2': { ...stuckPr(142, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries, fix: fbTry1711(142) },
+  'K-3': stuckPr(143, [gateRed('Review gate failed: no approval yet'), ...passed], { why: fbWhy1711 }),
+  'K-4': stuckPr(144, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved, but please rename the helper first: P1=1"` }),
+  'K-5': stuckPr(145, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "This cannot be approved yet: the migration drops users.email with no backfill."` }),
+  'K-6': stuckPr(146, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body, changes requested — "${noSha1711}"` }),
+  'K-7': stuckPr(147, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved. ${'Found no findings. '.repeat(14)}…"` }),
+  'K-8': { ...stuckPr(148, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries,
+    fix: { ...fbTry1711(148), decision: 'COMMENTED', threads: [{ id: null, body: true, whole: true, text: `agent-pullbot's review body: ${noSha1711}` }] } },
+  'K-9': stuckPr(149, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "${PULLBOT_APPROVAL}"` }),
+} });
+const k1711 = Object.fromEntries(N.collect({ word: 'ds1711' }).items.map((i) => [i.t.key, i]));
+t('DS-1711 AC1 AC2 a clean approval is not listed as feedback: the item asks the protected-path approval', k1711['K-1']?.need, `PR #141 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 AC2 the same for PullBot\'s own approval body', k1711['K-9']?.need, `PR #149 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 the same where the last feedback try quoted the approval',k1711['K-2']?.need, `PR #142 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC2 it offers waiting, then handing it to the code reviewer for that approval, and no fix, reply or accept', `${names(k1711['K-1'])} | ${k1711['K-1']?.actions.find(([a]) => a.startsWith('hand'))?.[2]}`,
+  'waiting*,hand mousedown,done,resume,not-now | @mousedown is the code reviewer: hand posts a PR comment asking @mousedown for that approval and requests their review on GitHub, and the PR stays here until their approval clears it');
+t('DS-1711 AC1 with no approval asked, the clean approval is still no feedback, and nothing is offered to fix', `${k1711['K-3']?.need} | ${names(k1711['K-3'])}`,
+  `PR #143's review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; desk then merges it once its checks are green. | done*,resume,not-now`);
+t('DS-1711 a body counting a finding is feedback, as before', k1711['K-4']?.need.startsWith('PR #144 still has review feedback open'), true);
+t('DS-1711 a refusal naming approval, changes requested, a cut quote or a try that read no approval is feedback', ['K-5', 'K-6', 'K-7', 'K-8'].map((k) => /^PR #14\d still has review feedback open/.test(k1711[k]?.need ?? '')).join(), 'true,true,true,true');
+onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h141', reviewRequests: [{ login: 'mousedown' }] });
+ghCalls.length = 0;
+const hand1711 = N.record({ word: 'ds1711', ticket: 'K-1', action: 'hand', reads: fbReads() });
+t('DS-1711 AC3 hand comments asking the code reviewer for the approval and requests their review, read back', `${hand1711.ok} ${ghCalls.map((a) => a.slice(0, 2).join(' ')).join(', ')} ${ghCalls[1]?.at(-1)}`, 'true pr comment, pr edit mousedown');
+t('DS-1711 AC3 the comment asks for the protected-path approval and quotes no review', ghCalls[0]?.at(-1),
+  "@mousedown, PR #141 waits on your approval: it changes a database migration and the database schema. No code change clears it, only an approving review on GitHub at its latest commit. Please review and approve it.\n\nHanded to you through desk-needs-you: your review settles it.");
 // A PR the pass sent to a protected-files try, as applyFix and queue.mjs requeue leave it (triaged, its
 // stuck reason cleared), then running; and one back at done once its worker kept the file.
 const pkgLine = 'Approval required — 1 protected file(s): `apps/portal/apps/web/package.json`.';
@@ -1744,8 +1805,7 @@ t('DS-701 the "waiting behind" count is in the item', ['W-1', 'W-3', 'W-2'].map(
 t('DS-701 its question is the listed need, word for word', ji701['W-1']?.question, need657('W-1'));
 t('DS-701 a PRODUCTION BROKEN park is marked so', `${ji701['W-3']?.production_broken} ${ji701['W-1']?.production_broken}`, 'true false');
 t('DS-701 the item names its batch, key, kind and ticket, and its actions with the recommendation', JSON.stringify((({ id, batch, key, kind, ticket, actions }) => ({ id, batch, key, kind, ticket, first: actions[0] }))(ji701['W-1'])),
-  JSON.stringify({ id: 'wait657:W-1:parked', batch: 'wait657', key: 'W-1', kind: 'parked', ticket: 'W-1', first: { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null } }));
-t('DS-701 an item waiting on its own has no cause', ji701['W-1']?.cause, null);
+  JSON.stringify({ id: 'wait657:W-1:parked', batch: 'wait657', key: 'W-1', kind: 'parked', ticket: 'W-1', first: { action: 'resume', recommended: true, why: 'a worker finishes it once it has your answer', note: null, needs_text: true } }));t('DS-701 an item waiting on its own has no cause', ji701['W-1']?.cause, null);
 t('DS-701 without settling, it says so and settles nothing', `${j701.settled} ${j701.settled_lines.length} ${j701.v}`, 'false 0 1');
 t('DS-701 its queue carries its age', j701.inputs.queues.map((x) => `${x.batch} ${typeof x.age_s}`).join(), 'wait657 number');
 // A repo-level item counts and ranks the same: an unset row's group by the tickets held behind its
@@ -2337,16 +2397,36 @@ t('DS-389 AC7 done checks the copies again, and clears once none is behind', `${
 const ART1 = 'https://claude.ai/design/p/art-one';
 const ART2 = 'https://claude.ai/public/artifacts/spec-two';
 const artPark = (urls) => BS.designPark({ design: { canvases: urls.map((url) => ({ url, saved: null, snapshot: null })) } });
+// DS-1291: R-4's design is published on a design ref only, in na's origin: a local repository, so
+// reading the design refs reaches no network.
+const ART3 = 'https://claude.ai/design/p/art-three';
+const naOrigin = join(T, 'na-origin.git');
+spawnSync('git', ['init', '-q', '--bare', naOrigin]);
+const naPub = join(T, 'na-pub');
+mkdirSync(naPub, { recursive: true });
+spawnSync('git', ['init', '-q', naPub]);
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART3, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-4']);
 put('na', { port: 5400, beat: 1, supervised: true, tickets: {
   'R-1': parked('A', 40, artPark([ART1])),
   'R-2': parked('A', 30, artPark([ART1, ART2])),
   'R-3': parked('A', 20, 'Which copy?'),
+  'R-4': parked('A', 10, artPark([ART3])),
 } });
-const na = () => N.collect({ word: 'na' }).items;
+spawnSync('git', ['-C', join(T, 'repos', 'na'), 'remote', 'set-url', 'origin', naOrigin]);
+// The copies are read through needs-you's own read (READS.copies), which runs git on na's clone: these
+// collects are not on the stubs alone, so DS-929 AC1 does not count them.
+const na = (copies = NY.READS.copies) => N.collect({ word: 'na', reads: { ...STUB, copies } }).items;
+t('DS-1291 AC1 a collect given no copies read takes every artifact as unread',
+  na(null).find((i) => i.kind === 'artifacts')?.need.includes(ART3), true);
 t('issue-1381 AC3 the tickets parked on unread artifacts are one item; another park stays its own', na().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'R-3 parked,artifacts artifacts');
 const naRow = na().find((i) => i.kind === 'artifacts');
 t('issue-1381 AC3 its need lists every artifact with the tickets it holds, and the one admit that reads them all',
   [naRow?.need.startsWith('2 tickets (R-1 and R-2) link 2 claude.ai artifacts no session has read'), naRow?.need.includes(`${ART1} (R-1 and R-2); ${ART2} (R-2)`), naRow?.need.includes('/desk-admit R-1 R-2'), naRow?.actions.map((x) => x[0]).join()].join(), 'true,true,true,done,not-now');
+t('DS-1291 AC1 a design published only on a ref is not listed as unsaved; done sends its ticket back',
+  `${naRow?.need.includes(ART3)} ${naRow?.need.includes('R-4 has a copy of each artifact now, and done sends it back too')}`, 'false true');
 t('issue-1381 AC3 the list shows it as one line', here('list', 'na').out.split('\n').filter((l) => l.startsWith('na artifacts artifacts')).length, 1);
 const naState = join(env.HOME, '.desk-autopilot', 'acme__na');
 mkdirSync(join(naState, 'designs', 'R-1'), { recursive: true });
@@ -2354,6 +2434,7 @@ writeFileSync(join(naState, 'designs', 'R-1', 'source.json'), JSON.stringify({ u
 const naDone = N.record({ word: 'na', ticket: 'artifacts', action: 'done' });
 t('issue-1381 AC3 done requeues each ticket whose artifacts all have a snapshot, and names what is still unread',
   `${naDone.ok} ${['R-1', 'R-2', 'R-3'].map((k) => queueOf('na').tickets[k].state).join()} ${naDone.line.includes(`still no copy of R-2 (${ART2})`)}`, 'false triaged,parked,parked true');
+t('DS-1291 AC1 done requeues a ticket whose design is published on a ref', queueOf('na').tickets['R-4'].state, 'triaged');
 // A copy saved on the base (desk-design save or propose, merged) counts as a snapshot does.
 const naRoot = join(T, 'repos', 'na');
 mkdirSync(join(naRoot, 'docs', 'design', 'R-2'), { recursive: true });
@@ -2368,6 +2449,24 @@ t('issue-1381 AC3 done requeues a ticket whose artifact is saved on the base, wi
 const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: 'docs/design/R-1/', snapshot: null }], artifacts: [{ url: ART2, saved: null, snapshot: null }] } };
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
+// A not-now on the artifacts item is keyed on the need the listing words, copies included: with one
+// ticket's design published, the next listing and the queued list still have it put off, and a copy
+// landing for the other brings it back.
+put('nc', { port: 5410, beat: 1, supervised: true, tickets: { 'R-4': parked('A', 10, artPark([ART3])), 'R-5': parked('A', 20, artPark([ART1])) } });
+spawnSync('git', ['-C', join(T, 'repos', 'nc'), 'remote', 'set-url', 'origin', naOrigin]);
+const nc = () => N.collect({ word: 'nc', reads: { ...STUB, copies: NY.READS.copies } });
+const ncQueued = () => N.queuedText({ word: 'nc', repos: loadRepos(Date.now(), 'nc') });
+t('DS-1291 AC1 the artifacts item is on the session-end queued list before it is put off, its published design not worded as unread',
+  `${ncQueued().includes(ART1)} ${ncQueued().includes(ART3)} ${ncQueued().includes('R-4 has a copy of each artifact now')}`, 'true false true');
+const ncOff = N.record({ word: 'nc', ticket: 'artifacts', action: 'not-now' });
+t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing and the queued list',
+  `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff} ${ncQueued().includes(ART1)}`, 'true false 1 false');
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART1, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design R-5']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-5']);
+t('DS-1291 a copy landing since the not-now brings the artifacts item back, saying done sends both',
+  /^2 tickets \(R-[45] and R-[45]\) parked on a claude\.ai artifact that now has a copy/.test(nc().items.find((i) => i.kind === 'artifacts')?.need ?? ''), true);
 
 // ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
 // a browser write is asked per action, as today
@@ -2804,6 +2903,103 @@ if (PART === 1) {
   t('DS-1198 AC1 resume on a park asked before the build requeues it from the start', `${uRes.ok} ${u1.state} ${u1.handoff_stage ?? null} ${u1.handoff ?? null} ${u1.lane}`, 'true triaged null null B');
   t('DS-1198 AC3 the line says it starts from the beginning, not at self-review', `${/nothing was built yet, so it was sent back to a worker that starts from the beginning/.test(uRes.line)} ${/starts at self-review/.test(uRes.line)}`, 'true false');
   t('DS-1198 AC1 the answer is in its briefing', readFileSync(join(env.HOME, '.desk-autopilot', 'acme__ds1198', 'briefings', 'U-1.md'), 'utf8').includes('split agreed: three PRs'), true);
+}
+
+// ---- A resume on a parked ticket a session claimed hands it back as on an unclaimed park,
+// drops the claim and says so; needs-you list shows the claim with that resume.
+if (PART === 1) {
+  const kWt = join(T, 'ds1687-wt');
+  spawnSync('git', ['init', '-q', '-b', 'fix/K-1', kWt]);
+  spawnSync('git', ['-C', kWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
+  const kTr = (s) => { const p = join(env.HOME, '.claude', 'projects', '-x', `${s}.jsonl`); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, '{}\n'); };
+  ['sess-k1', 'sess-k2', 'sess-k4', 'sess-k5'].forEach(kTr);
+  const claimedPark = (session, extra = {}) => ({ ...parked('C', 30, 'lane C: the plan needs agreeing'), branch: 'fix/K-1', worktree: kWt, ...extra,
+    park: { question: 'lane C: the plan needs agreeing', since: minsAgo(30), claim: { session, at: minsAgo(10) } } });
+  put('ds1687', { port: 5420, beat: 1, supervised: true, tickets: {
+    'K-1': claimedPark('sess-k1'),
+    'K-2': claimedPark('sess-k2'),
+    'K-3': { ...claimedPark('sess-k2'), branch: null, worktree: null },
+    'K-4': { ...parked('C', 30, 'lane C: the plan needs agreeing'), branch: 'fix/K-1', worktree: kWt },
+  } });
+  const kq = () => queueOf('ds1687').tickets;
+  const kState = join(env.HOME, '.desk-autopilot', 'acme__ds1687');
+  t('DS-1687 AC4 a claimed park is no item of the person\'s', N.collect({ word: 'ds1687' }).items.some((i) => ['K-1', 'K-2', 'K-3'].includes(i.t.key)), false);
+  const kClaim = N.claim({ word: 'ds1687', item: 'K-4', session: 'sess-k4' });
+  t('DS-1687 a needs-you claim on a park is taken', `${kClaim.ok} ${N.collect({ word: 'ds1687' }).items.some((i) => i.t.key === 'K-4')}`, 'true false');
+  // AC3: list shows each claim, with the resume its item offers.
+  const kJson = N.listItems({ word: 'ds1687', reads: null }).claimed;
+  t('DS-1687 AC3 list --json names each claimed park, its session and its resume',
+    kJson.map((c) => `${c.key}:${c.session}:${c.actions.map((a) => a.action).join('')}`).join(), 'K-1:sess-k1:resume,K-2:sess-k2:resume,K-3:sess-k2:,K-4:sess-k4:resume');
+  t('a claimed park\'s resume says it needs text and is not recommended, as an item\'s would',
+    kJson[0].actions.map((a) => `${a.needs_text} ${a.recommended}`).join(), 'true false');
+  const kList = here('list', 'ds1687').out;
+  t('DS-1687 AC3 list prints the claim with the resume that hands it back',
+    `${/Claimed by session sess-k1: K-1, parked on "lane C: the plan needs agreeing"; once its step is done, record ds1687 K-1 resume "<what was done>" hands it back to a worker and drops the claim\./.test(kList)} ${/Claimed by session sess-k2: K-3, parked on "[^"]*"\./.test(kList)}`, 'true true');
+  // AC1: the claiming session's own resume hands it back and clears its claim.
+  const was = process.env.CLAUDE_CODE_SESSION_ID;
+  process.env.CLAUDE_CODE_SESSION_ID = 'sess-k1';
+  const k1 = N.record({ word: 'ds1687', ticket: 'K-1', action: 'resume', text: 'PR #12 built and reviewed' });
+  if (was == null) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = was;
+  t('DS-1687 AC1 the claiming session\'s resume hands it back to a worker at self-review, its claim gone',
+    `${k1.ok} ${kq()['K-1'].state} ${kq()['K-1'].handoff_stage} ${kq()['K-1'].park} ${kq()['K-1'].lane}`, 'true triaged 4b null B');
+  t('DS-1687 AC1 the line says it was handed back and its claim dropped',
+    `${/handed back to a worker that starts at self-review/.test(k1.line)} ${/Its claim by this session was dropped\./.test(k1.line)}`, 'true true');
+  t('DS-1687 AC1 the note is in its briefing', readFileSync(join(kState, 'briefings', 'K-1.md'), 'utf8').includes('PR #12 built and reviewed'), true);
+  // AC2: the person, or another session, resumes it: the same, naming the session whose claim was dropped.
+  delete process.env.CLAUDE_CODE_SESSION_ID;
+  const k2 = N.record({ word: 'ds1687', ticket: 'K-2', action: 'resume', text: 'plan agreed with Ben' });
+  t('DS-1687 AC2 the person\'s resume hands it back and says whose claim it dropped',
+    `${k2.ok} ${kq()['K-2'].state} ${kq()['K-2'].park} ${/Its claim by session sess-k2 was dropped\./.test(k2.line)}`, 'true triaged null true');
+  const k4 = N.record({ word: 'ds1687', ticket: 'K-4', action: 'resume', text: 'plan agreed' });
+  t('DS-1687 AC2 a needs-you claim is cleared too',
+    `${k4.ok} ${kq()['K-4'].state} ${/Its claim by session sess-k4 was dropped\./.test(k4.line)} ${NN.claimOf(NN.readRegister(kState), 'K-4')}`, 'true triaged true null');
+  // A claimed park its item offers no resume (no worktree to start in) is refused, and keeps its claim.
+  const k3 = N.record({ word: 'ds1687', ticket: 'K-3', action: 'resume', text: 'done' });
+  if (was != null) process.env.CLAUDE_CODE_SESSION_ID = was;
+  t('DS-1687 a claimed park with no resume to offer is refused and stays claimed',
+    `${k3.ok} ${/resume is not an action/.test(k3.line)} ${kq()['K-3'].state} ${kq()['K-3'].park?.claim?.session}`, 'false true parked sess-k2');
+  // A claimed park also queued in another repo on the same site: the resume list offers is its own row's,
+  // not the duplicate item's, so it is taken.
+  const site = 'acme1687.atlassian.net';
+  put('ds1687d', { port: 5430, beat: 1, supervised: true, site, tickets: { 'K-5': claimedPark('sess-k5') } });
+  put('ds1687e', { port: 5440, beat: 1, supervised: true, site, tickets: { 'K-5': { state: 'triaged', lane: 'A' } } });
+  t('a claimed park queued in another repo too lists its own resume',
+    N.listItems({ word: 'ds1687d', reads: null }).claimed.map((c) => `${c.key}:${c.actions.map((a) => a.action).join()}`).join(), 'K-5:resume');
+  const k5 = N.record({ word: 'ds1687d', ticket: 'K-5', action: 'resume', text: 'plan agreed' });
+  t('a resume on it hands it back and drops the claim, its duplicate notwithstanding',
+    `${k5.ok} ${queueOf('ds1687d').tickets['K-5'].state} ${/Its claim by session sess-k5 was dropped\./.test(k5.line)}`, 'true triaged true');
+  // A claim marked dirty (its idle session left uncommitted work) is the person's park again, as desk-q
+  // reads it (batch-state.mjs sessionClaim): no claimed line, and a resume is taken as on any park of
+  // theirs, with no session's claim said to be dropped.
+  const k6park = claimedPark('sess-k1');
+  put('ds1687f', { port: 5450, beat: 1, supervised: true, tickets: { 'K-6': { ...k6park,
+    park: { ...k6park.park, claim: { session: 'sess-k1', at: minsAgo(10), dirty_at: minsAgo(5), was: 'lane C: the plan needs agreeing' } } } } });
+  t('a dirty-claimed park is not listed as claimed', N.listItems({ word: 'ds1687f', reads: null }).claimed.length, 0);
+  const k6 = N.record({ word: 'ds1687f', ticket: 'K-6', action: 'resume', text: 'plan agreed' });
+  t('a resume on a dirty-claimed park is taken as the person\'s, naming no claim dropped',
+    `${k6.ok} ${queueOf('ds1687f').tickets['K-6'].state} ${/claim by .* was dropped/.test(k6.line)}`, 'true triaged false');
+  // A session that claims the park after the resume read it keeps its claim: only the claim read is
+  // cleared, checked under the queue lock (queue.mjs set --if), so the resume is refused and nothing moves.
+  put('ds1687g', { port: 5460, beat: 1, supervised: true, tickets: { 'K-7': claimedPark('sess-k1') } });
+  const kStale = loadRepos(Date.now(), 'ds1687g');
+  const k7now = queueOf('ds1687g');
+  k7now.tickets['K-7'].park.claim = { session: 'sess-k2', at: minsAgo(1) };
+  writeFileSync(join(env.DESK_HOME, 'repos', 'acme__ds1687g', 'queue.json'), JSON.stringify(k7now));
+  const k7 = N.record({ word: 'ds1687g', ticket: 'K-7', action: 'resume', text: 'plan agreed', repos: kStale });
+  const k7t = queueOf('ds1687g').tickets['K-7'];
+  t('a resume racing a newer claim is refused, and the newer claim stays',
+    `${k7.ok} ${/dropping its claim was refused/.test(k7.line)} ${k7t.state} ${k7t.park?.claim?.session}`, 'false true parked sess-k2');
+  // A park that replaced the one read (parked again on another question) is not the claim's: the resume
+  // read the old one, so it is refused and the new park keeps no claim it never had.
+  put('ds1687h', { port: 5470, beat: 1, supervised: true, tickets: { 'K-8': claimedPark('sess-k1') } });
+  const kStale8 = loadRepos(Date.now(), 'ds1687h');
+  const k8now = queueOf('ds1687h');
+  k8now.tickets['K-8'].park = { question: 'size XL: split it first', since: minsAgo(1) };
+  writeFileSync(join(env.DESK_HOME, 'repos', 'acme__ds1687h', 'queue.json'), JSON.stringify(k8now));
+  const k8 = N.record({ word: 'ds1687h', ticket: 'K-8', action: 'resume', text: 'plan agreed', repos: kStale8 });
+  const k8t = queueOf('ds1687h').tickets['K-8'];
+  t('a resume read from a park since replaced is refused, and the new park stays unclaimed',
+    `${k8.ok} ${k8t.state} ${k8t.park?.question} ${k8t.park?.claim ?? null}`, 'false parked size XL: split it first null');
 }
 
 // ---- DS-566: approving a step a park says no worker can run makes a session item naming it, never a
@@ -3720,6 +3916,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /^promotion PR #1001 \(feat\/VPL-842 into the default branch\) is red, failing flows-image and portal \(1\/3\); it is still failing flows-image, portal \(1\/3\) after 2 check tries; the last try parked: the Flows image is missing, so no more workers go to it\. /.test(pi?.need ?? ''), true);
   t('DS-786 AC3 it names the follow items waiting on it', (pi?.need ?? '').endsWith('The follow steps of P-1 and P-2 wait on it reaching the default branch'), true);
   t('DS-786 AC3 the follow items waiting on it stay held, so nothing waiting on it is listed above it', ci.map((i) => i.t.key).join(), 'promotion:1001');
+  t('DS-727 list --json gives a promotion item its promotion PR', N.listItems({ word: 'chi786', reads: null }).items.find((i) => i.key === 'promotion:1001')?.pr, 1001);
   t('DS-786 AC2 desk-q counts it', N.needsCount(loadRepos().find((r) => r.slug === 'acme__chi786')).shown, 1);
   const done786 = N.record({ word: 'chi786', ticket: 'promotion:1001', action: 'done' });
   t('DS-786 done records nothing: the next pass reads its checks again', `${done786.ok} ${queueOf('chi786').promotion.red.pr} ${items().length}`, 'true 1001 1');
@@ -4793,6 +4990,8 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   put('ds609', { port: 3609, beat: 1, supervised: true, tickets: Object.fromEntries(['F-1', 'F-2', 'F-3', 'F-4', 'F-5'].map((k) => [k, parked('A', 30, 'I need a real capture from a test Meet')])) });
   const fx = (k) => join(env.HOME, '.desk-autopilot', 'acme__ds609', 'fixtures', k);
   const ls = (d) => (existsSync(d) ? readdirSync(d).sort().join() : '-');
+  // A copied file's text, or '-' where it was not copied, so its check fails and the suite carries on.
+  const cat = (f) => (existsSync(f) ? readFileSync(f, 'utf8') : '-');
   // In the suite's home, as the copier refuses any other path with a dot-folder above it, and a worker's temp dir has one.
   const saved = join(env.HOME, 'Downloads');
   const cap = join(saved, 'AA-48-recall-capture');
@@ -4853,15 +5052,15 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   mkdirSync(fxb('F-6'), { recursive: true });
   writeFileSync(join(fxb('F-6'), 'notes.txt'), 'old');
   const f6 = N.record({ word: 'ds609b', ticket: 'F-6', action: 'resume', text: `old is ${ca} and new is ${cb}` });
-  t('DS-609 a second file of the same name is not copied over the first, and says so', `${readFileSync(join(fxb('F-6'), 'data.csv'), 'utf8') === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
-  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${readFileSync(join(fxb('F-6'), 'notes.txt'), 'utf8')} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
+  t('DS-609 a second file of the same name is not copied over the first, and says so', `${cat(join(fxb('F-6'), 'data.csv')) === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
+  t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${cat(join(fxb('F-6'), 'notes.txt'))} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
 
   const cc = join(saved, 'cap-c');
   mkdirSync(cc); writeFileSync(join(cc, 'kept'), 'incoming');
   mkdirSync(join(fxb('F-9'), 'kept'), { recursive: true });
   writeFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'person');
   const f9 = N.record({ word: 'ds609b', ticket: 'F-9', action: 'resume', text: `see ${cc}` });
-  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${readFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'utf8')} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
+  t('DS-609 a folder in the fixtures folder is never removed for a same-named file', `${f9.ok} ${cat(join(fxb('F-9'), 'kept', 'mine.txt'))} ${f9.line.includes(`${join(cc, 'kept')} was not copied: ${join(fxb('F-9'), 'kept')} is a folder, which is never replaced.`)}`, 'true person true');
 }
 
 // With the row reading failure-class, the park of a ticket pinned without it is listed as
@@ -5123,7 +5322,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const money = cli('ask', 'ask811', 'Upgrade the CI plan to the paid tier?', '--options', 'upgrade|stay', '--recommend', 'upgrade', ...CONTRACT);
   t('#1366 a recommendation that spends money never applies by itself, and says so', money.out.includes('it never applies by itself: it is a money call'), true);
   t('#1366 a choice needs two one-word options, and a recommendation among them', `${cli('ask', 'ask811', 'x', '--options', 'merge', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|two words', ...CONTRACT).code} ${cli('ask', 'ask811', 'x', '--options', 'merge|hold', '--recommend', 'ship', ...CONTRACT).code}`, '11 11 11');
+  cli('ask', 'ask811', 'Reject the vendor build, or keep it?', '--options', 'reject|keep', ...CONTRACT);
+  const rk = N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Reject the vendor build'));
+  t('DS-727 an ask whose options are named like ticket actions needs no text with any of them', rk?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'reject=false,keep=false,done=false,not-now=false');
   const a3 = cli('ask', 'ask811', 'Say whether to admit F-8', '--until', 'F-8, G-9', ...CONTRACT);
+  t('a plain ask\'s answer needs text', N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Say whether to admit F-8'))?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'answer=true,done=false,not-now=false');
   t('#1341 ask --until records the tickets it waits on, and says a pass drops it once they finish',
     `${a3.code} ${a3.out.includes('or a pass finds F-8, G-9 merged or done')} ${JSON.stringify(JSON.parse(readFileSync(join(standing.stateDir, 'asks.json'), 'utf8')).asks.find((a) => a.text === 'Say whether to admit F-8')?.until)}`,
     '0 true ["F-8","G-9"]');
@@ -5391,6 +5594,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-925 done records nothing and says what clears it', `${done.ok} ${done.line} ${reds().length}`, 'true red925 ci-red:12: noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing. 1');
   const off = N.record({ word: 'red925', ticket: 'ci-red:12', action: 'not-now', reads });
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
+}
+// ---- DS-1273 AC3 AC4: with mirror reads on, the ci-main-red issues come from the mirror's list
+{
+  const E = await import('../desk/bin/desk-env.mjs');
+  const S = await import('../desk/bin/mirror/store.mjs');
+  put('mir1273', { port: 5273, beat: 1, handle: 'Ben', tickets: { 'M-1': { state: 'triaged', lane: 'A' } } });
+  const root = join(T, 'mirror1273'), now = Date.now(), at = new Date(now).toISOString();
+  const was = readFileSync(env.DESK_MACHINE, 'utf8');
+  writeFileSync(env.DESK_MACHINE, `${was}| github-mirror-reads | \`on\` | x |\n`);
+  E.forgetMachineProfile();
+  process.env.DESK_MIRROR_DIR = root;
+  S.writeMirror({ pid: process.pid, started_at: at, cycle_at: at, on: true }, root);
+  const issue = { number: 7, title: 'main is red: a CI lane on main is failing, cancelled or stale', url: 'https://github.com/acme/mir1273/issues/7', createdAt: minsAgo(20) };
+  const reds = () => N.collect({ word: 'mir1273', reads: { ...STUB, ciRed: N.READS.ciRed } }).items.filter((i) => i.kind === 'ci-red').map((i) => i.t.key).join();
+  S.writeIssues('acme__mir1273', { at, login: 'ben', etag: '"e1"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC3 the issues the mirror lists for the configured handle are the items, with no gh call', `${reds()} ${readFileSync(GH_LOG, 'utf8').includes('issue list')}`, 'ci-red:7 false');
+  S.writeIssues('acme__mir1273', { at, login: 'someone-else', etag: '"e2"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  t('DS-1273 AC4 a list the mirror made for another login is not taken: it is read live', `${reds()}|${readFileSync(GH_LOG, 'utf8').includes('issue list --repo acme/mir1273 --label ci-main-red --state open --assignee @me')}`, '|true');
+  S.writeIssues('acme__mir1273', { at: new Date(now - 21 * 60000).toISOString(), login: 'ben', etag: '"e3"', list: [issue] }, root);
+  writeFileSync(GH_LOG, '');
+  reds();
+  t('DS-1273 a list the mirror has not confirmed in two reconciles is read live', readFileSync(GH_LOG, 'utf8').includes('issue list'), true);
+  writeFileSync(env.DESK_MACHINE, was);
+  E.forgetMachineProfile();
+  delete process.env.DESK_MIRROR_DIR;
 }
 
 // ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
@@ -5870,6 +6100,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1121 with §3 merging only by a batch approval, its item says desk does not merge it', need1121('ask1121', 7123, { merge: 'ask', deploysProd: 'no' }).join(' | '),
     'PR #79 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
   t('DS-836 AC1 it is aged from when the PR was opened, and offers done and not-now', `${s[0]?.since === Date.parse(rec.since)} ${s[0]?.actions.map((a) => a[0]).join()}`, 'true done,not-now');
+  t('DS-727 list --json gives a ticketless item its PR', N.listItems({ word: 'stray836', reads: null }).items.find((i) => i.key === 'ticketless:77')?.pr, 77);
   t('DS-836 AC1 desk-q\'s count lists it once', N.needsCount(loadRepos(Date.now(), 'stray836').find((r) => r.slug === 'acme__stray836' && r.batch == null)).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   const done = N.record({ word: 'stray836', ticket: 'ticketless:77', action: 'done' });
   t('DS-836 done records nothing and says what clears it', `${done.ok} ${done.line} ${strays().length}`, 'true stray836 ticketless:77: noted: the next pass that finds PR #77 merged or closed drops this item; done records nothing. 1');
@@ -6033,6 +6264,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1430 AC2 and stays visible as an FYI line', `${lines1430.slice(0, 2).join('\n')}\n${/^cloud1430 cloud-archive:[0-9a-f]{8} cloud-archive .*\| 1 cloud session has finished/.test(lines1430[2])}`,
     'Nothing needs you in cloud1430.\nFor your information: 1 item desk counts as nothing for you to do; done or gone clears one.\ntrue');
   t('DS-1430 AC2 desk-q shows it under For your information, not Needs you', `${/For your information · 1\b/.test(strip(repoScreen(standing())))} ${/Needs you · /.test(strip(repoScreen(standing())))}`, 'true false');
+  {
+    const { queuePageJson } = await import('../desk/bin/desk-q-model.mjs');
+    const rows = queuePageJson(standing()).rows.filter((x) => x.kind === 'cloud-archive');
+    t('DS-1430 the desk app lists it under For your information too, not Needs you', rows.map((x) => `${x.group} ${x.state}`).join(), 'fyi fyi');
+  }
   t('DS-1430 AC2 the idle unblock push never chooses it', pickUnblock(c().items, 'acme__cloud1430', Date.now()), null);
   // A session recorded abandoned, its ticket not done, is housekeeping too.
   putArchived((f) => ({ ...f, pending: [{ key: 'G-2', session: 'session_g2', name: 'cloud1430-ticket-G-2', url: 'https://claude.ai/code/session_g2', login: { name: 'c', email: null, config_dir: '/logins/c' }, at: minsAgo(26 * 60) }] }));

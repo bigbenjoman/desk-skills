@@ -96,6 +96,7 @@ import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, subscriptionsPath, thisRepoSubscription, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, stopsArms, trialArms, trialValues } from './lever-registry.mjs';
+import { workerModelMoved } from './launched-model.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -155,9 +156,15 @@ export function leverStatesIn(events, registry = REGISTRY) {
       : legacy && KEPT_STATES.includes(state) ? MODEL_LEGACY_ON[e.lever] : undefined;
     const kept = KEPT_STATES.includes(state) && isValued(registry[e.lever]) && keptValue ? { value: keptValue } : {};
     // An overridden lever with more than two arms carries the value it was set to, or none where the
-    // override named no value of its own (the draw refuses it then).
+    // override named no value of its own (the draw refuses it then). A row_set lever's `on` or `off`
+    // override from when it had two arms keeps which it was as `legacy`, which the draw reads as the
+    // row reads it.
+    // The arm such an override named: `to` where levers decide pinned it (`to` and `value` both on or
+    // off), `value` where the digest set it (`to: overridden`, lever-changes.mjs overrideEvent).
     const vals = registry[e.lever].values;
-    const overridden = vals ? (vals.includes(value) ? { value } : {}) : { value: value === 'on' ? 'on' : 'off' };
+    const legacyArm = pinned ? e.to : e.kind === 'override' && e.to === 'overridden' && (e.value === 'on' || e.value === 'off') ? e.value : null;
+    const overridden = vals ? (vals.includes(value) ? { value } : legacyArm && registry[e.lever].row_set ? { legacy: legacyArm } : {})
+      : { value: value === 'on' ? 'on' : 'off' };
     out[e.lever] = { state, at: from.at ?? null, id: from.id ?? null, ...(state === 'overridden' ? overridden : kept) };
   }
   return out;
@@ -622,6 +629,23 @@ function drawGroup(out, { slug, size, machine, events, byLever, frozen, random, 
   instrumentRule(out, registry, random);
 }
 
+// A lever whose arms share one model (lever-registry.mjs `same_model`), in a ticket's draw: a ticket
+// carrying a worker-model value but its baseline drops its arm, trial id, value and set entry, so its arms
+// never differ by model; so does one outside its bands, or one that drew no arm of it and neither carries
+// it in the set nor has it set by hand, so no ticket off its trial launches on its baseline's setting.
+// One the levers row pins (row_set) is no trial, so it stays as the row put it.
+function sameModel({ registry, size, set, arms, trialIds, leverValues, byLever, states = {} }) {
+  const moved = workerModelMoved(set, leverValues, registry);
+  for (const [name, l] of Object.entries(registry)) {
+    if (!l.same_model || states[name] === 'pinned') continue;
+    if (!moved && inBand(l, size) && (arms[name] != null || set.includes(name) || byLever[name]?.state === 'overridden')) continue;
+    delete arms[name];
+    delete trialIds[name];
+    delete leverValues[name];
+    if (set.includes(name)) set.splice(set.indexOf(name), 1);
+  }
+}
+
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
 // `cloudShare` names the levers it draws none of because it runs in the cloud share (ticketValues), and
 // `cloudOff` each lever on trial here it draws none of because it runs in the cloud, with why (its
@@ -653,22 +677,31 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
   const roomFor = (l) => (factorialRoom ??= capRoom(inFlight, registry, l.ramp.cap, FACTORIAL_KEY));
   for (const name of Object.keys(registry)) {
     const row = states[name];
-    // The row names no value, so it pins a lever with more than two arms only on its row_value.
+    // The row names no value, so it pins a lever with more than two arms only on its row_value, or with
+    // none where it declares row_set.
     if (row === 'pinned' && isValued(registry[name])) {
-      if (registry[name].row_value) { set.push(name); leverValues[name] = registry[name].row_value; } else refused.push(name);
+      if (registry[name].row_value) { set.push(name); leverValues[name] = registry[name].row_value; } else if (registry[name].row_set) set.push(name); else refused.push(name);
       continue;
     }
     if (row === 'pinned') { set.push(name); continue; }
     if (!auto(name)) continue;
     const l = registry[name];
     const s = byLever[name];
-    if (isValued(l) && ['overridden', ...KEPT_STATES].includes(s.state) && !s.value) {
+    // A row_set lever set or kept with no value is a decision from when it had two arms, read as its
+    // on/off arm with no value, as a row naming it is: set by hand `off` it is off and `on` set; kept,
+    // it is drawn as any kept lever is, its holdback arm off.
+    if (l.row_set && s.state === 'overridden' && !s.value) {
+      if (s.legacy !== 'off') set.push(name);
+      continue;
+    }
+    const legacyKept = !!l.row_set && KEPT_STATES.includes(s.state) && !s.value;
+    if (isValued(l) && !legacyKept && ['overridden', ...KEPT_STATES].includes(s.state) && !s.value) {
       throw new ValueMissing(name, `${name} is ${s.state} with no value of its own recorded (want one of ${l.values.join(', ')}); set one with levers decide`);
     }
     // A valued lever runs on its baseline unless drawn, kept on or set to another value below. One off
     // in this repo (never trialled or set) carries no value, so desk's own reads for the ticket
     // (lever-pin.mjs leverValueFor) find it off, not on its baseline.
-    if (isValued(l) && s.state !== 'off') leverValues[name] = ['overridden', ...KEPT_STATES].includes(s.state) ? s.value : l.baseline;
+    if (isValued(l) && s.state !== 'off' && !legacyKept) leverValues[name] = ['overridden', ...KEPT_STATES].includes(s.state) ? s.value : l.baseline;
     // Set by hand: pinned to its value, with no arm, whatever the freeze or the layer; on its baseline
     // while that value is an endpoint model the gate refuses.
     if (s.state === 'overridden') {
@@ -734,6 +767,7 @@ function draw({ slug, key, size, machine = hostname(), events, states, frozen, v
     if (l.values.includes(arms[name])) leverValues[name] = arms[name];
     else if (!set.includes(name)) leverValues[name] = l.baseline;
   }
+  sameModel({ registry, size, set, arms, trialIds, leverValues, byLever, states });
   const at = now.toISOString();
   const valued = Object.keys(leverValues).length ? { values: leverValues } : {};
   const none = Object.keys(cloudOff).length ? { drew_none: cloudOff } : {};
@@ -791,8 +825,8 @@ export function assignPin(key, {
   if (trial) trial = checked.trial;
   arms = checked.arms;
   // A lever with more than two arms is never pinned by the row, which names no value for it, but on
-  // its row_value.
-  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]) && !registry[n].row_value);
+  // its row_value, or with none where it declares row_set.
+  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]) && !registry[n].row_value && !registry[n].row_set);
   const refusedText = (names) => (names.length ? `levers: the levers row names ${names.join(', ')}, which ha${names.length === 1 ? 's' : 've'} more than two arms and no value the row can give, so ${key} is not pinned with ${names.length === 1 ? 'it' : 'them'}; leave ${names.length === 1 ? 'it' : 'them'} to auto` : null);
   const rowPin = () => pinAtAdmission({ on: Object.keys(states).filter((n) => states[n] === 'pinned' && !rowRefused.includes(n)) }, now);
   const warn = (...lines) => [...armsRefused, ...lines].filter(Boolean).join('\n') || null;

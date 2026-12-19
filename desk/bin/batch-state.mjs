@@ -1,6 +1,10 @@
 // What a batch's queue says about itself, shared by pass.mjs and queue.mjs. Pure: takes the parsed
 // queue, reads nothing. Also the exit-code contract every orchestration script shares, and the one
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
+import {
+  cleanMerge,
+  isBaseMerge,
+} from './base-merge.mjs';
 import { heldFile } from './build-memo.mjs';
 import {
   LOCK_KIND,
@@ -23,11 +27,13 @@ import {
   listTail,
   parkClauses,
 } from './park-words.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import {
   PARK_KINDS,
   blockersOf,
 } from './queue-states.mjs';
 import {
+  archivePath,
   attachArchive,
   mergedPrs,
 } from './queue-store.mjs';
@@ -97,7 +103,14 @@ export function statePath(stateDir, name, key) {
 // are found by key behind its live ones (queue-store.mjs attachArchive).
 export const readQueue = (path) => attachArchive(readJsonOrRefuse(path,
   `restore it, or re-create ${path} (queue.mjs init <batch-name>, then re-seed it with plan-batch.mjs) — refusing to read it as an empty batch`), path);
+// readQueue's answer, parsed again only once the queue or its archive changes (parse-cache.mjs), for a
+// caller that only reads it: every caller shares the one object, so it must never be changed or written.
+// `read` is a reader giving the same answer with its own refusal (desk-q's).
+export const readQueueSeen = (path, read = readQueue) => parsedFile('queue', [path, archivePath(path)], () => read(path));
 export const readTriage = (stateDir, t) => readJsonOrRefuse(statePath(stateDir, 'triage', t), `re-run triage.sh ${t}`);
+// readTriage's answer, parsed again only once the record changes (parse-cache.mjs): desk-q's and the wait
+// graph's one reader, so both share the one answer. Throws as readTriage does; never change what it returns.
+export const readTriageSeen = (stateDir, t) => parsedFile('triage record', statePath(stateDir, 'triage', t), () => readTriage(stateDir, t));
 // A triage record's unknowns as text, each once, in its order.
 export const unknownsOf = (unknowns) => [...new Set((Array.isArray(unknowns) ? unknowns : []).map((u) => String(u?.question ?? u ?? '').trim()).filter(Boolean))];
 // Those of queue ticket `t` still open: less each one answer.mjs recorded answered (answered_questions).
@@ -218,6 +231,43 @@ export function gitHold(wt, git) {
   if (ahead == null) return undefined;
   return Number(ahead) > 0 ? `its branch ${branch} is ${ahead} commit(s) ahead of origin/${branch}, not pushed` : null;
 }
+// The commits a branch has not pushed, where each of its own (not on origin/<base>) is a clean merge of
+// the base (base-merge.mjs isBaseMerge and cleanMerge: no hand resolution or edit). A worktree holding only
+// these holds nothing origin lacks but what the base has, so dropping them (git reset --keep
+// origin/<branch>) loses no work: the next sync try merges the current base again. Read with `git` as
+// gitHold reads, origin's refs fetched first. -> the merges' shas ([] where every unpushed commit is
+// already on the base), or null where any commit is the branch's own, or git cannot say.
+export function baseMergesOnly(git, branch, base) {
+  const out = git(['rev-list', '--parents', 'HEAD', `^origin/${branch}`, `^origin/${base}`]);
+  if (out == null) return null;
+  const run = (args) => { const o = git(args); return { ok: o != null, out: (o ?? '').trim() }; };
+  const rows = out.split('\n').map((l) => l.trim().split(/\s+/)).filter((r) => r[0]);
+  if (!rows.every((r) => isBaseMerge(r, `origin/${base}`, run) && cleanMerge(r, run))) return null;
+  return rows.map((r) => r[0]);
+}
+// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
+// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
+// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
+// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
+// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
+// git without --remerge-diff, a merge that stopped, or one that changed the tree. pass.mjs busyWorktree
+// runs it on a worktree its last worker rebased.
+export function mergeAutoMerges(git, branch, shas) {
+  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
+  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
+  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
+  const was = git(['rev-parse', 'HEAD']);
+  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
+  if (!tree) return null;
+  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
+    git(['merge', '--abort']);
+    return null;
+  }
+  const head = git(['rev-parse', 'HEAD']);
+  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
+  git(['reset', '-q', '--keep', was]);
+  return null;
+}
 // A hold gitHold wrote: { wt } with the worktree its reason names (null where it names none), else null
 // for a hold of another kind, such as another process working in the worktree.
 const DIRTY_HOLD = /^its worktree (\S+) has uncommitted changes/;
@@ -234,10 +284,11 @@ export const targetsText = (ts) => (ts.length ? ts.map((b) => `${b.word} (on ${b
 export const moveOffer = (ts) => `move <batch> takes it out of this batch and queues it in another, its next worker on that base: ${targetsText(ts)}`;
 
 // Ticket `key`'s park record, parsed, or null where it has none or it is half-written.
-// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+// Held while desk-q holds its reads (build-memo.mjs heldFile), and otherwise parsed once while the file
+// is unchanged (parse-cache.mjs): read it, never change it.
 function readPark(stateDir, key) {
   const p = statePath(stateDir, 'parks', key);
-  return heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
+  return heldFile(['json', p], () => parsedFile('park', p, () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }));
 }
 // Ticket `key`'s park file as `file`, and as `rec` only where it is on `question`: a file on another
 // question than the one parked on is an earlier round's, read as no file.
@@ -284,6 +335,12 @@ export function parkApproval(stateDir, key, question) {
     : file?.approve && !rec
       ? `its park file is on another question ("${fileQ}") than the one parked on, so its approve is an earlier round's`
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
+}
+// The write parked ticket `t` waits for the person to approve, as the Inbox and the ticket page show it:
+// { kind, target, body }, the body verbatim; null where it waits on none.
+export function approveOf(t) {
+  const a = t?.state === 'parked' ? t.park?.approve : null;
+  return a?.body ? { kind: String(a.kind ?? ''), target: String(a.target ?? ''), body: String(a.body) } : null;
 }
 
 // The fields a worker's park file declares: its question, the write it awaits approval of, the
@@ -453,6 +510,7 @@ export function dateHoldOf(labels) {
 // ticket held behind blockers too waits on them first (queue.mjs hold clears held_label), and the pass
 // reads its label again once they release it. A stopped ticket is held on no date: the held_label a
 // release left behind stays, so its start is not held again on that label, but never starts it.
+/** @type {(t: any) => { label: string, until?: string, bad?: boolean } | null} */
 export const dateHeld = (t) => (isHeld(t) && !stoppedHold(t) && !capacityHold(t) && parkKind(t) !== 'until' && t.held_label && !blockersOf(t).length ? dateHoldOf([t.held_label]) : null);
 // A ticket held on a condition (queue.mjs hold --until, hold-until.mjs) as { raw, reason, cond } or, for
 // a condition desk cannot read, { raw, reason, bad: why }; else null. The pass releases it once its
