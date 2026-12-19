@@ -625,7 +625,7 @@ describe("a Go subscription's model", () => {
     await subsTab(serveSubs({ models: () => jsonOf({ error: { code: 'subscription', message: "OpenCode's model list could not be read" } }, 409) }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
     const menu = await openModels();
-    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read");
+    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read Try again");
     expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
   });
 });

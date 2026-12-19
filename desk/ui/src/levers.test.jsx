@@ -176,7 +176,7 @@ describe('Levers', () => {
       ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
       const go = vi.fn();
       render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
-      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(code === 'not_found' ? message : `${message} Try again`));
       expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
       expect(document.querySelector('.stamp')).toBeNull();
       const back = link ? screen.getByText(link) : null;

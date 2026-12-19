@@ -171,7 +171,8 @@ function Seg({ value, options, onChange, label }) {
 }
 
 const Skeleton = ({ h = 'h-[230px]' }) => <Hold className={`block w-full ${h}`} />;
-const Failed = ({ children }) => <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{children}</p>;
+// A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
+const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
   return (
     <div className="flex flex-wrap items-center gap-4 text-xs text-muted-fg" data-legend="">
@@ -185,7 +186,7 @@ function Legend({ series }) {
 // caller from the session transcripts (`callers`, all repos), or the model each worker round ran on.
 // `days` and `repo` are the choice the controls show; `drawn` ({ days, repo }) and `callersDays` the range
 // and repo the figures on screen were read for, which differ while a new choice's read is out.
-export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {}, drawn = { days, repo }, callersDays = days }) {
+export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {}, drawn = { days, repo }, callersDays = days, retry, retryCallers }) {
   const tk = read?.tokens;
   const t = tk?.total;
   const byCaller = view === 'caller';
@@ -195,7 +196,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
     body = !callers ? <Skeleton />
-      : !callers.by_day ? <Failed>{callers.error ?? "The callers can't be read."}</Failed>
+      : !callers.by_day ? <Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed>
         : (
           <>
             <p className="m-0" data-tokens-total="">{`Tokens ${mtok(callers.total)} · every caller, from the session transcripts`}</p>
@@ -206,7 +207,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
     body = !read ? <Skeleton />
-      : !tk ? <Failed>{read.error ?? UNREADABLE}</Failed>
+      : !tk ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
         : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
           : (
             <>
@@ -245,7 +246,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
 }
 
 // The window's tokens by caller, every repo's, with each caller's cache hit and share of the total.
-export function ByCaller({ read, days }) {
+export function ByCaller({ read, days, retry }) {
   return (
     <section aria-labelledby="by-caller" className="rounded-lg border border-border">
       <div className="flex items-baseline gap-2 border-b border-border px-4 py-2.5">
@@ -253,7 +254,7 @@ export function ByCaller({ read, days }) {
         <span className="text-[12.5px] text-muted-fg">{`· last ${days} days · all repos`}</span>
       </div>
       {!read ? <div className="p-4"><Skeleton h="h-40" /></div>
-        : !read.callers ? <div className="p-4"><Failed>{read.error ?? "The callers can't be read."}</Failed></div>
+        : !read.callers ? <div className="p-4"><Failed retry={retry}>{read.error ?? "The callers can't be read."}</Failed></div>
           : (
             <table className="w-full text-[12.5px]">
               <thead className="sr-only"><tr><th>Caller</th><th>Tokens</th><th>Share</th><th>Cache hit</th></tr></thead>
@@ -287,14 +288,14 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Each repo's batch budget and how much of it its current batch has used, toned as the usage meters
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
-export function Budgets({ read }) {
+export function Budgets({ read, retry }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
       <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
         {!read ? <Skeleton h="h-16" />
-          : rows === undefined ? <Failed>{read.error ?? UNREADABLE}</Failed>
+          : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {

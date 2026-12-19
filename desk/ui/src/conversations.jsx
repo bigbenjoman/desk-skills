@@ -882,6 +882,8 @@ export function conversationAt(path) {
 // open, so one the broker ends moves out of Live.
 function useSessions(get, path) {
   const [state, setState] = useState({ items: null, failed: false });
+  // Try again's read: the effect's own, run once more now (set while it is mounted).
+  const again = useRef(null);
   useEffect(() => {
     let live = true;
     const read = async () => {
@@ -892,17 +894,19 @@ function useSessions(get, path) {
         if (live) setState({ items: Array.isArray(data?.items) ? data.items : [], failed: false, at: Date.now() });
       } catch { if (live) setState((s) => ({ ...s, failed: true })); }
     };
+    again.current = read;
     read();
     const timer = setInterval(read, LIST_REFRESH_MS);
-    return () => { live = false; clearInterval(timer); };
+    return () => { live = false; again.current = null; clearInterval(timer); };
   }, [get, path]);
-  return state;
+  const retry = useCallback(() => again.current?.(), []);
+  return { ...state, retry };
 }
 
 export function Conversations({ path, go, snapshot, get, routes, Events = globalThis.EventSource }) {
   const now = useNow();
   const at = conversationAt(path);
-  const { items, failed, at: readAt } = useSessions(get, path);
+  const { items, failed, at: readAt, retry } = useSessions(get, path);
   const nameOf = (slug) => repoSubscription(snapshot, slug ?? '').name;
   const g = grouped(items ?? [], now);
   const shown = at.id ? (items ?? []).find((c) => c.id === at.id) ?? null : null;
@@ -922,8 +926,8 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
         {items == null && !failed && <Hold className="m-3 h-9" />}
         {/* A list kept over a read that went unanswered is stamped with its time; with none kept, a dash and the line. */}
         {failed && (items == null
-          ? <Unanswered className="m-3" error="Couldn't read conversations from Desk's server. It tries again every few seconds." />
-          : <p role="alert" className="m-0 px-3 pt-3"><AsOf at={readAt} source="Desk" failed /></p>)}
+          ? <Unanswered className="m-3" error="Couldn't read conversations from Desk's server. It tries again every few seconds." retry={retry} />
+          : <p role="alert" className="m-0 px-3 pt-3"><AsOf at={readAt} source="Desk" failed retry={retry} /></p>)}
         {items?.length === 0 && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
         {section('Live', g.live)}
         {section('Ended today', g.today)}

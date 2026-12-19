@@ -10,7 +10,8 @@
 // through desk-ui's rebuild route, and a failed rebuild with Try again. A change levers undo reverses (the
 // page marks it data-undo-repo) gets an Undo, which runs levers undo through the levers route.
 import { useEffect, useRef, useState } from 'react';
-import { Hold, ResourceStamp } from './loading.jsx';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { keep, kept } from './kept.js';
 import { resultOf, WriteButton } from './system.jsx';
@@ -279,7 +280,8 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {unbuilt && <Skeleton why={read.error} />}
       {failed && (
         <div className="pb" data-problem={read.code ?? ''}>
-          <p className="note" role="alert">{read.error}</p>
+          {/* A page desk doesn't have reads no differently again, so only an unread one offers Try again. */}
+          <Unanswered error={read.error} retry={read.code === 'not_found' ? undefined : () => readAgain(read.url)} />
           {read.code === 'not_found' && (tab === 'changes'
             ? <a href="/levers/changes" onClick={(e) => { e.preventDefault(); go('/levers/changes'); }}>See the latest changes</a>
             : <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}

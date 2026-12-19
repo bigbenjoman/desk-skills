@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, skipToken } from '@tanstack/react-query';
 import { client, FRESH_MS, readAgain, refusal, usePresented } from './resources.js';
 import { clock } from './system.jsx';
+import { useNow } from './usage-figures.js';
 
 export function useDelay(pending, ms = 300) {
   const [shown, setShown] = useState(false);
@@ -13,13 +14,6 @@ export function useDelay(pending, ms = 300) {
     return () => clearTimeout(timer);
   }, [pending, ms]);
   return pending && shown;
-}
-
-// The time now, moved on every `ms`, so a stamp crosses its freshness window without another read.
-export function useNow(ms = 1000) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(timer); }, [ms]);
-  return now;
 }
 
 export const isStale = (at, now = Date.now()) => at != null && now - new Date(at).getTime() > FRESH_MS;
@@ -70,7 +64,8 @@ export function PaneHead({ title, children }) {
 // screen's own stamp (`children`, drawn whenever this has nothing to say), so the two never show at once.
 export function ReadStamp({ pending = false, has = false, at, error, source = 'The source', retry, aged = true, children = null }) {
   const slow = useDelay(pending && !has, 3000);
-  const now = useNow();
+  // Moved on every second, so a stamp crosses its freshness window without another read.
+  const now = useNow(1000);
   return <span className="desk-read-stamp">
     {has && at && (error || (aged && isStale(at, now))) ? <AsOf at={at} source={source} failed={!!error} retry={retry} />
       : error && !has ? <FieldError source={source} error={error} retry={retry} role={null} />

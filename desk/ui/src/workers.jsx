@@ -383,7 +383,7 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
-        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" />
+        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
         <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed.length)}</span>
       </header>
       <div className="flex grow flex-col gap-4 p-5">
@@ -431,10 +431,13 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState(null);
   const [all, setAll] = useState(false);
-  const toggle = async () => {
+  const toggle = () => {
     const next = !open;
     setOpen(next);
-    if (!next || body || !out) return;
+    if (next && !body && out) read();
+  };
+  const reread = () => { setBody(null); read(); };
+  const read = async () => {
     try {
       const r = await get(`${base}/log?at=${out.offset}&round=${out.round ?? 1}`);
       const b = await r.json();
@@ -458,7 +461,7 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
       </button>
       {open && (
         <div data-output="" className="rounded-b-lg border-t border-border bg-subtle px-3 py-2 font-mono text-xs leading-[18px] text-muted-fg">
-          {!body ? <Hold className="h-3 w-[60%]" /> : body.error ? <span className="text-fail">{body.error}</span> : (
+          {!body ? <Hold className="h-3 w-[60%]" /> : body.error ? <Unanswered error={body.error} retry={reread} /> : (
             <>
               <pre className="m-0 whitespace-pre-wrap break-words">{shown.join('\n')}</pre>
               {lines.length > shown.length && <button type="button" className="mt-1 text-foreground underline-offset-2 hover:underline" onClick={() => setAll(true)}>Show {plural(lines.length - shown.length, 'more line')}</button>}
@@ -675,7 +678,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                       <div key={`round${n}`} data-round={n} className="flex flex-col gap-3 opacity-80">
                         <Divider>Round {n}</Divider>
                         {got?.events ? <Cards events={got.events} {...cardProps} />
-                          : got?.error ? <p role="alert" className="m-0 text-[13px] text-fail">{got.error}</p>
+                          : got?.error ? <Unanswered error={got.error} retry={() => setFetched((f) => { const g = { ...f }; delete g[n]; return g; })} />
                             : <span data-round-pending={n} className="block"><Hold className="h-9 w-full" /></span>}
                       </div>
                     );

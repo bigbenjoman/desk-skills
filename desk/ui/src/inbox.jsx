@@ -8,7 +8,8 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AsOf, Hold, isStale, useDelay, useNow } from './loading.jsx';
+import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
+import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
@@ -891,13 +892,13 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
 // is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
 function Stamp({ data, checking, check, pending, kept, retry }) {
   const slow = useDelay(pending && !data, 3000);
-  const now = useNow();
+  const now = useNow(1000);
   if (checking) return <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
   if (!data) return slow ? <span role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
   const gh = data.github;
   const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
   if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
-  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
+  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} retry={check} /></span>;
   return (
     <span role="status"><AsOf at={at} stale={isStale(at, now)}>
       <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>

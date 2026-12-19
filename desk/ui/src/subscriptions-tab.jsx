@@ -148,7 +148,8 @@ function ModelMenu({ s, get, choose, bench }) {
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
       {!read && <div className="px-3 py-1.5"><Hold className="h-4 w-40" /></div>}
-      {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read OpenCode's models: ${read.why}`}</div>}
+      {/* Try again reads the list again with the menu kept open (a click in the menu otherwise shuts it). */}
+      {read?.why && <Unanswered className="px-3 py-1.5" error={`desk couldn't read OpenCode's models: ${read.why}`} retry={(e) => { e?.stopPropagation(); open(); }} />}
       {read?.models?.map((o) => (
         <Item key={o.model} disabled={!o.benched} checked={o.model === s.model} title={o.benched ? undefined : "Not benched, so desk won't run it on tickets."}
           hint={<Badge tone={o.benched ? 'done' : 'muted'}>{o.benched ? 'Benched' : 'Not benched'}</Badge>}

@@ -290,7 +290,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const [view, setView] = useState('repo');
   const [costs, refreshCosts, costsKept] = useCosts(get, days, repo);
   // The transcripts are read only while the Usage tab shows: Usage stays mounted on Bills.
-  const [callers, , callersKept] = useCallers(get, days, tab === 'usage');
+  const [callers, refreshCallers, callersKept] = useCallers(get, days, tab === 'usage');
   // While another range or repo is read, the figures kept on screen are labelled with the range and repo
   // they were read for, not the ones just chosen.
   const costsFor = useRef({ days, repo });
@@ -307,11 +307,11 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const spend = (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
-        drawn={costsFor.current} callersDays={callersFor.current} />
+        drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
         <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
-        <ByCaller read={callers} days={callersFor.current} />
-        <Budgets read={costs} />
+        <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
+        <Budgets read={costs} retry={refreshCosts} />
       </div>
     </div>
   );

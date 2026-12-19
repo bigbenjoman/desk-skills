@@ -202,11 +202,11 @@ describe('the Jira tab', () => {
 
   it('a failed read can be tried again from the tab', async () => {
     let n = 0;
-    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try Refresh in a minute." };
+    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try again in a minute." };
     const { get } = open(SV, { path, jira: READ });
     get.mockImplementation(async (url) => (url.endsWith('/jira') ? json(n++ ? READ : down) : json(SV)));
-    expect((await screen.findByRole('alert')).textContent).toBe(down.text);
-    fireEvent.click(within(tab()).getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(`${down.text} Try again`);
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Try again' }));
     expect((await screen.findByText('In Progress')).dataset.jiraStatus).toBe('');
   });
 

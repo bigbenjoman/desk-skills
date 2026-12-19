@@ -92,11 +92,14 @@ function Header({ t, tab, go, base, api, answer, converse }) {
   return (
     <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
       <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b><ResourceStamp url={api} /></div>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <span className="text-xl font-semibold tracking-tight"><TicketLink ticket={t.key} browse={t.jira_browse} /></span>
-        <span className={`text-[13px] font-medium ${TEXT[tone]}`} data-state={t.state}><span aria-hidden="true">{t.unread ? null : glyph}</span> {t.unread ? <Hold pending={t.pending} className="h-4 w-20">—</Hold> : word}</span>
-        {meta && <span className="text-[13px] text-muted-fg">{meta}</span>}
-        <span className="ml-auto flex gap-2">
+      {/* One line, as tall as its buttons whether or not they are drawn yet: the meta truncates rather than
+          wrap the row, so a late figure never moves the title, state line or tabs under it. */}
+      <div data-key-row="" className="flex min-h-8 items-center gap-2.5">
+        <span className="shrink-0 text-xl font-semibold tracking-tight"><TicketLink ticket={t.key} browse={t.jira_browse} /></span>
+        <span className={`shrink-0 text-[13px] font-medium ${TEXT[tone]}`} data-state={t.state}><span aria-hidden="true">{t.unread ? null : glyph}</span> {t.unread ? <Hold pending={t.pending} className="h-4 w-20">—</Hold> : word}</span>
+        {meta && <span className="min-w-0 truncate text-[13px] text-muted-fg">{meta}</span>}
+        <span className="ml-auto flex shrink-0 gap-2">
+          {t.unread && <Hold pending={t.pending} className="h-8 w-32" />}
           {t.pr?.url && <button type="button" className={BTN} onClick={external(t.pr.url)}>Open PR #{t.pr.number} <Icon name="arrow-up-right" size={12} /></button>}
           {t.jira_browse && <button type="button" className={BTN} onClick={external(`${t.jira_browse}${t.key}`)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
           {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}
@@ -369,10 +372,7 @@ function JiraTab({ t, get, base, answer }) {
         <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
       )}
       {(read?.state === 'auth' || read?.state === 'error') && (
-        <div className="flex items-center gap-3 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">
-          <p role="alert" className="m-0 grow">{read.text}</p>
-          <button type="button" className={BTN} onClick={refresh}>Refresh</button>
-        </div>
+        <Unanswered error={read.text} retry={refresh} />
       )}
       {read?.state === 'ok' && <JiraIssue issue={read.issue} refresh={refresh} />}
       <PendingWrite approve={t.approve} />
