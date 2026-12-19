@@ -177,12 +177,44 @@ export const readError = (line) => READ_ERROR.test(String(line ?? '').replace(/"
 // cannot crowd out the line naming the file that failed. GitHub's echo of the step script is left out
 // (unechoed).
 export function errorLinesIn(log) {
-  const lines = failureLines(unechoed(logEntries(log)).map((l) => ({ annotation_level: 'failure', message: l.replace(/^##\[error\]\s*/, '').trim() })));
+  const entries = unechoed(logEntries(log));
+  if (isPlaywright(entries)) return playwrightLines(entries);
+  const lines = failureLines(entries.map((l) => ({ annotation_level: 'failure', message: l.replace(/^##\[error\]\s*/, '').trim() })));
   const named = [...new Set(lines.filter(namesError))];
   const inRepo = (l) => (l.match(PATH_TOKEN) ?? []).some((m) => m.includes('/') && isPath(m));
   return [...named.filter(inRepo), ...named.filter((l) => !inRepo(l))].slice(0, LOG_ERRORS_MAX); // cut-ok: a list
 }
 const namesError = (l) => (NAMES_CAUSE.test(l) || ERROR.test(l) || readError(l)) && !NO_CAUSE.test(l);
+// Playwright's reporter output: a test's mark line (`✘  3 [chromium] › a.spec.ts:20:7 › title (12s)`, ✓
+// passed, - skipped), a numbered failure heading (`1) [chromium] › a.spec.ts:20:7 › title ───`) and its
+// `N failed` / `N passed` / `N skipped` summary. Its titles can hold any word, so only these markers say
+// which tests failed.
+const PW_PLACE = String.raw`(?:\[[^\]]+\]\s+›\s+)?\S+:\d+(?::\d+)?\s+›`;
+const PW_MARK = new RegExp(String.raw`^([✘✓✔×-])\s+\d+\s+${PW_PLACE}`);
+const PW_HEADING = new RegExp(String.raw`^\d+\)\s+${PW_PLACE}`);
+const PW_SUMMARY = /^\d+ (?:failed|passed|skipped|flaky|interrupted|did not run)\b(?: \([\d.]+m?s\))?$/;
+const PW_FAILED = /^[✘×]/;
+const PW_ERROR = /^[A-Za-z]*Error\b/;
+export const NO_FAILURE_MARKERS = 'no failure markers (✘, a numbered failure heading) in this end-to-end log: the lines above are its end';
+const isPlaywright = (lines) => lines.some((l) => PW_MARK.test(l) || PW_HEADING.test(l))
+  || (lines.some((l) => PW_SUMMARY.test(l)) && lines.some((l) => l.includes(' › ')));
+// Each failure heading with the first Error line under it, then the failed-test marks; with none, the
+// log's last lines and a line saying so.
+function playwrightLines(lines) {
+  const headed = [], marks = [];
+  let under = false;
+  for (const l of lines) {
+    if (PW_HEADING.test(l)) { headed.push(l.replace(/\s*─+\s*$/, '')); under = true; }
+    else if (PW_MARK.test(l)) { if (PW_FAILED.test(l)) marks.push(l); under = false; }
+    else if (PW_SUMMARY.test(l)) under = false;
+    else if (under && PW_ERROR.test(l)) { headed.push(l); under = false; }
+  }
+  const found = [...new Set([...headed, ...marks])];
+  if (found.length) return found.slice(0, LOG_ERRORS_MAX); // cut-ok: a list
+  const tail = lines.map((l) => l.replace(/^##\[error\]\s*/, '').trim())
+    .filter((l) => l && !PW_MARK.test(l) && !/^##\[(?:group|endgroup)\]/.test(l) && !/^Process completed with exit code \d+\.?$/.test(l));
+  return [...tail.slice(-(LOG_ERRORS_MAX - 1)), NO_FAILURE_MARKERS];
+}
 // A log's lines (logEntries) less each `##[group]Run` block and each line in the runner's command colour:
 // GitHub echoing the step's script, the same on every job and every PR.
 const unechoed = (entries) => {

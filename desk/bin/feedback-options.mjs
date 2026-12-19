@@ -6,12 +6,21 @@
 //   reply     posts the person's reply on the finding's thread and resolves it, or, for a finding in a
 //             review body with no thread, posts it as a PR comment quoting the finding
 //   accept    the same, with an accepted-as-built reply
-//   hand <x>  posts a PR comment @-mentioning x with what is needed, and requests x's review on GitHub
+//   hand <x>  posts a PR comment @-mentioning x with what is needed, and requests x's review on GitHub;
+//             on a PR held only by a person's approval (approvalHand), what it asks for is that approval
 //
 // The findings come from the last feedback try on the PR, which quotes each thread and the review body
 // whole; else from the stuck reason or the merge note. A review body is quoted, never named by its label.
-import { BODY_LABEL as LABEL, bodyQuote, personFeedbackFix } from './fix-tries.mjs';
-import { ACCEPT_TEXT, HAND_END } from './accept-gaps.mjs';
+import {
+  ACCEPT_TEXT,
+  HAND_END,
+} from './accept-gaps.mjs';
+import {
+  BODY_LABEL as LABEL,
+  bodyQuote,
+  cleanApprovalText,
+  personFeedbackFix,
+} from './fix-tries.mjs';
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // A GitHub login: letters, digits and single hyphens, at most 39 characters.
@@ -75,6 +84,31 @@ export function feedbackFindings(t, { pr, why = '', note = '' } = {}) {
   const first = /, first (.+)$/.exec(one(note))?.[1];
   return { changes: false, reviewer, source: 'note', findings: first ? [{ id: null, text: first, login: null }] : [] };
 }
+
+// Whether review feedback stuck reason `why` names nothing but clean approvals: review bodies quoted whole
+// that list nothing to fix and say so outright (fix-tries.mjs cleanApprovalText). No feedback is open
+// then, so none is listed: what holds the PR is a person's approval its review gate asks (needs-you
+// approvalAsk), or a check that ran before the approval. Never where the review requested changes or its
+// try recorded any decision but an approval, nor for a body named by its label alone or quoted cut,
+// whose text was not read whole.
+export function approvalOnly(t, why) {
+  const m = STUCK_FEEDBACK.exec(one(why));
+  if (!m || /\bchanges requested\b/.test(m[1].split(' — ')[0])) return false;
+  const f = t?.fix?.kind === 'feedback' && Number(t.fix.pr) === Number(t?.result?.pr) ? t.fix : null;
+  if (f?.decision && f.decision !== 'APPROVED') return false;
+  const read = feedbackFindings(t, { pr: t?.result?.pr, why: one(why) });
+  return !read.changes && read.findings.length > 0
+    && read.findings.every((x) => x.whole && !x.label && !(read.source === 'reason' && x.text.endsWith('…"')) && cleanApprovalText(x.text));
+}
+
+// The hand option on a PR held only by a person's approval (needs-you approvalAsk): the §4 People code
+// reviewer is asked for it, never `me` (§1 GitHub handle). [] where the row names no other login.
+export function approvalHand({ me = null, codeReviewer = null } = {}) {
+  const h = handTarget([], { me, codeReviewer });
+  return h ? [[`hand ${h.login}`, null, `@${h.login} is the code reviewer: hand posts a PR comment asking @${h.login} for that approval and requests their review on GitHub, and the PR stays here until their approval clears it`]] : [];
+}
+// What hand posts for that approval: what it is for, in the item's words (`why`), and no review quoted.
+export const approvalHandBody = (login, pr, why) => `@${login}, PR #${pr} waits on your approval: ${one(why)}. No code change clears it, only an approving review on GitHub at its latest commit. Please review and approve it.\n\n${HAND_END}`;
 
 // A finding as the item names it: a thread by its path, line and first line; a review body's finding as
 // that review's; the body whole by its quoted text.
@@ -142,7 +176,7 @@ export function feedbackActions({ pr, findings, changes, hand }) {
 export function feedbackItem(t, { why = '', note = null, repaired, then, me = null, codeReviewer = null, reviews = null }) {
   const pr = t.result.pr;
   const stuckOn = STUCK_FEEDBACK.test(why);
-  if (!stuckOn && note == null) return null;
+  if ((!stuckOn && note == null) || (stuckOn && approvalOnly(t, why))) return null;
   const read = feedbackFindings(t, { pr, why: stuckOn ? why : '', note: note ?? '' });
   // A review body a stuck reason named by its label alone is quoted from that reviewer's latest review with any text.
   let got;
@@ -231,7 +265,8 @@ export function feedbackAnswer(verb, text, item, ctx) {
   if (verb === 'hand') {
     const to = String(text ?? '').trim().replace(/^@/, '');
     if (!isLogin(to)) return say(false, `hand needs a GitHub login to hand it to${to ? `, not "${one(to)}"` : ''}, so nothing was posted.`);
-    const c = reads.gh(['pr', 'comment', String(pr), '--repo', repo, '--body', handBody(to, pr, item.feedback ?? [])]);
+    // An item held by a person's approval (approvalFor, its reason) asks for that approval, quoting no review.
+    const c = reads.gh(['pr', 'comment', String(pr), '--repo', repo, '--body', item.approvalFor ? approvalHandBody(to, pr, item.approvalFor) : handBody(to, pr, item.feedback ?? [])]);
     if (!c.ok) return say(false, `the PR comment to @${to} was refused (${c.out}), so nothing was handed on and it stays on your list.`);
     const q = reads.gh(['pr', 'edit', String(pr), '--repo', repo, '--add-reviewer', to]);
     const asked = (ctx.readPr(pr, ',reviewRequests').v?.reviewRequests ?? []).some((y) => String(y?.login ?? '').toLowerCase() === to.toLowerCase());
