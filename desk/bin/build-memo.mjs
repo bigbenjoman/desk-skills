@@ -199,12 +199,13 @@ function begin(k, start, pending) {
   const h = held, gen = h.gen;
   const p = new Promise((res) => { setImmediate(res); }).then(start).catch(() => pending).then((value) => {
     if (held !== h) return;
-    // A stale read that lands with the answer it already held keeps that answer, and lands unchanged.
+    // A stale read that lands with the answer it already held keeps that answer, and lands unchanged,
+    // unless a reread since it began left it stale: then the build it brings asks for it again.
     const was = h.answers.get(k);
     const same = !!was && isDeepStrictEqual(was.value, value);
     h.answers.set(k, { value: same ? was.value : value, gen });
     h.out.delete(k);
-    h.landed(k, !same);
+    h.landed(k, !same || gen < h.gen);
   });
   h.out.set(k, p);
 }
