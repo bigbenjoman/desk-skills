@@ -106,6 +106,9 @@
 //                                 'refused', message } } as the command words a refusal; refused (403) in a worker
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
+//   POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}   where a Token Pass key goes before
+//                                 its add, {kind: 'vercel-token-pass', name} to POST /api/subscriptions,
+//                                 which desk-env refuses, adding nothing, until Vercel takes the key
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
 // and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
 // must list for the repo; for answer it is a ticket key.
@@ -260,9 +263,9 @@ import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
-import { GO, claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import { GO, claudeAccount, goKeysFolder, goNameWhy, keyPath, keysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { isEndpointKind, testHome } from './endpoint-subscriptions.mjs';
+import { VERCEL_TOKEN_PASS, isEndpointKind, planLabel, testHome, withoutProvider } from './endpoint-subscriptions.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -395,6 +398,8 @@ const ROLE_FIELDS = new Set(['role', 'kind', 'name']);
 const MODEL_FIELDS = new Set(['model', 'kind', 'name']);
 const PIN_FIELDS = new Set(['subscription', 'kind', 'name']);
 const ADD_FIELDS = new Set(['kind', 'name']);
+// A Token Pass key is saved before its subscription is added: desk-env adds one only once Vercel takes it.
+const TOKEN_PASS = VERCEL_TOKEN_PASS.kind;
 // What the window says of an OpenCode Go key, by its state as go-usage.mjs checkGoKey names it.
 const KEY_LABEL = { missing: 'waiting for key', accepted: 'ready', refused: 'key refused', error: 'key not checked' };
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
@@ -1118,9 +1123,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
     // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it. An endpoint
-    // subscription with no usage row (a kind desk-q does not read yet) is not signed out.
+    // subscription with no usage row (a kind desk-q does not read yet) is not signed out: it has its PLAN
+    // and MODEL words, and a Token Pass one its credit (desk-env's `credit`) in place of the Month window,
+    // with no 5 hour or 7 day window.
+    const endpoint = (s) => ({ unusable: null, plan_label: planLabel(s.kind, s.plan), model_label: s.model ? withoutProvider(s.kind, s.model) : 'not set',
+      reading: s.credit ? { none: ['five_hour', 'seven_day'], why: s.credit.why ?? null, five_hour: null, seven_day: null, monthly: null } : null });
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
-      ...(isEndpointKind(s.kind) ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
+      ...(isEndpointKind(s.kind) ? endpoint(s) : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
   }
@@ -1181,22 +1190,44 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // POST /api/subscriptions {kind: 'opencode-go', name}: desk-env subscription add opencode-go <name>. The
   // answer adds its number and the key file its key goes in, whose folder is made here, open to you only,
-  // as desk-q's add makes it (desk-q.mjs startGo). A Claude subscription is added through POST /api/logins.
+  // as desk-q's add makes it (desk-q.mjs startGo). {kind: 'vercel-token-pass', name} is desk-env subscription
+  // add vercel-token-pass <name>, once its key is saved where POST /api/subscriptions/key-file said: desk-env
+  // adds it only once Vercel takes the key as a Token Pass-scoped one with a pass active, and otherwise
+  // refuses (409) saying why, adding nothing. A Claude subscription is added through POST /api/logins.
   async function addSubscription(req, res, path, query) {
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
     const { kind, name } = body;
-    if (kind !== GO) return refuse(res, 400, 'kind', `kind is ${GO}: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.`);
+    if (kind !== GO && kind !== TOKEN_PASS) return refuse(res, 400, 'kind', `kind is ${GO} or ${TOKEN_PASS}: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.`);
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
     try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     let more = {};
     if (ran.exit === 0) {
-      try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
-      const s = (await import('./go-usage.mjs')).goSubscriptions().find((x) => x.name === name);
+      if (kind === GO) try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
+      const s = (await import('./go-usage.mjs')).endpointSubscriptions().find((x) => x.tool === kind && x.name === name);
       more = { n: s?.n ?? null, key_file: s ? tilde(s.dir) : null };
     }
     return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
+  }
+
+  // POST /api/subscriptions/key-file {kind: 'vercel-token-pass', name}: where the key of a Token Pass
+  // subscription added under `name` goes, before it is added, with its folder made here, open to you only.
+  // A name desk-env's add would refuse (taken, or its file another subscription's) is refused now (409).
+  async function keyFile(req, res, query) {
+    const body = await jsonOnly(req, res, query, ADD_FIELDS);
+    if (!body) return;
+    const { kind, name } = body;
+    if (kind !== TOKEN_PASS) return refuse(res, 400, 'kind', `kind is ${TOKEN_PASS}: an OpenCode Go subscription's key file comes with its add (POST /api/subscriptions).`);
+    if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
+    let why;
+    try {
+      const subs = readSubscriptions(E.subscriptionsPath());
+      why = subs.errors.length ? `desk can't read ${tilde(E.subscriptionsPath())}: ${subs.errors.join('; ')} Fix those rows first.` : goNameWhy(subs, name, kind);
+    } catch (e) { console.error(`desk-ui: key file: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
+    if (why) return refuse(res, 409, 'name', `${why}.`);
+    try { mkdirSync(keysFolder(kind), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: key file: ${e.message}`); }
+    return send(res, 200, { kind, name, key_file: tilde(keyPath(kind, name)) });
   }
 
   // POST /api/subscriptions/<n>/role {role, kind, name}: desk-env subscription default <role> <n>. The
@@ -2508,7 +2539,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (method === 'POST') return addSubscription(req, res, path, query);
         return reading ? subscriptionsGet(res) : refuse(res, 405, 'method', 'GET or POST only.');
       }
-      const sn = path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
+      if (path === '/api/subscriptions/key-file') return method === 'POST' ? keyFile(req, res, query) : refuse(res, 405, 'method', 'POST only.');
+      const sn =path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
       if (sn) {
         const [, n, what] = sn;
         if (!what) return reading ? subscriptionsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
