@@ -4,6 +4,7 @@
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
+import { ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { inboxRepoPath, ticketPath } from './routes.js';
@@ -208,7 +209,7 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex items-baseline gap-3 border-b border-border px-5 pt-4 pb-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">Repos</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight">Repos</h1><ResourceStamp url="/api/repos" />
         <span className="text-[13px] text-muted-fg">{n} repo{n === 1 ? '' : 's'}</span>
       </header>
       <div className="flex flex-col gap-5 p-5">
