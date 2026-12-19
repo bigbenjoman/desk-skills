@@ -2063,14 +2063,15 @@ export function interactive({
   // passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread, and a newer listing from the server,
   // marks the held reads stale, so each is read again in the background as the build asks it. It builds only after a
   // reread, a new minute on the clock or a change in desk's own notes (withRelease, which records both), and writes only
-  // a frame that differs from the last (`ticking`). The stamp is taken without blocking, so keys pressed meanwhile draw at once.
+  // a frame that differs from the last (`ticking`, tickDraw). The stamp is taken without blocking, so keys pressed meanwhile draw at once.
   let stamping = false;
+  const tickDraw = (due) => {
+    if (due || hhmm(clock()) !== builtAt || notesShown !== JSON.stringify(withRelease({ head: [] }).head)) { built += 1; ticking = true; try { draw(false); } finally { ticking = false; } }
+  };
   const tick = (stamp) => oneBuild(() => {
     const due = stamp instanceof Error || listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS;
     try { if (stamp instanceof Error) throw stamp; if (due) { staleReads(); repos = reload(stamp); } } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    if (!due && hhmm(clock()) === builtAt && notesShown === JSON.stringify(withRelease({ head: [] }).head)) return;
-    built += 1;
-    ticking = true; try { draw(false); } finally { ticking = false; }
+    tickDraw(due);
   });
   const fileTick = () => {
     if (stamping) return;
@@ -2078,17 +2079,16 @@ export function interactive({
     stateStampAsync().catch((e) => e).then((stamp) => { stamping = false; if (!done) tick(stamp); });
   };
   // Read from the server, a tick asks it for any newer listing, one ask at a time; a server that has
-  // stopped or will not answer in time hands the screen to the files.
+  // stopped or will not answer in time hands the screen to the files. An unchanged listing draws as an idle tick does.
   const servedTick = () => {
     if (asking) return;
     asking = true;
     serverWith({ since: servedAt }).catch(() => null).then((got) => oneBuild(() => {
       asking = false;
       if (done) return;
-      built += 1;
       if (got?.repos) { staleReads(); repos = got.repos; listed = true; servedAt = got.at; avail = availableGiB(); }
       else if (!got?.same) { servedAt = null; fileTick(); }
-      draw(false);
+      tickDraw(!got?.same);
     }));
   };
   timer = setInterval(() => {
