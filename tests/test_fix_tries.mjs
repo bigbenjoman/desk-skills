@@ -123,6 +123,7 @@ import {
   localReviewSet,
   readThreads,
   readVerdict,
+  THREADS_QUERY,
 } from '../desk/bin/review-threads.mjs';
 import {
   buildCall,
@@ -1484,7 +1485,7 @@ t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'test
   const at = (r, when, oid) => ({ ...r, submittedAt: when, commit: { oid } });
   const pl = ({ reviews, comments = [], edited = null, pushed = '2026-12-01T12:00:00Z' }) => {
     const p = extPl(reviews);
-    Object.assign(p.data.repository.pullRequest, { comments: { nodes: comments }, commits: { nodes: [{ commit: { oid: HEAD, committedDate: pushed } }] }, ...(edited ? { lastEditedAt: edited.at, editor: { login: edited.by } } : {}) });
+    Object.assign(p.data.repository.pullRequest, { comments: { nodes: comments }, commits: { nodes: [{ commit: { oid: HEAD, committedDate: pushed } }] }, ...(edited ? { lastEditedAt: edited.at, editor: { login: edited.by, __typename: edited.type ?? 'User' } } : {}) });
     return p;
   };
   const carriedRvs = [at(bot(OLD_737, pbBody(OLD_737), 'COMMENTED', 'R1'), '2026-12-01T10:00:00Z', OLD_737), at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)];
@@ -1497,6 +1498,7 @@ t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'test
   t('DS-1780 with no reply after the earlier review, the try goes as before', ext(pl({ reviews: carriedRvs }))?.call, 'requeue');
   t('DS-1780 nor does the bot\'s own comment count as a reply', ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'agent-pullbot' } }] }))?.call, 'requeue');
   t('DS-1780 nor another bot\'s comment or body edit', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'vercel' } }, { ...reply, id: 'C2', author: { login: 'preview', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'github-actions', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 an app bot outside BOT_LOGINS is known by the __typename the read selects, on a comment and a body edit', [/comments\(last:\d+\)\{nodes\{id author\{login __typename\}/.test(THREADS_QUERY), /editor\{login __typename\}/.test(THREADS_QUERY), ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'linear', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'linear', type: 'Bot', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'true,true,requeue,requeue');
   t('DS-1780 nor a reply before the earlier review, or after the push', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T09:00:00Z' }] }))?.call, ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T12:01:00Z' }] }))?.call].join(), 'requeue,requeue');
   t('DS-1780 a head with a commit of the PR\'s own since gets its try', ext(pl({ reviews: carriedRvs, comments: [reply] }), { mergedOnly: () => false })?.call, 'requeue');
   const otherBody = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/b.ts:9` the export job logs `apiToken` in plain text'].join('\n');
