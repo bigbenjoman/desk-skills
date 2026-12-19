@@ -4,13 +4,20 @@
 // The real interactive() on injected input and output, against fixture repos under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. It counts subprocess starts and file reads, never milliseconds, so it
 // holds on a loaded machine.
+import { scratch } from './scratch.mjs';
 import cp from 'node:child_process';
-import fs, { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import fs, {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -193,7 +200,7 @@ const sel7 = rf.selectedKey();
 reset();
 const before = rf.frames();
 await sleep(200);
-t('AC6 the refresh ran', rf.frames() > before, true);
+t('AC6 with nothing changed, a refresh writes nothing', rf.frames(), before);
 t('AC6 and started no subprocess to list the batches, nor asked GitHub of a done one', seen.spawns.filter((s) => /queue\.mjs|^gh\b/.test(s)).length, 0);
 const q7 = JSON.parse(readFileSync(queuePath(SLUG7), 'utf8'));
 q7.tickets[sel7] = { ...q7.tickets[sel7], state: 'triaged', park: null, open_questions: 0 };

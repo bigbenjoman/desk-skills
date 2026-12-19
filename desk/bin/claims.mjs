@@ -3,12 +3,17 @@
 // ~/.claude/projects has been still, and once it is past config §3b "Release idle claims after
 // (hours)" and the ticket's worktree holds no uncommitted change, the ticket goes back to the workers
 // with its branch kept. A worktree with uncommitted changes keeps the claim, and says so once.
-import { readdirSync, statSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
-import * as E from './desk-env.mjs';
+import { heldFile } from './build-memo.mjs';
 import { projectsDirs } from './claude-logins.mjs';
+import * as E from './desk-env.mjs';
 import { dirtyOf } from './pass/settle.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const CLAIM_ROW = E.CONFIG_ROWS['claim-release'].row;
 export const DEFAULT_CLAIM_HOURS = 12;
@@ -76,20 +81,23 @@ function hoursRowMs(id, dflt, slug) {
 
 // The session's transcript, `<projects>/<any project>/<session>.jsonl` under any Claude login's folder,
 // and when it last changed: the newest where a session id appears under more than one project. Null
-// when there is none.
+// when there is none. While desk-q holds reads it is looked for once a refresh (heldFile): each build
+// asks it for every claim in every needs count, and the look is a stat in every project folder.
 export function transcriptOf(session, roots = projectsDirs()) {
-  let best = null;
-  for (const root of roots) {
-    let dirs = [];
-    try { dirs = readdirSync(root); } catch { continue; }
-    for (const d of dirs) {
-      const path = join(root, d, `${session}.jsonl`);
-      let st;
-      try { st = statSync(path); } catch { continue; }
-      if (!best || st.mtimeMs > best.mtimeMs) best = { path, mtimeMs: st.mtimeMs };
+  return heldFile(['transcript', session, roots], () => {
+    let best = null;
+    for (const root of roots) {
+      let dirs = [];
+      try { dirs = readdirSync(root); } catch { continue; }
+      for (const d of dirs) {
+        const path = join(root, d, `${session}.jsonl`);
+        let st;
+        try { st = statSync(path, { throwIfNoEntry: false }); } catch { continue; }
+        if (st && (!best || st.mtimeMs > best.mtimeMs)) best = { path, mtimeMs: st.mtimeMs };
+      }
     }
-  }
-  return best;
+    return best;
+  });
 }
 
 // Where the claimed work sits: the worktree the queue recorded, else the batch's worktree for the key.
