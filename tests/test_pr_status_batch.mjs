@@ -34,7 +34,7 @@ const gql = (s) => ({
   state: s.state, url: `https://github.com/${REPO}/pull/${s.n}`, mergedAt: s.merged ? iso(NOW - 60000) : null, isDraft: s.draft,
   reviewDecision: s.decision, mergeable: s.mergeable, mergeStateStatus: s.mergeState, headRefOid: head(s), headRefName: `fix/K-${s.n}`,
   baseRefName: 'main', baseRefOid: 'base1', author: { __typename: s.app ? 'Bot' : 'User', login: s.app ?? 'me' }, mergeCommit: s.merged ? { oid: `m${s.n}` } : null,
-  reviews: { totalCount: s.reviews.length, nodes: s.reviews.map(([login, state, commit], i) => ({ id: `R${s.n}-${i}`, author: { login }, body: `review ${i}`, state, submittedAt: iso(NOW - 120000), commit: { oid: commit } })) },
+  reviews: { totalCount: s.reviews.length, nodes: s.reviews.map(([login, state, commit], i) => ({ id: `R${s.n}-${i}`, author: { login }, authorAssociation: 'OWNER', body: `review ${i}`, state, submittedAt: iso(NOW - 120000), commit: { oid: commit } })) },
   commits: { nodes: [{ commit: { oid: head(s), committedDate: iso(NOW - 3600000), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [
     ...s.checks.map(([name, status, conclusion, wf], i) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt: status === 'QUEUED' ? null : iso(NOW - 600000),
       completedAt: conclusion ? iso(NOW - 300000) : null, detailsUrl: `https://github.com/${REPO}/actions/runs/${900 + i}/job/${100 + i}`,
@@ -187,6 +187,7 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   const file = join(T, 'repo-state', B.TICK_FILE);
   mkdirSync(join(T, 'repo-state'), { recursive: true });
   const view = B.viewOf(gql(FIXTURES.green));
+  t('DS-1668 a review keeps its author association, as gh pr view gives it', B.viewOf(gql({ ...FIXTURES.green, reviews: [['rev', 'COMMENTED', 'h1']] })).reviews[0].authorAssociation, 'OWNER');
   B.writeTick(file, { repo: REPO, at: iso(Date.now()), prs: { 3: view }, queries: [{ prs: [3], cost: 1 }] });
   t('AC2 a pass reads the tick\'s PRs from its file', [...B.readTick(file, REPO).keys()], [3]);
   t('AC2 as the view the batched read made', B.readTick(file, REPO).get(3), view);
