@@ -435,17 +435,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   // the team's pass by key (tests/fixtures/vercel-token-pass-credits.json's shapes), and the scope check's
   // Messages request is the 403 a Token Pass-scoped key gets.
   const TP = { kind: 'vercel-token-pass', name: 'team-pass' };
-  const TP_CREDITS = { 'tp-good': { remaining: '145.16', granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }, 'tp-none': null,
-    'tp-unknown': { remaining: null, granted: '200.00', resets_at: '2027-01-17T00:00:00Z' } };
-  const vercel = createServer((req, res) => {
-    const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
-    if (!Object.hasOwn(TP_CREDITS, key)) { res.writeHead(401); res.end(); return; }
-    res.writeHead(req.url === '/v1/credits' ? 200 : 403, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(req.url === '/v1/credits' ? { balance: '0', total_used: '0', token_pass: TP_CREDITS[key] } : { error: { type: 'no_providers_available', message: 'x' } }));
-  });
-  const vPort = await freePort();
-  await new Promise((r) => vercel.listen(vPort, '127.0.0.1', r));
-  process.env.DESK_TEST_VERCEL_GATEWAY_URL = `http://127.0.0.1:${vPort}`;
+  const pass = (token_pass) => ({ balance: '0', total_used: '0', token_pass });
+  const { server: vercel, url: vercelUrl } = await (await import('./vercel-gateway.mjs')).startGateway({ keys: { good: 'tp-good', none: 'tp-none', unknown: 'tp-unknown' },
+    credits: { good: pass({ remaining: '145.16', granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }), none: pass(null),
+      unknown: pass({ remaining: null, granted: '200.00', resets_at: '2027-01-17T00:00:00Z' }) } });
+  process.env.DESK_TEST_VERCEL_GATEWAY_URL = vercelUrl;
   const tpKeys = join(env.DESK_CONFIG_ROOT, 'vercel-token-pass-logins');
   const tpKey = (text) => { writeFileSync(join(tpKeys, 'team-pass.key'), text); chmodSync(join(tpKeys, 'team-pass.key'), 0o600); };
   const kf = await api('POST', '/api/subscriptions/key-file', TP);
