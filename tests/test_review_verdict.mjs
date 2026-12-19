@@ -4,6 +4,7 @@
 // refuter results, and no results with an open finding, partial coverage or a dead seat can print
 // the clean verdict. No GitHub and no codex; git only in a scratch repo, for the anchor check.
 import { TP_KIND, TP_LABEL } from './endpoint-test-row.mjs'
+import { ENDPOINT_KINDS } from '../desk/bin/endpoint-subscriptions.mjs'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -13,6 +14,9 @@ import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personG
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
 import { scratch } from './scratch.mjs';
+
+// The vendors a refuter may name: Claude, Codex, then each provider row's kind, as the table holds them.
+const REFUTERS = ['claude', 'codex', ...ENDPOINT_KINDS].join(', ')
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = join(ROOT, 'skills', 'desk-review', 'bin', 'verdict.mjs')
@@ -389,7 +393,8 @@ want('refuses a finding from an unknown seat', base({ findings: [f({ seat: 'nadi
 want('refuses a finding from a dead seat', base({ seats: [seat('correctness'), seat('nadia', 'claude', 'died')], findings: [f({ seat: 'nadia' })] }), 'died, so it raised nothing')
 want('refuses a finding with no result', base({ findings: [f({ result: undefined })] }), 'result must be one of')
 want('refuses a refuted finding with no refuter', base({ findings: [f({ refuted_by: undefined })] }), 'refuted_by must be')
-want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), `refuted_by must be the refuter's vendor, one of claude, codex, opencode-go, ${TP_KIND}, not its agent ("ada-devils-advocate")`)
+want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), `refuted_by must be the refuter's vendor, one of ${REFUTERS}, not its agent ("ada-devils-advocate")`)
+t('the refuter vendors are claude, codex and every provider row, the test row included', REFUTERS.startsWith('claude, codex, opencode-go, ') && REFUTERS.endsWith(`, ${TP_KIND}`), true)
 t('DS-1765 AC5 a subscription naming no kind in the table is refused', /codex.subscription is the subscription/.test(refused(base({ codex: { finder: 'opus:medium', subscription: '#8 Kimi Pro' } }))), true)
 {
   const doc = readFileSync(join(ROOT, 'skills', 'desk-review', 'SKILL.md'), 'utf8')
@@ -398,7 +403,7 @@ t('DS-1765 AC5 a subscription naming no kind in the table is refused', /codex.su
   t('DS-845 AC2 the example refutes each seat\'s finding by the other vendor',
     example.findings.map((x) => `${x.seat}:${x.refuted_by}`).join(), 'correctness:codex,codex:claude')
   t('DS-845 AC1 the field description names the vendor, not an agent',
-    /`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
+    new RegExp(`\`refuted_by\`: ${REFUTERS.split(', ').filter((v) => v !== TP_KIND).map((v) => `\`${v}\``).join(', ').replace(/, (`[^`]+`)$/, ' or $1')}, not an agent;\\s+absent when \`UNREFUTED\``).test(doc), true)
 }
 want('refuses an UNREFUTED finding naming a refuter', base({ findings: [f({ result: 'UNREFUTED' })] }), 'has no refuted_by')
 want('refuses P3', base({ findings: [f({ severity: 'P3' })] }), 'severity must be')
@@ -435,7 +440,7 @@ t('CLI with no file refuses', none.status, 2)
 {
   const agentRefuter = base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] })
   writeFileSync(join(T, 'agent.json'), JSON.stringify(agentRefuter))
-  const AGENT = `finding F1: refuted_by must be the refuter's vendor, one of claude, codex, opencode-go, ${TP_KIND}, not its agent ("ada-devils-advocate")`
+  const AGENT = `finding F1: refuted_by must be the refuter's vendor, one of ${REFUTERS}, not its agent ("ada-devils-advocate")`
   const r = spawnSync('node', [SCRIPT, join(T, 'agent.json')], { encoding: 'utf8' })
   t('DS-882 AC1 an agent as refuter is refused with the same message and exit code', JSON.stringify([r.status, r.stdout, r.stderr]), JSON.stringify([2, '', `verdict.mjs: ${AGENT}\n`]))
   t('DS-882 AC2 the results validator returns the message the verdict printed', validateResults(agentRefuter), r.stderr.replace(/^verdict\.mjs: /, '').trimEnd())
