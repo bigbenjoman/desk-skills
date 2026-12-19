@@ -5,7 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Hold, ResourceStamp } from './loading.jsx';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -301,7 +301,7 @@ function Tile({ w, log, now, open, get, held, stopped }) {
       </div>
       <div data-tlog="" className="flex min-h-[86px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
-          : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : 'Reading its log…'}</div>}
+          : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
       </div>
       {held ? (
         <div className="flex items-center gap-1.5 text-xs">
@@ -387,7 +387,7 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
         <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed.length)}</span>
       </header>
       <div className="flex grow flex-col gap-4 p-5">
-        {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
+        {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
         {!read && <Hold className="h-9 w-full" />}
         {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
         {workers.length > 0 && (
@@ -458,7 +458,7 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
       </button>
       {open && (
         <div data-output="" className="rounded-b-lg border-t border-border bg-subtle px-3 py-2 font-mono text-xs leading-[18px] text-muted-fg">
-          {!body ? 'Reading the output…' : body.error ? <span className="text-fail">{body.error}</span> : (
+          {!body ? <Hold className="h-3 w-[60%]" /> : body.error ? <span className="text-fail">{body.error}</span> : (
             <>
               <pre className="m-0 whitespace-pre-wrap break-words">{shown.join('\n')}</pre>
               {lines.length > shown.length && <button type="button" className="mt-1 text-foreground underline-offset-2 hover:underline" onClick={() => setAll(true)}>Show {plural(lines.length - shown.length, 'more line')}</button>}
@@ -662,7 +662,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                   <code className="rounded-md bg-background px-2 py-1 font-mono text-xs select-all">tail -f {err.path}</code>
                 </div>
               </div>
-            ) : !log?.backfilled ? <p className="m-0 text-sm text-muted-fg">Reading its log…</p>
+            ) : !log?.backfilled ? <span data-log-pending="" className="block"><Hold className="h-9 w-full" /></span>
               : log.waiting && !log.events.length ? (
                 <div className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3.5 text-[13.5px]">
                   <span>{NO_LOG_YET}</span><Hold className="h-3 w-[70%]" /><Hold className="h-3 w-[45%]" />
@@ -676,7 +676,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                         <Divider>Round {n}</Divider>
                         {got?.events ? <Cards events={got.events} {...cardProps} />
                           : got?.error ? <p role="alert" className="m-0 text-[13px] text-fail">{got.error}</p>
-                            : <p className="m-0 text-sm text-muted-fg">Reading round {n}…</p>}
+                            : <span data-round-pending={n} className="block"><Hold className="h-9 w-full" /></span>}
                       </div>
                     );
                   })}

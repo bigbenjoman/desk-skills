@@ -2,7 +2,7 @@
 // (screen-spec §6.7), the Usage tab's tokens by day and top tickets (§11.1) and the Bills tab (§11.2).
 // The figures are token-log.mjs's and desk-q-model.mjs billsJson's; this file only words and draws them.
 import { useRef, useState } from 'react';
-import { Field, Hold, PaneHead, ResourceStamp } from './loading.jsx';
+import { Field, Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
 import { useRead } from './fetch-json.js';
 import { TicketLink } from './frame.jsx';
 import { Icon } from './icons.jsx';
@@ -384,7 +384,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [zeros, setZeros] = useState(false);
   if (!read) return <div className="m-5"><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
-  if (!b) return <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{read.error ?? UNREADABLE}</p>;
+  if (!b) return <Unanswered className="m-5" error={read.error ?? UNREADABLE} retry={refresh} />;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
   const cut = b.header.indexOf(' in ');
   const labelOf = (s) => b.suppliers?.find((x) => x.supplier === s)?.label ?? s;

@@ -8,12 +8,12 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Hold, ResourceStamp } from './loading.jsx';
+import { AsOf, Hold, isStale, useDelay, useNow } from './loading.jsx';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
+import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -886,18 +886,22 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
   );
 }
 
-// The stamp at the header's right: what the list was read as of, and whether GitHub answered.
-function Stamp({ data, checking, check }) {
+// The Inbox's one stamp, in its header: what the list was read as of ("◌" once it is past its freshness
+// window), whether GitHub answered, and Check now; "Asking GitHub…" after 3 s with no list held. The list
+// is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
+function Stamp({ data, checking, check, pending, kept, retry }) {
+  const slow = useDelay(pending && !data, 3000);
+  const now = useNow();
   if (checking) return <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
-  if (!data) return null;
+  if (!data) return slow ? <span role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
   const gh = data.github;
-  const at = clock(gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at);
-  if (gh && !gh.ok) return <span className="text-xs whitespace-nowrap text-muted-fg" role="status">◌ As of {at} · {gh.reason === 'signin' ? 'GitHub sign-in expired' : "GitHub didn't answer"}</span>;
+  const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
+  if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
+  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
-    <span className="inline-flex gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status">
-      As of {at} ·
-      <button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
-    </span>
+    <span role="status"><AsOf at={at} stale={isStale(at, now)}>
+      <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
+    </AsOf></span>
   );
 }
 
@@ -957,6 +961,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The list is held with the window's other reads (resources.js): the screen opened again, a new window
   // or the popover draws the last one until the server's next.
   const data = useSaved(INBOX_KEY);
+  // The list is the window's kept copy, given while the server could not be reached (rememberAnswer).
+  const keptCopy = data && client.getQueryData([INBOX_KEY])?.kept;
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
@@ -1365,13 +1371,13 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Inbox">
       <div className="flex min-h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">Inbox</h1><ResourceStamp url="/api/inbox" />
+        <h1 className="text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">Inbox</h1>
         {items.length > 0 && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums">{items.length} need{items.length === 1 ? 's' : ''} you · oldest {waitedText(oldest)}</span>}
         <span className="flex-1" />
         {data && items.length > 0 && (compact
           ? <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((x) => !x)}>Filter</Button>
           : filters)}
-        <Stamp data={data} checking={checking} check={() => load(true)} />
+        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
       </div>
       {compact && filtersOpen && <div className="flex shrink-0 flex-wrap gap-2 border-b border-border px-5 py-2" data-filters="">{filters}</div>}
       {active.length > 0 && (

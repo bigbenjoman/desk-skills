@@ -95,15 +95,23 @@ export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
   return usePresented(q, url);
 }
 
-// Keep the last value on a refused refresh as well as a lost connection.
+// An answer that is the server's refusal: an HTTP refusal, a body carrying `error`, or a source's state
+// `error` or `auth` (a sign-in to fix). It says why in the server's own words.
+export const refusal = (d) => !!d && (d.ok === false || !!d.body?.error || ['error', 'auth'].includes(d.body?.state));
+
+// Keep the last value where no answer came: a lost connection (isError), the window's kept copy (`kept`),
+// or GitHub's pass fallback over a value read from GitHub. A refusal is an answer, so it is passed through,
+// and the pane shows the server's words (a sign-in to fix, a ticket Jira has not got) rather than the
+// value it replaces; the value held before it is dropped.
 export function usePresented(q, url) {
   const held = useRef(null);
   const was = useRef(url);
   if (was.current !== url) { held.current = null; was.current = url; }
-  const refused = q.data?.ok === false || q.data?.body?.error || ['error', 'auth'].includes(q.data?.body?.state);
+  const refused = refusal(q.data);
   const fallback = q.data?.body?.source === 'pass' && q.data.body.note;
+  if (refused && !q.isError) held.current = null;
   if (q.data?.ok && !refused && !q.data.kept && !q.isPlaceholderData && (!fallback || !held.current)) held.current = { data: q.data, at: q.dataUpdatedAt };
-  const failed = q.isError || refused || q.data?.kept || fallback;
+  const failed = q.isError || q.data?.kept || fallback;
   return failed && held.current ? { ...q, data: held.current.data, dataUpdatedAt: held.current.at, isError: true }
     : q;
 }

@@ -1,7 +1,8 @@
 // The Health screen (screen-spec 9.7): every check the passes last ran, failing ones first with why,
 // how long, what each holds and its fix, then desk's own row. Read from GET /api/health, again on each
 // snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record.
-import { Hold, PaneHead, ResourceStamp } from './loading.jsx';
+import { Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
+import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Command, clock } from './system.jsx';
 
@@ -84,7 +85,7 @@ export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
       <PageHead title="Health" sub={h && healthLine(h)} />
       <div className="flex max-w-[1080px] flex-col gap-4 overflow-auto p-5">
         {!h && !error && <Hold className="h-9 w-full" />}
-        {error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
+        {error && <Unanswered error={error} retry={() => readAgain('/api/health')} />}
         {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
         {h && (
           <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">

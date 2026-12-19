@@ -58,27 +58,38 @@ describe('shared loading states', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it.each(['GitHub', 'Jira'])('PaneHead shows the title immediately, naming %s only after 3 seconds without data', (source) => {
+  it.each(['GitHub', 'Jira'])('PaneHead shows the title immediately, its stamp naming %s only after 3 seconds without data', (source) => {
     vi.useFakeTimers();
-    const { rerender } = render(<PaneHead title="PR & CI" source={source} pending />);
+    const { rerender } = render(<PaneHead title="PR & CI"><ReadStamp source={source} pending /></PaneHead>);
     expect(screen.getByRole('heading').textContent).toBe('PR & CI');
     act(() => vi.advanceTimersByTime(2999));
     expect(screen.queryByText(`Asking ${source}…`)).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(screen.getByText(`Asking ${source}…`)).toBeTruthy();
-    rerender(<PaneHead title="PR & CI" source={source} pending has at={Date.now()} />);
+    rerender(<PaneHead title="PR & CI"><ReadStamp source={source} pending has at={Date.now()} /></PaneHead>);
     expect(screen.queryByText(`Asking ${source}…`)).toBeNull();
   });
 
   it('stamps data as it crosses its freshness window, and stamps a failed kept value immediately', () => {
     vi.useFakeTimers();
     const at = Date.now();
-    const { rerender } = render(<ReadStamp has at={at} fresh={1000} />);
+    const { rerender } = render(<ReadStamp has at={at} />);
     expect(document.querySelector('[data-as-of]')).toBeNull();
-    act(() => vi.advanceTimersByTime(2000));
-    expect(document.querySelector('[data-as-of]')).toBeTruthy();
-    rerender(<ReadStamp has at={at} fresh={60000} error="unanswered" source="Jira" retry={() => {}} />);
+    act(() => vi.advanceTimersByTime(61000));
+    expect(document.querySelector('[data-as-of]').textContent).toMatch(/^◌ As of /);
+    rerender(<ReadStamp has at={Date.now()} error="unanswered" source="Jira" retry={() => {}} />);
     expect(screen.getByText(/Jira did not answer/)).toBeTruthy();
+  });
+
+  it("with aged off, the screen's own stamp stands in for the age, and gives way to an unanswered read", () => {
+    vi.useFakeTimers();
+    const at = Date.now() - 120000;
+    const { rerender } = render(<ReadStamp has at={at} aged={false}><span>Built 09:00</span></ReadStamp>);
+    expect(screen.getByText('Built 09:00')).toBeTruthy();
+    expect(document.querySelector('[data-as-of]')).toBeNull();
+    rerender(<ReadStamp has at={at} aged={false} error="unanswered" source="Desk"><span>Built 09:00</span></ReadStamp>);
+    expect(screen.queryByText('Built 09:00')).toBeNull();
+    expect(screen.getByText(/Desk did not answer/)).toBeTruthy();
   });
 
   it('the title badge never invents an all-clear while its count is unknown', () => {
@@ -109,7 +120,7 @@ describe('shared loading states', () => {
     expect(screen.getByText('Tokens')).toBeTruthy();
   });
 
-  it.each(['network', 'http', 'source', 'kept', 'pass'])('keeps a value and its timestamp after a %s failure', async (kind) => {
+  it.each(['network', 'kept', 'pass'])('keeps a value and its timestamp after a %s failure', async (kind) => {
     const url = '/api/health';
     const at = Date.now() - 120000;
     remember(url, { count: 7 });
@@ -136,13 +147,44 @@ describe('shared loading states', () => {
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
-  it.each(['network', 'http', 'source'])('names the source and offers retry after a cold %s failure', async (kind) => {
+  it.each(['http', 'source', 'auth'])("passes a %s refusal through over a kept value, so the pane shows the server's words", async (kind) => {
     const url = '/api/health';
-    const get = vi.fn(async () => {
+    remember(url, { state: 'ok', count: 7 });
+    client.setQueryData([url], client.getQueryData([url]), { updatedAt: Date.now() - 120000 });
+    let fail = false;
+    const get = async () => {
+      if (!fail) return json({ state: 'ok', count: 7 });
       if (kind === 'http') return json({ error: { message: 'Unavailable' } }, 503);
-      if (kind === 'source') return json({ state: 'error', text: 'Jira did not answer' });
-      throw new Error('down');
-    });
+      return json({ state: kind === 'auth' ? 'auth' : 'error', text: 'Run /desk-setup to add a new one.' });
+    };
+    function Value() {
+      const q = useResource(get, url, 0, { fresh: Infinity });
+      const d = q.data;
+      return <><p>{d?.ok ? d.body.text ?? d.body.count : d?.error}</p><ResourceStamp url={url} source="Jira" /></>;
+    }
+    render(<Value />);
+    expect(screen.getByText('7')).toBeTruthy();
+    fail = true;
+    await act(async () => { await readAgain(url); });
+    expect(screen.queryByText('7')).toBeNull();
+    expect(screen.getByText(kind === 'http' ? 'Unavailable' : 'Run /desk-setup to add a new one.')).toBeTruthy();
+    // The stamp says nothing over the server's own words: no "did not answer", no Try again.
+    expect(document.querySelector('.desk-resource-stamp').textContent).toBe('');
+  });
+
+  it('a stamp given its screen\'s own read calls that, not a query the screen never made', async () => {
+    const url = '/api/inbox-own';
+    const retry = vi.fn();
+    remember(url, { count: 7 });
+    client.setQueryData([url], { ok: true, body: { count: 7 }, at: 0, kept: true });
+    render(<ResourceStamp url={url} retry={retry} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it.each(['network'])('names the source and offers retry after a cold %s failure', async () => {
+    const url = '/api/health';
+    const get = vi.fn(async () => { throw new Error('down'); });
     function Value() {
       useResource(get, url);
       return <ResourceStamp url={url} source="Jira" />;

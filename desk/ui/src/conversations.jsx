@@ -4,7 +4,7 @@
 // worker slot; only while that subscription is at its limit does the sheet offer another, for that one
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Hold } from './loading.jsx';
+import { AsOf, Hold, Unanswered } from './loading.jsx';
 import { usePrefsContext } from './color-scheme.js';
 import { Kbd, waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
@@ -889,7 +889,7 @@ function useSessions(get, path) {
         const r = await get('/api/sessions');
         if (r.status !== 200) throw new Error(String(r.status));
         const data = await r.json();
-        if (live) setState({ items: Array.isArray(data?.items) ? data.items : [], failed: false });
+        if (live) setState({ items: Array.isArray(data?.items) ? data.items : [], failed: false, at: Date.now() });
       } catch { if (live) setState((s) => ({ ...s, failed: true })); }
     };
     read();
@@ -902,7 +902,7 @@ function useSessions(get, path) {
 export function Conversations({ path, go, snapshot, get, routes, Events = globalThis.EventSource }) {
   const now = useNow();
   const at = conversationAt(path);
-  const { items, failed } = useSessions(get, path);
+  const { items, failed, at: readAt } = useSessions(get, path);
   const nameOf = (slug) => repoSubscription(snapshot, slug ?? '').name;
   const g = grouped(items ?? [], now);
   const shown = at.id ? (items ?? []).find((c) => c.id === at.id) ?? null : null;
@@ -919,8 +919,11 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
   return (
     <div className="flex h-full min-h-0">
       <nav aria-label="Conversations" className="flex w-80 shrink-0 flex-col overflow-auto border-r border-border">
-        {items == null && !failed && <Hold className="m-3 h-9 w-96" />}
-        {failed && <p role="alert" className="m-3 text-[13px] text-muted-fg">Couldn't read conversations from Desk's server. It tries again every few seconds.</p>}
+        {items == null && !failed && <Hold className="m-3 h-9" />}
+        {/* A list kept over a read that went unanswered is stamped with its time; with none kept, a dash and the line. */}
+        {failed && (items == null
+          ? <Unanswered className="m-3" error="Couldn't read conversations from Desk's server. It tries again every few seconds." />
+          : <p role="alert" className="m-0 px-3 pt-3"><AsOf at={readAt} source="Desk" failed /></p>)}
         {items?.length === 0 && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
         {section('Live', g.live)}
         {section('Ended today', g.today)}

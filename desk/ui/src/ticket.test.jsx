@@ -140,7 +140,8 @@ describe('the PR & CI tab', () => {
     expect(window.desk.openExternal).toHaveBeenCalledWith(job);
     get.mockImplementation(async (url) => (url.endsWith('/jobs/9/log') ? json({ job: '9', lines: ['line 1', 'line 2'], as_of: at(10, 7) }) : json(pr)));
     fireEvent.click(screen.getByRole('button', { name: 'install' }));
-    expect((await screen.findByText(/the last 2 lines/)).textContent).toBe('As of 10:07 · the last 2 lines');
+    // The shared AsOf stamp, "◌" once past its freshness window (DS-1732 AC5).
+    expect((await screen.findByText(/the last 2 lines/)).closest('[data-as-of]').textContent).toMatch(/^(◌ )?As of 10:07· the last 2 lines$/);
   });
 });
 

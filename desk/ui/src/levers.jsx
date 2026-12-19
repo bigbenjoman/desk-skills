@@ -48,7 +48,7 @@ export function linkTo(href) {
 function Skeleton({ why }) {
   return (
     <div className="pb" aria-busy="true" data-skeleton="">
-      {why && !why.startsWith('Reading') && <p className="note" role="status">{why}</p>}
+      {why && <p className="note" role="status">{why}</p>}
       <div className="verdict"><Hold className="h-5 w-36" /><Hold className="h-4 w-4/5" /><Hold className="h-4 w-3/5" /></div>
       <div className="tiles">{[0, 1, 2, 3].map((i) => <div key={i} className="card tile"><Hold className="h-3.5 w-28" /><Hold className="mt-2 h-7 w-24" /><Hold className="mt-2 h-3 w-36" /></div>)}</div>
       <div className="card chart"><Hold className="h-3.5 w-44" /><Hold className="h-52" /></div>
@@ -258,9 +258,10 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
             <span className="flex gap-1.5" dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
           </div>
         ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
-        <div className="end"><ResourceStamp url={`/api/levers/${page}`} />
+        {/* One stamp: the page's build age, or in its place the read's own state (unanswered, Asking). */}
+        <div className="end"><ResourceStamp url={`/api/levers/${encodeURIComponent(page)}`} aged={false}>
           {p ? <span className={`stamp${p.stamp_class}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
-        </div>
+        </ResourceStamp></div>
       </header>
       <nav className="utabs" aria-label="Levers pages">
         {TABS.map(([k, to, label]) => (
@@ -274,7 +275,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {undone && <div className="mx-6 mt-4" data-undone={undone.phase}>
         {undone.phase === 'busy' ? <p role="status" className="text-[13px] font-semibold">Running {undone.command}…</p> : <UndoOut undo={undone} />}
       </div>}
-      {!read && <Skeleton why="Reading the Levers pages…" />}
+      {!read && <Skeleton />}
       {unbuilt && <Skeleton why={read.error} />}
       {failed && (
         <div className="pb" data-problem={read.code ?? ''}>

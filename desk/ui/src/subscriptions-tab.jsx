@@ -11,6 +11,7 @@ import { AddSubscription } from './add-subscription.jsx';
 import { activeVendor, codesOnLine, codesOnNote, FallbackOrder, FallbackVerdict, holdOf, useChain, vendorOfKind } from './fallback-order.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { postJson } from './subscription-writes.jsx';
 import { Badge, Button, Toast, WriteButton } from './system.jsx';
 import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
@@ -146,7 +147,7 @@ function ModelMenu({ s, get, choose, bench }) {
         </span>
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
-      {!read && <div className="px-3 py-1.5 text-muted-fg" role="status">Reading OpenCode's models…</div>}
+      {!read && <div className="px-3 py-1.5"><Hold className="h-4 w-40" /></div>}
       {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read OpenCode's models: ${read.why}`}</div>}
       {read?.models?.map((o) => (
         <Item key={o.model} disabled={!o.benched} checked={o.model === s.model} title={o.benched ? undefined : "Not benched, so desk won't run it on tickets."}
@@ -333,8 +334,8 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   if (!read) {
     return (
       <div className="max-w-[1180px] p-5">
-        {answer ? <p role="alert" data-subs-error="" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`}</p>
-          : <p className="text-[13px] text-muted-fg">Reading the subscriptions…</p>}
+        {answer ? <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>
+          : <Hold className="h-9 w-full" />}
       </div>
     );
   }
@@ -357,6 +358,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
               {`Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}`}
               {workers ? ` · ${plural(workers, 'worker')} running` : ''}
             </span>
+            <ResourceStamp url="/api/subscriptions" />
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">

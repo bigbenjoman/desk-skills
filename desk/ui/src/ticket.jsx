@@ -3,7 +3,7 @@
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
 import { useEffect, useRef, useState } from 'react';
-import { Hold, ResourceStamp, FieldError } from './loading.jsx';
+import { AsOf, Hold, isStale, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
@@ -82,6 +82,9 @@ const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-b
 const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
 
 function Header({ t, tab, go, base, api, answer, converse }) {
+  // The open tab's own read is stamped at the tab strip's end, its section header.
+  const stamp = !api ? null : tab === 'pr' ? (t.pr || t.unread) && <ResourceStamp url={`${api}/pr`} source="GitHub" />
+    : tab === 'jira' ? <ResourceStamp url={`${api}/jira`} source="Jira" /> : null;
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
@@ -99,9 +102,11 @@ function Header({ t, tab, go, base, api, answer, converse }) {
           {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}
         </span>
       </div>
-      {(t.title || t.unread) && <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h1>}
+      {/* The title's row and a two-line state line are held whether or not they are read, so neither moves what is under it. */}
+      {t.title || t.unread ? <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h1>
+        : <div aria-hidden="true" className="h-[22px]" />}
       <div className={`flex items-center gap-3 rounded-r-md border-l-3 px-3.5 py-2 ${RULE[line.tone]}`}>
-        <p data-state-line="" className="min-w-0 grow text-sm leading-[21px]">
+        <p data-state-line="" className="min-h-[42px] min-w-0 grow text-sm leading-[21px]">
           <b className="font-semibold">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : line.lead}</b>{!t.unread && line.rest ? ` ${line.rest}` : ''}
         </p>
         {answer && line.tone === 'needs' && <button type="button" className={BTN_XS} onClick={answer}>Answer in Inbox</button>}
@@ -111,6 +116,7 @@ function Header({ t, tab, go, base, api, answer, converse }) {
           <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
             className={`-mb-px border-b-2 pb-2 ${tab === id ? 'border-foreground font-medium' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</button>
         ))}
+        {stamp && <span className="ml-auto pb-2">{stamp}</span>}
       </nav>
     </header>
   );
@@ -213,13 +219,13 @@ function Verdict({ v, refresh }) {
 }
 
 function JobLog({ get, base, job }) {
-  const [log] = useRead(get, `${base}/pr/jobs/${job}/log`,
+  const [log, refresh] = useRead(get, `${base}/pr/jobs/${job}/log`,
     (m) => ({ error: m === null ? "The server didn't answer, so the job log can't be read." : m || "The job log can't be read." }), []);
-  if (!log) return <p className="m-0 text-xs text-muted-fg">Reading the job log…</p>;
-  if (log.error) return <p className="m-0 text-xs text-fail">{log.error}</p>;
+  if (!log) return <Hold className="h-20 w-full" />;
+  if (log.error) return <Unanswered error={log.error} retry={refresh} />;
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-fg">As of {clock(log.as_of)} · the last {log.lines.length} lines</span>
+      <AsOf at={log.as_of} stale={isStale(log.as_of)}><span>· the last {log.lines.length} lines</span></AsOf>
       <pre data-job-log={job} className="m-0 max-h-80 overflow-auto rounded-md bg-subtle p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap">{log.lines.join('\n')}</pre>
     </div>
   );
@@ -261,8 +267,7 @@ export function PrTab({ t, get, base }) {
   const pr = read?.pr;
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5">
-      <ResourceStamp url={`${base}/pr`} source="GitHub" />
-      {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
+      {read?.error && <Unanswered error={read.error} retry={refresh} />}
       {read?.note && <p role="status" className="m-0 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px]">{read.note}</p>}
       {read?.verdict && <Verdict v={read.verdict} refresh={refresh} />}
       <section className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5">
@@ -359,7 +364,6 @@ function JiraTab({ t, get, base, answer }) {
   const approve = answer && isJiraWrite(t.approve);
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
-      <ResourceStamp url={`${base}/jira`} source="Jira" />
       {!read && <Hold className="h-9 w-full" />}
       {read?.state === 'none' && (
         <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
@@ -415,7 +419,7 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!p) return <div className="flex min-h-full flex-col">
     <Header api={api} t={{ key, repo: name, unread: true, pending: !t?.error }} tab={tab} go={go} base={ticketPath(name, key)} />
-    <div className="p-5">{t?.error ? <><span>—</span><FieldError error={t.error} retry={() => readAgain(api)} /></> : <Hold className="h-9 w-full" />}</div>
+    <div className="p-5">{t?.error ? <Unanswered error={t.error} retry={() => readAgain(api)} /> : <Hold className="h-9 w-full" />}</div>
   </div>;
   const base = ticketPath(p.name, p.key);
   // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.

@@ -7,7 +7,7 @@
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Field, Hold, ResourceStamp, FieldError } from './loading.jsx';
+import { Field, Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
@@ -285,7 +285,8 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
           </p>
         </div>
         <div className="ml-auto flex items-start gap-4">
-          {q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
+          {/* Unread, the stepper's place is held, so it fills in without moving the View switch. */}
+          {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
           <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         </div>
       </div>
@@ -363,11 +364,13 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const readOff = q?.passes?.supervisor_off;
   useEffect(() => { setTurned(null); }, [readOff]);
   const sup = useSupervisor(get, q?.slug, q?.repo ?? name, q?.figures?.needs_you ?? 0, (on) => setTurned({ off: !on }));
-  if (!q) return <div className="flex min-h-full flex-col">
+  // With no rows to draw (none read yet, or the read refused), the header stands and only the rows'
+  // place says why: a placeholder while pending, else a dash and the inline error with Try again.
+  const error = read?.error ?? (q?.error ? `desk can't read ${name}'s queue: ${q.error}` : null);
+  if (!q || q.error) return <div className="flex min-h-full flex-col">
     <Header q={{ figures: {}, passes: {}, unread: true, pending: !read }} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} />
-    <div className="p-5">{read?.error ? <><span>—</span><FieldError error={read.error} retry={() => readAgain(queueUrl(id))} /></> : <Hold className="h-9 w-full" />}</div>
+    <div className="p-5">{error ? <Unanswered error={error} retry={() => readAgain(queueUrl(id))} /> : <Hold className="h-9 w-full" />}</div>
   </div>;
-  if (q.error) return <p role="alert" className="p-5 text-sm">desk can't read {name}'s queue: {q.error}</p>;
   const open = (key) => go(ticketPath(q.repo, key));
   // A row's own ticket page, drawn only once the ticket route exists (§1.9).
   const page = routes.ticket ? open : null;

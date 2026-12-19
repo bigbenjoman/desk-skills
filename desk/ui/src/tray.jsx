@@ -5,7 +5,7 @@
 // the oldest, health, workers, usage, and the top 3 items, production broken first. A row, Answer next and
 // Open Desk bring Desk's window to the front (window.desk.trayOpen); Start it starts the server's job.
 import { useCallback, useEffect, useState } from 'react';
-import { Hold } from './loading.jsx';
+import { AsOf, Hold } from './loading.jsx';
 import { useColorScheme, usePrefs } from './color-scheme.js';
 import { failingCount, machineLine, waited } from './frame.jsx';
 import { Icon } from './icons.jsx';
@@ -139,7 +139,7 @@ export function Tray({ desk = globalThis.window?.desk, get, online = () => navig
   // are as of its read once that is past its freshness window: the stamp says when.
   const savedOld = g?.saved != null && t - g.saved > FRESH_MS;
   const stamp = offline || savedOld
-    ? <span data-stamp="" className="ml-auto shrink-0 font-mono text-xs font-normal text-muted-fg">◌ As of {clock(offline ? Number(kept('localStorage', OFFLINE_SINCE)) || s?.at || t : g.saved)}</span>
+    ? <span data-stamp="" className="ml-auto shrink-0"><AsOf at={offline ? Number(kept('localStorage', OFFLINE_SINCE)) || s?.at || t : g.saved} /></span>
     : <Health health={s?.health} />;
   let head, body = null, actions;
   if (!g) {
