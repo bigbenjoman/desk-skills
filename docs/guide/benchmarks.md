@@ -126,7 +126,7 @@ and a run that never finished still counts from its start. Never delete the run'
 
 An arm on a Vercel Token Pass model (`vercel-token-pass/<model>`) is guarded by the credit Vercel
 reports, read with the arm's key (its providers file entry's `key_file`) before each run: the run
-starts only with at least $5 of credit left, the same reserve a worker's start needs, and the start
+starts only with at least $5 of credit left (`CREDIT_RESERVE_USD` in `token-pass-usage.mjs`), and the start
 line says the dollars left (`quota: Vercel Token Pass: $40.00 left of $150.00, resets 2027-01-17`).
 Under the reserve, the bench stops naming the amount left and the reset date; where the credit cannot
 be read, or Vercel answers that it cannot read the balance now, it stops saying so. The credit is
@@ -297,8 +297,7 @@ when the model ran the same tasks as the baseline arm, its £ per accepted task 
 baseline arm's and its pass rate is no lower. A figure missing on either side is not a pass. Until then no ticket draws the value, and the levers page lists it as waiting on the bench.
 Once it has passed, it is drawn only while its allowance guard has room: on OpenCode Go, the guard
 is the bench's own allowance ledger against the plan table's monthly limit, under the same cap and
-reserve; on Vercel Token Pass, it is the credit Vercel reports, read with the providers file's
-`vercel-token-pass` key, over the $5 reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
+reserve. A ticket that would draw it while that window is spent runs on the baseline instead, and
 its assign record says why. The levers page's bench panel shows the newest reports, each model with
 its £ per accepted task, pass rate and blind score.
 

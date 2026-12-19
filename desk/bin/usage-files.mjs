@@ -22,16 +22,14 @@ export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl'
 // The quota calibration runner's weights file, which the local Trends page's usage-limit cards read.
 export const weightsPath = (dir = usageDir()) => join(dir, 'quota-weights.json');
 
-// The bench's key file for endpoint kind `kind` (the providers file's entry's key_file, relative to that
-// file), or null.
-export function benchKeyFile(kind, path = providersPath()) {
+// The bench's OpenCode Go key file (the providers file's opencode-go key_file, relative to that file),
+// or null.
+export function benchGoKeyFile(path = providersPath()) {
   try {
-    const f = JSON.parse(readFileSync(path, 'utf8'))?.providers?.[kind]?.key_file;
+    const f = JSON.parse(readFileSync(path, 'utf8'))?.providers?.[OPENCODE_GO.kind]?.key_file;
     return typeof f === 'string' && f.trim() ? resolve(dirname(path), expandHome(f.trim())) : null;
   } catch { return null; }
 }
-// The bench's OpenCode Go key file, or null.
-export const benchGoKeyFile = (path = providersPath()) => benchKeyFile(OPENCODE_GO.kind, path);
 
 // The results file's lines, oldest first; a line that does not parse is skipped.
 export function readResults(path = resultsPath()) {

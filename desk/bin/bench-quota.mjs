@@ -392,13 +392,20 @@ export function allowanceOf(values) {
   return out;
 }
 
-// Go's usage meter's monthly window, read with the key in `keyFile` by go-usage.mjs's `meter` command in
-// a child process, so the bench's synchronous run loop can wait on it.  -> { monthly (percent), resetsAt (s) } | { why }
-export function readGoMeter(keyFile, { timeoutS = 30 } = {}) {
+// The last JSON line `<script> <cmd> <keyFile>` prints, run from this folder in a child process so the
+// bench's synchronous run loop can wait on it, where `accept` takes it; `what` names the read in the why.
+//   -> the parsed line | { why }
+function readChild(script, cmd, keyFile, what, accept = () => true, timeoutS = 30) {
   if (!keyFile) return { why: 'no key file to read it with' };
-  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'go-usage.mjs'), 'meter', keyFile], { encoding: 'utf8', timeout: timeoutS * 1000 });
-  try { return JSON.parse(String(r.stdout).trim().split('\n').pop()); } catch { /* below */ }
-  return { why: `the meter read printed no result${r.error ? ` (${r.error.code ?? r.error.message})` : r.status ? ` (exit ${r.status})` : ''}` };
+  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), script), cmd, keyFile], { encoding: 'utf8', timeout: timeoutS * 1000 });
+  try { const v = JSON.parse(String(r.stdout).trim().split('\n').pop()); if (accept(v)) return v; } catch { /* below */ }
+  return { why: `the ${what} read printed no result${r.error ? ` (${r.error.code ?? r.error.message})` : r.status ? ` (exit ${r.status})` : ''}` };
+}
+
+// Go's usage meter's monthly window, read with the key in `keyFile` by go-usage.mjs's `meter` command.
+//   -> { monthly (percent), resetsAt (s) } | { why }
+export function readGoMeter(keyFile) {
+  return readChild('go-usage.mjs', 'meter', keyFile, 'meter');
 }
 // A meter reading as a ledger line keeps it.
 export const meterField = (m) => (m?.why ? { why: m.why } : { monthly: m?.monthly ?? null, resetsAt: m?.resetsAt ?? null });
@@ -533,13 +540,10 @@ export function settleGo({ ledger = ledgerPath(), run, usd: dollars, why = '', n
 // the reserve left (token-pass-usage.mjs creditWhy), and again after it, for what the run spent. The
 // credit is the team's, so it counts all use of the Token Pass, not the bench's alone.
 
-// One key check of the key in `keyFile` by token-pass-usage.mjs's `credit` command in a child process,
-// so the bench's synchronous run loop can wait on it.  -> checkTokenPassKey's result
-export function readTokenPassCredit(keyFile, { timeoutS = 30 } = {}) {
-  if (!keyFile) return { state: 'missing', why: 'no key file to read it with' };
-  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'token-pass-usage.mjs'), 'credit', keyFile], { encoding: 'utf8', timeout: timeoutS * 1000 });
-  try { const c = JSON.parse(String(r.stdout).trim().split('\n').pop()); if (c?.state) return c; } catch { /* below */ }
-  return { state: 'error', why: `the credit read printed no result${r.error ? ` (${r.error.code ?? r.error.message})` : r.status ? ` (exit ${r.status})` : ''}` };
+// One key check of the key in `keyFile` by token-pass-usage.mjs's `credit` command.  -> checkTokenPassKey's result
+export function readTokenPassCredit(keyFile) {
+  const c = readChild('token-pass-usage.mjs', 'credit', keyFile, 'credit', (v) => !!v?.state);
+  return c.state ? c : { state: keyFile ? 'error' : 'missing', why: c.why };
 }
 const tokenPassLine = (account, c) => `quota: ${account.name}: ${checkText(c)}`;
 

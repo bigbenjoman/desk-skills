@@ -801,20 +801,6 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const capsRow = [line({ pass_rate: 0.6, gbp_per_task: 1.5, model: CAPS })];
   t('DS-1038 AC4 a bench arm spelled in capitals: its spent window still refuses the lever value', endpointGate({ rows: capsRow, ledger: SPENT_CAPS, settings, now: NOW.getTime() })(EP)?.kind, 'allowance');
 
-  // A passed Token Pass model is guarded by the credit Vercel reports, read with the bench's key.
-  const { parseCredits } = await import('../desk/bin/token-pass-usage.mjs');
-  const TP = 'vercel-token-pass/zai/glm-5.3';
-  const credits = JSON.parse(readFileSync(join(ROOT, 'tests', 'fixtures', 'vercel-token-pass-credits.json'), 'utf8'));
-  const tpCredit = (body, remaining) => ({ state: 'accepted', credit: { ...parseCredits(body).credit, ...(remaining === undefined ? {} : { remaining }) }, at: NOW.getTime() });
-  const tpRows = [line({ pass_rate: 0.6, gbp_per_task: 1.5, model: TP })];
-  const keysRead = [];
-  const tpGate = (c) => endpointGate({ rows: tpRows, ledger: EMPTY, settings, now: NOW.getTime(), tokenPassKey: '/keys/tp.key', credit: (k) => { keysRead.push(k); return c; } })(TP);
-  t('DS-1768 AC1 a passed Token Pass model with $40 of credit left may be drawn, its credit read with the bench\'s key', [tpGate(tpCredit(credits.active, 40)), keysRead.at(-1)], [null, '/keys/tp.key']);
-  t('DS-1768 AC2 under the $5 reserve it is held, naming the amount left and the reset date', tpGate(tpCredit(credits.active, 3.2)),
-    { kind: 'allowance', why: 'Vercel Token Pass has $3.20 of credit left, under the $5.00 reserve, until it resets 2027-01-17' });
-  t('DS-1768 AC3 a balance Vercel cannot read holds it as unreadable, saying the credit is unknown', tpGate(tpCredit(credits.remaining_null)),
-    { kind: 'allowance', why: 'the Vercel Token Pass credit is unknown: Vercel cannot read the balance now', unreadable: true });
-
   // Kept on it beside another kept lever, with the window spent: the pair trial's on arm would carry it,
   // so every ticket is on the pair's off arm and none runs on it.
   for (const l of QUALITY) if (!['codex', 'worker-model'].includes(l)) byHand('ds1038-pair', l, 'off', daysAgo(2));
