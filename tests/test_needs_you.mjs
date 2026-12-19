@@ -1339,7 +1339,8 @@ t('DS-499 AC3 a line naming neither cause is as today', `${v1['V-5']?.need} | ${
 t('DS-499 AC1 beside a check a person fixes, that check is asked for and the approval said after it', v1['V-6']?.need, `PR #126: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. It also needs Chris Anthony's approval: it changes a database migration and the database schema.`);
 t('DS-499 AC2 beside another red check there is no waiting to do', v1['V-6']?.actions.map(([a]) => a).join(), 'done,resume,not-now');
 t('DS-499 AC1 a §4 State check the driver noted reads the same', v1['V-7']?.need, `PR #127 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
-t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,done,resume,not-now');
+// DS-1711 AC2: with a code reviewer to ask, handing it to them for the approval is offered after waiting.
+t('DS-499 AC2 the item offers waiting first', `${v1['V-1']?.kind} ${v1['V-1']?.actions.map(([a]) => a).join()}`, 'pr waiting,hand mousedown,done,resume,not-now');
 t('DS-499 AC2 waiting is not an action on any other PR', N.record({ word: 'phi', ticket: 'V-5', action: 'waiting' }).ok, false);
 t('DS-499 AC2 waiting is recorded', N.record({ word: 'phi', ticket: 'V-1', action: 'waiting' }).ok, true);
 N.record({ word: 'phi', ticket: 'V-8', action: 'waiting' });
@@ -1357,6 +1358,32 @@ put('omega499', { port: 4650, beat: 1, supervised: true, merge: 'yes', people: {
 t('DS-499 AC1 no reviewer falls back to the product owner', N.collect({ word: 'chi' }).items[0]?.need.startsWith('PR #131 needs Sam\'s approval:'), true);
 t('DS-499 AC1 neither row: a person with approval rights', N.collect({ word: 'psi' }).items[0]?.need.startsWith('PR #132 needs approval from a person with approval rights:'), true);
 t('DS-499 AC1 a row that is the user', N.collect({ word: 'omega499' }).items[0]?.need.startsWith('PR #133 needs your approval:'), true);
+t('DS-1711 AC2 no hand is offered where no code reviewer other than you is named', ['chi', 'omega499'].map((w) => N.collect({ word: w }).items[0]?.actions.some(([a]) => a.startsWith('hand'))).join(), 'false,false');
+// ---- DS-1711: a clean PullBot approval quoted in a review feedback stuck reason is no feedback. Beside a
+// review gate asking a person's approval for protected files, that approval is the item, offered to the code reviewer.
+const clean1711 = 'PullBot reviewed 90de3f6 and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot';
+const fbWhy1711 = `review feedback still open after 2 fix tries: agent-pullbot's review body — "${clean1711}"`;
+const fbTry1711 = (pr) => ({ try: 2, kind: 'feedback', pr, head: `h${pr}`, external: { login: 'agent-pullbot', check: GATE }, threads: [{ id: null, body: true, whole: true, open_only: true, text: `agent-pullbot's review body: ${clean1711}` }] });
+put('ds1711', { port: 4671, beat: 1, supervised: true, merge: 'yes', people: { 'Code reviewer': 'Chris Anthony (@mousedown)' }, tickets: {
+  'K-1': stuckPr(141, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }),
+  'K-2': { ...stuckPr(142, [gateRed(protectedLine), ...passed], { why: fbWhy1711 }), fix_tries: spentTries, fix: fbTry1711(142) },
+  'K-3': stuckPr(143, [gateRed('Review gate failed: no approval yet'), ...passed], { why: fbWhy1711 }),
+  'K-4': stuckPr(144, [gateRed(protectedLine), ...passed], { why: `review feedback still open after 2 fix tries: agent-pullbot's review body — "Approved, but please rename the helper first: P1=1"` }),
+} });
+const k1711 = Object.fromEntries(N.collect({ word: 'ds1711' }).items.map((i) => [i.t.key, i]));
+t('DS-1711 AC1 AC2 a clean approval is not listed as feedback: the item asks the protected-path approval', k1711['K-1']?.need, `PR #141 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC1 the same where the last feedback try quoted the approval', k1711['K-2']?.need, `PR #142 needs Chris Anthony's approval: it changes a database migration and the database schema. ${TAIL}`);
+t('DS-1711 AC2 it offers waiting, then handing it to the code reviewer for that approval, and no fix, reply or accept', `${names(k1711['K-1'])} | ${k1711['K-1']?.actions.find(([a]) => a.startsWith('hand'))?.[2]}`,
+  'waiting*,hand mousedown,done,resume,not-now | @mousedown is the code reviewer: hand posts a PR comment asking @mousedown for that approval and requests their review on GitHub, and the PR stays here until their approval clears it');
+t('DS-1711 AC1 with no approval asked, the clean approval is still no feedback, and nothing is offered to fix', `${k1711['K-3']?.need} | ${names(k1711['K-3'])}`,
+  `PR #143's review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; desk then merges it once its checks are green. | done*,resume,not-now`);
+t('DS-1711 a body counting a finding is feedback, as before', k1711['K-4']?.need.startsWith('PR #144 still has review feedback open'), true);
+onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h141', reviewRequests: [{ login: 'mousedown' }] });
+ghCalls.length = 0;
+const hand1711 = N.record({ word: 'ds1711', ticket: 'K-1', action: 'hand', reads: fbReads() });
+t('DS-1711 AC3 hand comments asking the code reviewer for the approval and requests their review, read back', `${hand1711.ok} ${ghCalls.map((a) => a.slice(0, 2).join(' ')).join(', ')} ${ghCalls[1]?.at(-1)}`, 'true pr comment, pr edit mousedown');
+t('DS-1711 AC3 the comment asks for the protected-path approval and quotes no review', ghCalls[0]?.at(-1),
+  "@mousedown, PR #141 waits on your approval: it changes a database migration and the database schema. No code change clears it, only an approving review on GitHub at its latest commit. Please review and approve it.\n\nHanded to you through desk-needs-you: your review settles it.");
 // A PR the pass sent to a protected-files try, as applyFix and queue.mjs requeue leave it (triaged, its
 // stuck reason cleared), then running; and one back at done once its worker kept the file.
 const pkgLine = 'Approval required — 1 protected file(s): `apps/portal/apps/web/package.json`.';

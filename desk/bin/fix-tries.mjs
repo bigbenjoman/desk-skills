@@ -2539,6 +2539,21 @@ export function bodyFeedback(body, clean = null) {
   return !(phrase && !Object.keys(pairs(phrase)).length && !/^(?:none|todo)\b/i.test(phrase)
     && statesPhrase(text, phrase) != null && !leftOver(text).length);
 }
+// Whether a review body lists nothing to fix: no count above 0 in its verdict marker or its counts written
+// out, and no P0 to P2 finding it lists (a PullBot body's open checklist items, else reviewFindings).
+export function findingless(body) {
+  const text = String(body ?? '').trim();
+  const m = markerOf(text);
+  if (m && COUNTS.some((k) => k in m && m[k] !== 0)) return false;
+  return !Object.values(textCounts(text)).some((n) => n !== 0) && !openFindings(text, BODY_SEVS).length;
+}
+// Whether a review body, read without its review's state (a stuck reason or a try quotes only the text),
+// is a clean approval: it lists nothing to fix, and says so, by a verdict marker or counts all 0, or by
+// saying it approves. The label a body item opens with (BODY_LABEL) and a quote's marks are not its text.
+export function cleanApprovalText(text) {
+  const s = String(text ?? '').replace(BODY_LABEL, '').trim().replace(/^"([^]*)"$/, '$1');
+  return findingless(s) && (/\bapproved\b/i.test(s) || markerOf(s) != null || Object.keys(textCounts(s)).length > 0);
+}
 
 // An outside reviewer's review body as feedback items ({ id: null, body: true, text }): one per P0 to P2
 // finding it lists with a file:line, then the body's own text in full (`whole`), so a finding it states
@@ -2582,11 +2597,19 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   // Any other body goes to the worker as review feedback: each P0 to P2 finding it lists, with its
   // file:line, as an item of its own marked as the body's (`body`: no thread to answer it on), since one on
   // a line outside the diff has no thread; a body listing none the parser reads goes as its text.
-  const body = r.body && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
+  // An approval whose body lists nothing to fix (findingless) is no feedback either, whatever words it
+  // uses to say so (DS-1711).
+  const approved = r.state === 'APPROVED' && findingless(r.body);
+  const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
-  return c ?? { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+  if (c) return c;
+  // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
+  // that approval is what it waits on, which needs-you asks for (approvalAsk reads the check's line).
+  const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
+  if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
+  return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
 }
 
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,
