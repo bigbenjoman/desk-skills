@@ -19,7 +19,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
-import { GO, accountOf, numbered, planOf, readKey } from './logins.mjs';
+import { GO, accountOf, fetchCode, numbered, planOf, readBearerKey, readKey } from './logins.mjs';
 import { isEndpointKind } from './endpoint-subscriptions.mjs';
 import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
@@ -132,15 +132,12 @@ export function parseGoUsage(body) {
 //   -> { state: 'accepted', usage, usageWhy, at } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.env.DESK_OPENCODE_USAGE_URL || GO_USAGE_URL, timeoutMs = 15000 } = {}) {
-  const k = readKey(sub.dir);
+  const k = readBearerKey(sub.dir, sub.folder);
   if (k.why) return { state: 'missing', why: k.why };
   const { key } = k;
-  // The reason is printed, so none may carry the key: a key with a space or a line break is refused by
-  // name, and a failed fetch, whose error can quote the header, by its code alone.
-  if (!/^[\x21-\x7e]+$/.test(key)) return { state: 'missing', why: `its key file ${sub.folder} does not hold one key on one line` };
   let r;
   try { r = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) }); }
-  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}` }; }
+  catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${fetchCode(e)}` }; }
   if (r.status === 401) return { state: 'refused', why: 'OpenCode answered 401: the key is not valid' };
   if (r.status === 403) return { state: 'refused', why: 'OpenCode answered 403: the key has no Go subscription' };
   if (r.ok) {

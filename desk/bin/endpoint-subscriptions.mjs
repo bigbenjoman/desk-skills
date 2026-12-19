@@ -8,13 +8,19 @@
 //   endpoint  the base URL of its Anthropic-compatible endpoint: a worker on one of its subscriptions
 //             runs there (worker-endpoint.mjs workerEndpoint), unless the providers file has an entry
 //             for the kind, whose base_url a bench run and such a worker take instead
+//   models    the models its subscriptions may code with, as the provider names them, where it serves a
+//             fixed list; absent where desk reads the list from the provider (OpenCode Go's model list)
 //
 // DESK_TEST_ENDPOINT_SUBSCRIPTIONS, a JSON array of rows, adds rows after these, read only under a test
 // HOME. This module imports only node:os, so any module may read the table.
 import { userInfo } from 'node:os';
 
 export const OPENCODE_GO = Object.freeze({ kind: 'opencode-go', label: 'OpenCode Go', short: 'Go', keys: 'opencode-logins', endpoint: 'https://opencode.ai/inference/go/anthropic' });
-export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO]);
+// Vercel AI Gateway Token Pass: a Token Pass-scoped AI Gateway key, whose credit Vercel reports
+// (token-pass-usage.mjs). Its models are Token Pass's featured ones.
+export const VERCEL_TOKEN_PASS = Object.freeze({ kind: 'vercel-token-pass', label: 'Vercel Token Pass', short: 'Token Pass', keys: 'vercel-token-pass-logins',
+  endpoint: 'https://ai-gateway.vercel.sh/claude-code', models: Object.freeze(['zai/glm-5.3', 'zai/glm-5.3-flash', 'moonshotai/kimi-k3', 'moonshotai/kimi-k3.1-pro']) });
+export const ENDPOINT_SUBSCRIPTIONS = Object.freeze([OPENCODE_GO, VERCEL_TOKEN_PASS]);
 
 const KIND = /^[a-z0-9][a-z0-9-]*$/;
 // Whether this process runs under a test's scratch HOME, where test-only overrides are read.
@@ -29,7 +35,8 @@ const testRows = () => {
     if (!KIND.test(r?.kind ?? '') || !r.label || !r.short || !r.keys || seen.has(r.kind)) return false;
     seen.add(r.kind);
     return true;
-  }).map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null }));
+  }).map((r) => Object.freeze({ kind: r.kind, label: r.label, short: r.short, keys: r.keys, endpoint: r.endpoint ?? null,
+    ...(Array.isArray(r.models) ? { models: Object.freeze(r.models.filter((m) => typeof m === 'string' && m)) } : {}) }));
 };
 // Every row, the test rows included, read once.
 export const ENDPOINTS = Object.freeze([...ENDPOINT_SUBSCRIPTIONS, ...testRows()]);

@@ -1,0 +1,27 @@
+{
+  "_source": "documented is Vercel's sample answer to GET /v1/credits, verbatim (https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api, read 2026-12-18). active adds token_pass.granted, which the Token Pass epic's 2026-12-18 measurement read and that sample leaves out, with this team's figures. no_token_pass and remaining_null are the null cases that page documents. scoped_probe is the 403 a Token Pass-scoped key gets for a model Token Pass does not serve (https://vercel.com/docs/ai-gateway/token-pass), in the AI Gateway error shape.",
+  "documented": {
+    "balance": "95.50",
+    "token_pass": {
+      "remaining": "12.34",
+      "resets_at": "2026-12-01T00:00:00.000Z",
+      "window": { "limit": "4.00", "used": "1.25", "started_at": "2026-11-15T12:00:00.000Z", "resets_at": "2026-11-15T17:00:00.000Z" }
+    },
+    "total_used": "4.50"
+  },
+  "active": {
+    "balance": "0.00",
+    "token_pass": { "remaining": "145.20", "granted": "150.00", "resets_at": "2027-01-17T00:00:00.000Z", "window": null },
+    "total_used": "4.80"
+  },
+  "no_token_pass": { "balance": "95.50", "token_pass": null, "total_used": "4.50" },
+  "remaining_null": {
+    "balance": "0.00",
+    "token_pass": { "remaining": null, "granted": "150.00", "resets_at": "2027-01-17T00:00:00.000Z", "window": null },
+    "total_used": "4.80"
+  },
+  "scoped_probe": {
+    "status": 403,
+    "body": { "error": { "message": "This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.", "type": "no_providers_available" } }
+  }
+}

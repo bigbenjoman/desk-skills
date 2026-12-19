@@ -1,7 +1,8 @@
 // Usage & costs' Subscriptions tab (/usage/subscriptions): every subscription in one table numbered as
 // desk-q numbers it, with a row menu that makes one the coding or reviews default (a toast says what
 // moved, with Undo for 10 s), a repo table whose menus pin either role, and a banner while the coding
-// default is at a limit; a Go row's Model select, the Add subscription dialog (add-subscription.jsx), and
+// default is at a limit; a Go or Token Pass row's Model select, a Token Pass row's credit in its Month
+// cell, the Add subscription dialog (add-subscription.jsx), and
 // where new coding work goes when Claude is full (fallback-order.jsx).
 // It reads GET /api/subscriptions and writes through POST /api/subscriptions/<n>/role,
 // PUT /api/subscriptions/<n>/model and PUT /api/repos/<slug>/coding|reviews, which run desk-env. Which
@@ -13,7 +14,7 @@ import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { postJson } from './subscription-writes.jsx';
 import { Badge, Button, Toast, WriteButton } from './system.jsx';
-import { resetOf, running, tagOf, windowWord } from './usage-figures.js';
+import { creditDay, resetOf, running, tagOf, windowWord } from './usage-figures.js';
 import { plural, listed } from './words.js';
 
 const UNDO_MS = 10_000;
@@ -38,6 +39,19 @@ function LimitCell({ s, k, now }) {
     <td className="px-3 whitespace-nowrap tabular-nums" data-window={k}>
       <b className={`font-semibold ${w.pct >= 90 || s.limit?.type === k ? 'text-needs' : ''}`}>{`${w.pct}%`}</b>
       {w.resets_at != null && <>{' '}<span className="ml-1 text-muted-fg">{resetOf(w.resets_at, now)}</span></>}
+    </td>
+  );
+}
+
+// A Token Pass row's Month cell: the credit left on its team's Token Pass and the day it resets, as Vercel
+// reports it (desk-env's `credit`). A balance Vercel could not read, or a key it would not take, is
+// unknown, never $0.
+function CreditCell({ c }) {
+  const day = c.resets_at ? creditDay(c.resets_at) : null;
+  return (
+    <td className="px-3 whitespace-nowrap tabular-nums" data-window="monthly" data-credit="" title={c.why ? `desk couldn't read the credit: ${c.why}` : undefined}>
+      {typeof c.remaining_usd === 'number' ? <b className="font-semibold">{`$${c.remaining_usd.toFixed(2)} left`}</b> : <span className="text-muted-fg">credit unknown</span>}
+      {day && <>{' '}<span className="ml-1 text-muted-fg">{`· resets ${day}`}</span></>}
     </td>
   );
 }
@@ -117,12 +131,19 @@ function RowMenu({ s, rows, use }) {
 const roleLine = (rows, role) => rows.find((x) => x[role] === 'default');
 
 const GO = 'opencode-go';
-const shortModel = (m) => String(m).replace(/^opencode-go\//, '');
+const TOKEN_PASS = 'vercel-token-pass';
+// The kinds with a Model select, and whose models it lists: OpenCode's for a Go row, which codes only with
+// a benched one; Token Pass's featured ones, any of which a Token Pass row codes with.
+const MODEL_KINDS = { [GO]: { from: 'OpenCode', benched: true }, [TOKEN_PASS]: { from: 'Token Pass', benched: false } };
+// A model id without its `<kind>/`, as the Model column names it.
+const shortModel = (kind, m) => (String(m).startsWith(`${kind}/`) ? String(m).replace(`${kind}/`, '') : String(m));
 
-// A Go row's Model cell (board E4): a select of the models OpenCode offers its account, read from
-// GET /api/subscriptions/<n>/models each time it opens. A benched one can be chosen; one not benched is
-// listed, off, as desk runs only a benched model on tickets. Bench a model… says how to bench one.
+// A Go or Token Pass row's Model cell (board E4): a select of its models, read from
+// GET /api/subscriptions/<n>/models each time it opens. On a Go row a benched one can be chosen; one not
+// benched is listed, off, as desk runs only a benched model on tickets, and Bench a model… says how to
+// bench one. On a Token Pass row every featured model can be chosen.
 function ModelMenu({ s, get, choose, bench }) {
+  const k = MODEL_KINDS[s.kind];
   const [read, setRead] = useState(null); // null while reading, then { models } or { why }
   const asked = useRef(0);
   const open = async () => {
@@ -146,17 +167,24 @@ function ModelMenu({ s, get, choose, bench }) {
         </span>
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
-      {!read && <div className="px-3 py-1.5 text-muted-fg" role="status">Reading OpenCode's models…</div>}
-      {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read OpenCode's models: ${read.why}`}</div>}
-      {read?.models?.map((o) => (
-        <Item key={o.model} disabled={!o.benched} checked={o.model === s.model} title={o.benched ? undefined : "Not benched, so desk won't run it on tickets."}
-          hint={<Badge tone={o.benched ? 'done' : 'muted'}>{o.benched ? 'Benched' : 'Not benched'}</Badge>}
-          onClick={() => { if (o.model !== s.model) choose(s, o.model); }}>
-          {shortModel(o.model)}
-        </Item>
-      ))}
-      <div className="my-1 border-t border-border" />
-      <Item onClick={bench}>Bench a model…</Item>
+      {!read && <div className="px-3 py-1.5 text-muted-fg" role="status">{`Reading ${k.from}'s models…`}</div>}
+      {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read ${k.from}'s models: ${read.why}`}</div>}
+      {read?.models?.map((o) => {
+        const open = !k.benched || o.benched;
+        return (
+          <Item key={o.model} disabled={!open} checked={o.model === s.model} title={open ? undefined : "Not benched, so desk won't run it on tickets."}
+            hint={k.benched ? <Badge tone={o.benched ? 'done' : 'muted'}>{o.benched ? 'Benched' : 'Not benched'}</Badge> : undefined}
+            onClick={() => { if (o.model !== s.model) choose(s, o.model); }}>
+            {shortModel(s.kind, o.model)}
+          </Item>
+        );
+      })}
+      {k.benched && (
+        <>
+          <div className="my-1 border-t border-border" />
+          <Item onClick={bench}>Bench a model…</Item>
+        </>
+      )}
     </Menu>
   );
 }
@@ -167,7 +195,7 @@ function SubRow({ s, rows, now, use, get, choose, bench }) {
       <td className="px-3 text-muted-fg tabular-nums">{s.n}</td>
       <td className="px-3 font-medium">{nameOf(s)}</td>
       <td className="px-3">{s.plan_label}</td>
-      <td className="px-3 text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
+      <td className="px-3 text-muted-fg" data-model="">{MODEL_KINDS[s.kind] ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
       <td className="px-3"><RoleCell s={s} role="coding" /></td>
       <td className="px-3"><RoleCell s={s} role="reviews" /></td>
       {s.unusable ? (
@@ -176,7 +204,7 @@ function SubRow({ s, rows, now, use, get, choose, bench }) {
         </td>
       ) : (
         <>
-          {WINDOWS.map(([, k]) => <LimitCell key={k} s={s} k={k} now={now} />)}
+          {WINDOWS.map(([, k]) => (k === 'monthly' && s.credit ? <CreditCell key={k} c={s.credit} /> : <LimitCell key={k} s={s} k={k} now={now} />))}
           <td className="px-3 tabular-nums">{running(s.workers) || ''}</td>
         </>
       )}
@@ -312,7 +340,8 @@ export function SubscriptionsTab({ get, snapshot, now }) {
     reload();
     if (r.phase !== 'done') { say({ failed: true, text: `Couldn't change ${tagOf(s)}'s model: ${r.message}` }); return; }
     const was = s.model;
-    say({ text: `${tagOf(s)} now codes with ${shortModel(model)}. ${was ? `Running workers finish on ${shortModel(was)}; new workers use ${shortModel(model)}.` : `New workers use ${shortModel(model)}.`}` });
+    const short = (m) => shortModel(s.kind, m);
+    say({ text: `${tagOf(s)} now codes with ${short(model)}. ${was ? `Running workers finish on ${short(was)}; new workers use ${short(model)}.` : `New workers use ${short(model)}.`}` });
   };
   // The bench run and its report, as the server gives them (desk-q-model.mjs benchCommand).
   const bench = () => say({ text: `To bench a model, run ${read.bench}. Once it passes, choose it here.` });
@@ -372,6 +401,9 @@ export function SubscriptionsTab({ get, snapshot, now }) {
           </div>
           {rows.some((s) => s.kind === GO) && (
             <p className="text-[12.5px] text-muted-fg">Go and Go Plus can run any model OpenCode Go offers; the list comes from OpenCode for this account. desk runs a model on tickets only once it has passed the bench, so the others are listed but can't be chosen. Running workers finish on the model they started with.</p>
+          )}
+          {rows.some((s) => s.kind === TOKEN_PASS) && (
+            <p className="text-[12.5px] text-muted-fg" data-token-pass-note="">Token Pass codes with any of its featured models. Its Month column is the credit left on the team's Token Pass and the day it resets, as Vercel reports it.</p>
           )}
         </section>
         <FallbackOrder chain={chain} rows={rows} now={now} get={get} say={say} onChain={setChain} />

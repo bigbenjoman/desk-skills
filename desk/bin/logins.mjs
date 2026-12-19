@@ -257,8 +257,12 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   let seq = 0;
   let header = null;
   let accounts = false;
+  // The endpoint kind whose details table follows: the one whose label the last `## ` heading names.
+  let section = GO;
   String(text ?? '').split('\n').forEach((raw, i) => {
     const line = raw.trim();
+    const h = /^##\s+(.+)$/.exec(line);
+    if (h) section = ENDPOINTS.find((r) => r.label === h[1].trim())?.kind ?? GO;
     if (!line.startsWith('|')) { header = null; return; }
     const c = splitRow(line).map(unquote);
     if (c.every((x) => /^:?-{2,}:?$/.test(x) || x === '')) return;
@@ -279,9 +283,9 @@ export function parseSubscriptions(text, { exists = true } = {}) {
     }
     if (header.join('|') === GO_HEADER) {
       const [name, account, plan, model] = c.map((x) => (x === '-' ? '' : x));
-      if (c.length !== 4 || !NAME.test(name ?? '')) errors.push(`${at}: an OpenCode Go row wants a name, an account, a plan and a model (- for none)`);
-      else if (account && !EMAIL.test(account)) errors.push(`${at}: ${GO} ${name}: account "${account}" is not an email`);
-      else goInfo.push({ at, name, account: account ? account.toLowerCase() : null, plan: plan || null, model: model || null });
+      if (c.length !== 4 || !NAME.test(name ?? '')) errors.push(`${at}: ${aKind(section)} row wants a name, an account, a plan and a model (- for none)`);
+      else if (account && !EMAIL.test(account)) errors.push(`${at}: ${section} ${name}: account "${account}" is not an email`);
+      else goInfo.push({ at, kind: section, name, account: account ? account.toLowerCase() : null, plan: plan || null, model: model || null });
       return;
     }
     if (header.join('|') === REPOS_HEADER) {
@@ -359,8 +363,8 @@ export function parseSubscriptions(text, { exists = true } = {}) {
     else logins[i] = { ...logins[i], fee: f.fee };
   }
   for (const g of goInfo) {
-    const i = go.findIndex((o) => o.tool === GO && o.name === g.name);
-    if (i < 0) errors.push(`${g.at}: an OpenCode Go row for ${g.name}, which is not one of the subscriptions`);
+    const i = go.findIndex((o) => o.tool === g.kind && o.name === g.name);
+    if (i < 0) errors.push(`${g.at}: ${aKind(g.kind)} row for ${g.name}, which is not one of the subscriptions`);
     else go[i] = { ...go[i], account: g.account, plan: g.plan, model: g.model };
   }
   const listed = (r) => logins.some((l) => l.tool === r.tool && l.dir === r.dir) || go.some((o) => o.tool === r.tool && o.dir === r.dir);
@@ -442,6 +446,7 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
   const pinned = logins.some((l) => l.account);
   const rows = bySeq([...logins, ...go]);
   const ocgo = go.filter((g) => g.tool === GO);
+  const detailRow = (g) => `| ${cell(g.name)} | ${cell(g.account ?? '-')} | ${cell(g.plan ?? '-')} | ${cell(g.model ?? '-')} |`;
   const word = (l) => (l.stored === 'fallback' ? 'unused' : l.stored ?? l.rule);
   const row = (l) => `| ${cell(l.tool)} | ${cell(l.name)} | ${cell(l.folder)} | ${pinned ? `${cell(l.tool === GO ? '-' : l.account ?? '-')} | ` : ''}${cell(word(l))} |`;
   return [
@@ -469,9 +474,20 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       '',
       '| Name | Account | Plan | Model |',
       '|---|---|---|---|',
-      ...bySeq(ocgo).map((g) => `| ${cell(g.name)} | ${cell(g.account ?? '-')} | ${cell(g.plan ?? '-')} | ${cell(g.model ?? '-')} |`),
+      ...bySeq(ocgo).map(detailRow),
       '',
     ] : []),
+    // Every other endpoint kind's details table, under its label, for the model it codes with.
+    ...ENDPOINTS.filter((r) => r.kind !== GO && go.some((g) => g.tool === r.kind && (g.model || g.account || g.plan))).flatMap((r) => [
+      `## ${r.label}`,
+      '',
+      `The one model each ${r.label} subscription codes with (\`desk-env subscription model\`).`,
+      '',
+      '| Name | Account | Plan | Model |',
+      '|---|---|---|---|',
+      ...bySeq(go.filter((g) => g.tool === r.kind)).map(detailRow),
+      '',
+    ]),
     ...(pinsMigrated || repos.length ? [
       '## Repos',
       '',
@@ -1221,6 +1237,15 @@ export function readKey(file) {
   if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
   return { key };
 }
+// readKey for a key sent as a Bearer header, whose check's reasons are printed, so none may carry the key:
+// a key with a space or a line break is refused by name (`label`, the file as shown), and a failed fetch,
+// whose error can quote the header, is named by fetchCode alone.  -> { key } | { why }
+export function readBearerKey(file, label = file) {
+  const k = readKey(file);
+  if (k.why || /^[\x21-\x7e]+$/.test(k.key)) return k;
+  return { why: `its key file ${label} does not hold one key on one line` };
+}
+export const fetchCode = (e) => e?.cause?.code ?? e?.name ?? 'error';
 // An OpenCode Go subscription codes only with a model OpenCode Go serves: its key goes to no other provider.
 export const isGoModel = (model) => servesModel(GO, model);
 export const repoPin = (subs, slug, role) => (subs.repos ?? []).find((r) => r.slug === slug)?.[role] ?? null;
@@ -1333,22 +1358,24 @@ export function migrateRepoPins(subs, rows) {
 }
 // Why `name` cannot name a new endpoint subscription of `kind`, or null. Names and key files are compared
 // ignoring case, as a case-insensitive disk holds Work.key and work.key as one file.
-export function goNameWhy(subs, name, kind = GO) {
+export function goNameWhy(subs, name, kind = GO, file = null) {
   if (!NAME.test(String(name ?? ''))) return `"${name}" is not a name: use letters, digits, dots, dashes or underscores`;
   const own = (subs.go ?? []).filter((g) => g.tool === kind);
-  const low = String(name).toLowerCase(), dir = keyPath(kind, name).toLowerCase();
+  const key = file ?? keyPath(kind, name);
+  const low = String(name).toLowerCase(), dir = key.toLowerCase();
   const same = own.find((g) => g.name.toLowerCase() === low);
   if (same) return `there is already ${aKind(kind)} subscription named ${same.name}`;
-  if ((subs.go ?? []).some((g) => g.dir.toLowerCase() === dir)) return `another ${KIND_LABEL[kind]} subscription already reads ${tilde(keyPath(kind, name))}`;
+  if ((subs.go ?? []).some((g) => g.dir.toLowerCase() === dir)) return `another ${KIND_LABEL[kind]} subscription already reads ${tilde(key)}`;
   return null;
 }
-// The file's text with endpoint subscription `name` of `kind` added last, its key file keyPath(kind, name).
+// The file's text with endpoint subscription `name` of `kind` added last, its key file `file` (an
+// absolute path) where given, else keyPath(kind, name).
 //   -> { text, row }
-export function addGo(subs, name, kind = GO) {
+export function addGo(subs, name, kind = GO, file = null) {
   noErrors(subs);
-  const why = goNameWhy(subs, name, kind);
+  const why = goNameWhy(subs, name, kind, file);
   if (why) throw new Error(why);
-  const dir = keyPath(kind, name);
+  const dir = file ?? keyPath(kind, name);
   const row = goRow({ kind, name, dir, source: 'file' });
   return { text: write(subs, { go: [...(subs.go ?? []), row], removed: subs.removed.filter((r) => !(r.tool === kind && r.dir === dir)) }), row };
 }
@@ -1362,10 +1389,10 @@ export function removeGo(subs, s, roles) {
   if (on.length) throw new Error(`${on.join(', ')} ${on.length > 1 ? 'are' : 'is'} pinned to ${subLabel(s)}: pin ${on.length > 1 ? 'them' : 'it'} elsewhere first (desk-env subscription set <repo> <coding|reviews> <n|default>)`);
   return write(subs, { go: subs.go.filter((g) => g.tool !== s.tool || g.dir !== s.dir), removed: [...subs.removed, ...asRemoved([s])] });
 }
-// The file's text with OpenCode Go subscription `s` coding with `model`.
+// The file's text with endpoint subscription `s` coding with `model`.
 export function setGoModel(subs, s, model) {
   noErrors(subs);
-  return write(subs, { go: subs.go.map((g) => (g.dir === s.dir ? { ...g, model } : g)) });
+  return write(subs, { go: subs.go.map((g) => (g.tool === s.tool && g.dir === s.dir ? { ...g, model } : g)) });
 }
 // The file's text with OpenCode Go subscription `s`'s account, an email, recorded by hand.
 export function setGoAccount(subs, s, email) {
@@ -1439,7 +1466,9 @@ export function checkLines(r, path) {
 
 // `desk-env subscription list`: the numbered subscriptions with their roles, then each repo's coding and
 // reviews subscription (subscriptionRoles' result `roles`).
-export function subscriptionLines(subs, roles, path) {
+// `notes` maps a subscription's number to a line of what its provider reports (a Token Pass credit),
+// shown after its key file.
+export function subscriptionLines(subs, roles, path, notes = {}) {
   const short = (s) => (s ? `#${s.n} ${KIND_LABEL[s.tool]} ${s.name}` : 'none');
   const who = (s) => (s ? `${short(s)}${accountOf(s) ? ` (${accountOf(s)})` : ''}` : 'no subscription');
   const def = (role) => roles.rows.find((s) => s[role] === 'default') ?? null;
@@ -1454,7 +1483,7 @@ export function subscriptionLines(subs, roles, path) {
     ...(roles.repos.length ? ['', ...columns(['REPO', 'CODES ON', 'REVIEWED BY', ''], roles.repos.map((r) => [r.slug, repoCell(r.coding), repoCell(r.reviews), r.same ? 'same reviewer' : '']))] : []),
     ...ENDPOINTS.flatMap((e) => {
       const keyed = roles.rows.filter((s) => s.tool === e.kind);
-      return keyed.length ? ['', `Each ${e.label} subscription reads its key from its Folder; desk never shows it.`, ...keyed.map((s) => `  #${s.n} ${s.name}: ${s.folder}`)] : [];
+      return keyed.length ? ['', `Each ${e.label} subscription reads its key from its Folder; desk never shows it.`, ...keyed.map((s) => `  #${s.n} ${s.name}: ${s.folder}${notes[s.n] ? ` · ${notes[s.n]}` : ''}`)] : [];
     }),
   ];
 }
