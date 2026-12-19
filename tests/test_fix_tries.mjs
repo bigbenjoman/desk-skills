@@ -18,6 +18,7 @@ import {
 } from '../desk/bin/diagnose.mjs';
 import {
   errorLinesIn,
+  NO_FAILURE_MARKERS,
   pathsIn,
   readError,
 } from '../desk/bin/evidence.mjs';
@@ -1745,6 +1746,24 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+
+  // DS-1776: a Playwright job's failed log, passed and skipped titles naming errors beside two failures.
+  const E2E = readFileSync(new URL('./fixtures/ds-1776-e2e-log.txt', import.meta.url), 'utf8');
+  const e2eLines = errorLinesIn(E2E);
+  t('DS-1776 AC1 an end-to-end log\'s error lines are its failure headings, their Error lines, then a failed mark', e2eLines.join('|'), [
+    '1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code', 'Error: expect(received).toBe(expected) // Object.is equality',
+    '2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation', 'Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)',
+    '✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)'].join('|'));
+  t('DS-1776 AC2 no passed or skipped test is quoted', e2eLines.some((l) => /^[✓-]\s|declined|failed upload|validation error|error report|404 page/.test(l)), false);
+  const e2eCall = (lines) => fixCall(tk({ fix_tries: spentTries }), pr([named({ error: null, errors: [], log_errors: lines })]), ctx());
+  t('DS-1776 AC4 the failed test\'s rate limit now reaches the fix call', e2eCall(e2eLines)?.why.includes('names a rate limit ("Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)")'), true);
+  const e2eBrief = fixBrief(tk({ fix: e2eCall(errorLinesIn(E2E.replace('429 Too Many Requests (rate limit exceeded)', 'the inbox stayed empty'))).fix }));
+  t('DS-1776 AC4 the extra try\'s brief quotes the failures', e2eBrief.includes('- tests: Error: Email provider rejected the send: the inbox stayed empty'), true);
+  t('DS-1776 AC4 and no passed or skipped test', /retries a failed upload|emails the error report|card is declined|validation error/.test(e2eBrief), false);
+  const unmarked = errorLinesIn(['Running 2 tests using 1 worker', '  -  1 [chromium] › a.spec.ts:3:7 › a › reports an error', 'Error: worker process exited unexpectedly', '  1 skipped', '  1 interrupted', '##[error]Process completed with exit code 1.']
+    .map((l) => `e2e\tRun\t2026-12-18T10:00:00.0Z ${l}`).join('\n'));
+  t('DS-1776 AC3 with no failure marker, the log\'s last lines and a line saying so', unmarked.join('|'), ['Running 2 tests using 1 worker', 'Error: worker process exited unexpectedly', '1 skipped', '1 interrupted', NO_FAILURE_MARKERS].join('|'));
+  t('DS-1776 out of scope: another runner\'s log is read as before', errorLinesIn('job\tRun\t2026-11-04T10:00:00.000Z ✓ passes\njob\tRun\t2026-11-04T10:00:01.000Z ReferenceError: x').join('|'), 'ReferenceError: x');
 }
 
 // Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the
