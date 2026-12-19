@@ -10592,6 +10592,8 @@ if (!DRY) {
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
     // was waiting on it, not only this pass's own suite starts ahead.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
+    // Why the pass could not take the borrow lock, naming its holder where it recorded itself (borrow.mjs takeSlotLocks).
+    ...(lockWhy ? { borrow_lock: lockWhy } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),

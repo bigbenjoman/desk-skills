@@ -642,7 +642,7 @@ export async function takeSlotLocks({ slug = null, dir = E.lockDir(), waitMs = 1
   if (!repo.ok) return { ok: false, why: String(repo.why).replace('the borrow lock is held', "the repo's borrow lock is held") };
   const machine = await takeBorrowLock({ dir, waitMs: Math.max(0, until - Date.now()), pollMs, pid, what: slug ? () => {
     const batch = E.batchName();
-    return `${String(slug).replace('__', '/')}'s pass${batch ? ` (batch ${batch})` : ''}, holding it since ${new Date().toISOString()}`;
+    return `${repoName(String(slug))}'s pass (${batch ? `batch ${batch}` : 'the standing batch'}), holding it since ${new Date().toISOString()}`;
   } : null });
   if (!machine.ok) { repo.release(); return { ok: false, why: machine.why }; }
   let machineHeld = true, clear = null, done = false;

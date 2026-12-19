@@ -513,6 +513,10 @@ t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d
   t('DS-1771 AC3 an unreadable holder record falls back too', unreadable.why, `the borrow lock is held by pid ${process.pid} (waited 0s)`);
   holder.release();
   delete process.env.DESK_BATCH;
+  const standing = await B.takeSlotLocks({ slug: 'acme__a', waitMs: 2000, pollMs: 20 });
+  t('DS-1771 AC1 a standing-batch pass names its batch as the standing batch',
+    /^acme\/a's pass \(the standing batch\), holding it since .+Z$/.test(readFileSync(join(machineDir, 'what'), 'utf8')), true);
+  standing.release();
 }
 
 // A slow pass in one repo holds the machine-wide lock only while it counts and claims (takeSlotLocks):
