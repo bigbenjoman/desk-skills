@@ -23,6 +23,7 @@
 //   take {key, list, entry}            take the entry out of the pass's drafts or undrafted list
 //   pr-view {key, pr}                  -> the draft's gh pr view (from the supervisor tick's read where it holds
 //                                         the draft: pass/pr-read.mjs tickView), or null unread
+//   pr-view {key, pr, fresh: true}     -> { headRefOid, reviews } read live from GitHub, or null unread
 //   gate-hold {key, t, s, on}          record, or clear, the reviewer check's hold (pass.mjs markGateHold)
 //   pr-files {key, pr, head}           -> the files the PR changes at head, or null unread
 //   conflict-files {key, branch}       -> the files the PR conflicts on, or null
@@ -187,7 +188,7 @@ export function* decideUndraft(snap) {
     // A verdict for an older head holds at this one when only clean merges of the base and empty commits came since.
     const { carry, scope, baseMerge, behind, mergedOnly } = reads.baseMoves(t, head);
     // The logins whose verdict counts on this PR: the handle's, and a cloud ticket's PR opener's on its own PR.
-    const handle = verdictHandle(t, n, cfg.handle);
+    const handle = verdictHandle(t, n, cfg.handle, v.reviews);
     // A head merge-tree found in conflict with the base though GitHub said MERGEABLE (fix-tries.mjs
     // confirmMergeable, on this pass's status read) reads as in conflict here too.
     const merge = treeConflicting(s, head) ? { mergeState: 'DIRTY', mergeable: 'CONFLICTING' } : { mergeState: v.mergeStateStatus, mergeable: v.mergeable };
@@ -287,7 +288,14 @@ export function* decideUndraft(snap) {
     } else if (c.call === 'review') {
       // A head that merges from the base alone moved since its last clean verdict says its try is free.
       const cleanAt = verdictAtHead(v.reviews ?? [], handle, head, String(cfg.clean ?? '').trim(), carry).cleanAt;
-      rf = reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted, mergeOnly: !!(cleanAt && mergedOnly?.(cleanAt)) });
+      // The view may be a copy from before a verdict was posted at the head, so its reviews are read live first.
+      const live = yield { type: 'pr-view', key: t.key, pr: n, fresh: true };
+      const posted = live?.headRefOid === head ? verdictReadAt(live.reviews, verdictHandle(t, n, cfg.handle, live.reviews), head, cloudHead(t)) : null;
+      if (posted && !snap.dry) yield { type: 'verdict-read', key: t.key, pr: n, head, location: posted.location, carried: false, reviews: live.reviews, base: v.baseRefName ?? null, handle: verdictHandle(t, n, cfg.handle, live.reviews) };
+      rf = !live ? { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' }
+        : live.headRefOid !== head ? { call: 'wait', why: `its head moved to ${String(live.headRefOid ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` }
+          : posted ? { call: 'wait', why: `a review verdict is posted at its head ${head.slice(0, 12)}, read live, so no review try goes out; the next pass reads it` }
+            : reviewTry(t, { pr: n, head, why: c.why, base: snap.base, baseMerge, targeted: c.targeted, mergeOnly: !!(cleanAt && mergedOnly?.(cleanAt)) });
     }
     else if (c.call === 'conflict') {
       const files = yield { type: 'conflict-files', key: t.key, branch: t.branch };
