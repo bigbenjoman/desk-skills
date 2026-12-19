@@ -100,6 +100,27 @@ assert.equal(overtaken, PANE_RETRIES + 1, 'retries are bounded');
 assert.equal(storm.body.toString(), String(PANE_RETRIES + 1), 'the last compute answers');
 assert.equal(busy.size, 0, 'an overtaken answer is never kept');
 
+// The same storm with a fresh GET arriving after each invalidation, as a window reading again on the
+// inv does: the overtaken retry joins that GET's compute, and its count goes with it, so the first GET
+// still resolves after PANE_RETRIES more computes rather than for as long as the GETs keep coming.
+let crowdComputes = 0;
+const crowd = makePaneCache();
+const crowdGets = [];
+const crowdGet = () => crowd.read('/api/decisions', null, async () => {
+  const n = ++crowdComputes;
+  await Promise.resolve();
+  crowd.invalidate('desk-skills');
+  if (n < 40) crowdGets.push(crowdGet());
+  return answer(n);
+});
+const firstCrowd = await crowdGet();
+const crowdAtFirst = crowdComputes;
+// The GETs' computes overlap, so the answer is a later one than the third started, but not the last.
+assert(Number(firstCrowd.body) <= 2 * (PANE_RETRIES + 1), `a retry joining a fresh GET keeps its bound (answered by compute ${firstCrowd.body})`);
+assert(crowdAtFirst < 40, `the first GET resolves while the GETs keep coming (${crowdAtFirst} computes)`);
+for (let i = 0; i < crowdGets.length; i++) await crowdGets[i]; // each GET may start another
+assert.equal(crowd.size, 0, 'no overtaken answer in the crowd is kept');
+
 // Real state files, deterministic random writes, aggregate and repo keys checked against fresh reads.
 const dir = scratch('desk-ui-cache-');
 const repos = ['desk-skills', 'ai-agents'];

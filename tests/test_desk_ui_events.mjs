@@ -363,6 +363,23 @@ clockAt = 3000 + REREAD_MS;
 const agedWire = await rereads.current({ fresh: true });
 t('an unchanged listing keeps its at only while it is under REREAD_MS old, so a reader is sent it whole again', [youngWire.wire.at, agedWire.wire.at], [3000, 3000 + REREAD_MS]);
 rereads.stop();
+// A rebuild a write in another repo scheduled, while the feed was never idle for the tick to see it, still
+// invalidates every pane when it carries liveness or a check-in the held model did not, before its events.
+let liveNow = true, checkinNow = 'c1';
+const heard = [];
+const clocked = makeFeed({ build: async (at) => ({ ...empty, at, batches: [{ stateDir: '/y', queuePath: '/y/q.json', live: liveNow }], checkin: { id: checkinNow, of: () => checkinNow } }),
+  stale: () => false, roots: () => [], tickMs: 60_000, debounceMs: 0, onChange: (repo) => heard.push(repo) });
+await clocked.current();
+await clocked.current({ fresh: true });
+const unmoved = heard.length;
+liveNow = false;
+await clocked.current({ fresh: true });
+const afterLive = heard.length;
+checkinNow = 'c2';
+await clocked.current({ fresh: true });
+t('DS-1726 a rebuild carrying moved liveness or a passed check-in invalidates every repo, an unchanged one nothing', [unmoved, heard], [0, [null, null]]);
+t('DS-1726 the liveness invalidation was heard on the rebuild itself', afterLive, 1);
+clocked.stop();
 // A rebuild that takes longer than the debounce leaves the feed as long at rest after it as it took, so a
 // change written while it ran waits for that, and the rebuilds a stream of writes schedules never run back to back.
 const spans = [];

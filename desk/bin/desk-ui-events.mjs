@@ -178,6 +178,15 @@ export function queueView(Q, repos, id, now) {
 // liveness, or a check-in passing, which starts the Decisions badge's count again.
 const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live)
   || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
+// Whether a rebuild carries liveness or a check-in the held model did not: the clock moved it, so no
+// watched write invalidated the panes it shows, whichever change scheduled the rebuild.
+const livenessKey = (b) => `${b.stateDir}\0${b.queuePath}`;
+export function clockMoved(prev, next) {
+  if (!prev) return false;
+  const was = new Map((prev.batches ?? []).map((b) => [livenessKey(b), b.live]));
+  return (next.batches ?? []).some((b) => was.has(livenessKey(b)) && was.get(livenessKey(b)) !== b.live)
+    || (prev.checkin?.id ?? null) !== (next.checkin?.id ?? null);
+}
 
 // A rebuild whose listing says what the held one says keeps the held one, `at` included, so a reader
 // asking with that `at` (GET /api/model?at=) is told it is unchanged. Only while that `at` is under
@@ -235,8 +244,8 @@ export function openStream(res, headers = {}) {
 // alone has changed it (livenessMoved), `now` is the clock both read, `onBuild(at)` hears when each
 // rebuild starts (the tests count them), and `onModel(model)` each model once it is held.
 // `onChange(repo)` hears, before the rebuild it schedules, each change: the repo slug a watched path
-// starts with, or null for one no path names (changed(), the clock moving liveness on the tick, a
-// watcher error). `watchState` is fs.watch. Timers never hold the process open.
+// starts with, or null for one no path names (changed(), the clock moving liveness on the tick or in
+// a rebuild (clockMoved), a watcher error). `watchState` is fs.watch. Timers never hold the process open.
 export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
   memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
@@ -275,6 +284,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     try {
       const next = await build(now(), { memory: memory() });
       keepWire(model, next, (await import('./desk-q-model.mjs')).REREAD_MS);
+      // Before its events go out, so a window that reads again on them is not served the held answer.
+      // The tick sees this only on an idle feed; a rebuild a write in another repo scheduled sees it here.
+      if (clockMoved(model, next)) onChange(null);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;

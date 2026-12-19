@@ -5,7 +5,8 @@ import { cached } from './desk-ui-timing.mjs';
 // How long an answer is held with nothing written: the ages and stalls a pane shows move with the clock,
 // which no watcher sees, so each is read again at most this old, as desk-q's open screen rereads its
 // listing (desk-q-model.mjs REREAD_MS). What else the clock moves is invalidated where it moves: a
-// batch's liveness and a check-in passing on the feed's tick (desk-ui-events.mjs livenessMoved), the
+// batch's liveness and a check-in passing on the feed's tick or in any rebuild that carries them
+// (desk-ui-events.mjs livenessMoved, clockMoved), the
 // memory warning, logins and probes on the feed's changed(), and Done today at local midnight.
 export const PANE_TTL_MS = 30 * 1000;
 // A pane that asks git about refs or worktrees, ps, or a file outside the watched state roots is a
@@ -54,12 +55,15 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
       return e.answer;
     }
     cached(false);
-    if (pending.has(key)) return pending.get(key).promise;
-    const token = { repo }, at = now(); // the clock the compute reads, which its expiry runs from
+    // A retry joining a fresh GET's compute brings its count with it, so the joined read retries only as
+    // often as the retry had left: otherwise each new GET between invalidations restarts the count, and
+    // the first GET waits for as long as writes and reads keep coming.
+    if (pending.has(key)) { const p = pending.get(key); p.tries = Math.max(p.tries, tries); return p.promise; }
+    const token = { repo, tries }, at = now(); // the clock the compute reads, which its expiry runs from
     token.promise = Promise.resolve().then(compute).then((answer) => {
       // Invalidated while it computed: this answer may predate the write, so it is never kept, and is
       // computed again only PANE_RETRIES times; the window hears the inv and reads again regardless.
-      if (pending.get(key) !== token) return tries < PANE_RETRIES ? read(key, repo, compute, { keep }, tries + 1) : answer;
+      if (pending.get(key) !== token) return token.tries < PANE_RETRIES ? read(key, repo, compute, { keep }, token.tries + 1) : answer;
       if (answer.status === 200) {
         answer.etag = `"${createHash('sha256').update(answer.body).digest('hex')}"`;
         const size = answer.body.length + Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(answer.headers)) + 128;
