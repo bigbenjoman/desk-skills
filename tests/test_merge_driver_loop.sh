@@ -386,7 +386,9 @@ printf '{"tip":"%s","commits":{"%s":{"parent":"%s","runs":[["test","in_progress"
 rloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-851 base-red-main-20261121090000" 2>&1); rc=$?; }
 rloop; first="$out"; rloop
 check "DS-850 AC1: on a main red on a required check's latest run, nothing merges but the repair ticket's PR, and the log names the check" \
-  '[ "$(merged)" = 852 ] && echo "$first" | grep -qF "HOLDING on red main: required check \"test\" (run https://github.com/acme/widgets/actions/runs/850) failed on its latest run there" && ! echo "$first$out" | grep -q "#851 " && [ "$(jq -r ".checks[0].name" "$T/state/base-red.json")" = test ]'
+  '[ "$(merged)" = 852 ] && echo "$first" | grep -qF "HOLDING on red main: required check \"test\" (run https://github.com/acme/widgets/actions/runs/850) failed on its latest run there" && ! echo "$first$out" | grep "#851 " | grep -qv "#851 not merging it this loop: main is red" && [ "$(jq -r ".checks[0].name" "$T/state/base-red.json")" = test ]'
+check "DS-1692: the PR a red main leaves untried is held in a line of its own" \
+  'echo "$first" | grep -qF "#851 not merging it this loop: main is red, and only its repair merges until it is green"'
 check "DS-850 AC1: the hold names the last merges desk made" 'echo "$first" | grep -qE "the last merges desk made: #[0-9]+"'
 printf '{"tip":"%s","commits":{"%s":{"parent":null,"runs":[["test","completed","success"]]}}}\n' "$R1" "$R1" > "$T/base.json"
 rloop; rloop
@@ -449,7 +451,7 @@ printf '{"tip":"%s","commits":{"%s":{"parent":null,"runs":[["test","completed","
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-858 base-red-main-20261121090000" 2>&1); first="$out"
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-858 base-red-main-20261121090000" 2>&1)
 check "#1281: on a later red spell, the earlier spell's open repair PR still merges, and no other PR does" \
-  '[ "$(merged)" = 857 ] && echo "$first" | grep -qF "HOLDING on red main" && ! echo "$first$out" | grep -q "#858 "'
+  '[ "$(merged)" = 857 ] && echo "$first" | grep -qF "HOLDING on red main" && ! echo "$first$out" | grep "#858 " | grep -qv "#858 not merging it this loop: main is red"'
 rm -f "$T/base.json" "$T/state/base-red.json"
 
 # ---- DS-810: the driver's lock names the release it runs from, not the installed one --------------

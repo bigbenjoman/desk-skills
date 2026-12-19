@@ -71,6 +71,9 @@ const fs = require('fs');
 const F = '$T/prs.json';
 const a = process.argv.slice(2);
 const at = (flag) => a[a.indexOf(flag) + 1];
+// An api call's endpoint: its first argument, or the one after -X's method where flags come first
+// (desk-ci.mjs ghCall: api -H <accept> -X <method> <path>).
+const apiPath = a[0] === 'api' && String(a[1]).startsWith('-') && a.includes('-X') ? a[a.indexOf('-X') + 2] : a[1];
 fs.appendFileSync('$T/gh.log', a.join(' ') + '\n');
 // gh.signedout: what gh says, and its exit code, signed out; gh.broken: any other failure.
 if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
@@ -167,11 +170,11 @@ if (a[0] === 'pr' && a[1] === 'list') {
       commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c, checkSuite: { workflowRun: { workflow: { name: workflowName } } } })) } } } }] } } : null;
   }
   out({ data: { repository: repo } });
-} else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
+} else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[apiPath] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
   // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses. One asked for with -i (a
   // conditional read, read-cache.mjs condGet) is printed as gh prints it then: a 200 and its JSON body.
-  const v = JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]];
+  const v = JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[apiPath];
   if (v === null) { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
   if (a.includes('-i')) out('HTTP/2.0 200 OK\r\n\r\n' + (typeof v === 'string' ? v : JSON.stringify(v)));
   else out(v);

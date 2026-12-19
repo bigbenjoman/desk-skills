@@ -195,6 +195,7 @@ export const COMMANDS = Object.freeze({
   'preflight-record.mjs': { '': W },
   'preview-db.mjs': { up: W, check: W },
   'preview-slot.mjs': { take: W, free: W, keep: W },
+  'proc-tree.mjs': { cap: R },
   'promotion-owner.mjs': { drive: W, approve: W, covers: R },
   'push-retry.mjs': { '': W },
   'queue.mjs': {
