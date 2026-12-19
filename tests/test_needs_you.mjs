@@ -5531,8 +5531,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('hold1462', { port: 4962, beat: 1, supervised: true, tickets: { 'D-1': { state: 'triaged', lane: 'A' } } });
   put('calm1462', { port: 4963, beat: 1, supervised: true, tickets: { 'C-1': { state: 'triaged', lane: 'A' } } });
   const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  // Dated from Date.now(), the collector's clock: NOW ages by however long the suite has run.
+  const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
   const health = (name, mins) => writeFileSync(join(stateOf(name), 'health.json'), JSON.stringify({
-    at: minsAgo(0), failing: ['database'], holding: ['database'], since: { database: minsAgo(mins) },
+    at: ago(0), failing: ['database'], holding: ['database'], since: { database: ago(mins) },
     results: { database: { ok: false, why: 'docker not found', tried: ['docker did not answer (docker not found), and Docker Desktop.exe was not found under /win/c/ to start it'] } },
     fixes: { database: 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers' } }));
   const items = (w) => N.collect({ word: w }).items.filter((i) => i.kind === 'repo-stalled');
@@ -5549,7 +5551,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1462 desk-q counts it', N.needsCount(standing()).items.some((i) => i.item?.kind === 'repo-stalled' || i.kind === 'repo-stalled'), true);
   const done = N.record({ word: 'hold1462', ticket: 'repo-stalled', action: 'done' });
   t('DS-1462 done records nothing and says what clears it', `${done.ok} ${/goes once what stopped the batch clears/.test(done.line)} ${items('hold1462').length}`, 'true true 1');
-  writeFileSync(join(stateOf('hold1462'), 'health.json'), JSON.stringify({ at: minsAgo(0), failing: [], holding: [], results: {} }));
+  writeFileSync(join(stateOf('hold1462'), 'health.json'), JSON.stringify({ at: ago(0), failing: [], holding: [], results: {} }));
   t('DS-1462 once the check passes, it goes', items('hold1462').length, 0);
 }
 
