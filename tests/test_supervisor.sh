@@ -1588,6 +1588,23 @@ i=0; while kill -0 "$HELDCAF" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i
 check "DS-1680 AC2: a tick that skips an unchanged batch stops the held caffeinate, removes its record and says so" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && ! kill -0 "$HELDCAF" 2>/dev/null && [ ! -e "$KA" ] && grep -q "keep-awake: released (caffeinate pid $HELDCAF)" "$LOG"'
 out=$(tick)
 check "DS-1680 AC1: and the next tick that skips it starts no caffeinate" '[ ! -s "$T/pass.awake" ] && [ ! -e "$KA" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
+# DS-1710: supervisor.json as an hour-old tick left it, its `code` unmoved since; the resting tick rewrites it.
+node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")), old = new Date(Date.now() - 3600e3); s.code.at = old.toISOString(); fs.writeFileSync(f, JSON.stringify(s, null, 2)); fs.utimesSync(f, old, old)' "$T/state/supervisor.json"
+codeage(){ node -e 'const fs = require("fs"), f = process.argv[1]; console.log(Math.round((Date.now() - Math.min(Date.parse(JSON.parse(fs.readFileSync(f, "utf8")).code.at), fs.statSync(f).mtimeMs)) / 1000))' "$T/state/supervisor.json"; }
+out=$(tick)
+check "DS-1710 AC1: a tick that rests an unchanged batch, no worker running, still rewrites supervisor.json, its code timed at that tick" 'tail -5 "$LOG" | grep -q "skipped as unchanged" && [ ! -s "$T/pass.awake" ] && [ "$(codeage)" -lt 60 ]'
+# DS-1710: with supervisor.lock or orchestrator.lock held by a live run (a pass, move-batch.mjs), the tick
+# does not read-modify-write supervisor.json under it: the holder's content stays, and only its time moves.
+codeat(){ node -e 'const fs = require("fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).code.at)' "$T/state/supervisor.json"; }
+for lock in supervisor.lock orchestrator.lock; do
+  sleep 30 & LOCKER=$!; printf '{"pid":%s}\n' "$LOCKER" > "$T/state/$lock"
+  node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")), old = new Date(Date.now() - 3600e3); s.code.at = old.toISOString(); s.held_marker = "holder"; fs.writeFileSync(f, JSON.stringify(s, null, 2)); fs.utimesSync(f, old, old)' "$T/state/supervisor.json"
+  was=$(codeat); out=$(tick)
+  check "DS-1710: a tick that finds $lock held leaves the holder's supervisor.json content, and only moves its time" '[ "$(codeat)" = "$was" ] && grep -q "\"held_marker\": \"holder\"" "$T/state/supervisor.json" && [ $(( $(date +%s) - $(stat -c %Y "$T/state/supervisor.json" 2>/dev/null || stat -f %m "$T/state/supervisor.json") )) -lt 60 ]'
+  kill "$LOCKER" 2>/dev/null; wait "$LOCKER" 2>/dev/null; rm -f "$T/state/$lock"
+done
+out=$(tick)
+check "DS-1710: and once the lock is free the tick writes code again" '[ "$(codeage)" -lt 60 ]'
 kill "$HELDCAF" 2>/dev/null; wait "$HELDCAF" 2>/dev/null
 rm -f "$KA" "$T/pass.awake"
 # A skipping tick still starts the merge driver for the held ticket, and the driver takes the repo's
