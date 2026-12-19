@@ -10589,11 +10589,9 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
-    // was waiting on it, not only this pass's own suite starts ahead.
+    // The suite-bound tickets the test-lock queue held (held_by counts them under slots), and whether a run was waiting on it, not only this pass's own suite starts ahead.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
-    // Why the pass could not take the borrow lock, naming its holder where it recorded itself (borrow.mjs takeSlotLocks).
-    ...(lockWhy ? { borrow_lock: lockWhy } : {}),
+    ...(lockWhy ? { borrow_lock: lockWhy } : {}), // why the pass could not take the borrow lock, naming its holder where it recorded itself (borrow.mjs takeSlotLocks)
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
