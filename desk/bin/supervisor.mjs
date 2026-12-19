@@ -80,8 +80,10 @@
 //     while the batch is unchanged (unchangedSig), saying so in the log, for at most
 //     DESK_IDLE_RECHECK_MS; whatever ends an idle batch's rest ends this one's too.
 // Each tick also keeps `code` in supervisor.json: the installed version (installed.mjs), and whether
-// this agent and the running merge driver started at an older one (`old_code`). It records what that
-// tick saw; desk-q judges old code for itself, from the loaded agent's plist and the driver's lock.
+// this agent and the running merge driver started at an older one (`old_code`), and when (`at`). It
+// records what that tick saw, and is written every tick, a resting batch's included: the
+// supervisor-code promise (promises.mjs) reads the write as the tick. desk-q judges old code for
+// itself, from the loaded agent's plist and the driver's lock.
 // A driver on old code that waits between loops is restarted on the installed code (installed.mjs
 // restartDriver); one mid-loop is left, logged once, and none is moved while a pass runs (it holds
 // supervisor.lock for the restart).
@@ -138,7 +140,7 @@
 // batches/.done/, logged in the standing batch's log, and not run. A merge driver still merging for such
 // a batch is stopped first (the repo's one driver, started again without it), and the batch is not run until a later tick archives it. An explicit DESK_BATCH, DESK_QUEUE or
 // DESK_AUTOPILOT_STATE names one batch, and a tick runs only that one, with no archive check.
-import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, rmSync, renameSync, statSync, openSync, closeSync, fstatSync, readSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, rmSync, renameSync, statSync, openSync, closeSync, fstatSync, readSync, utimesSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -377,7 +379,8 @@ const stateFile = (state) => join(state, 'supervisor.json');
 function readState(state) {
   try { return { idle: null, notified: [], ...JSON.parse(readFileSync(stateFile(state), 'utf8')) }; } catch { return { idle: null, notified: [] }; }
 }
-const writeState = (state, s) => writeFileSync(stateFile(state), `${JSON.stringify(s, null, 2)}\n`);
+// Through a temporary file and a rename, so a reader never parses half a file.
+const writeState = (state, s) => writeTextAtomic(stateFile(state), `${JSON.stringify(s, null, 2)}\n`);
 
 // Whether the batch records a PR no ticket owns (pass/ticketless-prs.mjs), which keeps its idle rechecking.
 const ticketlessHeld = (q) => Array.isArray(q.ticketless_prs) && q.ticketless_prs.length > 0;
@@ -467,13 +470,24 @@ function codeRecord(state) {
     const version = lockVersion(state);
     driver = { pid, version, old_code: oldCode(version, installed) };
   }
-  return { installed: installed?.commit ?? null, supervisor: { version: agent, old_code: oldCode(agent, installed) }, driver };
+  return { installed: installed?.commit ?? null, supervisor: { version: agent, old_code: oldCode(agent, installed) }, driver, at: new Date().toISOString() };
 }
-// supervisor.json's `code`, written only when it moved.
+// supervisor.json's `code`, rewritten every tick even when nothing in it moved: a tick that rests an
+// unchanged batch writes nothing else, and the promise would read a ticking supervisor as stopped.
+// The read and write are a read-modify-write of the whole file, so they run under supervisor.lock, as
+// every other writer's that can overlap a tick does. The orchestrator lock is read again once it is taken:
+// move-batch.mjs takes that one and then looks for this one, so of the two one always sees the other.
+// Where either is held, the holder's own copy of the file would undo this write (or this one its), so
+// the content is left to it and only the file's time moves, which is what the promise reads as the tick.
 function noteCode(state) {
-  const s = readState(state);
-  const code = codeRecord(state);
-  if (JSON.stringify(s.code ?? null) !== JSON.stringify(code)) writeState(state, { ...s, code });
+  if (takeLock(state)) return touchState(state);
+  try {
+    if (orchestratorHolder(state)) return touchState(state);
+    writeState(state, { ...readState(state), code: codeRecord(state) });
+  } finally { dropLock(state); }
+}
+function touchState(state) {
+  try { const now = new Date(); utimesSync(stateFile(state), now, now); } catch { /* none yet, or moved: the next tick writes it */ }
 }
 
 // A running merge driver on old code is restarted on the installed one once it waits between loops,
