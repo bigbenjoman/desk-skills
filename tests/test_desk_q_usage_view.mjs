@@ -828,16 +828,17 @@ const P2 = await usage();
 f = await P2.until((x) => tpWindows(x)?.startsWith('credit'));
 t('DS-1770 AC5 a remaining Vercel cannot read reads credit unknown, never $0', tpWindows(f), 'credit unknown · resets 17 Jan');
 P2.done();
-// A key Vercel refuses, or a team with no Token Pass: the row says why desk won't use it.
+// A key Vercel refuses, or a team with no Token Pass: the row says so, but not that desk won't use it,
+// as the start gate reads only the key file for this kind.
 tpKey('nopass');
 const P3 = await usage();
 f = await P3.until((x) => tpWindows(x)?.startsWith('◆'));
-t('DS-1770 a team with no active Token Pass: the row says so', tpWindows(f), "◆ no Token Pass: desk won't use it");
+t('DS-1770 a team with no active Token Pass: the row says so', tpWindows(f), '◆ no Token Pass: Vercel refuses its key');
 P3.done();
 tpKey('invalid');
 const P4 = await usage();
 f = await P4.until((x) => tpWindows(x)?.startsWith('◆ key'));
-t('DS-1770 a key Vercel refuses: the row says so', tpWindows(f), "◆ key refused: desk won't use it");
+t('DS-1770 a key Vercel refuses: the row says so', tpWindows(f), '◆ key refused by Vercel');
 P4.done();
 delete process.env.DESK_TEST_VERCEL_GATEWAY_URL;
 gateway.close();

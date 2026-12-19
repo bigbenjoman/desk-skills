@@ -161,6 +161,7 @@ import {
   checkFlags,
   checkGoKeys,
   checkKey,
+  codesText,
   checkoutOf,
   costCheck,
   costNameOf,
@@ -1272,7 +1273,7 @@ export function interactive({
         // the wait moves it off the one the panel showed.
         const n = /^#(\d+) /m.exec(r.out ?? '')?.[1] ?? null;
         const codes = !CODES_ON.includes(a.tool) ? '' : a.tool === GO ? ` To code with it, give it a benched model (${goModelCommand(n)}), then press c on it.`
-          : ' To code with it, choose its model with m, then pin a repo to it: select the repo and press c.';
+          : codesText(a.tool, n);
         msg = `${a.label} is added, unused for coding and reviews.${codes}`;
       } else msg = notSaved(r);
       saveEnded();

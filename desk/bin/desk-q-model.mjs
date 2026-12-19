@@ -3822,22 +3822,28 @@ const creditRow = (x) => Endpoints.isEndpointKind(x.tool) && x.tool !== GO;
 // A credit row's newest key check (`x.credit`, token-pass-usage.mjs checkTokenPassKey) as its windows'
 // one cell: the dollars left and the day it resets (UTC, as Vercel gives it), "$145.16 left · resets
 // 17 Jan"; unknown, never $0, where Vercel cannot read the balance; no data before its first check.
-// `refused` is why desk won't use it, taking the WORKERS cell too, as a login desk won't use does.
+// `refused` is why desk won't use it, taking the WORKERS cell too, as a login desk won't use does: a
+// missing key file, which the start gate refuses. A key Vercel refuses says so and keeps its WORKERS
+// cell, as the start gate reads only the key file for this kind (go-usage.mjs goStartGate).
 //   -> { cells, refused }
 const creditDay = (at) => new Date(at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+// A key being added that its provider refused: it is not added, so desk won't use it.
 const keyRefused = (c) => (c.why === NO_TOKEN_PASS ? '◆ no Token Pass: desk won\'t use it' : '◆ key refused: desk won\'t use it');
+const savedRefused = (c) => (c.why === NO_TOKEN_PASS ? '◆ no Token Pass: Vercel refuses its key' : '◆ key refused by Vercel');
+// The dollars left, "$145.16 left", or unknown where Vercel cannot read the balance.
+const creditLeft = (credit) => (credit.remaining == null ? 'credit unknown' : `$${credit.remaining.toFixed(2)} left`);
 function creditCells(x) {
   const c = x.credit;
   if (!c) return { cells: [['no data', GREY]], refused: false };
-  if (c.state === 'refused') return { cells: [[keyRefused(c), YOU]], refused: true };
+  if (c.state === 'refused') return { cells: [[savedRefused(c), YOU]], refused: false };
   if (c.state === 'missing') return { cells: [['◆ no key file: desk won\'t use it', YOU]], refused: true };
   if (c.state !== 'accepted') return { cells: [[`credit not read: ${c.why}`, GREY]], refused: false };
   const left = c.credit.remaining;
   const reset = c.credit.resetsAt == null ? [] : [[` · resets ${creditDay(c.credit.resetsAt)}`, null]];
-  return { cells: [left == null ? ['credit unknown', GREY] : [`$${left.toFixed(2)} left`, left > 0 ? GOOD : WARN], ...reset], refused: false };
+  return { cells: [[creditLeft(c.credit), left == null ? GREY : left > 0 ? GOOD : WARN], ...reset], refused: false };
 }
-// A credit as a menu says it: "$145.16 left", or why there is none.
-const creditText = (x) => (x.credit?.state !== 'accepted' ? 'no data' : x.credit.credit.remaining == null ? 'credit unknown' : `$${x.credit.credit.remaining.toFixed(2)} left`);
+// A credit as a menu says it: "$145.16 left", or no data before an accepted check.
+const menuCredit = (x) => (x.credit?.state !== 'accepted' ? 'no data' : creditLeft(x.credit.credit));
 // A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
@@ -4001,7 +4007,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at
 // most; a credit row's credit, "$145.16 left".
 export function usageText(x, now) {
-  if (creditRow(x)) return creditText(x);
+  if (creditRow(x)) return menuCredit(x);
   const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
@@ -4150,6 +4156,8 @@ const KEY_FROM = {
   [Endpoints.VERCEL_TOKEN_PASS.kind]: { by: 'Vercel', from: [['Create a Token Pass-scoped key for the team whose Token Pass you want to add: run ', null], [SCOPED_KEY_COMMAND, HUE.cyan], ['.', null]],
     codes: () => [[' To code with it, choose its model with ', null], ['m', BOLD], [', then pin a repo to it: select the repo and press ', null], ['c', BOLD], ['.', null]] },
 };
+// How to code with subscription #n of endpoint kind `kind` once added, as the add panel's step 3 says it.
+export const codesText = (kind, n) => segText((KEY_FROM[kind] ?? KEY_FROM[GO]).codes(n));
 // How to give the endpoint subscription being added its key, and what the last key check found.
 function goAddPanel(a, w) {
   const path = a.login.folder;
