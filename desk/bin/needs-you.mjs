@@ -266,6 +266,9 @@ import {
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
 import {
+  heldFile,
+} from './build-memo.mjs';
+import {
   SESSION_ID,
   claimHoursOf,
   transcriptOf,
@@ -2404,10 +2407,11 @@ export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWai
 const LEASE_TRIAL = 'lease-trial';
 const LEASE_ENV = { machineValue, psRows };
 // The trial's facts once it has ended with a kind still in shadow, else null (no log, a log or
-// profile that cannot be read, the trial still running, or no kind in shadow).
+// profile that cannot be read, the trial still running, or no kind in shadow). While desk-q holds reads
+// the log is parsed once a refresh, the read its lease notes share (desk-q-model.mjs leaseNotes).
 export function leaseTrialAsk(now = Date.now()) {
   let log, modes;
-  try { log = readLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
+  try { log = heldFile(['lease log'], () => readLog()); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
   const trial = trialOf(log);
   const shadow = LEASE_KINDS.filter((k) => modes[k] === 'shadow');
   if (!trial || now < trial.ends || !shadow.length) return null;
