@@ -297,9 +297,14 @@ const c = screenOf();
 await waitFor(() => shows(c));
 t('DS-1640 AC2 a release that cannot start: the status line says why', shows(c), true);
 t('DS-1640 AC2 and it keeps running, neither restarting nor exiting', `${c.restarts.length} ${c.exits.length}`, '0 0');
-const drawn = c.frames();
 await sleep(IDLE * 3);
-t('DS-1640 AC2 it keeps drawing', c.frames() > drawn, true);
+// An idle tick draws nothing (DS-1639), so "keeps drawing" is a later queue change reaching the screen.
+const drawn = c.frames(), idleShows = c.last().join('\n');
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
+  tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() },
+    'R-2': { key: 'R-2', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 1800000).toISOString() },
+    'R-3': { key: 'R-3', state: 'queued', open_questions: 0, lane: 'A', added_at: new Date(NOW - 900000).toISOString() } } }));
+t('DS-1640 AC2 it keeps drawing: a later queue change reaches the screen', await waitFor(() => c.frames() > drawn && c.last().join('\n') !== idleShows, 5000), true);
 t('DS-1640 AC2 an idle moment does not try the same release again', c.checks, 1);
 c.input.write('R');
 await waitFor(() => c.checks === 2 && shows(c));
