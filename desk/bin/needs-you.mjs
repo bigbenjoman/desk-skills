@@ -401,6 +401,8 @@ import {
 } from './evidence.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
+  approvalHand,
+  approvalOnly,
   feedbackAnswer,
   feedbackItem,
 } from './feedback-options.mjs';
@@ -935,9 +937,8 @@ const REPAIRED = "desk's own repairs did not fix";
 const UNCHANGED = ': unchanged, it stays on your list, noting what GitHub showed';
 const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there and then: merged, it is off your list; otherwise it stays, noting what GitHub showed';
 
-// An open PR held or stuck on review feedback its fix tries left (feedback-options.mjs): its findings
-// in plain words, the person to hand it to, and the options that settle it. null for any other PR.
-// `reads` lets a review body recorded by its label alone be read from GitHub, so its text is quoted.
+// An open PR held or stuck on review feedback its fix tries left (feedback-options.mjs): its findings in plain words, the person to hand it to,
+// and the options that settle it; null for any other PR, or clean approvals alone. `reads` lets a body recorded by its label alone be quoted.
 function feedbackOf(r, t, stuck, reads) {
   const w = prWhy(r, t) ?? {};
   return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
@@ -1027,7 +1028,7 @@ function stuckPlain(r, n, s, t, reads = null) {
     return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}`;
   }
   const fb = /^review feedback still open[^:]*: (.+)$/.exec(why);
-  if (fb) return `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
+  if (fb) return approvalOnly(t, why) ? `${n}'s review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; ${thenMerge(r)}.` : `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
   // Before the conflict test too: this reason ends with what the last review try's worker said.
   if (/^no review verdict/.test(why)) {
     const said = /; the last try said: (.+)$/.exec(why)?.[1];
@@ -1188,12 +1189,11 @@ function approverOf(r) {
   if (rowIsPerson(row)) return 'your approval';
   return `${nameOf(row) || row}'s approval`;
 }
-// The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the
-// others holding the PR beside them; null where no check's error asks for one, or a reason that is not
-// its checks holds the PR.
+// The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the others holding the PR beside
+// them; null where no check's error asks for one, or a reason that is not its checks (nor clean approvals alone: approvalOnly) holds it.
 function approvalAsk(t, w) {
   const held = w.code === 'red' ? w.names : w.code === 'approval' ? []
-    : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) ? [] : null;
+    : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) || approvalOnly(t, w.stuck.why) ? [] : null;
   if (!held) return null;
   const asks = (t.pr_status?.checks ?? []).filter((c) => approvalCause(c.error));
   if (!asks.length) return null;
@@ -3019,9 +3019,9 @@ function itemOf(r, x, reads = null, finds = reads) {
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
     }
     if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done', null, PR_DONE]);
-    // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
-    const ask = approvalAsk(t, prWhy(r, t) ?? {});
-    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done', null, PR_DONE]), approval: true };
+    // Held by nothing but a person's approval: hand asks the code reviewer for it (approvalFor, what it is for); once asked, wait for it.
+    const ask = approvalAsk(t, prWhy(r, t) ?? {}), me = repoConfigValue(r.slug, 'github-handle'), codeReviewer = repoConfigValue(r.slug, 'code-reviewer');
+    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ...approvalHand({ me, codeReviewer }), ['done', null, PR_DONE]), approval: true, approvalFor: ask.cause.why };
     // Review feedback the fix tries left open: what it says, and the options that settle it.
     const fb = feedbackOf(r, t, stuck, reads);
     if (fb) return { kind: 'pr', need: fb.need, note, feedback: fb.findings, ...(fb.all ? { feedbackAll: true } : {}), actions: [...fb.actions, SEND_BACK, ['done', null, PR_DONE], ['not-now']] };
