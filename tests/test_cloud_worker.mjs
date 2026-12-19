@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, inLocalShare, runsText, LOCAL_SHARE_WHY, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR, designFetchSetting } from '../desk/bin/cloud-worker.mjs';
+import { placement, inLocalShare, runsText, LOCAL_SHARE_WHY, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR, designFetchSetting, environmentArgs, savedEnvironment } from '../desk/bin/cloud-worker.mjs';
 import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
@@ -113,14 +113,18 @@ t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalS
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };
 t('issue-1550 AC1 the row reads as the environment and what it provides', envOf('widgets: db browser services:redis,mailpit'),
-  JSON.stringify({ name: 'widgets', id: null, db: true, browser: true, services: ['redis', 'mailpit'] }));
-t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: null, ids: [], db: true, browser: true, services: ['redis', 'mailpit'] }));
+t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, ids: [], db: false, browser: false, services: [] }));
 t('issue-1550 AC3 unset, none and TODO are no environment', [envOf(''), envOf('none'), envOf('TODO'), envOf(null)].join(), 'null,null,null,null');
 t('issue-1550 a word it does not know refuses the row', envOf('widgets: db gpu'), 'refused: true');
 t('DS-1480 AC1 the row reads the environment id beside its name', envOf('widgets (env_01AbC-d_9): db services:redis'),
-  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', db: true, browser: false, services: ['redis'] }));
-t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', ids: ['env_01AbC-d_9'], db: true, browser: false, services: ['redis'] }));
+t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
 t('DS-1480 AC1 parentheses that hold no env_ id refuse the row, as does an id after the colon', [envOf('widgets (staging): db'), envOf('widgets ()'), envOf('widgets: db (env_01W)')].join(), 'refused: true,refused: true,refused: true');
+// One copy of the environment per Subscription login, each account's own id: the row names them all.
+t('the row reads several ids, one per login, the first as id', envOf('widgets (env_01W, env_01X): db'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W', 'env_01X'], db: true, browser: false, services: [] }));
+t('an id repeated is read once', envOf('widgets (env_01W,env_01W)'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
+t('a list with an empty or non-env_ entry refuses the row', [envOf('widgets (env_01W,)'), envOf('widgets (env_01W, staging)'), envOf('widgets (,env_01W)')].join(), 'refused: true,refused: true,refused: true');
 const dbAndBrowser = rec({ renders: true, needs_db: true });
 const atEnv = (o, raw) => { const p = placement(o, 'cloud', { env: parseCloudEnv(raw) }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
 t('issue-1550 AC1 a ticket that renders and needs a database runs in the cloud where the row provides both', atEnv(dbAndBrowser, 'widgets (env_01W): db browser'), 'cloud');
@@ -419,6 +423,28 @@ const envKept = fake('claude-env-kept', `printf x >> "${join(S, 'env-kept.txt')}
 rmSync(join(S, 'env-kept.txt'), { force: true });
 const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
 t('DS-1220 DS-1480 a refused mode, started with --environment, is not started again without either', `${keptEnv.session ?? null} ${keptEnv.modeRefused} ${keptEnv.environmentRefused} ${keptEnv.error.includes('env=yes')} ${readFileSync(join(S, 'env-kept.txt'), 'utf8')}`, 'null true undefined true x');
+// Claude Code 2.1.352 takes only a self-hosted ccpool_ id on --environment and refuses an env_ one, which
+// a session reaches only as the login's saved default (remote.defaultEnvironmentId): an env_ id that is
+// that default starts with no flag; any other id is still passed, so it is refused, never started elsewhere.
+const loginDir = (name, settings) => { const d = join(S, name); mkdirSync(d, { recursive: true }); if (settings !== undefined) writeFileSync(join(d, 'settings.json'), typeof settings === 'string' ? settings : JSON.stringify(settings)); return { ...process.env, CLAUDE_CONFIG_DIR: d }; };
+const savedW = loginDir('login-saved-w', { theme: 'auto', remote: { defaultEnvironmentId: 'env_01W' } });
+const savedOther = loginDir('login-saved-other', { remote: { defaultEnvironmentId: 'env_01X' } });
+const savedNone = loginDir('login-saved-none', { theme: 'auto' });
+const savedNoFile = loginDir('login-saved-nofile');
+const savedBroken = loginDir('login-saved-broken', '{ not json');
+const savedPool = loginDir('login-saved-pool', { remote: { defaultEnvironmentId: 'ccpool_01W' } });
+t('savedEnvironment reads the login\'s remote.defaultEnvironmentId', savedEnvironment(savedW), 'env_01W');
+t('savedEnvironment is null with no saved default, no settings.json or one that does not parse', js([savedEnvironment(savedNone), savedEnvironment(savedNoFile), savedEnvironment(savedBroken)]), js([null, null, null]));
+t('an env_ id that is the login\'s saved default starts with no --environment', js(environmentArgs('env_01W', savedW)), js([]));
+t('an env_ id that is not the saved default is still passed, so the start is refused rather than run in another environment', js(environmentArgs('env_01W', savedOther)), js(['--environment', 'env_01W']));
+t('an env_ id is passed where the login saved no default, or its settings do not read', js([environmentArgs('env_01W', savedNone), environmentArgs('env_01W', savedNoFile), environmentArgs('env_01W', savedBroken)]), js([['--environment', 'env_01W'], ['--environment', 'env_01W'], ['--environment', 'env_01W']]));
+t('a self-hosted ccpool_ id is passed even where it is the saved default', js(environmentArgs('ccpool_01W', savedPool)), js(['--environment', 'ccpool_01W']));
+t('no environment, no arguments', js([environmentArgs(null, savedW), environmentArgs('', savedW)]), js([[], []]));
+t('of several ids, the one the login saved starts with no --environment, wherever it is in the list', js([environmentArgs(['env_01X', 'env_01W'], savedW), environmentArgs(['env_01W', 'env_01X'], savedW)]), js([[], []]));
+t('of several ids, none of them saved passes the first, so the start is refused', js([environmentArgs(['env_01Y', 'env_01Z'], savedW), environmentArgs(['env_01Y', 'env_01Z'], savedNone)]), js([['--environment', 'env_01Y'], ['--environment', 'env_01Y']]));
+const envArgsAs = (env) => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: 'auto', environment: 'env_01W', timeout: 30_000, env }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('a start in the env_ environment the login saved carries no --environment, and keeps its mode', envArgsAs(savedW), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
+t('a start whose login saved another environment still carries --environment', envArgsAs(savedOther), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--environment|env_01W|--permission-mode|auto|');
 // Only a refusal naming --environment or the id is the environment's: one that merely says "environment" is not.
 const modeWord = fake('claude-mode-word', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available in this environment' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const wordKept = startCloud(prompt, { claude: modeWord, mode: 'auto', environment: 'env_01W', timeout: 30_000 });

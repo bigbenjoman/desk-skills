@@ -8,7 +8,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, SETUP_LOG, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -125,6 +125,19 @@ const stub = (body) => fake.replace(/desk_find_checkout\(\) \{[\s\S]*?\n\}/, `de
 const failing = stub('echo /tmp;').replace("desk_step 'never' 'exit 1'", "desk_step 'never' 'exit 1'\n  desk_step 'after' 'echo went-on'");
 r = spawnSync('bash', ['-c', failing], { encoding: 'utf8' });
 t('AC1 a failing step is named and the script goes on', [r.status, r.stderr.includes('FAILED: never'), r.stdout.includes('went-on')], [0, true, true]);
+// The setup lines print before Claude starts, so the block also copies them to SETUP_LOG in the checkout.
+{
+  const co = join(S, 'logged-checkout'); mkdirSync(join(co, '.git'), { recursive: true });
+  const logged = stub(`echo ${co};`).replace("desk_step 'never' 'exit 1'", "desk_step 'never' 'exit 1'\n  desk_step 'after' 'echo went-on'");
+  r = spawnSync('bash', ['-c', `${logged}\nsleep 0.3`], { encoding: 'utf8' });
+  const log = readFileSync(join(co, SETUP_LOG), 'utf8').trim().split('\n');
+  t('cloud-smoke AC1 the block writes its "desk setup:" lines, a failure included, to the checkout\'s setup log and nothing else',
+    [r.status, log.includes(`desk setup: nobody-owns/this-repo-xyz in ${co}`), log.some((l) => l.startsWith('desk setup: FAILED: never')), log.includes('went-on'), r.stdout.includes('went-on')], [0, true, true, false, true]);
+  r = spawnSync('bash', ['-c', `${logged}\nsleep 0.3`], { encoding: 'utf8' });
+  t('cloud-smoke AC1 a re-run starts the log afresh', readFileSync(join(co, SETUP_LOG), 'utf8').trim().split('\n').filter((l) => l.includes(' in ')).length, 1);
+  r = spawnSync('bash', ['-c', stub('echo /tmp;')], { encoding: 'utf8' });
+  t('cloud-smoke AC1 a folder with no .git still runs its steps and writes no log', [r.status, r.stderr.includes('FAILED: never'), r.stderr.includes('No such file')], [0, true, false]);
+}
 r = spawnSync('bash', ['-c', stub('true;')], { encoding: 'utf8' });
 t('AC1 a block with no checkout of its repo skips, says so, and exits 0',
   [r.status, r.stdout.trim(), r.stderr], [0, 'desk setup: no checkout of nobody-owns/this-repo-xyz in this container, skipped', '']);
@@ -236,6 +249,8 @@ t('issue-1905 AC3 an environment pass with no "desk setup:" line fails the envir
 t('issue-1905 AC3 so is one with no setup list at all, or only other lines in it', [noSetup(null).lines[0], noSetup(['node v22.1.0']).lines[0]], [NO_SETUP_LINE, NO_SETUP_LINE]);
 t('issue-1905 AC3 its line names the Default environment and the check to run', NO_SETUP_LINE.startsWith('FAIL environment: no "desk setup:" line') && NO_SETUP_LINE.includes('Default environment') && NO_SETUP_LINE.includes('default-env'), true);
 t('issue-1905 AC3 a "desk setup:" line in the list, or in the detail, passes', [noSetup(['desk setup: acme/mono in /x']).ok, noSetup(null, 'desk setup: acme/mono in /x').ok], [true, true]);
+t('cloud-smoke AC2 a detail that says it saw no "desk setup:" line is not one', [noSetup(null, "setup script printed no 'desk setup:' lines").lines, noSetup(null, "no 'desk setup:' output was visible").lines], [[NO_SETUP_LINE], [NO_SETUP_LINE]]);
+t('cloud-smoke AC3 the environment check reads the setup log and fails on no variable an .env.example alone lists', [checks[0].how.includes(SETUP_LOG), /only an \.env\.example lists/.test(checks[0].how), checks[0].how.includes('says FAILED')], [true, true, true]);
 t('issue-1905 AC3 the prompt asks for the setup lines in the environment entry', checks[0].how.includes('`setup` list') && prompt.includes('"setup": ["<each desk setup: line>"]'), true);
 
 // ---- issue-1905 AC2: each cloud login's saved default environment --------------------------------
