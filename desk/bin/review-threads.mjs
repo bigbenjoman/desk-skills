@@ -41,7 +41,7 @@ import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, c
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
-import { loginIn } from './gate.mjs';
+import { isBot, loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
@@ -157,7 +157,7 @@ export function latePosts(pr, since, own = () => false) {
 // reviewed the head, that review's state and body, and the threads still open that its reviews began
 // (each { id, text }), and `last`, when its latest review of this PR was submitted (ISO, null with none).
 // `prior` is its review just before the one at the head, where that one is at another commit (so the
-// head's is its only review there): { head, body, at }, else null. `replies` are what anyone else posted
+// head's is its only review there): { head, body, at }, else null. `replies` are what anyone else, bots aside, posted
 // after `prior` and before the head's commit was made: each conversation comment and an edit of the PR's
 // body ({ by, at, what: 'comment' | 'body edit' }), [] with no prior or no time for the head's commit.
 // payload: THREADS_QUERY's response. -> { head, reviewed, state, body, threads, last, prior, replies } | null.
@@ -174,16 +174,17 @@ export function externalReview(payload, login) {
   const prior = before?.commit?.oid && before.commit.oid !== head ? { head: before.commit.oid, body: String(before.body ?? '').trim(), at: before.submittedAt ?? null } : null;
   return { head, reviewed: !!at, state: at?.state ?? null, body: String(at?.body ?? '').trim(), threads, last, prior, replies: repliesBetween(pr, prior?.at, login) };
 }
-// What anyone but `login` posted on the PR after `since` and before its head commit was made (the push):
-// its conversation comments and the last edit of its body, as externalReview's `replies`.
+// What anyone but `login` and the bots (gate.mjs isBot) posted on the PR after `since` and before its head
+// commit was made (the push): its conversation comments and the last edit of its body, as externalReview's `replies`.
 function repliesBetween(pr, since, login) {
   const from = Date.parse(since ?? '');
   const commit = pr.commits?.nodes?.[0]?.commit;
   const to = commit?.oid === pr.headRefOid ? Date.parse(commit?.committedDate ?? '') : NaN;
   if (!Number.isFinite(from) || !Number.isFinite(to)) return [];
-  const within = (x) => { const w = Date.parse(x.at ?? ''); return !!x.by && !loginIn(x.by, login) && w > from && w < to; };
-  return [...(pr.comments?.nodes ?? []).map((c) => ({ by: c.author?.login ?? null, at: c.createdAt ?? null, what: 'comment' })),
-    ...(pr.lastEditedAt ? [{ by: pr.editor?.login ?? null, at: pr.lastEditedAt, what: 'body edit' }] : [])].filter(within);
+  const within = (x) => { const w = Date.parse(x.at ?? ''); return !isBot(x.who) && !loginIn(x.who.login, login) && w > from && w < to; };
+  return [...(pr.comments?.nodes ?? []).map((c) => ({ who: c.author, at: c.createdAt ?? null, what: 'comment' })),
+    ...(pr.lastEditedAt ? [{ who: pr.editor, at: pr.lastEditedAt, what: 'body edit' }] : [])]
+    .filter(within).map(({ who, at, what }) => ({ by: who.login, at, what }));
 }
 
 // Whether §4 Local review command names a review, so that a merge waits on its clean verdict.
