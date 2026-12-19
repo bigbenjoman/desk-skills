@@ -226,6 +226,7 @@ t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
 t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
   'desk promises "t-late" (docs/guide/autopilot.md \"every 3 minutes\"), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
+t('DS-1785 AC1 a call naming no PR is left unanswered at its time', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].evidence.at(-1), 'calls left unanswered: 2026-12-09T11:40:00.000Z');
 
 // AC1 (fix try 2): the eight more flows the review found in the guide and the skill have rows.
 t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
@@ -456,7 +457,15 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1753 merge-on-green: a PR behind its base is still the driver\'s to move under pr-update-branch yes', on({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') }).state, 'late');
   const parked = check(mflows, { ...ctx, perm: (k) => (k === 'pr-update-branch' ? 'no' : 'yes'), dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: { state: 'MERGED' }, 4492: open('BEHIND') })[args[2]] ?? null })[0];
   t('DS-1753 merge-on-green: a PR behind its base waits for a person without pr-update-branch', [parked.state, parked.why.startsWith('PR #4492 is not green: it is behind its base and §3 pr-update-branch is not yes')], ['n/a', true]);
-  t('DS-1753 a green trigger must name its PR', rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
+  // DS-1785: the finding says which repo raised it and each call it left unanswered, by PR and time.
+  const two = on({ 4490: open('CLEAN'), 4492: open('CLEAN') });
+  const ev = (r) => findingsFor([r], mflows, '2026-12-09T12:00:00Z')[0].evidence.slice(3);
+  t('DS-1785 AC1 a finding raised in another repo names it, its state folder and each unanswered call', ev(two),
+    [`raised in another repo than desk's home repo, o/r, whose <state> is ${O}`, 'calls left unanswered: PR #4492 at 2026-12-06T09:00:00.000Z, PR #4490 at 2026-12-06T07:00:00.000Z']);
+  const home = check(mflows, { ...ctx, homeRepo: 'o/r', dirs: { ...dirs, state: O }, gh: (args) => ({ 4490: open('CLEAN'), 4492: open('BLOCKED') })[args[2]] ?? null })[0];
+  t('DS-1785 AC1 one raised in desk\'s home repo says so, and leaves out a call a hold excuses', ev(home),
+    [`raised in desk's home repo, o/r, whose <state> is ${O}`, 'calls left unanswered: PR #4490 at 2026-12-06T07:00:00.000Z']);
+  t('DS-1753 a green trigger must name its PR',rowErrors({ ...flow('merge-on-green'), trigger: { kind: 'log', path: '<state>/x.log', pattern: '^undrafted: ', green: true } }), ['merge-on-green: only a log trigger naming its PR waits for it to be green']);
 }
 
 // A fix try the pass ended with no worker (pass.mjs fixTryStale) while its PR stays open is settled too.
