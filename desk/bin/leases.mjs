@@ -51,7 +51,10 @@ import {
   readLedger,
   startStamp,
 } from './admit-ledger.mjs';
-import { freshRead } from './build-memo.mjs';
+import {
+  freshRead,
+  heldFile,
+} from './build-memo.mjs';
 import {
   alive,
   lock,
@@ -1183,6 +1186,9 @@ export function readLog({ dir = leaseDir() } = {}) {
     }
   });
 }
+// readLog of the default folder, parsed once a refresh while desk-q holds reads: the one held read that
+// desk-q's lease notes (desk-q-model.mjs leaseNotes) and needs-you's lease trial ask share.
+export const heldLog = () => heldFile(['lease log'], () => readLog());
 const rotatedIno = (dir) => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
 // The rotated log's clashes that the start file `kept` does not already hold: none where its `merged` is
 // that log's inode `ino`, as a rotation not yet past its rename wrote it.
