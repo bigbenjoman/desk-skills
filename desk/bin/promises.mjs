@@ -533,10 +533,11 @@ const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 
 // The newest call after `since` whose PR is still open, whose try the pass did not end unrun, and which
 // `held` does not excuse (spawnRefused: a hold's words for a call it kept from starting; notGreen: a
-// PR not green yet), as { at, open }: `open` each such call, newest first, as { pr, at }. Where `held`
-// excuses every open one, the newest of them with those words, { at, held }. With none open,
-// { at: null, ended } (`ended` the count the pass ended), or { error } when GitHub did not say. `held`
-// gets the call and GitHub's read of its PR.
+// PR not green yet), as { at, open }: `open` each such call, newest first, as { pr, at }, and an older
+// call GitHub did not answer for as { pr, at, unread: true }. Where `held` excuses every open one, the
+// newest of them with those words, { at, held }. With none open, { at: null, ended } (`ended` the count
+// the pass ended), or { error } when GitHub did not say before an open one was found. `held` gets the
+// call and GitHub's read of its PR.
 function openCall(t, ctx, since, held = () => null) {
   const { calls, ended } = prCalls(t, ctx, since);
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
@@ -545,6 +546,7 @@ function openCall(t, ctx, since, held = () => null) {
   for (const c of calls) {
     const pr = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', t.green ? 'state,isDraft,mergeStateStatus' : 'state']);
     const state = pr?.state;
+    if (!state && open.length) { open.push({ pr: c.pr, at: c.at, unread: true }); continue; }
     if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
     if (state !== 'OPEN') continue;
     const why = held(c, pr);
@@ -693,10 +695,10 @@ function lastField(path, field) {
 // A broken row's ticket is looked up (`ctx.ticketDone(key)`: true when done, null when unread); one done
 // is moved to `ticket_done`, so the row is uncovered and owes a finding. An unread one stays covering.
 // A broken row names the repo whose check read it (`raised_in`: its state folder, its GitHub repo and
-// whether that is desk's home repo), since its `<state>` paths are that repo's.
+// whether that is desk's home repo, null when either repo is unknown), since its `<state>` paths are that repo's.
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
   const c = { ...ctx, logs: ctx.logs ?? new Map() };
-  const raisedIn = { state: c.dirs?.state ?? null, repo: c.ghRepo ?? null, home: c.ghRepo != null && c.ghRepo === c.homeRepo };
+  const raisedIn = { state: c.dirs?.state ?? null, repo: c.ghRepo ?? null, home: c.ghRepo && c.homeRepo ? c.ghRepo === c.homeRepo : null };
   return rowsOf(flows, c, now).map((r) => {
     if (!broken(r)) return r;
     const row = { ...r, raised_in: raisedIn };
@@ -754,7 +756,7 @@ function rowsOf(flows, ctx, now) {
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`;
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
-      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString() }));
+      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
@@ -800,8 +802,9 @@ export function reportLines(rows) {
 function raisedWords(r) {
   const out = [];
   const x = r.raised_in;
-  if (x) out.push(`raised in ${x.home ? 'desk\'s home repo' : 'another repo than desk\'s home repo'}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
-  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}` : c.at)).join(', ')}`);
+  const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
+  if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
+  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at)).join(', ')}`);
   return out;
 }
 
