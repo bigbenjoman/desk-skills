@@ -25,8 +25,6 @@ const OFF_HEAD = /\b(?:review verdict|latest review) is for ([0-9a-f]{7,40}|an u
 // The verdict counts that leave a draft not clean, in the order they are named.
 const LEFT = ['p0', 'p1', 'p2', 'gaps', 'deferred'];
 const short = (sha) => (/^[0-9a-f]{7,40}$/.test(sha) ? sha.slice(0, 7) : sha);
-// The off-head need's commits, which a check that PR items name no commit leaves out.
-export const OFF_HEAD_NEED = /its newest review is for commit (?:[0-9a-f]{7}|an unknown commit), not its head (?:[0-9a-f]{7}|\?)/;
 
 // The newest of desk's own verdicts on ticket t's PR and the PR's head, read from GitHub: { sha, head,
 // at (the verdict is for the head), left ([count, n] for each count above 0) }. null with no reads, PR or
@@ -76,8 +74,7 @@ function foundWords(left) {
 
 // The need for a draft offHeadNow read (`now`; null gives null), n being `PR #<n>`. `step()` is what to
 // do while its verdict is still off the head, the pass's recorded action in the person's words. Only
-// that off-head need names commits, both of them (DS-1782 AC2), as OFF_HEAD_NEED matches; every other
-// PR item names none (DS-378).
+// that off-head need names commits, both of them (DS-1782 AC2); every other PR item names none (DS-378).
 export function offHeadNeed(n, now, step) {
   if (!now) return null;
   if (!now.at) return `${n} is a draft, and its newest review is for commit ${short(now.sha)}, not its head ${short(now.head)}. ${step()}; the next pass then picks it up.`;

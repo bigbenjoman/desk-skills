@@ -1875,8 +1875,8 @@ t('DS-415 desk-q shows each waiting PR as moving, naming the fix', `${ev1?.k} ${
 
 // AC3 and AC4 across every PR item any fixture repo lists.
 const prItems =N.collect().items.filter((i) => i.kind === 'pr' || /PR #\d+/.test(i.need));
-// Bar a draft's off-head review, which names both its commits (DS-1782 AC2).
-const { OFF_HEAD_NEED } = await import('../desk/bin/needs-you-draft.mjs');
+// Bar a draft's off-head review, which names both its commits (DS-1782 AC2, needs-you-draft.mjs offHeadNeed).
+const OFF_HEAD_NEED = /its newest review is for commit (?:[0-9a-f]{7}|an unknown commit), not its head (?:[0-9a-f]{7}|\?)/;
 t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need.replace(OFF_HEAD_NEED, ''))).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 t('DS-378 AC4 every PR item says what is wrong, then what to do and what happens next', prItems.filter((i) => i.kind === 'pr' && !/^PR #\d+[^]*\. [A-Z][^]*; [^]*?\.(?: \([^]*\))?$/.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 // AC1: done on a PR still open says so, and the item comes back with that note.
