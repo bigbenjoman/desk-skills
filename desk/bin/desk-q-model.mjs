@@ -259,6 +259,7 @@ import {
   viewKey,
 } from './desk-q-start.mjs';
 import {
+  draftRerunTail,
   onTestLock,
   readyWaits,
 } from './desk-q-waits.mjs';
@@ -1157,11 +1158,8 @@ export function draftConflictGone(t) {
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
   if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
-  // A check stuck pending: its job re-run, or its run cancelled so the next pass re-runs it.
-  if (u?.call === 'cancel') return merging(['draft', null], [' · stuck check\'s run cancelled to re-run it, out of draft once green', null]);
-  if (u?.call === 'rerun' && /so that job is re-run$/.test(u.why ?? '')) return merging(['draft', null], [' · stuck job re-run, out of draft once green', null]);
-  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(u.why ?? '')) return merging(['draft', null], [' · state check re-run once after a GitHub read error, out of draft once green', null]);
-  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(u.why ?? ''))) && /ended by the runner/.test(u.why ?? '')) return merging(['draft', null], [' · checks the runner ended re-run once, out of draft once green', null]);
+  // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
+  if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
   // (fix-tries.mjs classedRerun), after the rest of their run finishes: the ticket waits on them, not on a
   // worker, so it reads as on checks rather than merging.
@@ -4544,9 +4542,9 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 // its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
 // installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
 const STALE_TAG = '▲ desk';
+export const shortRelease = (r) => { const c = String(r); return /^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c; }; // cut-ok: a sha
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
-  const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
+  const text = `desk updated to ${shortRelease(installed)} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS

@@ -970,6 +970,7 @@ import {
   isSpineOf,
   linksLine,
   liveReadsUnparsed,
+  mergeExtra,
   mergeOid,
   notOwnPr,
   ownsSpecsOf,
@@ -9152,7 +9153,7 @@ runSteps({
       // Cells whose files desk holds and never tried to upload go to uploadShots (cellCall `upload`).
       upload: uploadPerm === 'yes' || process.env.DESK_UPLOAD_APPROVED ? 'yes' : uploadPerm,
     },
-    gates: gateLists(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
+    gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
     gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf,
@@ -9738,8 +9739,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
 if (!merger.driver && undrafted.length) {
   // §4 Merge extra checks hold this merge as they hold the driver's: each must pass on the head. Not in
   // gateLists, which undrafting reads too, and a draft's run of one is skipped until it is undrafted.
-  const extraRow = E.configValues('merge-extra-checks');
-  const gateCfg = { ...gateLists(), extra: extraRow && !E.isNone(extraRow) ? extraRow : [] };
+  const gateCfg = { ...gateLists(), extra: mergeExtra() };
   const feedbackFirst = E.permissionOrUnset('merge-feedback-first') !== 'no';
   // The shadow reviews' holds (shadow-review.mjs), as the merge driver reads them: a held PR gets no merge line.
   const shadowHolds = (() => { try { return REPO_SLUG == null ? {} : shadowItems(REPO_SLUG); } catch { return {}; } })();
