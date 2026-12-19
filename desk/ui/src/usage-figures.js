@@ -18,6 +18,11 @@ export function resetOf(at, now) {
   if (days <= 0) return dayTime(at).split(' ')[1];
   return days < 7 ? dayTime(at) : `${String(d.getDate()).padStart(2, '0')} ${MON[d.getMonth()]}`;
 }
+// A Token Pass credit's reset day, "17 Jan": the UTC day Vercel's resets_at names, as desk-env says it.
+export function creditDay(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : `${String(d.getUTCDate()).padStart(2, '0')} ${MON[d.getUTCMonth()]}`;
+}
 
 // The clock the screen and the banners draw with, moved on every 30 s.
 export function useNow(ms = 30_000) {
