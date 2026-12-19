@@ -82,7 +82,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-316 AC2 the review worker's task is to review the head and post it, changing no code" \
   'grep -q "^C-2 .*Your task is review try 1 of 2 on PR #752.*Review its head with desk-review and post that review on the PR (desk-review Phase 7), and change no code" "$T/spawns"'
 check "DS-316 AC4 the fix worker's briefing names the failing check, its run and how to read its log" \
-  'grep -q "^- tests: https://github.com/acme/widgets/actions/runs/953$" "$T/state-c/briefings/C-3.md" && grep -q "gh run view <run id> --log-failed" "$T/state-c/briefings/C-3.md"'
+  'grep -qFx -e "- tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/953" "$T/state-c/briefings/C-3.md" && grep -q "gh run view <run id> --log-failed" "$T/state-c/briefings/C-3.md"'
 
 # ---- DS-579: a draft red on a test and on §4 State checks' approval check sends only the test to its fix
 # worker, and one whose approval check names a protected file goes to a protected-files try, in draft.
