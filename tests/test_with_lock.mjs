@@ -719,6 +719,18 @@ try {
     [r.status, dirname(tmp), /^\d+$/.test(pid), target], [0, '/tmp', true, join(cache, 'runs', pid)]);
   t('DS-1690 AC1 the link goes when the run ends, and the folder it named stays for a later run',
     [isLink(tmp), existsSync(join(cache, 'runs', pid))], [false, true]);
+  const bin = join(C, 'bin');
+  mkdirSync(bin);
+  for (const tool of ['bash', 'sh', 'node', 'git', 'mkdir', 'cat', 'rm', 'mv', 'find', 'sleep', 'dirname', 'ps', 'true', 'pwd', 'id', 'ln', 'readlink']) {
+    const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (at.startsWith('/')) symlinkSync(at, join(bin, tool));
+  }
+  const viaMkdir = spawnSync(join(bin, 'bash'), [script, 'test', '--', 'node', '-e', 'console.log(process.env.TMPDIR)'],
+    { env: { ...base, DESK_AUTOPILOT_WORKER: '1', PATH: bin }, encoding: 'utf8' });
+  const mkdirTmp = (viaMkdir.stdout ?? '').trim();
+  made.push(mkdirTmp);
+  t('DS-1690 AC1 the mkdir fallback, which runs the command as a child, removes the link when the run ends too',
+    [viaMkdir.status, mkdirTmp.startsWith('/tmp/desk-'), isLink(mkdirTmp)], [0, true, false]);
   t('DS-1690 AC3 the TMPDIR a worker run exports is under 100 bytes with a socket name on it, however deep the cache folder is',
     [join(cache, 'runs', pid, 'desk-test.sock').length >= 108, join(tmp, 'desk-test.sock').length < 100], [true, true]);
   t("#1382 AC2 Jest's default cache there links to the cache folder's jest, so it outlives the run",
