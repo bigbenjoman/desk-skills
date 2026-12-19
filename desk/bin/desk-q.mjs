@@ -509,7 +509,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
-  restart, restartCheck, idleMs, resume = null, goKeyWith = checkGoKey, keysCheck = keysBroken,
+  restart, restartCheck, idleMs, startArgs = [], resume = null, goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
 } = {}) {
@@ -2047,7 +2047,7 @@ export function interactive({
   goPlace(start);
   home0 = view; tab0 = tab;
   if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
-  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
+  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
     busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || goChecking),
     state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) });
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
@@ -2239,7 +2239,7 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
       ui = oneBuild(() => {
         const start = target(served?.repos ?? loadOrRefuse(Date.now(), word), argv);
-        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key, resume: takeResume() }) : null;
+        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key, startArgs: argv, resume: takeResume() }) : null;
       });
       if (!ui) releaseReads();
     }

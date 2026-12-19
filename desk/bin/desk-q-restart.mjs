@@ -22,10 +22,10 @@ export function newerRelease(started) {
 export const IDLE_RESTART_MS = 30_000;
 
 // `busy()` while anything is open over the screen or still running from it; `state()` what the new desk-q
-// opens on (takeResume); `leave(then)` leaves the screen, then runs `then`; `say(text)` puts it on the
+// opens on (takeResume), started with `args`, the command line this one started with; `leave(then)` leaves the screen, then runs `then`; `say(text)` puts it on the
 // status line and draws; `done()` once the screen has closed. input() on every key or click, tick(newer)
 // on every refresh, now(newer) on R, `newer` the installed release while it is not this one's.
-export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, restart = (s) => restartInstalled(process.argv.slice(2), s), busy, state, leave, say, done }) {
+export function restartControl({ clock, idleMs = IDLE_RESTART_MS, check = checkInstalled, args = [], restart = (s) => restartInstalled(args, s), busy, state, leave, say, done }) {
   let lastInput = clock(), checking = false, wanted = false, failedOn = null;
   const idle = () => clock() - lastInput >= idleMs && !busy();
   // An idle moment's restart waits for the next one when a key came or something opened while the check
