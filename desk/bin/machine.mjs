@@ -22,6 +22,7 @@ import {
 } from 'node:os';
 import { join } from 'node:path';
 import { withDirLock } from './dir-lock.mjs';
+import { ENDPOINT_KINDS, OPENCODE_GO } from './endpoint-subscriptions.mjs';
 
 export const HARDWARE_KEYS = Object.freeze([
   'model', 'chip', 'cpu-cores', 'performance-cores', 'efficiency-cores', 'gpu-cores',
@@ -139,8 +140,18 @@ export const VENDOR_FALLBACK_KEY = 'vendor-fallback';
 export const vendorFallbackOn = (v) => String(v ?? '').trim() === 'on';
 // The vendors vendor-fallback moves to, in order, each at most once, or `none`. Unset is go,codex.
 export const VENDOR_ORDER_KEY = 'vendor-fallback-order';
-export const FALLBACK_VENDORS = Object.freeze(['go', 'codex']);
+// A vendor's word, in the order, the fallback state and a move's login_moved.to: an endpoint provider's
+// kind (endpoint-subscriptions.mjs), OpenCode Go's kept as `go` so rows and state written before still
+// read, or `codex`. vendorKind is the subscription kind a vendor word names, or null for no vendor.
+export const vendorWord = (kind) => (kind === OPENCODE_GO.kind ? 'go' : kind);
+export const vendorKind = (vendor) => (vendor === 'go' ? OPENCODE_GO.kind
+  : vendor === 'codex' || (vendor !== OPENCODE_GO.kind && ENDPOINT_KINDS.includes(vendor)) ? vendor : null);
+export const isEndpointVendor = (vendor) => vendor !== 'codex' && vendorKind(vendor) != null;
+export const FALLBACK_VENDORS = Object.freeze(['go', 'codex', ...ENDPOINT_KINDS.map(vendorWord).filter((w) => w !== 'go')]);
 export const DEFAULT_VENDOR_ORDER = Object.freeze(['go', 'codex']);
+const vendorList = () => (FALLBACK_VENDORS.length > 2 ? `${FALLBACK_VENDORS.slice(0, -1).join(', ')} and ${FALLBACK_VENDORS.at(-1)}` : FALLBACK_VENDORS.join(' and '));
+// Why word `w` cannot stand in the order, naming the words it takes.
+export const notVendorWhy = (w) => `"${w}" is not a vendor desk falls back to: list ${vendorList()}, or none`;
 // `codex, go` -> { order: ['codex', 'go'], problem: null }; unset -> the default order; a value naming
 // claude, a vendor twice or another word -> { order: the default order, problem }.
 export function vendorOrderOf(raw) {
@@ -149,9 +160,9 @@ export function vendorOrderOf(raw) {
   if (v === 'none') return { order: [], problem: null };
   const words = v.split(/[\s,]+/).filter(Boolean);
   const bad = (why) => ({ order: [...DEFAULT_VENDOR_ORDER], problem: `\`${VENDOR_ORDER_KEY}\` is "${raw}": ${why}` });
-  if (words.includes('claude')) return bad('Claude is always first; list only go and codex');
+  if (words.includes('claude')) return bad(`Claude is always first; list only ${vendorList()}`);
   const other = words.find((w) => !FALLBACK_VENDORS.includes(w));
-  if (other) return bad(`"${other}" is not a vendor desk falls back to: list go and codex, or none`);
+  if (other) return bad(notVendorWhy(other));
   const twice = words.find((w, i) => words.indexOf(w) !== i);
   if (twice) return bad(`${twice} is named twice: one subscription per vendor`);
   return { order: words, problem: null };
@@ -258,7 +269,7 @@ const BENCH_RULES = Object.freeze({
   [VENDOR_FALLBACK_KEY]: onOffRule(VENDOR_FALLBACK_KEY,
     'on moves new coding work to the vendors of vendor-fallback-order in turn while the Claude coding default is at its usage limit; off when unset, so its repos wait for the reset'),
   [VENDOR_ORDER_KEY]: { text: true, problem: (v) => vendorOrderOf(v).problem,
-    why: 'the vendors vendor-fallback moves new coding work to, in order: go and codex, each at most once, or none; go,codex when unset' },
+    why: `the vendors vendor-fallback moves new coding work to, in order: ${vendorList()}, each at most once, or none; go,codex when unset` },
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   'gh-call-log': onOffRule('gh-call-log',

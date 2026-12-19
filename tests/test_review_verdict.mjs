@@ -3,6 +3,8 @@
 // desk-review's verdict script: the counts, the vendor and the heading come from the finder and
 // refuter results, and no results with an open finding, partial coverage or a dead seat can print
 // the clean verdict. No GitHub and no codex; git only in a scratch repo, for the anchor check.
+import { TP_KIND, TP_LABEL } from './endpoint-test-row.mjs'
+import { ENDPOINT_KINDS } from '../desk/bin/endpoint-subscriptions.mjs'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -12,6 +14,9 @@ import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personG
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
 import { scratch } from './scratch.mjs';
+
+// The vendors a refuter may name: Claude, Codex, then each provider row's kind, as the table holds them.
+const REFUTERS = ['claude', 'codex', ...ENDPOINT_KINDS].join(', ')
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = join(ROOT, 'skills', 'desk-review', 'bin', 'verdict.mjs')
@@ -106,7 +111,8 @@ const unreported = ranOn({ finder: null, refuter: 'gpt-6.1-sol' })
 t('DS-1451 AC2 null where codex reported no model is accepted and named in no heading', [refused(unreported), heading(unreported).includes('· ran gpt-6.1-sol'), heading(unreported).includes('null')].join(), 'accepted,true,false')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 // DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
-for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {
+// DS-1765 AC5: as does a review on any endpoint provider's subscription, by the provider's label.
+for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus'], [TP_KIND, `#8 ${TP_LABEL} Pro`]]) {
   const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
   t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,
     [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)].join(), 'true,false,true')
@@ -387,7 +393,9 @@ want('refuses a finding from an unknown seat', base({ findings: [f({ seat: 'nadi
 want('refuses a finding from a dead seat', base({ seats: [seat('correctness'), seat('nadia', 'claude', 'died')], findings: [f({ seat: 'nadia' })] }), 'died, so it raised nothing')
 want('refuses a finding with no result', base({ findings: [f({ result: undefined })] }), 'result must be one of')
 want('refuses a refuted finding with no refuter', base({ findings: [f({ refuted_by: undefined })] }), 'refuted_by must be')
-want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), 'refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")')
+want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), `refuted_by must be the refuter's vendor, one of ${REFUTERS}, not its agent ("ada-devils-advocate")`)
+t('the refuter vendors are claude, codex and every provider row, the test row included', REFUTERS.startsWith('claude, codex, opencode-go, ') && REFUTERS.endsWith(`, ${TP_KIND}`), true)
+t('DS-1765 AC5 a subscription naming no kind in the table is refused', /codex.subscription is the subscription/.test(refused(base({ codex: { finder: 'opus:medium', subscription: '#8 Kimi Pro' } }))), true)
 {
   const doc = readFileSync(join(ROOT, 'skills', 'desk-review', 'SKILL.md'), 'utf8')
   const example = JSON.parse(doc.match(/desk-review-results-<run>\.json`[\s\S]*?```json\n([\s\S]*?)```/)[1].replace('<full reviewed SHA>', SHA))
@@ -395,7 +403,7 @@ want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ 
   t('DS-845 AC2 the example refutes each seat\'s finding by the other vendor',
     example.findings.map((x) => `${x.seat}:${x.refuted_by}`).join(), 'correctness:codex,codex:claude')
   t('DS-845 AC1 the field description names the vendor, not an agent',
-    /`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
+    new RegExp(`\`refuted_by\`: ${REFUTERS.split(', ').filter((v) => v !== TP_KIND).map((v) => `\`${v}\``).join(', ').replace(/, (`[^`]+`)$/, ' or $1')}, not an agent;\\s+absent when \`UNREFUTED\``).test(doc), true)
 }
 want('refuses an UNREFUTED finding naming a refuter', base({ findings: [f({ result: 'UNREFUTED' })] }), 'has no refuted_by')
 want('refuses P3', base({ findings: [f({ severity: 'P3' })] }), 'severity must be')
@@ -432,7 +440,7 @@ t('CLI with no file refuses', none.status, 2)
 {
   const agentRefuter = base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] })
   writeFileSync(join(T, 'agent.json'), JSON.stringify(agentRefuter))
-  const AGENT = 'finding F1: refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")'
+  const AGENT = `finding F1: refuted_by must be the refuter's vendor, one of ${REFUTERS}, not its agent ("ada-devils-advocate")`
   const r = spawnSync('node', [SCRIPT, join(T, 'agent.json')], { encoding: 'utf8' })
   t('DS-882 AC1 an agent as refuter is refused with the same message and exit code', JSON.stringify([r.status, r.stdout, r.stderr]), JSON.stringify([2, '', `verdict.mjs: ${AGENT}\n`]))
   t('DS-882 AC2 the results validator returns the message the verdict printed', validateResults(agentRefuter), r.stderr.replace(/^verdict\.mjs: /, '').trimEnd())
