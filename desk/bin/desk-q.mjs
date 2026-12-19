@@ -517,7 +517,9 @@ export function interactive({
   // again in the background (build-memo.mjs), and the screen is read and drawn again as one lands.
   // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
   // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
-  if (holdsReads) holdReads({ landed: () => landedSoon() });
+  // A read that lands with the answer the last build drew from changes nothing on screen, so draws
+  // nothing; the opening reads are kept (readsKept) by the draw after the last of them lands.
+  if (holdsReads) holdReads({ landed: (k, changed) => { if (changed !== false || (!readsKept && !readsOut())) landedSoon(); } });
   // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a usage reading, the
   // Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its index only on a write this process
   // makes, and a reread made while the process ran read the file from before its write. So the callback of every such

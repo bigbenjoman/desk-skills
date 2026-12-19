@@ -22,6 +22,7 @@ import {
   dirname,
   resolve,
 } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   keepAnswer,
   keptAnswer,
@@ -70,8 +71,9 @@ export function buildObjects() {
 // reads it as null and a status check as failed.
 export const PENDING = Object.freeze({ pending: true, status: null, signal: null, stdout: '', stderr: '', error: new Error('not read yet') });
 
-// Holds reads from now on, until releaseReads. `landed(key)` is called as each read lands; called
-// again while holding, it keeps what is held and only changes `landed`.
+// Holds reads from now on, until releaseReads. `landed(key, changed)` is called as each read lands,
+// `changed` false where it landed with the answer already held; called again while holding, it keeps
+// what is held and only changes `landed`.
 export function holdReads({ landed = () => {} } = {}) {
   indexFiles();
   if (held) held.landed = landed;
@@ -197,9 +199,12 @@ function begin(k, start, pending) {
   const h = held, gen = h.gen;
   const p = new Promise((res) => { setImmediate(res); }).then(start).catch(() => pending).then((value) => {
     if (held !== h) return;
-    h.answers.set(k, { value, gen });
+    // A stale read that lands with the answer it already held keeps that answer, and lands unchanged.
+    const was = h.answers.get(k);
+    const same = !!was && isDeepStrictEqual(was.value, value);
+    h.answers.set(k, { value: same ? was.value : value, gen });
     h.out.delete(k);
-    h.landed(k);
+    h.landed(k, !same);
   });
   h.out.set(k, p);
 }
