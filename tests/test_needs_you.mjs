@@ -5531,8 +5531,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('hold1462', { port: 4962, beat: 1, supervised: true, tickets: { 'D-1': { state: 'triaged', lane: 'A' } } });
   put('calm1462', { port: 4963, beat: 1, supervised: true, tickets: { 'C-1': { state: 'triaged', lane: 'A' } } });
   const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
-  // DS-1786: the hold's times come from the clock the collector reads, not the suite's start (NOW), so a
-  // hold of 5 minutes stays under 10 however long the suite has run before this block.
+  // Dated from Date.now(), the collector's clock: NOW ages by however long the suite has run.
   const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
   const health = (name, mins) => writeFileSync(join(stateOf(name), 'health.json'), JSON.stringify({
     at: ago(0), failing: ['database'], holding: ['database'], since: { database: ago(mins) },
