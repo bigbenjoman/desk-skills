@@ -107,7 +107,13 @@ async function tick(i, step) {
   appendFileSync(join(LOGS, `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_STAGE: ${q.tickets[k].stage} step ${i}` }] } })}\n`);
   await refreshed();
 }
-const mark = (name, i) => {
+// Measured once the reads a tick made stale have landed and its probe and login children have ended:
+// one still out holds its answer in flight, and on a slow runner more are out at a mark, which moves a
+// third's peak heap by the tenths of a MB the day projection carries across 43,200 refreshes. The clock
+// and queue stand still meanwhile, so no refresh makes a read stale.
+const mark = async (name, i) => {
+  await M.readsLanded();
+  while (kids > 0) await sleep(2);
   gc(); gc();
   const m = process.memoryUsage();
   console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length, listeners: listeners(), entries: entries() }));
@@ -116,14 +122,14 @@ await sleep(500);
 let i = 0;
 // The first five minutes, at the screen's own pace.
 for (; i < WARM_TICKS; i++) await tick(i, STEP_MS);
-mark('5min', i);
+await mark('5min', i);
 // The rest of the day in DAY_TICKS ticks, the clock moving further each one.
 const step = (DAY_MS - WARM_TICKS * STEP_MS) / DAY_TICKS;
 for (let j = 1; j <= DAY_TICKS; j++, i++) {
   await tick(i, step);
-  if (j % MARK_EVERY === 0 && j < DAY_TICKS) mark('day', i + 1);
+  if (j % MARK_EVERY === 0 && j < DAY_TICKS) await mark('day', i + 1);
 }
-mark('24h', i);
+await mark('24h', i);
 // The reads the last tick made stale run as children of their own, and finish drops held reads without
 // waiting for them: let them land first, so a read still running is not counted as left behind. The
 // clock no longer moves, so no refresh starts another.

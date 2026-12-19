@@ -2,7 +2,7 @@
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { cutText } from '../cut-text.mjs';
-import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
+import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
@@ -201,6 +201,11 @@ export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
   return { required: list(required), advisory: list(advisory) };
 }
+// Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
+export function mergeExtra() {
+  const row = configValues('merge-extra-checks');
+  return row && !isNone(row) ? row : [];
+}
 // Whether PR status s is held by a failing reviewer check (`reviewer`, health.mjs: the account desk posts
 // verdicts from is not one §4 Gate reviewers counts, or cannot be read): red only on a §4 State check of
 // kind verdict (`stateChecks`), with nothing pending, under `gate` (gateListsOf). A review or fix try
@@ -234,7 +239,7 @@ export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
-      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
+      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}) }
         : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) }
           : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});
 
@@ -646,7 +651,10 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
 export const passedOverLine = (t, taker, why) =>
   `${t.key}: passed over for a free local slot ${heldAtFront(t)} (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
 // What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
-export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
+// Given `spawnHeld`, a hold on every spawn that stood (pass/eligibility.mjs's words), a slot the ticket
+// found full was that hold's doing, so the hold is named, with its own end where it gives one, not
+// "waits for a local slot" (pass.mjs REPAIR_HELD, a red base's repair).
+export const frontHeldWhy = (v, spawnHeld = null) => (v?.type === 'skip' ? (v.full && spawnHeld ? spawnHeld : v.why)
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
   : v?.type === 'hand-away' ? 'it was handed to the repo its code is in'
   : v?.type === 'record-done' ? 'it was recorded done, shipped outside its worker' : null);

@@ -123,10 +123,13 @@ import {
 } from './desk-q-model.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import {
+  fallbackChain,
+  newestFallbackState,
+} from './fallback-chain.mjs';
+import {
   evaluateGate,
   requiredPasses,
 } from './gate.mjs';
-import { fallbackChain, newestFallbackState } from './fallback-chain.mjs';
 import { failingChecks } from './health.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
@@ -390,10 +393,13 @@ export function chain(repos, subs = subsOrNull(), now = Date.now()) {
 }
 
 // One repo's or batch's Queue: its home figures, and each ticket row under the group the screen shows it in.
+// The figures and the rows come from one needsCount (`needs` where the caller has read it, as desk-q audit
+// has for the Queue it holds them against), so each count is the rows of its group.
 /** @returns {RepoView} */
-export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
+export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = null } = {}) {
   const usage = usageOf(repos, now, [r]);
-  const parts = repoParts(r, { now, usage, title: true });
+  const nc = r.error ? null : needs ?? needsCount(r);
+  const parts = repoParts(r, { now, usage, title: true, needs: nc });
   const groupKey = new Map(GROUPS.map(([name, k]) => [name, k]));
   const all = [...(r.rows ?? []), ...(r.prs ?? [])];
   const tickets = [];
@@ -404,7 +410,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
     const pr = x ? prLinkOf(r, x.t) : null;
     tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
   }
-  const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, needsCount(r), now, checkin);
+  const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, nc, now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
 }
 
@@ -583,7 +589,7 @@ export function usageViewJson(repos, { now = Date.now() } = {}) {
     plan: x.plan ?? null, default: !!x.use?.isDefault, pinned: x.use?.pinned ?? [],
     workers: x.workers == null ? null : x.workers.local + x.workers.cloud, reading: x.reading ?? null, read: inputAge(x.reading?.at, now), limit: x.limit ?? null });
   return envelope('usage', now, { usage: [...u.claude, ...u.codex].map((x) => ({ login: loginLabel(x.login), ...inputAge(x.reading?.at, now) })) },
-    { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now }));
+    { logins: [...u.claude, ...u.codex].map(login), following: u.following }, usageParts(repos, { now, table: u }));
 }
 
 // The subscriptions desk-ui's Usage & costs screen draws, as figures and no clock text: each

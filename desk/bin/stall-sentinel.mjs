@@ -27,6 +27,7 @@
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONFIG_ROWS } from './config-schema.mjs';
+import { parsedFile } from './parse-cache.mjs';
 import { metricsPath } from './pass-metrics.mjs';
 import { tailText } from './harvest.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
@@ -175,9 +176,10 @@ export function releaseOf(prev, mode) {
   return mode === 'on' && r && r.mode === 'on' && !r.taken ? { key: r.key, rule: r.rule, reason: r.reason } : null;
 }
 
-// The metrics lines that can hold the current stall: the file's tail, a torn line skipped.
+// The metrics lines that can hold the current stall: the file's tail, a torn line skipped. Parsed again
+// only once the file changes (parse-cache.mjs): read the list, never change it.
 const TAIL_BYTES = 2 * 1024 * 1024;
-export function recentLines(state) {
+export const recentLines = (state) => parsedFile('metrics tail', metricsPath(state), () => {
   let raw;
   try { raw = tailText(metricsPath(state), TAIL_BYTES); } catch { return []; }
   const out = [];
@@ -186,7 +188,7 @@ export function recentLines(state) {
     try { const e = JSON.parse(l); if (e && typeof e === 'object' && e.at) out.push(e); } catch { /* a torn line */ }
   }
   return out;
-}
+});
 
 export function readState(state) {
   try { return existsSync(statePath(state)) ? JSON.parse(readFileSync(statePath(state), 'utf8')) ?? {} : {}; } catch { return {}; }

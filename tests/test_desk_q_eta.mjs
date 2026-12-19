@@ -341,6 +341,24 @@ const gLater = Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10
 Q.forecastOf(repoAt('gamma', FIXED + 10 * MIN), { now: FIXED + 10 * MIN, checkin: true });
 t('DS-162 AC1: a later forecast with other dates does not overwrite it', [gLater.T['G-1'].likely !== gF.T['G-1'].likely, gFile() === gBefore], [true, true]);
 t('DS-162 AC1: a ticket dated only at the next check-in (c) saves no estimate', readEstimates(stateOf('gamma')).has('G-3'), false);
+// ---- A batch asked again in one build and minute (home asks each repo's queueDone three times a
+// build) is answered as first, its inputs not read again: a history emptied since is not seen until the
+// next minute, the next build (one after held reads land, over the same listing) or outside a build.
+const { newBuild } = await import(pathToFileURL(join(BIN, 'build-memo.mjs')).href);
+const gNow = FIXED + 20 * MIN, gOnce = repoAt('gamma', gNow), gHist = join(stateOf('gamma'), 'eta-history.jsonl'), gHistText = readFileSync(gHist, 'utf8');
+// The first build's last answer for the listing is the full history's, so a memo that outlived the build
+// would answer the next build with it.
+const gAsked = newBuild(() => {
+  const first = Q.forecastOf(gOnce, { now: gNow });
+  writeFileSync(gHist, '');
+  return [first.none, Q.forecastOf(gOnce, { now: gNow }) === first];
+});
+t('one build answers a batch again in its minute as first, its history unread', gAsked, [undefined, true]);
+t('a new build over the same listing, or a call outside a build, works it out again', [newBuild(() => Q.forecastOf(gOnce, { now: gNow }).none), Q.forecastOf(gOnce, { now: gNow }).none], [true, true]);
+// Each in a build of its own, so neither call is checked against an entry the other replaced.
+const againIn = (opts) => newBuild(() => { const first = Q.forecastOf(gOnce, { now: gNow }); return Q.forecastOf(gOnce, opts) === first; });
+t('in one build another check-in, or another minute, works it out again', [againIn({ now: gNow, checkin: true }), againIn({ now: gNow + MIN })], [false, false]);
+writeFileSync(gHist, gHistText);
 
 // ---- AC2: the merge time goes beside the saved estimate
 const gQueue = join(zenv.DESK_HOME, 'repos', 'acme__gamma', 'queue.json');

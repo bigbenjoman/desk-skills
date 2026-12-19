@@ -20,7 +20,7 @@
 // per-load token in the X-Desk-Load header. Sessions live in memory, so a restart signs everyone out.
 // GET /api/events is the change stream (desk-ui-events.mjs), under the same guard, and refused as a
 // POST is unless it carries the app's Origin (Desk.app adds it to its window's stream request);
-// /api/snapshot reads the same model and revision. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
+// /api/snapshot reads the same model and revision, with `inbox` (the Inbox's held list figures) once one is held. A WebSocket upgrade is refused: 403 from any Origin but the app's, 404
 // from it, since no route takes one yet.
 // GET /api/model is desk-q's: the listing the model was read from (desk-q-model.mjs modelWire), signed
 // with `Authorization: Bearer <the token file's token>` and no Origin or session cookie (desk-q-server.mjs).
@@ -131,7 +131,9 @@
 // ([{ slug, name }]). GET /api/repos/<id> is one repo's Queue (desk-q-model.mjs queuePageJson), <id> the
 // snapshot's repos[].id or a named batch's <slug>:<batch>; an id no repo or batch has is a 404.
 //
-// The Inbox: GET /api/inbox is needs-you.mjs list --json --no-settle, which writes nothing, with
+// The Inbox: GET /api/inbox is the held copy of needs-you.mjs list --json --mirror, which writes nothing
+// and reads GitHub only from the mirror: answered at once from the list last read (saved to disk, so a
+// restart answers with it too), read again one child at a time behind the request (inboxState), with
 // `grants` ({ <batch as needs-you names it>: { merge: 'config' | 'batch' | 'ask' | 'off' } }: whether its
 // green PRs merge by the config, by the batch's grant, could on a grant, or never), each action the record
 // route takes only with the repo's name typed marked confirm: 'typed', and
@@ -141,8 +143,11 @@
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
 // levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
 // does not list.
-// ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
+// ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
+// A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
+// held list (or the one before it) shows that no batch lists any more is answered exit 0 with `already: 'settled'`,
+// recording nothing (a conversation's record, exit 10); a config gap's done goes on to the record, which arms its parks.
 //
 // Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
 //   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
@@ -239,14 +244,15 @@ import { fileURLToPath } from 'node:url';
 import { cutText } from './cut-text.mjs';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
+import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
+import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
-import { alive, isHeld, tryLock, unlock } from './dir-lock.mjs';
+import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
 import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
-import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
+import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
@@ -254,7 +260,7 @@ import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
-import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
+import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
@@ -271,6 +277,8 @@ const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const MAX_BODY = 4096;
+// The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
+const SNAPSHOT_WAIT_MS = 1500;
 const MEMORY_SAMPLE_MS = 30 * 1000;
 
 const testHome = () => !!process.env.HOME && process.env.HOME !== userInfo().homedir;
@@ -446,6 +454,11 @@ function audit(route, argv, exit, more = {}) {
 // ---- the Inbox -------------------------------------------------------------------------------
 
 const SETTLE_EVERY_MS = 60 * 1000;
+// A held list a read finds this old is read again behind it; a refresh that failed is not tried again
+// by itself for INBOX_RETRY_MS.
+const INBOX_STALE_MS = 10 * 60 * 1000;
+const INBOX_RETRY_MS = 60 * 1000;
+const inboxFile = () => join(logDir(), 'inbox.json');
 const PROBE_TIMEOUT_MS = 20 * 1000;
 // What a failed gh call says about GitHub: its sign-in gone, or GitHub not answering.
 export function githubState(stderr) {
@@ -578,13 +591,13 @@ function ticketWorktree(slug, ticket) {
 // Who works in `ticket`'s worktree `wt` now, other than this server: its queue worker while it runs on
 // this computer or is recorded running in `wt` (a cloud ticket the pass placed here keeps its cloud
 // location until its worker has started), or any process whose working directory it is.
-// -> { kind: 'worker' | 'process', text } | null
-function worktreeUser(wt, ticket, batches) {
+// -> { kind: 'worker' | 'process', text } | null, the machine's working directories read without blocking.
+async function worktreeUser(wt, ticket, batches) {
   const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
   if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return { kind: 'worker', text: `${ticket}'s worker is running in its worktree` };
   const hold = heldBy(E.HOME, wt);
   if (hold) return { kind: 'process', text: hold.why };
-  const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
+  const users = dirUsers(wt, [process.pid], await processCwdsAsync()) ?? [];
   return users.length ? { kind: 'process', text: `its worktree is the working directory of ${usersText(users)}` } : null;
 }
 
@@ -606,7 +619,7 @@ async function worktreeClaim(wt, ticket, batchesNow) {
   try { got = tryLock(lock); } catch (e) { return { why: `its worktree's claim lock could not be taken (${e.message})` }; }
   if (got !== true) return { why: `the pass is starting ${ticket}'s worker in its worktree` };
   let why;
-  try { why = worktreeUser(wt, ticket, await batchesNow())?.text; } catch (e) { why = `desk's queue could not be read (${e.message})`; }
+  try { why = (await worktreeUser(wt, ticket, await batchesNow()))?.text; } catch (e) { why = `desk's queue could not be read (${e.message})`; }
   if (why) { unlock(lock); return { why }; }
   return { release: () => unlock(lock) };
 }
@@ -708,7 +721,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The server's own resident memory, sampled every MEMORY_SAMPLE_MS and on each Health read. The feed's
   // Health badge counts its warning too, and rebuilds when the warning starts or clears.
   const mem = memoryWatch({ now: clock, ...memory });
-  const feed = makeFeed({ memory: () => mem.over(), ...events });
+  // Each model's needs-you count can start a refresh of the Inbox's held list.
+  const feed = makeFeed({ memory: () => mem.over(), ...events, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
   const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
@@ -771,23 +785,31 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // Read afresh, as the machine profile is not watched. The revision moves with desk's state, not with
-  // the clock or free memory, and is the change stream's.
+  // the clock or free memory, and is the change stream's. A rebuild still running after SNAPSHOT_WAIT_MS
+  // is not waited out (so it answers within 2 s): the model already read is answered, with its
+  // time in `at`, and the rebuild's changes reach the window as events after that revision.
   async function snapshot() {
-    const m = await feed.current({ fresh: true });
+    const m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
     if (!m) throw new Error('no read model');
-    return feed.snapshot(m);
+    const inbox = await inboxFigures();
+    const s = feed.snapshot();
+    return inbox ? { ...s, inbox } : s;
   }
 
   // desk-q's listing (desk-q-model.mjs modelWire), read again once its `at` is REREAD_MS old. With ?at=
   // naming the one the reader holds, an unchanged listing is only { v, at, same: true }: a rebuild that
   // changed nothing in it keeps its `at` for up to REREAD_MS (keepWire), while m.at, when it was read,
   // moves. A reread that fails leaves the feed holding the old read, which is refused once m.at is
-  // REREAD_MS old, so desk-q reads the files instead.
+  // REREAD_MS old, so desk-q reads the files instead. A held listing under REREAD_MS old is answered at
+  // once, never behind a rebuild in flight (no request waits behind the snapshot's); an
+  // older one waits on its reread for SNAPSHOT_WAIT_MS at most, as /api/snapshot does.
   async function model(res, query) {
     try {
       const { REREAD_MS } = await import('./desk-q-model.mjs');
-      let m = await feed.current();
-      if (m && clock() - (m.wire?.at ?? m.at) > REREAD_MS) m = await feed.current({ fresh: true });
+      let m = feed.held;
+      if (!m) m = await feed.current();
+      else if (clock() - (m.wire?.at ?? m.at) > REREAD_MS) m = await feed.current({ fresh: true, within: SNAPSHOT_WAIT_MS });
+      else cached(true); // the held listing, answered with no reread (desk-ui-timing.mjs)
       if (!m?.wire) throw new Error('no read model');
       if (clock() - m.at > REREAD_MS) throw new Error('the read model could not be read again');
       return send(res, 200, query.has('at') && Number(query.get('at')) === m.wire.at ? { v: m.wire.v, at: m.wire.at, same: true } : m.wire);
@@ -812,11 +834,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return run;
   }
 
-  async function loadAll(now = Date.now()) {
-    const Q = await import('./desk-q-model.mjs');
-    E.forgetReads();
-    return { Q, all: Q.loadRepos(now) };
-  }
+  // loadRepos's listing, read in a worker thread (desk-ui-events.mjs loadOffThread); with `health`
+  // (healthJson's options), also /api/health's answer, which asks git and ps, read there from the same listing.
+  const loadAll = (now = Date.now(), health = null) => loadOffThread(now, { health });
 
   // What a write runs, from desk's state read in its turn: { args, shown, at } or { refuse }.
   // The item's actions are needs-you's own list (--no-settle writes nothing), run as a child so its
@@ -826,14 +846,26 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
   // `action` may be a list, the first the item offers taken (a conversation's answer is an answer to a
   // triage or plan question, and a resume of a park).
+  // Only that item is read (--item). One the Inbox's held list shows that no batch lists any more was
+  // settled elsewhere since the list was read: { already: 'settled', say }, answered as a record that
+  // took with nothing run.
   async function planRecord(repo, key, { action: wanted, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
-    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
-    let items;
-    try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
-    if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
-    const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], at, READ_TIMEOUT_MS);
+    let all;
+    try { all = JSON.parse(listed.stdout).items.filter((i) => i.key === key); } catch { all = null; }
+    if (listed.exit !== 0 || !all) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     const actions = [wanted].flat();
+    // The held list, or the one before it, which a window may still show.
+    const held = [heldInbox()?.list, inboxState.before].flatMap((l) => l?.items ?? [])
+      .find((i) => i.key === key && i.repo === repo && (batch === undefined || i.batch === batch));
+    // A config row set since the list was read no longer groups its parks into the item, and needs-you's
+    // record still finds them and arms them on done (recordRepoItem), so done goes on to the record.
+    const lateDone = !all.length && held && /^(?:gap|unset):/.test(key) && actions.includes('done') && held.actions.some((a) => a.action === 'done');
+    const settled = `${repo} ${key} was already settled elsewhere, so nothing was recorded.`;
+    if (!all.length && held && !lateDone) return { already: 'settled', say: settled };
+    const items = all.length ? all.filter((i) => batch === undefined || i.batch === batch) : lateDone ? [{ ...held, actions: [{ action: 'done' }] }] : [];
+    const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
     const action = actions.find((a) => offered.includes(a));
     const item = action && items.find((i) => i.actions.some((a) => a.action === action));
     if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${actions.join(' or ')}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
@@ -842,7 +874,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
     if (!grants && confirm !== undefined) return { refuse: [400, 'confirm', 'Only an answer that grants a whole batch is confirmed by typing. Nothing ran.'] };
     const free = text === undefined ? [] : [text];
-    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at };
+    // A late done that finds no parks left to arm was settled outright.
+    const readBack = lateDone ? async (ran) => (ran.exit === 11 && /does not count it as needing you/.test(ran.stdout) ? { exit: 0, stdout: `${settled}\n`, already: 'settled' } : {}) : undefined;
+    return { args: ['record', item.batch, key, action, ...free], shown: ['record', item.batch, key, action, ...free.map(() => '<redacted>')], at, ...(readBack ? { readBack } : {}) };
   }
   // The batch holding the ticket is batches.mjs's batchHolding, which prefers a live copy to an archived one.
   async function planAnswer(Q, batches, slug, repo, key, { text, approve, digest: seen }) {
@@ -929,7 +963,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
         const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
-        if (p.already) return { ran: { exit: 0, stdout: '', stderr: '', already: p.already } };
+        if (p.already) return { ran: { exit: p.exit ?? 0, stdout: p.say ? `${p.say}\n` : '', stderr: '', already: p.already } };
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
@@ -1384,18 +1418,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { id = decodeURIComponent(idPart); } catch { return null; }
     return id && id.length <= 300 ? { id, slug: id.split(':')[0] } : null;
   };
-  // One Queue as the page shows it, read again after a write: what it says about the change.
-  const queueNow = async (id, now = clock()) => {
-    const { Q, all } = await loadAll(now);
-    const place = Q.repoPlace(all, id);
-    return { Q, all, page: place ? Q.queuePageJson(place, { now }) : null };
-  };
-  // What the Queue's workers control sets: its own batch's worker count, cap and workers running, which
-  // on a repo's merged row (its standing batch beside an epic's) are not the row's totals. null with no batch.
-  const controlsOf = (Q, own, place, page, now) => {
-    if (!own?.q) return null;
-    const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
-    return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
+  // One Queue as the page shows it, read again after a write: what it says about the change, with what
+  // the Queue's workers control sets (its own batch's worker count, cap and workers running, which on a
+  // repo's merged row are not the row's totals; null with no batch). Both are built in loadAll's worker
+  // thread (desk-ui-events.mjs queueView), as their needs count asks git and their slots ask ps.
+  // `home` also gives the Repos screen's part of home at the same time (homeView). -> { all, page, controls, home }
+  const queueNow = async (id, now = clock(), { home = false } = {}) => {
+    const got = await loadOffThread(now, { queue: { id, at: now }, home: home ? now : null });
+    return { all: got.all, page: got.queue?.page ?? null, controls: got.queue?.controls ?? null, home: got.home };
   };
 
   // POST /api/repos/<id>/move {key, to, batch?}: queue.mjs move on the batch holding <KEY>. A position
@@ -1447,12 +1477,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         readBack: async (ran) => {
           if (ran.exit !== 0) return {};
           const now = clock();
-          const { Q, all: after } = await loadAll(now);
+          const { all: after, controls: c, home } = await queueNow(q.id, now, { home: true });
           // The batch whose count was set: its workers, and its own next pass, not a sibling batch's.
           const own = after.filter((b) => b.id === q.id);
-          const c = controlsOf(Q, own[0], null, null, now);
-          return { n, running: c?.running ?? 0, room: Q.homeJson(after, { all: true, now }).machine.room,
-            next_pass_at: nextPassAt(own, now) };
+          return { n, running: c?.running ?? 0, room: home.room, next_pass_at: nextPassAt(own, now) };
         } };
     });
   }
@@ -1504,12 +1532,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // The ticket page's reads: the ticket, its PR, one of its PR's job logs, or its Jira ticket (`sub`, `job`).
   // What the ticket page's tabs read ticket `key` of `slug` with: { t, recorded, verdict, repo }, or
-  // { refuse }. The conversation seed (ticketSeed) reads through the same.
-  async function ticketContext(Q, all, slug, key) {
+  // { refuse }. The conversation seed (ticketSeed) reads through the same. `page` is the ticket's page
+  // (desk-q-model.mjs ticketPageJson), built with the listing in loadAll's worker thread
+  // (desk-ui-events.mjs ticketView), as its wait, forecast and port lease ask ps.
+  async function ticketContext(Q, all, slug, key, page) {
     const h = await holding(all, slug, key);
     if (h.refuse) return h;
     const r = h.r;
-    const t = Q.ticketPageJson(r, key, { now: Date.now() });
+    const t = page;
     if (!t) return { refuse: [404, 'ticket', `${key} is in no batch of ${nameOf(all, slug)}.`] };
     const { prStatusOf } = await import('./batch-state.mjs');
     const q = r.q.tickets[key];
@@ -1524,10 +1554,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The quotes a conversation on a ticket is seeded with: its park question as written, where desk
   // parked it, then the ticket as the Jira tab and its PR as the PR & CI tab read them now, through
   // the same readers and caches. A tab that cannot read gives no quote. -> [{ source, text }]
-  async function ticketSeed({ slug, ticket, batches, Q, all }) {
+  async function ticketSeed({ slug, ticket, batches, Q, all, page = null }) {
     const quotes = parkSeed({ ticket, batches });
     if (!ticket) return quotes;
-    const c = await ticketContext(Q, all, slug, ticket);
+    const c = await ticketContext(Q, all, slug, ticket, page);
     if (c.refuse) return quotes;
     const [jira, pr] = await Promise.all([jiras.read(c.t, c.repo), c.t.pr ? prs.pr(c.t, await checkKinds(slug), c.recorded, c.verdict) : null]);
     if (jira.body?.state === 'ok') quotes.push({ source: `jira ${jira.body.issue.key}`, text: jiraQuote(jira.body.issue) });
@@ -1542,8 +1572,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!E.SAFE_ID.test(key) || key.includes('..')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     let c;
     try {
-      const { Q, all } = await loadAll();
-      c = await ticketContext(Q, all, slug, key);
+      const now = Date.now();
+      const { Q, all, ticket } = await loadOffThread(now, { ticket: { slug, key, at: now } });
+      c = await ticketContext(Q, all, slug, key, ticket?.page ?? null);
       if (c.refuse) return refuse(res, ...c.refuse);
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const { t, recorded, verdict, repo } = c;
@@ -1555,10 +1586,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // The Repos screen: every repo as home lists it with --all, the repos set up with no batch yet, and the
   // folders under the config root's repos/ that hold no config.md, whose setup was never finished.
+  // Home is built in loadAll's worker thread (desk-ui-events.mjs homeView): its needs count asks git and
+  // its slots ask ps.
   async function reposRead(res) {
     try {
-      const { Q, all } = await loadAll();
-      const home = Q.homeJson(all, { all: true, now: clock() });
+      const { home } = await loadOffThread(Date.now(), { home: clock() });
       return send(res, 200, { repos: home.repos, no_batch: home.no_batch, not_set_up: notSetUp() });
     } catch (e) { console.error(`desk-ui: repos: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -1572,12 +1604,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
-      const now = clock();
-      const { Q, all } = await loadAll(now);
-      const r = Q.repoPlace(all, id);
-      if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
-      const page = Q.queuePageJson(r, { now });
-      return send(res, 200, { ...page, controls: controlsOf(Q, all.find((b) => b.id === id), r, page, now) });
+      const { page, controls } = await queueNow(id, clock());
+      if (!page) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
+      return send(res, 200, { ...page, controls });
     } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -1594,23 +1623,101 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return refuse(res, 500, 'terminal', "Terminal didn't open. See the server log.");
   }
 
-  // needs-you's list as data, from a child so its reads stall no other request; `settle` runs the
-  // settling list, which records what has shipped.
+  // needs-you's list as data, from a child so its reads stall no other request, one child at a time:
+  // `settle` runs the settling list, which reads GitHub live and records what has shipped; otherwise the
+  // list reads GitHub only from the mirror (--mirror) and writes nothing.
+  let lists = Promise.resolve();
   async function needsYouList(settle) {
-    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', ...(settle ? [] : ['--no-settle'])], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    const args = ['list', '--json', ...(settle ? [] : ['--mirror'])];
+    const ran = lists.then(() => run(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
+    lists = ran.then(() => {}, () => {});
+    const listed = await ran;
     if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     return JSON.parse(listed.stdout);
   }
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null };
+  // The Inbox's list, held between requests and saved to inboxFile, so a read after a restart answers at
+  // once from the list saved before it. `count` is the snapshot's needs-you count when it was read: once
+  // the feed's moves from it, one refresh reads it again (sawNeedsYou), as a read does once it is
+  // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
+  // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
+  // `before` is the list held before this one: a window may still show it until it reads the new one.
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, count: null, failedAt: -Infinity, retry: null };
+  function heldInbox() {
+    if (inboxState.held === undefined) {
+      inboxState.held = null;
+      try {
+        const saved = JSON.parse(readFileSync(inboxFile(), 'utf8'));
+        if (saved?.v === 1 && Array.isArray(saved.list?.items)) inboxState.held = { list: saved.list, count: saved.count ?? null };
+      } catch { /* none saved yet, or unreadable: read afresh */ }
+    }
+    return inboxState.held;
+  }
+  function holdInbox(list, count) {
+    inboxState.before = heldInbox()?.list ?? null;
+    inboxState.held = { list, count };
+    try { writeTextAtomic(inboxFile(), JSON.stringify({ v: 1, count, list }), { mode: 0o600 }); }
+    catch (e) { console.error(`desk-ui: inbox: the list was not saved: ${e.message}`); }
+    inboxFigures().then((f) => { if (f) feed.announce('inbox', f); }, () => {});
+  }
+  // What the title bar's badge counts once the list is held: the items the Inbox shows (levers included),
+  // the time the list was read, and the snapshot's needs-you count it was read at.
+  async function inboxFigures() {
+    const h = heldInbox();
+    if (!h) return null;
+    let levers = 0;
+    try { levers = (await leversOf()).inboxItems().length; } catch { /* the badge counts needs-you's items */ }
+    return { at: h.list.generated_at, count: (h.list.count ?? 0) + levers, needs_you: h.count };
+  }
+  function refreshInbox() {
+    inboxState.refreshing ??= (async () => {
+      try {
+        do {
+          inboxState.again = false;
+          const count = inboxState.count;
+          holdInbox(await needsYouList(false), count);
+        } while (inboxState.again);
+        return inboxState.held.list;
+      } catch (e) { inboxState.failedAt = clock(); throw e; }
+    })().finally(() => { inboxState.refreshing = null; });
+    return inboxState.refreshing;
+  }
+  // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged.
+  // Within INBOX_RETRY_MS of a failed one it waits that out on one timer, then reads again only if the
+  // held list is still behind the feed's count (or none is held).
+  function refreshBehind() {
+    if (inboxState.refreshing) return;
+    const wait = inboxState.failedAt + INBOX_RETRY_MS - clock();
+    if (wait > 0) {
+      inboxState.retry ??= setTimeout(() => {
+        inboxState.retry = null;
+        const h = heldInbox();
+        if (!h || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+      }, wait);
+      inboxState.retry.unref?.();
+      return;
+    }
+    refreshInbox().catch((e) => { console.error(`desk-ui: inbox: ${e.message}`); refreshBehind(); });
+  }
+  // The feed's needs-you count, as each model is read.
+  function sawNeedsYou(count) {
+    if (count == null || count === inboxState.count) return;
+    inboxState.count = count;
+    const h = heldInbox();
+    if (!h || h.count === count) return;
+    if (inboxState.refreshing) inboxState.again = true;
+    else refreshBehind();
+  }
   // The settling list only once GitHub answers, as its reads of GitHub fail silently.
   function settleInbox() {
     inboxState.settling ??= (async () => {
       const gh = await github();
       inboxState.github = gh;
-      if (!gh.ok) return needsYouList(false);
+      if (!gh.ok) return { ...(heldInbox()?.list ?? await refreshInbox()), settled: false, settled_lines: [] };
       inboxState.lastSettle = clock();
+      const count = inboxState.count;
       const list = await needsYouList(true);
       inboxState.settledAt = list.generated_at;
+      holdInbox(list, count);
       return list;
     })().finally(() => { inboxState.settling = null; });
     return inboxState.settling;
@@ -1618,8 +1725,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function inbox(res, query) {
     try {
       const want = query.get('settle') === '1';
-      const list = inboxState.settling ? await inboxState.settling
-        : want && clock() - inboxState.lastSettle >= SETTLE_EVERY_MS ? await settleInbox() : await needsYouList(false);
+      let list;
+      if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
+      else {
+        const h = heldInbox();
+        if (!h) list = await refreshInbox();
+        else {
+          list = { ...h.list, settled: false, settled_lines: [] };
+          const old = !(clock() - Date.parse(h.list.generated_at) < INBOX_STALE_MS);
+          if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+        }
+      }
       const { all } = await loadAll();
       const now = clock();
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
@@ -1648,10 +1764,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (since !== null && !ISO_TIME.test(since)) return refuse(res, 400, 'since', 'since is an ISO time, as 2026-11-28T08:00:00.000Z.');
     try {
       const H = await import('./desk-ui-health.mjs');
-      const { all } = await loadAll();
       const now = clock();
       if (path === '/api/health') sampleMemory();
-      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+      const { all, health } = await loadAll(undefined, path === '/api/health' ? { now, memory: mem.over(), restart: `launchctl kickstart -k ${domain()}/${LABEL}` } : null);
+      return send(res, 200, health ?? H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -1774,11 +1890,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // dropped only while that pid's working directory is in `dir`, so the shell then holds it by itself.
   // No other process in the worktree (a git helper, an editor) ends the hold. Stops when the record has
   // ended or been replaced. A server that stops first leaves the record to end at its `until`.
+  // The machine's working directories are read without blocking (lsof runs over every process), one read at a time.
   function watchArrival(dir, token) {
-    const timer = setInterval(() => {
+    let reading = false;
+    const timer = setInterval(async () => {
+      if (reading) return undefined;
       if (heldBy(E.HOME, dir)?.token !== token) { dropHold(E.HOME, dir, token); return clearInterval(timer); }
       const pid = arrivedPid(E.HOME, dir, token);
-      if (!pid || !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).some((p) => p.pid === pid)) return undefined;
+      if (!pid) return undefined;
+      reading = true;
+      const there = await processCwdsAsync().finally(() => { reading = false; });
+      if (heldBy(E.HOME, dir)?.token !== token || !(dirUsers(dir, [process.pid], there) ?? []).some((p) => p.pid === pid)) return undefined;
       dropHold(E.HOME, dir, token);
       return clearInterval(timer);
     }, ARRIVE_POLL_MS);
@@ -1874,14 +1996,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // The repo `slug` as a conversation about it reads it: its queue batches, its checkout and its name.
-  // -> { Q, all, batches, at, name } | { refuse }
-  async function repoState(slug) {
+  // With `ticket`, `page` is also that ticket's page (ticketView), for the seed. -> { Q, all, batches, at,
+  // name, page } | { refuse }
+  async function repoState(slug, ticket = null) {
     try {
-      const { Q, all } = await loadAll();
+      const now = Date.now();
+      const { Q, all, ticket: tv } = await loadOffThread(now, { ticket: ticket && typeof slug === 'string' ? { slug, key: ticket, at: now } : null });
+      const page = tv?.page ?? null;
       const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
       if (!batches.length) return { refuse: [400, 'repo', 'That is not a configured repo.'] };
       const main = batches.find((r) => r.batch == null) ?? batches[0];
-      try { return { Q, all, batches, at: Q.checkoutOf(main, 'talk about it'), name: main.repo }; } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
+      try { return { Q, all, batches, at: Q.checkoutOf(main, 'talk about it'), name: main.repo, page }; } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
     } catch (e) { console.error(`desk-ui: sessions: ${e.message}`); return { refuse: [500, 'read', "Could not read desk's state; see the server log."] }; }
   }
 
@@ -1896,9 +2021,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return refuse(res, 400, 'ticket', purpose === 'blank' ? 'A blank conversation names no ticket.' : 'ticket is a ticket key.');
     }
     if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return refuse(res, 400, 'login', 'login is the email of one of this computer\'s subscriptions.');
-    const loaded = await repoState(slug);
+    const loaded = await repoState(slug, ticket ?? null);
     if (loaded.refuse) return refuse(res, ...loaded.refuse);
-    const { Q, all, at, batches, name } = loaded;
+    const { Q, all, at, batches, name, page } = loaded;
     // A conversation about a park is one whose ticket is parked now: the Start sheet chose the purpose from
     // a plan it read when it opened, and the park may have been answered since. Its question is kept as
     // `park`, which recording its answer requires (recordFromChat).
@@ -1911,7 +2036,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { login, email } = chosen;
 
     let quotes;
-    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches, Q, all }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
+    try { quotes = await seed({ slug, repo: name, ticket, purpose, batches, Q, all, page }); } catch (e) { console.error(`desk-ui: sessions: seed: ${e.message}`); quotes = []; }
     const no = broker.room();
     if (no) return refuse(res, ...no);
     const folder = await conversationFolder({ slug, ticket, checkout: at.cwd, inFolder: broker.inFolder,
@@ -1949,7 +2074,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const plan = { folder: tilde(at.cwd), copy: false, copies: null, branch: null, busy: null, worker, parked: !!ticket && !!parkedTicket(ticket, batches), startable: startableLogins() };
     const wt = ticketWorktree(slug, ticket);
     if (!wt) return send(res, 200, plan);
-    const busy = broker.inFolder(wt) ? 'conversation' : worktreeUser(wt, ticket, batches)?.kind ?? (claimHeld(wt) ? 'worker' : null);
+    const busy = broker.inFolder(wt) ? 'conversation' : (await worktreeUser(wt, ticket, batches))?.kind ?? (claimHeld(wt) ? 'worker' : null);
     if (!busy) return send(res, 200, { ...plan, folder: tilde(wt) });
     const head = await execOut('git', ['-C', wt, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: READ_TIMEOUT_MS });
     return send(res, 200, { ...plan, copy: true, copies: tilde(copiesDir()), busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
@@ -1974,6 +2099,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
+        // Settled elsewhere since the list was read: said as a record that changed nothing (exit 10).
+        if (p.already) return { ...p, exit: 10 };
         return { ...p, changed: true, extra: { id },
           readBack: async (ran) => {
             if (ran.exit !== 0) return {};
@@ -2035,20 +2162,27 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // ---- Settings ----
   const { check = null, updates = S.readUpdates, open = openFile, appEveryMs = 2000, running = version } = settings;
-  const appNow = () => { const a = S.appState(); return { ...a, restartRequired: oldCode(running(), { commit: a.installed }) }; };
+  const appNow = (a = S.appState()) => ({ ...a, restartRequired: oldCode(running(), { commit: a.installed }) });
   let appWas = S.appState();
-  const appWatch = setInterval(() => {
+  let appCounting = false; // one move is counted and announced at a time, in the order they happened
+  const releasedMerges = offThread(new URL('./installed.mjs', import.meta.url), 'releasedMerges');
+  const appWatch = setInterval(async () => {
+    if (appCounting) return; // a move made meanwhile is seen on the next tick, from the one counted
     const next = S.appState();
     if (JSON.stringify(next) === JSON.stringify(appWas)) return;
     const was = appWas;
     appWas = next;
-    // A release is the installed commit moving forward along origin/main, as the release watch reads
-    // one (installed.mjs forwardOnMain): a move back (a rollback), off main or one it can't count is
-    // no release, so the window shows no toast for it.
-    const from = readInstalled()?.from;
-    const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
-      ? forwardOnMain(gitIn(from), was.installed, next.installed).merges : null;
-    feed.announce('server', { ...appNow(), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
+    appCounting = true;
+    try {
+      // A release is the installed commit moving forward along origin/main, as the release watch reads
+      // one (installed.mjs forwardOnMain, its git asked in a worker thread): a move back (a rollback), off
+      // main or one it can't count is no release, so the window shows no toast for it. The event names
+      // the state counted (`next`), not one read after the count, which a later install may have moved.
+      const from = readInstalled()?.from;
+      const commits = next.installed && was.installed && next.installed !== was.installed && typeof from === 'string' && from && existsSync(from)
+        ? await releasedMerges(from, was.installed, next.installed).catch(() => null) : null;
+      feed.announce('server', { ...appNow(next), ...(commits > 0 ? { released: { from: was.installed, commits } } : {}) });
+    } finally { appCounting = false; }
   }, appEveryMs);
   appWatch.unref?.();
   // The skill and plugin updates, counted in the background at most every UPDATES_EVERY_MS.
@@ -2517,6 +2651,9 @@ async function serve() {
   const server = makeServer({ p });
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `desk-ui: port ${p} on ${HOST} is in use by another process; not serving.` : `desk-ui: ${e.message}`); process.exit(3); });
   server.listen(p, HOST, () => console.log(`${new Date().toISOString()} desk-ui ${version()} listening on http://${HOST}:${p}`));
+  // The first model is read now, off the thread, so the first window's snapshot has one to answer from
+  // rather than waiting out a whole build.
+  server.feed.current().catch((e) => console.error(`desk-ui: events: ${e.message}`));
   // Open change streams never end by themselves, so they are ended (each closes its connection), while
   // a write in flight is let finish, so its command's result is answered and audited.
   // The usage probe loop runs for as long as the server does, a window open or not (desk-ui-probes.mjs).

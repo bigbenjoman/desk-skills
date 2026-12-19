@@ -12,10 +12,14 @@ import {
   archivedStates,
   namedBatches,
 } from './batches.mjs';
+import { remember } from './build-memo.mjs';
 import { logLoginDir } from './claude-logins.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { readLogFile } from './harvest.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import {
@@ -23,7 +27,6 @@ import {
   existsSync,
   openSync,
   readFileSync,
-  readSync,
   readdirSync,
   statSync,
 } from 'node:fs';
@@ -129,14 +132,9 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   // with either, as before; `latest` the newest of any, for the others.
   let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
-  const paths = files.map((path) => ({ path }));
-  for (const dir of dirs) {
-    const logs = join(dir, 'logs');
-    try { paths.push(...readdirSync(logs).map((name) => ({ path: join(logs, name), dir, name }))); } catch { /* no logs */ }
-  }
-  for (const { path, dir, name } of paths) {
-    let st;
-    try { st = statSync(path); } catch { continue; }
+  const paths = files.flatMap((path) => { try { return [{ path, st: statSync(path) }]; } catch { return []; } });
+  for (const dir of dirs) paths.push(...logsIn(dir));
+  for (const { path, dir, name, st } of paths) {
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
     for (const e of eventsOf(path, st)) {
@@ -163,6 +161,15 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   const at = [...Object.values(from), ...Object.values(othersFrom)];
   return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }
+// Each log in state folder `dir` with its stat ({ path, dir, name, st }), listed once a build however many
+// logins' readings ask (build-memo.mjs remember): a folder holds thousands of logs, and desk-q reads a
+// reading for every login. Outside a build it is listed every time.
+const logsIn = (dir) => remember(['usage logs', dir], () => {
+  const logs = join(dir, 'logs');
+  let names;
+  try { names = readdirSync(logs); } catch { return []; }
+  return names.flatMap((name) => { const path = join(logs, name); try { return [{ path, dir, name, st: statSync(path) }]; } catch { return []; } });
+});
 
 // A log's events, kept while its size, modified time and inode hold: an open desk-q rereads every two
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
@@ -213,23 +220,24 @@ function saveDiskCache(now) {
 
 // A log's last TAIL_BYTES, from its first whole line, or the whole log when that holds no event: a
 // session writes one at its start and seldom after, so the tail holds the newest only when a session
-// started late in the log; otherwise the whole log is read. A pass reads every repo's recent logs. A round moved aside is gzipped, so it is read whole. Undefined when it
-// cannot be read.
+// started late in the log; otherwise the whole log is scanned for its events a chunk at a time, never
+// held whole (marked-lines.mjs). A pass reads every repo's recent logs. A round moved aside is gzipped, so
+// it has no tail to read and is scanned the same way as it inflates: inflated whole, each round costs
+// three times its size in memory an opening desk-q frees and still holds. Undefined when it cannot be read.
 const TAIL_BYTES = 1024 * 1024;
 function tail(path, size) {
   let fd;
   try {
-    if (path.endsWith('.gz')) return readLogFile(path);
-    if (size > TAIL_BYTES) {
+    if (size > TAIL_BYTES && !path.endsWith('.gz')) {
       fd = openSync(path, 'r');
-      const buf = Buffer.alloc(TAIL_BYTES);
-      const n = readSync(fd, buf, 0, TAIL_BYTES, size - TAIL_BYTES);
-      const text = buf.toString('utf8', 0, n);
-      const cut = text.slice(text.indexOf('\n') + 1);
-      if (cut.includes(EVENT)) return cut;
+      const t = tailBytes(fd, size, TAIL_BYTES);
+      try {
+        // Decoded only where it holds an event: a live log's tail seldom does, and is read every refresh.
+        const from = t.bytes.indexOf(10) + 1;
+        if (t.bytes.indexOf(EVENT, from) !== -1) return t.bytes.toString('utf8', from);
+      } finally { t.done(); }
     }
-    const all = readFileSync(path, 'utf8');
-    return all.includes(EVENT) ? all : '';
+    return markedLines(path, EVENT).join('\n');
   } catch { return undefined; } finally { if (fd !== undefined) closeSync(fd); }
 }
 

@@ -336,6 +336,17 @@ function Recorded({ item, result, next, nextPass }) {
   const dropped = result.action === 'drop';
   const message = messageOf(result.out);
   const lines = recordLines(result.out);
+  if (result.already === 'settled') {
+    return (
+      <div className="flex flex-col gap-3" data-recorded="" data-settled="">
+        <div role="status" className="flex gap-2.5 rounded-lg border border-done-bd bg-done-bg px-3.5 py-3 text-[13px] leading-[19px]">
+          <span aria-hidden="true" className="font-semibold text-done">✓</span>
+          <span className="font-semibold">{key} was already settled elsewhere, so there was nothing to record.</span>
+        </div>
+        <NextCard next={next} />
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-3" data-recorded="">
       <div role="status" className="flex gap-2.5 rounded-lg border border-done-bd bg-done-bg px-3.5 py-3 text-[13px] leading-[19px]">
@@ -908,8 +919,8 @@ function PutOff({ toast, undo }) {
   return (
     <div role="status" data-toast="" className="fixed right-4 bottom-4 flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-[13.5px] shadow-lg">
       <div className="flex items-center gap-3 px-4 py-3">
-        <span>{toast.error ?? `${toast.key} put off until the next check-in.`}</span>
-        {!toast.error && <Button variant="outline" onClick={undo} disabled={toast.undoing}>Undo (⌘Z)</Button>}
+        <span>{toast.error ?? toast.note ?? `${toast.key} put off until the next check-in.`}</span>
+        {!toast.error && !toast.note && <Button variant="outline" onClick={undo} disabled={toast.undoing}>Undo (⌘Z)</Button>}
       </div>
       <span aria-hidden="true" className="h-0.5 bg-muted-fg transition-[width] ease-linear motion-reduce:transition-none"
         style={{ width: full ? '100%' : '0%', transitionDuration: `${UNDO_MS}ms` }} />
@@ -917,8 +928,29 @@ function PutOff({ toast, undo }) {
   );
 }
 
-// `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
-// again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
+// `list` in the order `ids` held, rows `ids` did not hold after them in their own order: what the list
+// keeps while the pointer is over it, so a refresh never moves a row under it.
+export function keepOrder(list, ids) {
+  const at = new Map(ids.map((id, n) => [id, n]));
+  const rank = (i) => at.get(i.id) ?? ids.length;
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+
+// The notice for answers that failed once Ben had moved on from them: never the item put back under
+// the cursor, only a way to it.
+function LateFailures({ ids, review }) {
+  if (!ids.length) return null;
+  return (
+    <div role="status" data-late-failure="" className="fixed bottom-4 left-4 flex items-center gap-2 rounded-lg border border-fail-bd bg-popover px-4 py-3 text-[13.5px] shadow-lg">
+      <span aria-hidden="true" className="font-semibold text-fail">×</span>
+      <span>{ids.length === 1 ? "1 answer didn't go through" : `${ids.length} answers didn't go through`} ·</span>
+      <button type="button" onClick={review} className={LINK}>Review</button>
+    </div>
+  );
+}
+
+// `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures, or a new list
+// the server holds (its `inbox`), reads the list again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
 // to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
 export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
@@ -967,18 +999,23 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [get]);
 
   // A new Levers build can add or answer a lever item, so it reads the list again too.
-  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken]), snapshot?.levers?.built?.as_of]);
+  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken]), snapshot?.levers?.built?.as_of, snapshot?.inbox?.at]);
   useEffect(() => { load(false); }, [load, figures]);
 
   // An item Desk recorded leaves the list at once, before needs-you's next read drops it. Once a read
   // has dropped it (`left`), a later read that lists it again is a new question, and it shows.
   const items = useMemo(() => (data?.items ?? []).filter((i) => !(results[i.id]?.phase === 'done' && !results[i.id].left)), [data, results]);
-  const shown = useMemo(() => {
+  const sorted = useMemo(() => {
     let out = items.filter((i) => (!repoF || i.repo === repoF) && (!kindF || i.kind === kindF));
     if (sort === 'held') out = [...out].sort((a, b) => (b.behind ?? 0) - (a.behind ?? 0));
     if (sort === 'repo') out = [...out].sort((a, b) => a.repo.localeCompare(b.repo));
     return brokenFirst(out);
   }, [items, repoF, kindF, sort]);
+  // While the pointer is over the list, a refresh keeps the rows where they were drawn.
+  const [pointer, setPointer] = useState(false);
+  const drawn = useRef([]);
+  const shown = useMemo(() => (pointer ? keepOrder(sorted, drawn.current) : sorted), [sorted, pointer]);
+  useEffect(() => { drawn.current = shown.map((i) => i.id); }, [shown]);
   const broken = shown.filter((i) => i.production_broken);
   const rest = shown.filter((i) => !i.production_broken);
   // Items needs-you gives one cause, two or more, sit together at their first member's place: open when
@@ -1048,6 +1085,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     picked.current = true;
     setGone(null);
     setSel(id);
+    setResults((r) => (r[id]?.late ? { ...r, [id]: { ...r[id], late: false } } : r));
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
@@ -1105,6 +1143,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // One write through a route under the item's repo: `busy` shows while it runs, then its result, which
   // `after` reads first; `failed` is what nothing was, had the server not been reached. `body` may be a
   // promise, awaited once `busy` shows; any other body is sent at once.
+  // A failure that comes back once Ben has moved on from its item is `late`, until he opens it again.
+  const selNow = useRef(sel);
+  selNow.current = sel;
   const post = async (item, route, body, busy, failed, after = (res) => res) => {
     const slug = repoOf(snapshot, item.repo)?.slug;
     const next = nextOf(item.id);
@@ -1116,7 +1157,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       });
       res = after(await resultOf(r));
     } catch { res = { phase: 'failed', out: '', message: `Desk couldn't reach its server, so nothing was ${failed}. Try again once it's back.` }; }
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, at: new Date().toISOString(), next } }));
+    const late = ['failed', 'refused'].includes(res.phase) && selNow.current !== item.id && selNow.current !== GROUP + item.cause;
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...res, late, at: new Date().toISOString(), next } }));
     return res;
   };
   const ticketRoute = (item, what) => `tickets/${encodeURIComponent(item.key)}/${what}`;
@@ -1126,6 +1168,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     return post(item, ticketRoute(item, 'record'),
       { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
       { action: option.action, approving }, 'recorded', (res) => {
+        // An item settled elsewhere since the list was read: nothing recorded, and nothing left to answer.
+        if (res.phase === 'done' && res.already === 'settled') return res;
         // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
         const first = res.out.split('\n')[0];
         if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) return { ...res, phase: 'nothing' };
@@ -1190,11 +1234,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const o = item.actions.find((a) => a.action === 'not-now');
     if (!o || results[item.id]?.phase === 'busy' || results[item.id]?.phase === 'done') return;
     const res = await record(item, { ...o, id: o.action }, undefined);
-    if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key: item.ticket ?? item.key, item, until: Date.now() + UNDO_MS });
+    const key = item.ticket ?? item.key;
+    // Settled elsewhere: nothing was put off, so there is nothing to take back.
+    if (res.already === 'settled') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS, note: `${key} was already settled elsewhere, so there was nothing to put off.` });
+    else if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS });
   };
   const undo = async () => {
     const t = toast;
-    if (!t || t.undoing || t.error) return;
+    if (!t || t.undoing || t.error || t.note) return;
     setToast({ ...t, undoing: true });
     const slug = repoOf(snapshot, t.item.repo)?.slug;
     let failed = null;
@@ -1273,6 +1320,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // left, so what Ben has typed stays too.
   const groupMembers = groupCause ? shown.filter((i) => i.cause === groupCause && !i.production_broken) : [];
   const groupRunOf = groupCause && groupRun?.cause === groupCause ? groupRun : null;
+  const lateIds = Object.entries(results).filter(([id, r]) => r.late && id !== sel).map(([id]) => id);
 
   let list;
   if (!data && !failed) {
@@ -1306,7 +1354,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     );
   } else {
     list = (
-      <ul role="listbox" aria-label="Needs you" className="flex flex-col">
+      <ul role="listbox" aria-label="Needs you" className="flex flex-col" onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
         {broken.length > 0 && <li role="presentation" className="flex h-[30px] items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-fail"><span aria-hidden="true">!</span>Production broken · {broken.length}</li>}
         {broken.map((i) => rowOf(i))}
         {restRows}
@@ -1380,6 +1428,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         {panel && <StartPanel key={`${currentSlug}/${panel.ticket ?? ''}`} slug={currentSlug} ticket={panel.ticket ?? undefined} kind={panel.kind} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
       </div>
       {toast && <PutOff key={toast.id + (toast.error ? ':error' : '')} toast={toast} undo={undo} />}
+      <LateFailures ids={lateIds} review={() => select(lateIds[0], true)} />
     </main>
   );
 }

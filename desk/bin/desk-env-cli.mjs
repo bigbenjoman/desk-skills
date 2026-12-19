@@ -292,6 +292,11 @@
 //                                             the models OpenCode offers Go subscription n, each benched or not
 //   node desk-env.mjs subscription model <n> <model>
 //                                             set the model Go subscription n codes with: a benched one only
+//   node desk-env.mjs subscription plan <n> <plan>
+//                                             record Go subscription n's plan, which sets its monthly limit:
+//                                             one the newest bench report's plan table names
+//   node desk-env.mjs subscription account <n> <email>
+//                                             record Go subscription n's account, which OpenCode does not give
 import * as B from './behaviours.mjs';
 import {
   CONFIG_ROWS,
@@ -1592,6 +1597,27 @@ try {
         const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
         if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
         else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
+        break;
+      }
+      // OpenCode gives a Go subscription's key no email or plan, so the person records them on its row.
+      if ((sub === 'plan' || sub === 'account') && rest.length === 2) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes its ${sub} by hand, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription, whose ${sub} desk reads from its sign-in`);
+        if (sub === 'account') {
+          const text = (() => { try { return L.setGoAccount(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
+          console.log(writeWithBackup(path, text));
+          console.log(`${L.subLabel(target)}: account ${rest[1].trim().toLowerCase()}`);
+          break;
+        }
+        const { newestPlans } = await import('./go-usage.mjs');
+        const { goPlans } = await import('./bench-quota.mjs');
+        const plans = newestPlans();
+        if (!plans.ok) throw nothing(`desk knows no OpenCode Go plan yet: ${plans.why}`);
+        const known = goPlans(plans).map((p) => p.plan);
+        const text = (() => { try { return L.setGoPlan(read, target, rest[1], known); } catch (e) { throw nothing(e.message); } })();
+        console.log(writeWithBackup(path, text));
+        console.log(`${L.subLabel(target)}: plan ${L.numbered(L.readSubscriptions(path)).find((s) => s.tool === L.GO && s.dir === target.dir)?.plan ?? rest[1]}`);
         break;
       }
       if (sub === 'fallback' && rest.length <= 1) {

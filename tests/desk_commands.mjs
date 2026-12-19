@@ -82,7 +82,7 @@ export const COMMANDS = Object.freeze({
     'costs detect': R, 'costs propose': R, 'costs write': W, 'costs show': R, 'logins list': R, 'logins check': R, 'logins set': W,
     'logins default': W, 'logins remove': W, 'logins pin': W, 'logins fee': W, 'logins migrate': W, subscription: R,
     'subscription list': R, 'subscription set': W, 'subscription default': W, 'subscription add': W, 'subscription remove': W,
-    'subscription models': R, 'subscription model': W, 'subscription cloud-trust': R, 'preview-slot': W, 'tree-status': R, seats: R,
+    'subscription models': R, 'subscription model': W, 'subscription plan': W, 'subscription account': W, 'subscription cloud-trust': R, 'preview-slot': W, 'tree-status': R, seats: R,
     // `desk-env lease <subcommand>` is leases.mjs's command line, classified under leases.mjs.
   },
   'desk-env.mjs': { '': R },
@@ -195,6 +195,7 @@ export const COMMANDS = Object.freeze({
   'preflight-record.mjs': { '': W },
   'preview-db.mjs': { up: W, check: W },
   'preview-slot.mjs': { take: W, free: W, keep: W },
+  'proc-tree.mjs': { cap: R },
   'promotion-owner.mjs': { drive: W, approve: W, covers: R },
   'push-retry.mjs': { '': W },
   'queue.mjs': {
@@ -303,6 +304,8 @@ export const EXEMPT = Object.freeze({
   'desk-env-cli.mjs machine write': hereAction("the person writes this computer's profile"),
   'desk-env-cli.mjs costs write': hereAction("the person writes this computer's costs config"),
   'desk-env-cli.mjs logins fee': hereAction("the person records a login's plan and fee"),
+  'desk-env-cli.mjs subscription plan': hereAction("the person records an OpenCode Go subscription's plan"),
+  'desk-env-cli.mjs subscription account': hereAction("the person records an OpenCode Go subscription's email"),
   'desk-findings.mjs file': hereAction("the person files the batch's findings in desk's home repo"),
   'digest.mjs answer': ticketAction("the person answers a parked ticket from the check-in digest"),
   'digest.mjs override': ticketAction('the person overrides a decision desk took'),

@@ -14,8 +14,9 @@
 //   collides {key}     -> whether a file the ticket names is at its per-file budget
 //   finished {key}     -> whether the ticket's worker already printed AUTOPILOT_DONE
 //   reboot-wait {key}  -> why a worker stopped for a planned reboot still waits, or null once it may resume
-//   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld}   what decideEligibility decided;
-//                      cloudHeld what holds every cloud start: spawnHeld but for memory harm
+//   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld, repairThrough}   what decideEligibility
+//                      decided; cloudHeld what holds every cloud start: spawnHeld but for memory harm;
+//                      repairThrough a red base's repair takes its own slot past the GitHub budget hold
 //   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the stricter of the worker count
 //                      (machineLine) and the memory reservations (memLine, null where none are read)
@@ -127,7 +128,7 @@ export function* decideEligibility(s) {
       : `memory: ${m.avail.toFixed(1)}G available, in the §3b hold band (${m.hold}–${m.start}G) — holding spawns this pass ` +
         `(${running} running; a worker mid-suite will drain)`);
   }
-  if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on)`);
+  if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on; a red base's repair still starts)`);
   if (s.timedHold) yield say(null, 'stalled', `${s.timedHold} (${running} running carry on)`);
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
@@ -164,13 +165,13 @@ export function* decideEligibility(s) {
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
   // What holds every spawn, the first that applies. `harm` false leaves out a timed spawn hold, memory
   // harm and the GitHub budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
-  const holdOf = (harm, usage = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
+  const holdOf = (harm, usage = true, budget = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
     : harm && s.timedHold ? s.timedHold
     : harm && s.memory.harm ? s.memory.harm
-    : harm && s.health.budgetHold ? s.health.budgetHold.text
+    : harm && budget && s.health.budgetHold ? s.health.budgetHold.text
     : s.pace.bad ? `config §3b "${s.pacingRow}" holds every spawn`
     : s.pace.hold ? PACE_HELD : null;
   const held = holdOf(true);
@@ -184,7 +185,11 @@ export function* decideEligibility(s) {
   // still holds everything else (`held`), but not the slots the chain's starts take.
   const spawnHeld = s.chain ? holdOf(true, false) : held === PACE_HELD && spawnable.length ? null : held;
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
-  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced };
+  // The GitHub budget, where it alone holds every spawn, still lets a red base's repair take its own slot
+  // (decideSlots repairSlotDue): the merge driver merges nothing until the repair lands. Every other
+  // ticket stays held. Any hold behind it (a bad pacing row, the pace) still holds the repair.
+  const repairThrough = spawnHeld != null && spawnHeld === s.health.budgetHold?.text && holdOf(true, !s.chain, false) == null && spawnable.some(isBaseRedRepair);
+  yield { type: 'eligibility', eligible, spawnable, held, spawnHeld, cloudHeld, paced, repairThrough };
 }
 
 // Config §3b Expedite label: with an expedited ticket ready to start on this computer (`s.expedite`,
@@ -292,24 +297,30 @@ export function decideSlots(s) {
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
-  if (repairSlotDue(s, slots, repoUnlocked)) {
-    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
+  // hold limit) to it, as no machine profile or sibling batch may bound them.
+  if (repairSlotDue(s, slots, repoUnlocked, mem.room)) {
+    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
 // A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
 // none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
-// every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold,
-// and a repo count made without its lock. A worker count of 0 is a pause, which this does not undo.
-function repairSlotDue(s, slots, unlocked) {
+// every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold
+// but the GitHub budget's (`repairThrough`, decideEligibility), and a repo count made without its lock.
+// A worker count of 0 is a pause, which this does not undo, and so is a cap of 0: the §3b cap
+// or the machine's worker cap at 0, or memory reservations with room for no worker's share (`memRoom`,
+// mem-lease.mjs memBudget), which would refuse the repair's share after its slot was counted.
+function repairSlotDue(s, slots, unlocked, memRoom = Infinity) {
   const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
-  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0
-    && !s.maintHold && !s.spawnHeld && !lowMemory && !unlocked;
+  const capZero = (Number.isFinite(s.cap) && s.cap <= 0) || s.machineCap === 0 || memRoom <= 0;
+  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0 && !capZero
+    && !s.maintHold && (!s.spawnHeld || !!s.repairThrough) && !lowMemory && !unlocked;
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
