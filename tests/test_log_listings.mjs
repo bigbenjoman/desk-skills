@@ -40,9 +40,9 @@ try {
   t('a wider recent window rechecks previously excluded logs', counted(() => P.newestReading({ dirs: [state], now, recent: 72 * hour }).seven_day?.utilization), [0.7, 201, 0]);
   t('a log recent last build is checked once as it ages out', counted(() => logListing(logs, { now: now + 100 * hour, recent: hour }).length), [201, 1, 0]);
   t('an all-old folder checks no files', counted(() => logListing(logs, { now: now + 100 * hour, recent: hour }).length), [201, 0, 0]);
+  t('going back to the wider window rechecks the old files once', counted(read), [0.7, 201, 0]);
   forgetParsed();
-  t('the periodic reset checks old files again', counted(read), [0.7, 201, 1]);
-
+  t('AC2 the parse cache\'s periodic reset lists no unchanged folder and checks no old file', counted(read), [0.7, 1, 0]);
   const codex = join(T, 'codex'), day = join(codex, 'sessions', '2026', '12', '18');
   const rollout = (used) => JSON.stringify({ timestamp: new Date(now).toISOString(), payload: { type: 'token_count', rate_limits: { primary: { used_percent: used, window_minutes: 10080, resets_at: now / 1000 + 86400 } } } });
   for (let i = 0; i < 200; i++) put(join(day, `rollout-${i}.jsonl`), rollout(1), 240 * hour);

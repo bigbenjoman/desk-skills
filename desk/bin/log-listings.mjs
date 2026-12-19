@@ -1,21 +1,20 @@
-// Log listings kept between builds. A directory's stamp detects new and removed names; it cannot
-// detect an append, so recent logs are stat'd once each build too. The parse cache's periodic reset
-// starts a full scan again, including logs that had fallen outside the recent window.
+// Log listings kept for the life of the process. A directory's stamp detects new and removed names; it
+// cannot detect an append, so recent logs are stat'd once each build too. Logs already outside the
+// recent window are not stat'd again: the memo does not follow the parse cache's periodic reset, so an
+// unchanged folder is never listed again and its old files never checked again. A write to a log that
+// had aged out of the window is not seen until the folder's stamp moves or a new process starts.
 import { remember } from './build-memo.mjs';
-import { cacheRound, fileStamp } from './parse-cache.mjs';
+import { fileStamp } from './parse-cache.mjs';
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const folders = new Map();
-let round = -1;
 const LOG_RECENT_MS = 6 * 60 * 60 * 1000;
 
 // Files with their stats, retaining old files' last stats for callers that need a fallback reading.
 // `recursive` walks subdirectories by their own stamps, rather than relisting the whole tree.
 // Null means the folder cannot be read. Callers must not change the returned records.
 export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, recursive = false } = {}) {
-  const next = cacheRound();
-  if (round !== next) { folders.clear(); round = next; }
   return remember(['log listing', root, recent, recursive], () => {
     const stamp = fileStamp(root);
     if (stamp === '-') { folders.delete(root); return null; }
