@@ -213,6 +213,7 @@ import {
   recordedCap,
   setRepoCaps,
 } from './desk-q-cap.mjs';
+import * as EP from './desk-q-endpoints.mjs';
 import {
   DAY,
   HOUR,
@@ -335,17 +336,14 @@ import {
   whereOf,
 } from './levers-refresh.mjs';
 import {
-  CODES_ON,
   GO,
   KIND_LABEL,
-  REVIEWS_ON,
   claudeAccount,
   claudeJsonPath,
   codexAccount,
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  goModelCommand,
   groupByAccount,
   loginAccount,
   loginLabelOf,
@@ -462,10 +460,6 @@ import {
 } from './spawn-order.mjs';
 import * as ST from './stuck-time.mjs';
 import * as SW from './suite-wait.mjs';
-import {
-  NO_TOKEN_PASS,
-  SCOPED_KEY_COMMAND,
-} from './token-pass-usage.mjs';
 import {
   PAGE_RESUMES,
   uploadPause,
@@ -3688,12 +3682,8 @@ function numberRows(repos, claude, codex, now) {
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
     out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
-  // Every other endpoint kind's row: its credit is the newest key check's (a Vercel Token Pass key's). A
-  // worker's record names any endpoint subscription's key file as `go` (subOfRun), so its workers are found by that.
-  const credit = list.filter((s) => Endpoints.isEndpointKind(s.tool) && s.tool !== GO).map((s) => ({ tool: s.tool, login: s, plan: s.plan ?? null, model: s.model ?? null,
-    reading: null, credit: goChecks.get(s.dir) ?? null, out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null,
-    use: { def: null, isDefault: false, pinned: [] }, limit: null }));
-  go.push(...credit);
+  // A credit row's workers: a worker's record names any endpoint subscription's key file as `go` (subOfRun).
+  go.push(...EP.creditRows(list, (s) => runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } })));
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
   const isDef = (x, role) => (roles.rows && x.n != null ? roles.rows.find((r) => r.n === x.n)?.[role] === 'default'
@@ -3783,11 +3773,10 @@ function fitCell(segs, w, right = false) {
   return right ? [gap, ...out] : [...out, gap];
 }
 // The windows a row has: every OpenCode Go window; a Claude or Codex reading's 5-hour and 7-day ones (a
-// monthly one in place of the 7-day where the reading carries that), less any its plan lacks.
-// A row that reads a credit (creditRow) has none.
+// monthly one in place of the 7-day where the reading carries that), less any its plan lacks; a credit row none.
 function hasWindow(x, k) {
   const r = x.reading;
-  if (creditRow(x)) return false;
+  if (EP.creditRow(x)) return false;
   if (x.tool === GO) return true;
   if (r?.none?.includes(k)) return false;
   if (k === 'monthly') return r?.monthly != null;
@@ -3817,33 +3806,6 @@ const claudeRead = (w, now) => {
 function useCells(u, off, now) {
   return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
-// A row whose provider reports a credit in dollars rather than windows: an endpoint kind other than OpenCode Go.
-const creditRow = (x) => Endpoints.isEndpointKind(x.tool) && x.tool !== GO;
-// A credit row's newest key check (`x.credit`, token-pass-usage.mjs checkTokenPassKey) as its windows'
-// one cell: the dollars left and the day it resets (UTC, as Vercel gives it), "$145.16 left · resets
-// 17 Jan"; unknown, never $0, where Vercel cannot read the balance; no data before its first check.
-// `refused` is why desk won't use it, taking the WORKERS cell too, as a login desk won't use does: a
-// missing key file, which the start gate refuses. A key Vercel refuses says so and keeps its WORKERS
-// cell, as the start gate reads only the key file for this kind (go-usage.mjs goStartGate).
-//   -> { cells, refused }
-const creditDay = (at) => new Date(at * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-// A key being added that its provider refused: it is not added, so desk won't use it.
-const keyRefused = (c) => (c.why === NO_TOKEN_PASS ? '◆ no Token Pass: desk won\'t use it' : '◆ key refused: desk won\'t use it');
-const savedRefused = (c) => (c.why === NO_TOKEN_PASS ? '◆ no Token Pass: Vercel refuses its key' : '◆ key refused by Vercel');
-// The dollars left, "$145.16 left", or unknown where Vercel cannot read the balance.
-const creditLeft = (credit) => (credit.remaining == null ? 'credit unknown' : `$${credit.remaining.toFixed(2)} left`);
-function creditCells(x) {
-  const c = x.credit;
-  if (!c) return { cells: [['no data', GREY]], refused: false };
-  if (c.state === 'refused') return { cells: [[savedRefused(c), YOU]], refused: false };
-  if (c.state === 'missing') return { cells: [['◆ no key file: desk won\'t use it', YOU]], refused: true };
-  if (c.state !== 'accepted') return { cells: [[`credit not read: ${c.why}`, GREY]], refused: false };
-  const left = c.credit.remaining;
-  const reset = c.credit.resetsAt == null ? [] : [[` · resets ${creditDay(c.credit.resetsAt)}`, null]];
-  return { cells: [[creditLeft(c.credit), left == null ? GREY : left > 0 ? GOOD : WARN], ...reset], refused: false };
-}
-// A credit as a menu says it: "$145.16 left", or no data before an accepted check.
-const menuCredit = (x) => (x.credit?.state !== 'accepted' ? 'no data' : creditLeft(x.credit.credit));
 // A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
@@ -3937,7 +3899,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const plan = no && x.multi ? null : planText(x);
   // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
   const why = x.refused ? `◆ ${x.refused}` : no;
-  const credit = creditRow(x) ? creditCells(x) : null;
+  const credit = EP.creditRow(x) ? EP.creditCells(x) : null;
   const windows = why ? fitCell([[why, YOU]], U_WINDOWS) : credit?.refused ? fitCell(credit.cells, U_WINDOWS)
     : credit ? [...fitCell(credit.cells, U_5H + U_7D + U_MONTH), ...fitCell([subWorkers(x.workers)], U_WORKERS)]
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
@@ -4007,7 +3969,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at
 // most; a credit row's credit, "$145.16 left".
 export function usageText(x, now) {
-  if (creditRow(x)) return menuCredit(x);
+  if (EP.creditRow(x)) return EP.menuCredit(x);
   const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
@@ -4047,8 +4009,7 @@ export const benchCommand = (model = `${GO}/<model>`) => 'node ~/.claude/desk/bi
 // option ↑↓ is on, the ✓ one until moved.
 //   -> { n, name, model, sub, fixed, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
 export function modelMenu(menu) {
-  const kind = menu.sub?.tool ?? GO;
-  const fixed = !!Endpoints.endpointRow(kind)?.models;
+  const kind = menu.sub?.tool ?? GO, fixed = EP.fixedModels(kind);
   const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedModels(usageDir()).has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
   const options = menu.models == null && !menu.error ? []
     : [...listed.map((o) => ({ model: o.model, label: goShort(o.model, kind), benched: !!o.benched, current: o.model === menu.model })), ...(fixed ? [] : [{ bench: true, label: 'Bench a model…' }])];
@@ -4074,9 +4035,7 @@ export function modelMenuRows(m, cols = usageCols(null)) {
       [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(optFill(on));
     return { ...boxed(inner), mopt: i };
   };
-  const short = Logins.SHORT_KIND[m.sub?.tool] ?? 'OpenCode Go';
-  const note = m.loading ? [head(m.fixed ? `Reading ${short}'s featured models…` : 'Reading the models OpenCode offers…')]
-    : m.error ? [head(m.fixed ? `Could not read ${short}'s featured models, so only this one is listed.` : 'Could not read OpenCode\'s model list, so only this one is listed.')] : [];
+  const note = EP.menuNote(m) == null ? [] : [head(EP.menuNote(m))];
   return [edge('┌', '┐'), head(`${m.name.replace(/ \([^()]*\)$/, '')} codes with`), ...m.options.map(option), ...note, edge('└', '┘')];
 }
 // The grey line under the repo table, saying how to change a repo's subscription.
@@ -4122,7 +4081,7 @@ const addingName = (a) => a.label ?? 'the new account';
 function addingRow(a, cols, picking = null) {
   const claude = a?.tool === 'claude', go = Endpoints.isEndpointKind(a?.tool);
   const name = !a ? picking.name || 'new subscription' : claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
-  const wait = !a ? null : go ? (a.key === 'refused' ? [keyRefused({ why: a.keyWhy }), YOU] : ['waiting for its key: steps below', GREY])
+  const wait = !a ? null : go ? (a.key === 'refused' ? [EP.keyRefused({ why: a.keyWhy }), YOU] : ['waiting for its key: steps below', GREY])
     : [claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY];
   const segs = [['  ', null], ...fitCell([['', null]], U_NO), ...fitCell([[cut(name, cols.name - 1), null]], cols.name), ...fitCell([['—', GREY]], U_PLAN),
     ...fitCell([[a && !go ? 'n/a' : '—', GREY]], cols.model), ...fitCell([['○', GREY]], U_ROLE), ...fitCell([['○', GREY]], U_ROLE),
@@ -4145,44 +4104,6 @@ function pickPanel(p, w) {
   const next = !p.kind ? 'Press 1, 2, 3 or 4 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex, OpenCode Go and Vercel Token Pass take a name first.'
     : `Type a name for it, then press enter. ${Endpoints.isEndpointKind(p.kind) ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
   return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
-}
-// A wall-clock time with its seconds, as "Last checked" says it.
-const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
-// Each endpoint kind's add panel words: who checks its key (`by`), where its key comes from (step 1), and
-// how to code with it once added. A Token Pass subscription codes only for a repo pinned to it.
-const KEY_FROM = {
-  [GO]: { by: 'OpenCode', from: [['Copy an API key from ', null], ['opencode.ai/console/go', HUE.cyan], [', signed in to the account you want to add.', null]],
-    codes: (n) => [[' To code with it, give it a benched model ', null], [goModelCommand(n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] },
-  [Endpoints.VERCEL_TOKEN_PASS.kind]: { by: 'Vercel', from: [['Create a Token Pass-scoped key for the team whose Token Pass you want to add: run ', null], [SCOPED_KEY_COMMAND, HUE.cyan], ['.', null]],
-    codes: () => [[' To code with it, choose its model with ', null], ['m', BOLD], [', then pin a repo to it: select the repo and press ', null], ['c', BOLD], ['.', null]] },
-};
-// How to code with subscription #n of endpoint kind `kind` once added, as the add panel's step 3 says it.
-export const codesText = (kind, n) => segText((KEY_FROM[kind] ?? KEY_FROM[GO]).codes(n));
-// How to give the endpoint subscription being added its key, and what the last key check found.
-function goAddPanel(a, w) {
-  const path = a.login.folder;
-  const kind = a.tool;
-  const words = KEY_FROM[kind] ?? KEY_FROM[GO];
-  const roles = [...(CODES_ON.includes(kind) ? words.codes(a.n) : []),
-    ...(REVIEWS_ON.includes(kind) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
-  const found = a.checkedAt == null ? null
-    : a.key === 'refused' ? `${words.by} refused the key (${a.keyWhy?.replace(new RegExp(`^${words.by} answered `), '') ?? 'not valid'}). Save a new one in the file.`
-      : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
-        : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : `${words.by} accepted the key.`;
-  return [
-    ...kindLines(kind, a.label, false),
-    '',
-    bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[kind]} (${a.label})`),
-    '',
-    ...stepLines('1', words.from, w),
-    ...stepLines('2', [['Save it on its own in this file (press ', null], ['y', BOLD], [' to copy the path):', null]], w),
-    { ...segLine([['        ', null], [path, HUE.cyan]]), whole: true },
-    ...leadLines('     ', [["Only desk's proxy reads it. desk never shows the key, and workers can't open the file.", GREY]], w),
-    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with ${words.by} and adds ${a.label}, unused.`, null], ...roles], w),
-    '',
-    ...leadLines('  ', [['Claude and Codex sign in from a terminal instead: press 1 or 2 and desk shows the command to paste.', GREY]], w),
-    ...leadLines('  ', [[`Checking for the key every 10 seconds.${found ? ` Last checked ${clockSecs(a.checkedAt)}: ${found}` : ''}`, GREY]], w),
-  ];
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
 const leadLines = (lead, segs, w) => wrapSegs(segs, Math.max(20, w - lead.length)).map((l, i) => segLine([[i ? ' '.repeat(lead.length) : lead, null], ...l]));
@@ -4255,7 +4176,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const choosing = picking || Endpoints.isEndpointKind(adding?.tool);
   const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
-  const panel = picking ? pickPanel(picking, w) : Endpoints.isEndpointKind(adding?.tool) ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
+  const panel = picking ? pickPanel(picking, w) : Endpoints.isEndpointKind(adding?.tool) ? EP.keyAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
   if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
@@ -6931,4 +6852,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, HUE, bold, kindLines, stepLines };

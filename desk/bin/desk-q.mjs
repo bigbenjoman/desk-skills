@@ -124,6 +124,7 @@ import {
   KEY_W,
   helpLines,
 } from './desk-q-actions.mjs';
+import * as EP from './desk-q-endpoints.mjs';
 import { fallbackControl } from './desk-q-fallback.mjs';
 import {
   ADD_KINDS,
@@ -162,7 +163,6 @@ import {
   checkGoKeys,
   checkKey,
   checkoutOf,
-  codesText,
   costCheck,
   costNameOf,
   costsParts,
@@ -284,15 +284,7 @@ import {
   setPair,
 } from './desk-q-ticket-acts.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
-import {
-  VERCEL_TOKEN_PASS,
-  isEndpointKind,
-} from './endpoint-subscriptions.mjs';
 import * as Full from './full-use.mjs';
-import {
-  checkGoKey,
-  endpointSubscriptions,
-} from './go-usage.mjs';
 import {
   currentRelease,
   readInstalled,
@@ -303,13 +295,11 @@ import {
 } from './levers-refresh.mjs';
 import {
   CODES_ON,
-  GO,
   KIND_LABEL,
   REVIEWS_ON,
   addWrite,
   defaultLogin,
   dropNewFolder,
-  goModelCommand,
   keyPath,
   keysFolder,
   login as makeLogin,
@@ -326,7 +316,6 @@ import {
   findStalls,
   pushStalls,
 } from './repo-stall.mjs';
-import { checkTokenPassKey } from './token-pass-usage.mjs';
 import {
   PROBE_EVERY_MS,
   probe,
@@ -520,7 +509,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
-  restart = () => restartInstalled(process.argv.slice(2)), goKeyWith = checkGoKey, tokenPassKeyWith = checkTokenPassKey, keysCheck = keysBroken,
+  restart = () => restartInstalled(process.argv.slice(2)), goKeyWith = EP.checkGoKey, tokenPassKeyWith = EP.checkTokenPassKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
 } = {}) {
@@ -646,8 +635,7 @@ export function interactive({
   // stops it, the check rerun by `addTimer`; `goChecking` while a Go key check runs. `selBeforeAdd`, the
   // row selected when a was pressed, is selected again when esc cancels the picking.
   let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
-  // The saved endpoint subscriptions' key checks (goUsageCheck): `goUsageChecking` while one runs,
-  // `keysCheckedOnce` once the first has begun.
+  // The saved endpoint keys' checks (goUsageCheck): `goUsageChecking` while one runs, `keysCheckedOnce` once one has begun.
   let goUsageChecking = false, keysCheckedOnce = false;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
@@ -723,12 +711,11 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
-      // The endpoint keys are first checked as Usage opens, so a Token Pass row shows its credit at once.
-      if (!keysCheckedOnce) goUsageCheck();
+      if (!keysCheckedOnce) goUsageCheck(); // first as Usage opens, so a Token Pass row shows its credit at once
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: fb.chain(now), order: adding || picking ? null : fb.order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 4 choose a kind · enter add · esc cancel' };
-      if (isEndpointKind(adding?.tool)) return { badge: '', ...s, keys: '1 2 3 4 choose a kind · y copy the path · esc stop adding' };
+      if (EP.isEndpointKind(adding?.tool)) return { badge: '', ...s, keys: '1 2 3 4 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
       if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
@@ -736,7 +723,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · o order · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      const model = isEndpointKind(x?.sub?.tool) ? 'm model · ' : Full.keyHint(x?.sub);
+      const model = EP.isEndpointKind(x?.sub?.tool) ? 'm model · ' : Full.keyHint(x?.sub);
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}o order · a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
@@ -1067,7 +1054,7 @@ export function interactive({
       checkedAt = clock();
       try { checked = new Map(JSON.parse(r.out).logins.map((l) => [checkKey(l.tool, l.configDir), l])); } catch { checked = null; }
       if (checked && msg === CHECKING) msg = '';
-      if (!done && adding && !isEndpointKind(adding.tool)) addChecked();
+      if (!done && adding && !EP.isEndpointKind(adding.tool)) addChecked();
       if (!done) settleAccounts();
       if (!done && usageTab()) draw();
     });
@@ -1174,13 +1161,13 @@ export function interactive({
     stopAdding();
     selId = null;
     const name = addingName(a);
-    if (isEndpointKind(a.tool)) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; return; }
+    if (EP.isEndpointKind(a.tool)) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; return; }
     if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; return; }
     saveLogin(['remove', a.tool, a.login.name], `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`, null);
   }
   // a: a new row, its kind and name chosen under the table (pickKey).
   function addKey() {
-    if (adding) { msg = `Still waiting for ${addingName(adding)}${isEndpointKind(adding.tool) ? '\'s key' : ' to be signed in'}: esc cancels adding it.`; return; }
+    if (adding) { msg = `Still waiting for ${addingName(adding)}${EP.isEndpointKind(adding.tool) ? '\'s key' : ' to be signed in'}: esc cancels adding it.`; return; }
     if (saving) { msg = 'Still saving the last change.'; return; }
     picking = { kind: null, name: '' };
     selBeforeAdd = selId;
@@ -1191,13 +1178,13 @@ export function interactive({
   // Token Pass take a name first. While an endpoint subscription's key is awaited, another kind's digit
   // drops it for that kind, but not while it saves.
   function chooseKind(kind, name = '') {
-    if (isEndpointKind(adding?.tool)) {
+    if (EP.isEndpointKind(adding?.tool)) {
       if (kind === adding.tool) return;
       if (saving) { msg = 'Still saving the last change.'; return; }
       stopAdding();
     }
     if (kind === 'claude') { picking = null; return startAdding('claude'); }
-    if (name) { picking = null; return isEndpointKind(kind) ? startGo(kind, name) : startAdding('codex', name); }
+    if (name) { picking = null; return EP.isEndpointKind(kind) ? startGo(kind, name) : startAdding('codex', name); }
     picking = { kind, name: '' };
     msg = '';
   }
@@ -1211,7 +1198,7 @@ export function interactive({
       const name = p.name.trim();
       if (!p.kind) msg = 'Press 1, 2, 3 or 4 to choose its kind first, or esc to cancel.';
       else if (!name) msg = 'Type a name first, or esc to cancel.';
-      else if (isEndpointKind(p.kind) && goNameRefusal(name, p.kind)) msg = goNameRefusal(name, p.kind);
+      else if (EP.isEndpointKind(p.kind) && goNameRefusal(name, p.kind)) msg = goNameRefusal(name, p.kind);
       else chooseKind(p.kind, name);
       return draw();
     }
@@ -1219,14 +1206,9 @@ export function interactive({
     else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ' && p.name.length < LABEL_MAX) picking = { ...p, name: p.name + str };
     return draw();
   }
-  // A saved endpoint subscription's key checked with its provider: an OpenCode Go key with OpenCode, a
-  // Token Pass key with Vercel, `scope` asking too whether it is Token Pass-scoped, as adding one does.
-  // A kind desk reads nothing for is not checked.
-  const keyWith = (s, { scope = false } = {}) => (s.tool === GO ? goKeyWith(s)
-    : s.tool === VERCEL_TOKEN_PASS.kind ? tokenPassKeyWith(s, { scope }) : { state: 'error', why: 'desk reads no usage for this kind' });
-  // Endpoint subscription `name` of kind `kind`: its row waits while its key file is checked with its
-  // provider now and every addCheckMs; desk-env subscription add writes it once the provider accepts the
-  // key. The keys' folder is made here, open to you only, so the path step 2 gives can be saved to on a first add.
+  const keyWith = (s, o) => EP.keyCheck(s, o, goKeyWith, tokenPassKeyWith); // a saved key checked with its provider
+  // Endpoint subscription `name` of kind `kind`: its row waits while its key file is checked with its provider now and every
+  // addCheckMs; desk-env subscription add writes it once accepted. Its keys' folder is made here, open to you only.
   function startGo(kind, name) {
     const dir = keyPath(kind, name);
     try { mkdirSync(keysFolder(kind), { recursive: true, mode: 0o700 }); } catch { /* the check says what it finds */ }
@@ -1250,14 +1232,13 @@ export function interactive({
       if (usageTab()) draw();
     });
   }
-  // On each probe tick, and once as Usage first opens, every saved endpoint subscription's key is checked
-  // again (checkGoKeys), so its row shows OpenCode's windows or Vercel's credit as they are now. One still
-  // running (`goUsageChecking`) skips the tick.
+  // On each probe tick, and once as Usage first opens, every saved endpoint subscription's key is checked again
+  // (checkGoKeys), so its row shows OpenCode's windows or Vercel's credit as they are now. One still running skips the tick.
   function goUsageCheck() {
     keysCheckedOnce = true;
     if (goUsageChecking) return;
     let subs = [];
-    try { subs = endpointSubscriptions().filter((s) => s.tool === GO || s.tool === VERCEL_TOKEN_PASS.kind); } catch { return; }
+    try { subs = EP.checkedSubs(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
     checkGoKeys(subs, keyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
@@ -1272,9 +1253,7 @@ export function interactive({
         // The number desk-env gave it ("#5 opencode-go work-kimi: added…"): another add or removal during
         // the wait moves it off the one the panel showed.
         const n = /^#(\d+) /m.exec(r.out ?? '')?.[1] ?? null;
-        const codes = !CODES_ON.includes(a.tool) ? '' : a.tool === GO ? ` To code with it, give it a benched model (${goModelCommand(n)}), then press c on it.`
-          : codesText(a.tool, n);
-        msg = `${a.label} is added, unused for coding and reviews.${codes}`;
+        msg = `${a.label} is added, unused for coding and reviews.${EP.addedCodes(a.tool, n)}`;
       } else msg = notSaved(r);
       saveEnded();
       if (!done) draw();
@@ -1407,7 +1386,7 @@ export function interactive({
   // background. Any other kind takes no model, and says so.
   function openModels(x) {
     const s = x.sub;
-    if (!isEndpointKind(s.tool)) { msg = `Only OpenCode Go and Vercel Token Pass subscriptions take a model. ${s.name} is a ${KIND_LABEL[s.tool]} subscription.`; return; }
+    if (!EP.isEndpointKind(s.tool)) { msg = `Only OpenCode Go and Vercel Token Pass subscriptions take a model. ${s.name} is a ${KIND_LABEL[s.tool]} subscription.`; return; }
     if (saving) { msg = 'Still saving the last change.'; return; }
     if (s.n == null) return;
     const id = ++menuId;
@@ -1450,7 +1429,7 @@ export function interactive({
   // refuses one that holds a role and keeps its key file.
   function removeKey(x) {
     const name = x.sub?.name ?? loginLabel(x.login);
-    if (isEndpointKind(x.sub?.tool)) {
+    if (EP.isEndpointKind(x.sub?.tool)) {
       if (x.sub.n == null) return;
     } else {
       const l = x.login, label = loginLabel(l);
@@ -1463,7 +1442,7 @@ export function interactive({
   }
   function removeNow(x) {
     if (saving) { msg = 'Still saving the last change.'; return; }
-    if (isEndpointKind(x.sub?.tool)) {
+    if (EP.isEndpointKind(x.sub?.tool)) {
       if (!stillNumbered(x.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${x.sub.name} was not removed. Look again, then press x.`; return; }
       const kept = existsSync(x.sub.login.dir) ? ` Its key file ${x.sub.login.folder} is kept on disk.` : '';
       saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions.${kept}`, null, subscriptionWith);
@@ -1480,7 +1459,7 @@ export function interactive({
       if (undo.check && !undo.check()) { undo = null; msg = 'The subscriptions changed since, so there is nothing to undo here. Choose again with c or r.'; return; }
       return saveLogin(undo.args, undo.said, null, undo.run);
     }
-    if (k === 'y' && isEndpointKind(adding?.tool)) {
+    if (k === 'y' && EP.isEndpointKind(adding?.tool)) {
       const path = adding.login.folder;
       try { copier(path); msg = `Copied the path ${path}. Save the key there on its own, or esc to cancel adding ${adding.label}.`; }
       catch (e) { msg = `Could not copy the path (${describeCrash(e)}). Save the key in ${path}.`; }
@@ -1938,7 +1917,7 @@ export function interactive({
       return draw(false, true);
     }
     if (picking && usageTab()) return pickKey(str, key);
-    if (isEndpointKind(adding?.tool) && usageTab() && /^[1-4]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
+    if (EP.isEndpointKind(adding?.tool) && usageTab() && /^[1-4]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (actOpen()) { actInput(str, key); return frame(); }
     if (ask) {
