@@ -26,6 +26,7 @@ import {
   sectionsOf,
   shownHold,
 } from '../desk/bin/desk-q-audit.mjs';
+import { addClaim } from '../desk/bin/not-now.mjs';
 import {
   capExceeded,
   effectiveCap,
@@ -54,6 +55,7 @@ import { fileURLToPath } from 'node:url';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
+const CLOCK = join(dirname(fileURLToPath(import.meta.url)), 'lib', 'clock_moves.mjs');
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
@@ -571,6 +573,24 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('DS-1580 AC1 the later of two batches\' passes gives the cap', caps(M), 'cap 3 | cap 3');
 }
 
+// ---- DS-1684: a check after merge only a person can run, claimed for a person, is under For a session
+// while the claim holds and under Needs you once it lapses. Claimed 30 s short of §3b Release idle
+// claims after (12 hours unset), with the clock moving a minute on as desk-q draws the repo JSON after
+// the Queue, it lapses between the two: each header count still equals the rows of its section.
+{
+  const merged = { state: 'done', lane: 'A', result: { pr: 91 }, merged_at: minsAgo(5), pr_status: { pr: 91, state: 'MERGED', merged_at: minsAgo(5) },
+    follow_on: [{ step: 'confirm the refund totals on the live dashboard', row: 'staging-write' }] };
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-9': merged }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  addClaim({ item: 'follow:SH-9', person: 'avi', ticket: 'SH-9', at: new Date(Date.now() - 12 * 3600e3 + 30e3).toISOString() }, W.state);
+  const sections = (out) => ['Needs you', 'For a session'].map((s) => `${s} ${new RegExp(`^ {2}${s} · (\\d+)$`, 'm').exec(out)?.[1] ?? 0}`).join(', ');
+  t('DS-1684 the claimed check is under For a session while its claim holds', sections(W.run('shop', '--plain').out), 'Needs you 0, For a session 1');
+  const late = (...args) => { const r = spawnSync('node', ['--import', CLOCK, BIN, ...args], { encoding: 'utf8', env: { ...W.env, DESK_TEST_CLOCK_AT: 'repoJson', DESK_TEST_CLOCK_STEP_MS: '60000' }, cwd: W.T }); return { code: r.status, out: r.stdout }; };
+  const lapsed = JSON.parse(late('--json', 'repo', 'shop').out).repo ?? {};
+  t('DS-1684 and needs you once it has lapsed', `${lapsed.needs_you} ${lapsed.for_session}`, '1 0');
+  const r = late('audit', 'shop');
+  t('DS-1684 AC2 AC3 a claim lapsing between the Queue and the repo JSON leaves no counts break', `${r.code} ${parseBreaks(r.out).filter((b) => b.invariant === 'counts').map((b) => b.text).join(' | ')}`, '0 ');
+}
+
 // ---- AC3: one fixture per invariant, fed to the pure checks
 const base = () => ({
   repo: 'shop', width: 175, renders: [], lines: [{ view: 'queue', text: 'x'.repeat(175) }],
@@ -779,6 +799,12 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
     'the last pass started 1 worker(s) beside 1 running, past the cap of 1 it ran under');
   t('DS-1324 AC5 workers left running over a cap lowered since, nothing started, is no break', capExceeded({ config: 1, effective: 1, running: 3, started: 0 }), false);
   t('DS-1324 a line from before running and started were recorded says nothing', capExceeded({ config: 1, effective: 1 }), false);
+  // DS-1691 AC2: a red base's repair takes one slot above a full cap by design (DS-1512): that one is no
+  // break, a start past it is, and so is the repair's slot above a cap of 0, which is a pause.
+  t('DS-1691 AC2 a repair in its own slot above a full cap is no break', capExceeded({ config: 2, effective: 2, running: 2, started: 1, repair: 1 }), false);
+  t('DS-1691 AC2 a start past the repair\'s slot still breaks cap', capExceeded({ config: 2, effective: 2, running: 2, started: 2, repair: 1 }), true);
+  t('DS-1691 AC3 a repair started under a cap of 0 still breaks cap', capExceeded({ config: 0, effective: 0, running: 0, started: 1, repair: 1 }), true);
+  t('DS-1691 effectiveCap records the repair only where one started', JSON.stringify([effectiveCap({ config: 2, running: 2, started: 1, repair: 1 }).repair, 'repair' in effectiveCap({ config: 2, running: 1, started: 1 })]), '[1,false]');
   // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to that
   // pass's 7, with config's 1 beside it.
   const since = (line) => auditViews({ capLines: [{ view: 'queue', line }], passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 }).map((b) => b.text).join(' | ');

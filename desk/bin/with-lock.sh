@@ -244,13 +244,20 @@ run_cmd() {
 # a folder of its own in the repo's cache folder (spawn-worker.sh), named by this pid, which the command
 # keeps, so a later run removes it once that pid is gone. In it, Jest's default cache (jest_<uid in base
 # 36>) links to the cache folder's jest, so it outlives the run; CDK synth output and every other
-# temporary folder is the run's own.
+# temporary folder is the run's own. TMPDIR is the short link /tmp/desk-<pid> to that folder, so a Unix
+# socket made in it stays inside sun_path's 104 to 108 bytes. locked-run.mjs removes the link when the
+# run ends, and a later run removes one left behind with the folder.
 if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] && { [ "$name" = test ] || [ "$name" = light ]; } && [ -d "${DESK_CACHE_DIR:-}/runs" ]; then
   runs="$DESK_CACHE_DIR/runs"
   for d in "$runs"/*; do
     p="${d##*/}"
     case "$p" in ''|*[!0-9]*) continue ;; esac
     [ -d "$d" ] && ! kill -0 "$p" 2>/dev/null && rm -rf "$d" 2>/dev/null
+  done
+  for l in /tmp/desk-*; do
+    p="${l#/tmp/desk-}"
+    case "$p" in ''|*[!0-9]*) continue ;; esac
+    [ -L "$l" ] && [ "$(readlink "$l")" = "$runs/$p" ] && ! kill -0 "$p" 2>/dev/null && rm -f "$l" 2>/dev/null
   done
   uid=$(id -u 2>/dev/null); b36=""; digits=0123456789abcdefghijklmnopqrstuvwxyz
   case "$uid" in ''|*[!0-9]*) ;; *)
@@ -259,6 +266,9 @@ if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] && { [ "$name" = test ] || [ "$name" = l
   if mkdir -p "$runs/$$" 2>/dev/null; then
     [ -z "$b36" ] || ln -sfn "$DESK_CACHE_DIR/jest" "$runs/$$/jest_$b36" 2>/dev/null
     export TMPDIR="$runs/$$"
+    short="/tmp/desk-$$"
+    [ -L "$short" ] && rm -f "$short" 2>/dev/null
+    [ ! -e "$short" ] && ln -s "$runs/$$" "$short" 2>/dev/null && export TMPDIR="$short"
   fi
 fi
 # From the moment it starts to wait, the run ends when its caller does (lock-caller-watch.mjs, in the
