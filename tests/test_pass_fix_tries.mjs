@@ -172,6 +172,18 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const as2 = drive(snap([[tried, pr([ok('tests'), red('🔐 Review gate', '88')])]], { stateChecks: EXT }), { feedback: { ...fb, payload: at }, reads: () => reads({ ctx: { stateChecks: EXT } }) });
   const c = applied(as2)[0]?.call;
   t('#737 its review of the new head goes to a feedback try marked for it, with its text', `${c?.call} ${c?.fix?.kind} ${c?.fix?.external?.login} ${c?.fix?.threads?.[0]?.text.startsWith("agent-pullbot's review body: P1")}`, 'requeue feedback agent-pullbot true');
+  // DS-1780: its review carried forward through a base merge, already answered by a reply, is the person's,
+  // the base merge read from the PR's own head moves.
+  const carried = { ...at, data: { repository: { pullRequest: { ...at.data.repository.pullRequest,
+    reviews: { nodes: [{ ...payload.data.repository.pullRequest.reviews.nodes[0], body: 'P1: src/a.ts:3 still drops it', submittedAt: '2026-12-01T10:00:00Z' }, { ...at.data.repository.pullRequest.reviews.nodes[0], body: 'P1: src/a.ts:3 still drops it', submittedAt: '2026-12-01T12:05:00Z' }] },
+    comments: { nodes: [{ id: 'C1', author: { login: 'avr' }, body: 'It keeps the row: see the description', createdAt: '2026-12-01T11:00:00Z' }] },
+    commits: { nodes: [{ commit: { oid: HEAD, committedDate: '2026-12-01T12:00:00Z' } }] } } } } };
+  let askedFrom = null;
+  const carriedReads = (only) => () => reads({ ctx: { stateChecks: EXT }, reads: { moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => true, mergedOnly: (from) => { askedFrom = from; return only; } }) } });
+  const as3 = applied(drive(snap([[tried, pr([ok('tests'), red('🔐 Review gate', '88')])]], { stateChecks: EXT }), { feedback: { ...fb, payload: carried }, reads: carriedReads(true) }))[0]?.call;
+  t('DS-1780 AC1 a carried-forward review a reply answered goes to the person, asked from its earlier head', `${as3?.call} ${/ask agent-pullbot for a fresh review/.test(as3?.why ?? '')} ${askedFrom === OLD}`, 'stuck true true');
+  const as4 = applied(drive(snap([[tried, pr([ok('tests'), red('🔐 Review gate', '88')])]], { stateChecks: EXT }), { feedback: { ...fb, payload: carried }, reads: carriedReads(false) }))[0]?.call;
+  t('DS-1780 a head with a commit of its own since goes to its feedback try', as4?.call, 'requeue');
 }
 
 // AC2: failed after two fix tries not spent on red checks naming a cause: stuck, and no third try.

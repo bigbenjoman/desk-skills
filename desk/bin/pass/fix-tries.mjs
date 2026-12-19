@@ -598,7 +598,8 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   // across the repo from one PR waiting on it (gate-reviewer.mjs).
   const seen = [];
   const external = (login) => { const r = externalReview(fb.payload, login); seen.push({ login, r }); return r; };
-  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, resolvedNow: settled });
+  // mergedOnly: git is read only for a review carried forward with a reply after it (carriedAnswered).
+  const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, resolvedNow: settled, mergedOnly: (from) => !!reads.moves().mergedOnly?.(from) });
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
