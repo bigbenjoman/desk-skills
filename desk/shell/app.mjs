@@ -609,7 +609,7 @@ export function run(electron, opts, argv = process.argv) {
   // A desk:// link that started Desk opens the window whatever the login item says.
   const atLogin = () => { try { const s = app.getLoginItemSettings?.(); return !!(s?.wasOpenedAtLogin || s?.wasOpenedAsHidden); } catch { return false; } };
   app.whenReady().then(() => {
-    // DS-1787: Chromium builds a window's accessibility tree only once an assistive client such as
+    // Chromium builds a window's accessibility tree only once an assistive client such as
     // VoiceOver asks for it, so without this macOS accessibility clients (computer use among them) see
     // no elements in Desk's window or the popover. It is app-wide: every window gets its tree.
     app.setAccessibilitySupportEnabled(true);
