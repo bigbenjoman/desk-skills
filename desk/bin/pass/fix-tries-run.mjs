@@ -41,6 +41,7 @@ import {
 import {
   buildCall,
   humanReviewed,
+  verdictReadAt,
 } from '../undraft.mjs';
 import { tryLabel } from './fix-tries.mjs';
 import {
@@ -92,6 +93,18 @@ export function triageTitle(ctx, key) {
 }
 // A PR's reviews in a THREADS_QUERY payload, or undefined.
 const reviewNodes = (payload) => payload?.data?.repository?.pullRequest?.reviews?.nodes;
+// The desk-format verdict a live read (`payload`) found at ready PR s's head before a review try went out
+// (pass/fix-tries.mjs liveReviewHold), recorded at that head as atHead's is, whatever waits on it: with it
+// on the ticket, reviewTry sends that head no review try, and what still holds the PR is the person's.
+// -> whether one was there to record.
+export function recordPosted(ctx, t, s, payload) {
+  const handle = verdictHandle(t, s.pr, ctx.conflictHandle, reviewNodes(payload));
+  const r = verdictReadAt(reviewNodes(payload), handle, s.head, cloudHead(t));
+  if (!r) return false;
+  ctx.recordVerdict(t.key, s.pr, s.head, r.location);
+  if (r.location === 'cloud') ctx.enrollShadow(t.key, s.pr, s.head, reviewNodes(payload), handle);
+  return true;
+}
 // The reads fix-tries.mjs's calls make for ready PR s of ticket t, each run only when a call makes it:
 // fixCall's ctx, the head against the base (baseMerge, and moves() read afresh for the verdict try), a
 // review's inline comments, and the verdict at the head.
@@ -150,6 +163,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
       if (r?.location === 'cloud') ctx.enrollShadow(t.key, n, r.head, reviewNodes(payload), handleIn(payload));
       return r && owed ? { ...r, owed: true } : r;
     },
+    posted: (payload) => recordPosted(ctx, t, s, payload),
   };
 }
 // The repo's named batches that still exist, or null where they cannot be listed.

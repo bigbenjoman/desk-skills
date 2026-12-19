@@ -425,7 +425,8 @@ function* fixTry(t, p, s) {
   // driver reruns nothing beside.
   if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
-  c = yield* liveReviewHold(t, p, c);
+  // A review at the head the live read finds goes the review's own way in this pass, off that read.
+  c = yield* liveReviewHold(t, p, c, reads, (fb) => feedbackCall(t, p, s, ctx.waived, reads, settled, fb));
   // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
     if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
@@ -544,7 +545,8 @@ function* heldTry(t, p, s) {
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, gate: true };
   const atHead = !!fb && fb.head === p.head;
   const review = atHead ? fb.gateReview ?? fb.review : null;
-  const worked = review ? (yield* findingsFix(t, p, s, { ...fb, review }, reads, review === fb.gateReview)) ?? personGapsCall(review, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }) : null;
+  const findings = function* (f, r) { return (yield* findingsFix(t, p, s, { ...f, review: r }, reads, r === f.gateReview)) ?? personGapsCall(r, { judgement: s.judgement, workerMay: s.workerMay, settled: reads.settled }); };
+  const worked = review ? yield* findings(fb, review) : null;
   // The hold is recorded, and listed, only where nothing goes to the PR's findings.
   yield { type: 'gate-hold', key: t.key, on: !worked };
   if (!atHead) return;
@@ -555,22 +557,41 @@ function* heldTry(t, p, s) {
     const r = driverReviewTry(t, p, { atHead: () => reads.atHead(fb.payload, carry, scope), stateChecks: s.stateChecks, base: s.base, baseMerge, mergeOnly: mergeOnlyOf({ ...fb, review }, reads, moves) });
     c = r?.call === 'requeue' ? r : null;
   }
-  if (c) c = yield* liveReviewHold(t, p, c);
+  // A review at the head the live read finds is worked as one the kept read held is, and lifts the hold.
+  if (c) c = yield* liveReviewHold(t, p, c, reads, function* (live) {
+    const w = yield* findings(live, live.review);
+    if (w) yield { type: 'gate-hold', key: t.key, on: false };
+    return w;
+  });
   if (c?.call === 'wait') yield out(`fix tries: PR #${p.pr} (${t.key}) is out of draft: ${c.why}`);
   else if (c) yield { type: 'apply', key: t.key, pr: p.pr, head: p.head, call: c };
 }
 // A review try (kind rereview) for a ready PR, read off a kept copy of its reviews by every route that
 // picks one (gateTry, verdictTry, driverReviewTry, heldTry), goes out only once the PR's reviews are read
 // live: a verdict posted at the head since the copy was kept (a cloud session's, or another pass's worker's)
-// settles the head, so the try waits and the next pass reads that verdict. Any verdict at the head counts,
-// clean (readThreads' `verdict`) or not (its `review`, which a findings fix takes). -> c, or a wait.
-function* liveReviewHold(t, p, c) {
+// settles the head, so no try goes there. Any verdict at the head counts, clean (readThreads' `verdict`)
+// or not (its `review`).
+// Sending no try is not enough to settle it: gateTry's stale line and verdictTry's red check pick the try
+// from the PR's checks alone, so they would pick it again on every pass while the check is red, and the PR
+// would wait for ever with nothing put to the person. So the verdict is recorded at the head
+// (reads.posted, as atHead records one where the driver waits on it). With it on the ticket, reviewTry
+// answers the next pass that no review runs there again and that what still holds the PR is the person's,
+// while a route that only wanted a verdict finds it and sends nothing. A review that is not clean goes
+// its own way in this pass, off the live read (`findings(fb)`: a findings fix, or the person's step),
+// since the try picked in its place kept it from that route.
+// Only a read that failed or a head that moved waits with nothing recorded: neither has a verdict to settle.
+// -> c, a wait, or what `findings` answers.
+function* liveReviewHold(t, p, c, reads, findings) {
   if (c?.call !== 'requeue' || c.fix?.kind !== 'rereview') return c;
   const fb = yield { type: 'feedback', key: t.key, pr: p.pr, fresh: true };
   if (!fb) return { call: 'wait', why: 'its reviews could not be read live before a review try; the next pass tries again' };
   if (fb.head !== p.head) return { call: 'wait', why: `its head moved to ${String(fb.head ?? '').slice(0, 12) || '(unread)'} since it was read; the next pass reads that head` };
-  if (fb.verdict || fb.review) return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out; the next pass reads it` };
-  return c;
+  if (!fb.verdict && !fb.review) return c;
+  reads.posted(fb.payload);
+  const rf = fb.review ? yield* findings(fb) : null;
+  // Never a review try from the live read's own route: the head has its verdict.
+  if (rf && rf.fix?.kind !== 'rereview') return rf;
+  return { call: 'wait', why: `a review verdict is posted at its head ${String(p.head).slice(0, 12)}, read live, so no review try goes out: that head is recorded as reviewed, and a check still red on it at the next pass is put to the person` };
 }
 // Whether merges from the base alone moved a ready PR's head since its last clean verdict,
 // read once and only when asked: no unclean review at the head (fb.review), a clean verdict for an older
@@ -601,10 +622,11 @@ function* findingsFix(t, p, s, fb, reads, gate = false) {
 // head that is not clean goes to a review fix (reviewFix), and, where §3 merge-feedback-first holds
 // the merge for them, threads left unresolved or changes requested to a feedback fix (feedbackFix).
 // `settled`: the threads fixTry replied on and resolved this pass, which the next try does not quote.
-function* feedbackCall(t, p, s, waived, reads, settled = []) {
+// `live`: the PR's review read live already (liveReviewHold), decided on in place of the kept read.
+function* feedbackCall(t, p, s, waived, reads, settled = [], live = null) {
   if (p.state !== 'OPEN' || p.isDraft !== false || !p.head) return null;
   const n = p.pr;
-  const fb = yield { type: 'feedback', key: t.key, pr: n };
+  const fb = live ?? (yield { type: 'feedback', key: t.key, pr: n });
   if (!fb) { yield out(`fix tries: PR #${n} (${t.key}): its review threads could not be read; the next pass tries again`); return null; }
   if (fb.head !== p.head) return null;
   const { judgement } = s;
