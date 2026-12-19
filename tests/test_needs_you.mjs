@@ -770,6 +770,38 @@ t('DS-1233 AC3 a review read and found to list no finding at a file:line still s
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
   'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 
+// ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
+// record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
+// item read "review is for its latest commit, not the head its latest commit", recommending done.
+const HEAD1782 = '782aeaef9300c1d2e3f4a5b6c7d8e9f0a1b2c3d4', OLD1782 = '5f4a0b6120aa11bb22cc33dd44ee55ff66778899', NEW1782 = 'bab3774ce6bce97d982d8845cb0051ca364613fa';
+const verdict1782 = (sha, counts, round) => ({ author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts.replace(' gaps=', ' deferred=0 gaps=')} unrefuted=0 partial=0 vendor=codex round=${round} -->\n## desk-review: round ${round}\n` });
+const offHead1782 = (pr) => draftPr(pr, passed, { call: 'person', why: `its review verdict is for ${OLD1782.slice(0, 9)}, not the head ${HEAD1782.slice(0, 9)}`, action: `review #${pr} at its head` });
+put('d1782', { handle: 'me', port: 4782, beat: 1, supervised: true, tickets: {
+  'V-1': offHead1782(2810), 'V-2': offHead1782(2811), 'V-3': offHead1782(2812), 'V-4': offHead1782(2813), 'V-5': offHead1782(2814),
+} });
+// V-1: the newest verdict is at the head, with a P0. V-2: at the head, with P0s, P1s and a gap.
+onGitHub(2810, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(OLD1782, 'p0=0 p1=1 p2=0 gaps=0', 2), verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+onGitHub(2811, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=2 p1=1 p2=0 gaps=1', 3)] });
+// V-3: the head moved past the newest verdict. V-4: GitHub cannot be read, so the record's pair is named.
+onGitHub(2812, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: NEW1782, reviews: [verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+// V-5: at the head and clean.
+onGitHub(2814, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=0 gaps=0', 4)] });
+const d1782 = Object.fromEntries(N.collect({ word: 'd1782' }).items.map((i) => [i.t.key, i]));
+const recommended = (i) => (i?.actions ?? []).filter((a) => a[1]).map((a) => a[0]).join();
+t('DS-1782 AC1 a draft whose newest verdict is at its head and not clean names its findings', d1782['V-1']?.need,
+  'PR #2810 is a draft, and its code review at its head found 1 P0 finding. A worker on the PR can fix it: send it back to one with resume, saying what to fix; the review of its new head then says whether it is gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1 and recommends resume, a worker to fix it, not done', `${recommended(d1782['V-1'])} | ${d1782['V-1']?.actions.map((a) => a[0]).join()}`, 'resume | resume,done,not-now');
+t('DS-1782 AC1 it names each count of P0, P1 and P2 findings, and a gap beside them', d1782['V-2']?.need,
+  'PR #2811 is a draft, and its code review at its head found 2 P0 and 1 P1 findings and 1 requirement gap. A worker on the PR can fix them: send it back to one with resume, saying what to fix; the review of its new head then says whether they are gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1/AC2 negative: a verdict at the head is never said to be off it, nor a review asked for, nor a commit named', /not (?:its|the) head|its latest commit|[Rr]eview it at its head|review #28\d\d at its head|\b[0-9a-f]{7,40}\b/.test(`${d1782['V-1']?.need} ${d1782['V-2']?.need} ${d1782['V-5']?.need}`), false);
+t('DS-1782 AC2 a verdict off the head, read on GitHub, names both commits', d1782['V-3']?.need,
+  'PR #2812 is a draft, and its newest review is for commit 782aeae, not its head bab3774. Review #2812 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 with GitHub unread, the recorded commits are named, never "its latest commit" twice', d1782['V-4']?.need,
+  'PR #2813 is a draft, and its newest review is for commit 5f4a0b6, not its head 782aeae. Review #2813 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 an off-head verdict keeps done as its step, recommending no worker', `${recommended(d1782['V-3'])} | ${recommended(d1782['V-4'])}`, 'done | done');
+t('DS-1782 a clean verdict at the head asks for no review', d1782['V-5']?.need,
+  'PR #2814 is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it.');
+
 // ---- An open PR takes the person's instruction for a worker on it; a merged or closed one says why not.
 const readyPr = (pr, extra = {}) => { const d = draftPr(pr, passed); return { ...d, ...extra, pr_status: { ...d.pr_status, isDraft: false } }; };
 // ---- DS-513: a ready PR stuck on gaps only the person can settle takes their call, as a draft does.
@@ -1843,7 +1875,9 @@ t('DS-415 desk-q shows each waiting PR as moving, naming the fix', `${ev1?.k} ${
 
 // AC3 and AC4 across every PR item any fixture repo lists.
 const prItems =N.collect().items.filter((i) => i.kind === 'pr' || /PR #\d+/.test(i.need));
-t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
+// Bar a draft's off-head review, which names both its commits (DS-1782 AC2).
+const { OFF_HEAD_NEED } = await import('../desk/bin/needs-you-draft.mjs');
+t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need.replace(OFF_HEAD_NEED, ''))).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 t('DS-378 AC4 every PR item says what is wrong, then what to do and what happens next', prItems.filter((i) => i.kind === 'pr' && !/^PR #\d+[^]*\. [A-Z][^]*; [^]*?\.(?: \([^]*\))?$/.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 // AC1: done on a PR still open says so, and the item comes back with that note.
 onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: sha(141) });
