@@ -1256,7 +1256,7 @@ t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521
   const { decideSpawn } = await import('../desk/bin/pass/spawn-loop.mjs');
   const { readyToStart } = await import('../desk/bin/pass/shared.mjs');
   const { applyFix } = await import('../desk/bin/pass/fix-tries-run.mjs');
-  const before = greenPr(100, { fix_tries: spentTries });
+  const before = greenPr(100, { key: 'F-3', fix_tries: spentTries });
   const threads = [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }];
   t('DS-1781 AC3 before the fix, its own tries are spent: its feedback route is stuck', FT.feedbackFix(before, { pr: 100, head: 'h100', threads }).call, 'stuck');
   // Each decision driven with `answer` giving back what its handler would.
