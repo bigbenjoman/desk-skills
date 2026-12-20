@@ -108,7 +108,8 @@ function resolveSpec(file, spec, names, preset) {
 
 // Whether a config file, or a module it imports, requires or names as its `preset` (three levels deep),
 // reads the variable or sets a literal maxWorkers of a whole number at or under `cap`. A file's own
-// literal maxWorkers decides, so one overriding its base's is judged by its own value.
+// literal maxWorkers decides, so one overriding its base's is judged by its own value, unless a spread
+// follows it, which lets the base decide.
 function reads(file, names, cap, depth = 0, seen = new Set()) {
   if (seen.has(file) || depth > 3) return false;
   seen.add(file);
@@ -116,7 +117,7 @@ function reads(file, names, cap, depth = 0, seen = new Set()) {
   try { text = readFileSync(file, 'utf8'); } catch { return false; }
   if (text.includes(VAR)) return true;
   const set = /["']?\bmaxWorkers["']?\s*:\s*(\d+|'[^'\n]*'|"[^"\n]*")\s*(?=[,}\n]|$)/m.exec(text);
-  if (set) {
+  if (set && !text.slice(set.index + set[0].length).includes('...')) {
     const n = set[1].replace(/^['"]|['"]$/g, '');
     return cap != null && /^\d+$/.test(n) && Number(n) >= 1 && Number(n) <= cap;
   }

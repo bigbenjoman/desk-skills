@@ -2972,16 +2972,17 @@ export function wholeLintRuns(parsed, root) {
   });
 }
 
+const whole = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
+
 // §4 Unit tests items whose run takes the JEST_WORKER_CAP fallback (run-bounds.mjs bound's `env`)
 // where the variable cannot reach Jest (jest-cap-reach.mjs capReach): -> [{ row, item, why, drop }],
 // one per file to change.
 export function noCapRuns(parsed, root) {
   const values = driftValues(parsed, 'test-cmd');
   if (!values || isNone(values)) return [];
-  const n = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
   let cap = null;
-  try { cap = n(configValueIn(parsed, 'test-cap')); } catch { /* unset */ }
-  cap ??= n(machineValue('test-cap'));
+  try { cap = whole(configValueIn(parsed, 'test-cap')); } catch { /* unset */ }
+  cap ??= whole(machineValue('test-cap'));
   const out = [];
   for (const item of values) {
     const { dir, cmd } = parseCommandItem(item);
@@ -2998,10 +2999,9 @@ export function noCapRuns(parsed, root) {
 // --concurrency (run-bounds.mjs unbounded), each with its bounded form at the test cap and the
 // profile's turbo-concurrency: -> [{ row, item, why, bounded }].
 export function unboundRuns(parsed, root) {
-  const n = (v) => (/^\d+$/.test(String(v ?? '').trim()) && Number(v) >= 1 ? Number(v) : null);
   let jest = null;
-  try { jest = n(configValueIn(parsed, 'test-cap')); } catch { /* unset */ }
-  const limits = { jest: jest ?? undefined, turbo: n(machineValue('turbo-concurrency')) ?? undefined };
+  try { jest = whole(configValueIn(parsed, 'test-cap')); } catch { /* unset */ }
+  const limits = { jest: jest ?? undefined, turbo: whole(machineValue('turbo-concurrency')) ?? undefined };
   const out = [];
   for (const id of ['test-cmd', 'typecheck-cmd']) {
     const values = driftValues(parsed, id);

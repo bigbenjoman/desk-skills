@@ -224,6 +224,10 @@ t('DS-1673 AC1 one over the cap, a percentage, an override of the base, or no ca
   (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 2 };\n'),
     jestCfg("const base = require('@r/jest-config');\nmodule.exports = { ...base, maxWorkers: '50%' };\n"), crCap()),
   (jestCfg("const base = require('@r/jest-config');\nmodule.exports = { ...base };\n"), cr())], [[CFG_DROP], [CFG_DROP], [CFG_DROP], [CFG_DROP]]);
+t('DS-1673 a package setting a capped maxWorkers before it spreads its base is judged by the base', [
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 8 };\n'),
+    jestCfg("const base = require('@r/jest-config');\nmodule.exports = { maxWorkers: 2, ...base };\n"), crCap()),
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 3 };\n'), crCap())], [[CFG_DROP], []]);
 rmSync(join(reach, 'packages', 'jest-config'), { recursive: true });
 rmSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
 jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
