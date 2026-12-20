@@ -1135,7 +1135,8 @@ OPT() { printf '%s\n' "${@:3}" | jq -Rsc --arg n "$1" --arg t "$2" '{name: $n, s
 FIVE=$(jq -n 'now - 300 + 3600 | floor | gmtime | strftime("%Y-%m-%dT%H:%M:%S.000+0100")')
 jq -n --argjson size "$(OPT Size option XS S M L XL)" --argjson impact "$(OPT Impact option Security Performance)" \
   --argjson areas "$(OPT Areas array api web | jq -c '.schema.items = "option"')" --argjson five "$FIVE" '{
-  issues: {"KAN-60": {summary: "filed long ago", created: "2020-01-01T00:00:00.000+0000"}, "KAN-61": {summary: "filed five minutes ago", created: $five}},
+  issues: {"KAN-60": {summary: "filed long ago", created: "2020-01-01T00:00:00.000+0000"}, "KAN-61": {summary: "filed five minutes ago", created: $five},
+    "KAN-62": {summary: "write the tests", created: $five, parent: {key: "KAN-60"}}},
   children: {}, create_seq: 600, create_fail: ["jira says no"], stamp_created: true,
   fields: [{id: "customfield_10208", name: "Size", custom: true, schema: {type: "option"}}, {id: "customfield_10300", name: "Impact", custom: true, schema: {type: "option"}}],
   createmeta: {Task: {customfield_10208: $size, customfield_10300: $impact, customfield_10301: $areas,
@@ -1183,6 +1184,12 @@ mk create Task "filed five minutes ago" clean.md customfield_10300=Security cust
 check "DS-1648 AC5 a creation time in another zone is read as the moment it is" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "KAN-61 has this summary and was created [45] minutes ago"'
 mk create Task "filed long ago" clean.md customfield_10300=Security customfield_10208=M --check
 check "DS-1648 AC5 a summary last used more than 15 minutes ago passes" '[ $rc -eq 0 ]'
+mk create Task "write the tests" clean.md customfield_10300=Security customfield_10208=M --check
+check "DS-1648 AC5 a summary used under another parent is not a retry, and passes" '[ $rc -eq 0 ]'
+printf 'Task\tone summary\tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\nTask\t one summary \tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\n' > "$M/twins.tsv"
+n1=$(mcreates); mk create-batch twins.tsv
+check "DS-1648 AC5 create-batch refuses two rows with one summary under one parent before it sends any" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n1" ] &&
+  printf "%s\n" "$out" | grep -qF "row 1 has this summary under the same parent"'
 mk new Task
 f=$(printf '%s\n' "$out" | sed -n 's/^wrote \(.*\): the Task sections of ticket-template.md$/\1/p')
 heads() { awk -v s="$1" '$0 == s { f = 1; next } f && /^```markdown/ { b = 1; next } b && /^```$/ { exit } b && /^## / { print }' "$SRC/skills/desk-jira/references/ticket-template.md"; }

@@ -88,8 +88,9 @@ it refuses:
   list for the type is refused, naming the values it does.
 - §4 Size field: an XL is refused on every type but Epic. Split the ticket into ones of L or smaller.
   No Size is the lint's refusal, which names the field id and its values.
-- A summary §4 Jira project got in the last 15 minutes is refused, naming that ticket: it is most
-  likely a retry of a create that went through.
+- A summary §4 Jira project got under the same parent (or none) in the last 15 minutes is refused,
+  naming that ticket: it is most likely a retry of a create that went through. `create-batch` refuses
+  two such rows before it sends any.
 
 `create`'s last line says what happened: `created <KEY>  <url>`, or `not created: <why>` (with
 `--check` passing, its `ok:` line). `desk-jira new <type> [<body file>]` starts a ticket: it writes

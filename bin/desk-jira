@@ -1124,19 +1124,21 @@ meta_errors() {  # type fields-json
     | "desk-jira: \($k) (\($v.name)) does not allow \($bad | map("\"\(.)\"") | join(", ")) on a \($type): use one of \($v.allowed | join(", "))"'
 }
 
-# A ticket in §4 Jira project with this summary, created in the last 15 minutes: "<KEY> <minutes ago>",
-# or nothing. A create that went through but printed nothing is retried, and that makes a duplicate.
-recent_twin() {  # summary
+# A ticket in §4 Jira project with this summary and parent (none for none), created in the last 15
+# minutes: "<KEY> <minutes ago>", or nothing. A create that went through but printed nothing is
+# retried, and that makes a duplicate.
+recent_twin() {  # summary parent-key
   local res
   ensure_auth
   res=$(json POST 'api/3/search/jql' -d "$(jq -n --arg jql "project = \"$PROJECT\" AND created >= -15m ORDER BY created DESC" \
-    '{jql:$jql, maxResults:100, fields:["summary","created"]}')") || return 1
-  printf '%s' "$res" | jq -r --arg s "$1" '
+    '{jql:$jql, maxResults:100, fields:["summary","created","parent"]}')") || return 1
+  printf '%s' "$res" | jq -r --arg s "$1" --arg p "$2" '
     def trim: gsub("^\\s+|\\s+$"; "");
     def epoch: capture("^(?<d>[0-9-]+T[0-9:]{8})(\\.[0-9]+)?(?<z>Z|[+-][0-9:]{4,5})$")
       | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else (.z | gsub(":"; "")) as $z
           | ($z[0:1] | if . == "-" then -1 else 1 end) * (($z[1:3] | tonumber) * 3600 + ($z[3:5] | tonumber) * 60) end);
-    [.issues[]? | select((.fields.summary // "" | trim) == ($s | trim) and (.fields.created | type) == "string")
+    [.issues[]? | select((.fields.summary // "" | trim) == ($s | trim) and (.fields.created | type) == "string"
+       and (.fields.parent.key // "" | ascii_upcase) == ($p | ascii_upcase))
      | {key, age: (now - (.fields.created | epoch))} | select(.age <= 900)] | first // empty
     | "\(.key) \([(.age / 60) | floor, 0] | max)"'
 }
@@ -1640,9 +1642,13 @@ case "$cmd" in
         die "desk-jira: assignee $want is not you, which routes the ticket to someone else: add --route if that is meant (§3 jira-route)"
       fi
     fi
-    twin=$(recent_twin "$summary") || die "desk-jira: could not check $PROJECT for a ticket created with this summary in the last 15 minutes"
-    if [[ -n "$twin" ]]; then
-      die "desk-jira: ${twin%% *} has this summary and was created ${twin#* } minutes ago, so this looks like a retry of a create that went through: read it with desk-jira get ${twin%% *}, and give a second ticket another summary"
+    # Under a create-batch row not sent yet, nothing in Jira can be its twin; create-batch checks its own rows.
+    if [[ "$parent_key" != @* ]]; then
+      under=$(jq -r '.parent | if type == "object" then (.key // "") elif type == "string" then . else "" end' <<<"$extra")
+      twin=$(recent_twin "$summary" "$under") || die "desk-jira: could not check $PROJECT for a ticket created with this summary in the last 15 minutes"
+      if [[ -n "$twin" ]]; then
+        die "desk-jira: ${twin%% *} has this summary${under:+ under $under} and was created ${twin#* } minutes ago, so this looks like a retry of a create that went through: read it with desk-jira get ${twin%% *}, and give a second ticket another summary"
+      fi
     fi
     if (( check )); then
       # create-batch reads the fields a row will carry, so a later row taking one from it is checked against them.
@@ -1692,11 +1698,14 @@ case "$cmd" in
     [[ ${#rows[@]} -gt 0 ]] || die "desk-jira: $file has no rows"
     # Every row is checked, as create would check it, before any is sent: one refused row and
     # nothing is created. Each refusal is printed with its row number.
-    types=(); sums=(); carries=(); refused=0
+    types=(); sums=(); carries=(); twins=(); refused=0
     carried=$(mktemp)
     for i in "${!rows[@]}"; do
       r=$((i + 1)); IFS=$'\t' read -r -a cols <<<"${rows[$i]}"
       types+=("${cols[0]:-}"); sums+=("${cols[1]:-}"); carries+=('[]')
+      s="${cols[1]:-}"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; under=''
+      for c in "${cols[@]:3}"; do [[ "$c" != parent=* ]] || under="${c#parent=}"; done
+      twins+=("${s:+$s$'\t'${under^^}}")
       label="row $r (line ${lines[$i]}): ${cols[0]:-?} \"${cols[1]:-}\""
       rowerrs=(); penv=''; after_approved=0
       if [[ ${#cols[@]} -lt 3 ]]; then
@@ -1723,6 +1732,12 @@ case "$cmd" in
           esac
         done
         (( ! after_approved )) || rowerrs+=("desk-jira: --approved needs the user's decision as its value")
+        # Two rows with one summary under one parent: create would refuse the second as a retry of the first.
+        for (( j = 0; j < i; j++ )); do
+          if [[ -n "${twins[$j]}" && "${twins[$j]}" == "${twins[$i]}" ]]; then
+            rowerrs+=("desk-jira: row $((j + 1)) has this summary under the same parent, and create refuses the second of two such tickets: give one another summary"); break
+          fi
+        done
         # The batch's own flags go before the row's cells, so no cell can take one as its value.
         if [[ ${#rowerrs[@]} -eq 0 ]]; then
           : > "$carried"
