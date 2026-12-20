@@ -8,14 +8,34 @@
 //                                              the person, on its needs-you list as one ask
 // The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
 // it once the config has them all (pass.mjs, settleDrift).
-import { existsSync, readdirSync, readFileSync, statSync, realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { addAsk, settleDrift, readAsks } from './asks.mjs';
-import { ROWS, isNone, parseCommandItem } from './config-schema.mjs';
-import { decisionEntry, appendDecisions } from './decisions.mjs';
+import {
+  addAsk,
+  readAsks,
+  settleDrift,
+} from './asks.mjs';
+import {
+  ROWS,
+  isNone,
+  parseCommandItem,
+} from './config-schema.mjs';
+import {
+  appendDecisions,
+  decisionEntry,
+} from './decisions.mjs';
 import { ghCall } from './desk-ci.mjs';
+import * as E from './desk-env.mjs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import {
+  join,
+  relative,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DRIFT_PREFIX = 'config drift:';
 const SEED_EXT = /\.(ts|js|mjs|cjs|sql|json|ya?ml|rb|py|exs?)$/;
