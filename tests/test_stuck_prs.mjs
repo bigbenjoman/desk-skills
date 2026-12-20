@@ -2,6 +2,7 @@
 // layer: L1
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import {
+  noteCleanAt,
   stuckPrItems,
   withRedSince,
 } from '../desk/bin/pass/stuck-prs.mjs';
@@ -160,6 +161,10 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
     body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=4 -->\n**desk-review, round 4**` });
   const OLD = 'b'.repeat(40);
   t('DS-1783 a clean verdict at its head is clean at head; an unset row reads as desk-review\'s counts', [cleanAtHead([review(HEAD)], 'me', HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'), cleanAtHead([review(HEAD)], 'me', HEAD, 'none')], [true, true]);
+  noteCleanAt({ headRefOid: HEAD, reviews: [review(HEAD)] }, 2811, 'me', () => 'none');
+  noteCleanAt({ headRefOid: HEAD, reviews: [review(OLD)] }, 2812, 'me', () => 'none');
+  const noted = (n) => run([tk(`N-${n}`, DS1640)], { [n]: status(n) }, [listed(n, `fix/N-${n}-x`)]).of('adopt').length;
+  t('DS-1783 with no cleanAt given, the pass\'s own read of the PR\'s reviews decides', [noted(2811), noted(2812)], [1, 0]);
   t('DS-1783 AC3 one at an older head, one not clean, or another account\'s, is not', [cleanAtHead([review(OLD)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 1)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 0, 'alice')], 'me', HEAD, 'none')], [false, false, false]);
 }
 

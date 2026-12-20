@@ -42,6 +42,7 @@ import { evaluateGate } from '../gate.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
+import { cleanAtHead } from '../undraft.mjs';
 import {
   PR_STAGE,
   notOwnPr,
@@ -203,12 +204,24 @@ export function* adoptOwnPr(t, s, read) {
     ask };
 }
 
+// The head of each PR the pass read (noteCleanAt) that has a clean review verdict at it, by PR number.
+const CLEAN_AT = new Map();
+// Notes whether PR #n's view `v` (gh pr view, with its reviews) has `handle`'s verdict clean at its head
+// under §4 Clean review verdict (`row()`); an unreadable row is not clean. -> v
+export function noteCleanAt(v, n, handle, row) {
+  let clean = false;
+  try { clean = cleanAtHead(v?.reviews, handle, v?.headRefOid, row()); } catch { clean = false; }
+  CLEAN_AT.set(Number(n), clean ? v.headRefOid : null);
+  return v;
+}
+const cleanAtRead = (n, head) => !!head && CLEAN_AT.get(Number(n)) === head;
+
 // Whether PR #n's status `st`, open and neither red nor in conflict (stuckWhy), is green on `s.gate` with a
-// clean review verdict at its head (`s.cleanAt(n, head)`, the pass's read of its reviews).
+// clean review verdict at its head (`s.cleanAt(n, head)`, else the pass's read of its reviews).
 function readyToMerge(st, n, s) {
-  if (st?.state !== 'OPEN' || !st.head || prInConflict(st) || typeof s.cleanAt !== 'function') return false;
+  if (st?.state !== 'OPEN' || !st.head || prInConflict(st)) return false;
   const g = evaluateGate(st.checks ?? [], { required: s.gate?.required ?? [], advisory: s.gate?.advisory ?? [] });
-  return g.state === 'pass' && s.cleanAt(n, st.head) === true;
+  return g.state === 'pass' && (s.cleanAt ?? cleanAtRead)(n, st.head) === true;
 }
 
 // ---- needs-you: a ticket's PR stuck in conflict or red ----------------------------------------------

@@ -23,7 +23,8 @@
 //             the ledger has in this batch, or null when the ledger was unread or has not named the batch
 //   gate      §4 Required and Advisory checks, which a PR read is judged red by (stuck-prs.mjs)
 //   base      the batch's base; openPrs() the pass's open-PR list, or null unread (stuck-prs.mjs adoptOwnPr)
-//   cleanAt   (n, head) -> whether PR #n's read this pass has a clean review verdict at that head
+//   cleanAt   (n, head) -> whether PR #n has a clean review verdict at that head; unset, as the pass's
+//             read noted it (stuck-prs.mjs noteCleanAt)
 //
 // Actions ("->" is what the handler returns):
 //   fix-finished {key, at, fixTries}   the ticket's fix try is over: fix.finished=at, and, for a
