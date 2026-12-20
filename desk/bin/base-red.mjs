@@ -538,10 +538,16 @@ export const redRunsField = (r) => `red_runs=${JSON.stringify(redRuns(r))}`;
 // Both pairs the pass sets on a repair it admits for red `r`: its failure, for the cap, and its failed runs,
 // so a later red on the same run is held by it while it is parked (pass/base-repair-stalled.mjs).
 export const repairFields = (r) => [redSigField(r), redRunsField(r)];
-// Whether repair row `t` is of a failed run red `r` names: one it was admitted for (`red_runs`) or told of
-// since (`red_again`, the pass's note of a later red). A row with neither names no run, so it is of none.
-export function sameRun(t, r) {
-  const had = new Set([...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again)]);
+// The failed runs a repair's ticket file names: repairTicket's `run <url>` lines, and the `(run <url>)` of
+// each later red the pass appended to it. A row admitted before rows kept `red_runs` names its run only there.
+export const ticketRuns = (text) => [...new Set([...String(text ?? '').matchAll(/\brun (https?:\/\/[^\s,)]+)/g)].map((m) => runKey(m[1])))];
+// Repair `key`'s ticket file under state directory `state` ($DESK_STATE/tickets/<key>.md), null unread.
+export const repairTicketText = (state, key) => { try { return readFileSync(join(state, 'tickets', `${key}.md`), 'utf8'); } catch { return null; } };
+// Whether repair row `t` is of a failed run red `r` names: one it was admitted for (`red_runs`), told of
+// since (`red_again`, the pass's note of a later red), or named in its ticket file's text `text`
+// (ticketRuns). A row with none of them names no run, so it is of none.
+export function sameRun(t, r, text = null) {
+  const had = new Set([...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again), ...ticketRuns(text)]);
   return redRuns(r).some((k) => had.has(k));
 }
 // Whether merged repair `m` was of the failure red `r` fails on: the same checks, each with the same jobs

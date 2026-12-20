@@ -5147,7 +5147,7 @@ function admitRepairAs(key, note, after = null) {
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
   const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
-    prClosed: closedForGood });
+    prClosed: closedForGood, state: STATE });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };

@@ -16,7 +16,7 @@ import { WEDGE_PASSES } from './shared.mjs';
 import { progressMs } from './deadlines.mjs';
 import { cutText } from '../cut-text.mjs';
 import { normaliseRollup, latestPerCheck } from '../gate.mjs';
-import { sameRun } from '../base-red.mjs';
+import { sameRun, repairTicketText } from '../base-red.mjs';
 
 const MIN = 60 * 1000;
 
@@ -66,10 +66,11 @@ export function passesRed(p, names) {
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
 //   { admit: why }            stalled, and no open PR fixes it: a second repair is admitted
 // `red` is the live red record (base-red.mjs), `why` the stalled repair's state, `redOnFix` as repairStall
-// takes it, and `prClosed(t)` whether repair `t`'s PR closed unmerged for good. The stalled repair's own PR
+// takes it, `prClosed(t)` whether repair `t`'s PR closed unmerged for good, and `state` the state directory
+// whose tickets/<key>.md names the runs a parked repair was admitted for (null: the row alone). The stalled repair's own PR
 // is never the one followed: it is that repair's, stalled with it. A second closed as superseded is judged
 // as repairStall judges one, not as merged, though the merge of the PR that landed its fix is recorded on it.
-export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed, redOnFix, prClosed = () => false }) {
+export function stalledRepair({ repair, second = null, red, now, openPrs, contains, unpushed, redOnFix, prClosed = () => false, state = null }) {
   if (second) {
     if (second.merged_at && !second.closed_superseded) return { exhausted: `merged at ${second.merged_at} with ${red.branch} still red` };
     if (second.state === 'done' && !second.merged_at && !second.closed_superseded && prClosed(second)) {
@@ -80,7 +81,8 @@ export function stalledRepair({ repair, second = null, red, now, openPrs, contai
   }
   // A parked repair of a run the red still fails on holds it: its question is the person's to answer, and a
   // second repair would work the same failure beside it. An open PR that fixes the red is still followed.
-  const held = repair?.state === 'parked' && sameRun(repair, red);
+  // Its ticket file under `state` names its run too, for a row admitted before rows kept `red_runs`.
+  const held = repair?.state === 'parked' && sameRun(repair, red, state ? repairTicketText(state, repair.key) : null);
   const why = repairStall(repair, now, unpushed, redOnFix);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];

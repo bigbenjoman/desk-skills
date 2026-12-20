@@ -4,6 +4,10 @@
 import { repairStall, passesRed, stalledRepair } from '../desk/bin/pass/base-repair-stalled.mjs';
 import { baseRedKey, isBaseRedKey } from '../desk/bin/desk-env.mjs';
 import { unpushedRepair } from '../desk/bin/pass/repair-superseded.mjs';
+import { repairTicket } from '../desk/bin/base-red.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -117,6 +121,21 @@ t('a running repair quiet in its log and past its progress deadline is dead',
   t('DS-1778 a repair parked on another run is replaced as before', pick(repair({ state: 'parked', red_runs: ['40'] })).d.admit, 'parked');
   t('DS-1778 a parked row that names no run (admitted before rows kept one) is replaced as before', pick(repair({ state: 'parked' })).d.admit, 'parked');
   t('DS-1778 a failed repair of the same run is still replaced', pick(repair({ state: 'failed', red_runs: ['41'] })).d.admit, 'failed');
+  // The ticket's incident: base-red-main-20261218122829 was admitted before rows kept red_runs and parked at its
+  // 4b handoff; its run is named in the ticket file the pass wrote at admission, so it holds that run.
+  {
+    const state = scratch('repair-stalled-');
+    mkdirSync(join(state, 'tickets'));
+    const legacy = () => repair({ state: 'parked', park: { question: 'handoff 4b' } });
+    const named = repairTicket({ ...onRun, repair_key: key, checks: [{ name: 'CI gate', sha: RED_SHA, url: url(41, 1) }], merges: [] });
+    writeFileSync(join(state, 'tickets', `${key}.md`), named);
+    const at = (r, red = onRun) => { const x = reads([]); return stalledRepair({ repair: r, red, now: NOW, ...x, state }); };
+    t('DS-1778 a parked row with no red_runs holds the run its ticket file names: no second repair', `${at(legacy()).live?.key} ${at(legacy()).admit ?? null}`, `${key} null`);
+    t('DS-1778 its ticket file naming another run is replaced as before', at(legacy(), { ...onRun, checks: [{ name: 'test (1/6)', url: url(42, 1) }] }).admit, 'parked (handoff 4b)');
+    writeFileSync(join(state, 'tickets', `${key}.md`), `${repairTicket({ ...onRun, repair_key: key, checks: [{ name: 'CI gate', url: url(40, 1) }], merges: [] })}\nmain went red again since this ticket was made: test (1/6) (run ${url(41, 3)}) at ${RED_SHA.slice(0, 12)}.\n`);
+    t('DS-1778 so is a later red the pass appended to that file', at(legacy()).live?.key, key);
+    t('DS-1778 with no ticket file it names no run, replaced as before', at(repair({ state: 'parked', key: 'base-red-main-none' })).admit, 'parked');
+  }
 }
 {
   const prs = [{ number: 7, head: 'h7', key: 'DS-7', checks: [run('test (1/6)', 'FAILURE'), run('lint', 'SUCCESS')] },

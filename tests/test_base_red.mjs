@@ -1505,6 +1505,20 @@ else process.exit(1);
     assert.deepEqual(acts[1], { type: 'set-batch', fields: ['base_red=null'] });
     assert.deepEqual([acts[0].line.detected, acts[0].line.green, acts[0].line.phases], [kept.since, at, [{ from: 'detected', to: 'green', minutes: 119.4 }]]);
   });
+  test('DS-1778 the incident: the driver held red on an older commit\'s failed run, a newer commit passed, the tip still runs: no red, so no repair is filed', () => {
+    // b2ec8e0's CI gate failed (the driver's record); b0fdd3c's passed at 12:29Z, its job running work; the tip's is still going.
+    const ended = (r, completed) => ({ ...r, completed });
+    const commits = { [sha('c')]: { parent: sha('b'), runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null, url: 'u/3' }] },
+      [sha('b')]: { parent: sha('a'), runs: [ended(run('CI gate', 'success', 'u/2'), '2026-12-18T12:29:00Z')] },
+      [sha('a')]: { parent: null, runs: [ended(run('CI gate', 'failure', 'u/1'), '2026-12-18T11:50:00Z')] } };
+    const work = [];
+    const s = readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: { ...reader(commits), work: (w) => { work.push(w.sha); return 'ran'; } } });
+    assert.deepEqual([s.state, s.tip_pending, work], ['green', true, [sha('b')]]);
+    assert.equal(redNow(kept, s), null);
+    // The same with the pass and an earlier failure both on b0fdd3c, as two push runs of the workflow.
+    commits[sha('b')].runs.unshift(ended(run('CI gate', 'failure', 'u/1b'), '2026-12-18T12:05:00Z'));
+    assert.equal(redNow(kept, readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: reader(commits) })), null);
+  });
   test('DS-1214 AC1 still red on the latest completed run, or unread, the record stands and its line is said', () => {
     const red = now({ [sha('b')]: { parent: sha('a'), runs: [run('CI gate', 'failure', 'u/2')] }, [sha('a')]: { parent: null, runs: [] } });
     assert.equal(red.state, 'red');
