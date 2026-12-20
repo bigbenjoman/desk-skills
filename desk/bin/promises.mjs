@@ -526,20 +526,20 @@ function settledShots(queueDir) {
   return settled;
 }
 
-// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first, as
-// { calls: [{ pr, at, p, key }], ended }: `p` the log holding the call and `key` the ticket it names. A
-// call its `settled` line follows for the same PR (in the same log, else at a later time) is left out,
-// and `ended` counts those.
-function prCalls(t, ctx, since) {
+// The newest call per PR (`by` 'pr') or per ticket (`by` 'key') that trigger `t` logged after `since`
+// (ms, null for any), newest first, as { calls: [{ pr, at, p, key }], ended }: `p` the log holding the
+// call and `key` the ticket it names. A call its `settled` line follows for the same PR or ticket (in
+// the same log, else at a later time) is left out, and `ended` counts those.
+function callsBy(t, ctx, since, by) {
   const calls = new Map();
   let ended = 0;
   for (const { p, m, at, k } of logMatches(t, ctx, [t.pattern, ...(t.settled ? [t.settled] : [])])) {
-    const pr = m.groups.pr, c = calls.get(pr);
+    const id = m.groups?.[by], c = calls.get(id);
     if (k === 1) {
-      if (c && (c.p === p || at > c.at)) { calls.delete(pr); ended += 1; }
-    } else if (at != null && (since == null || at > since)) calls.set(pr, { p, key: m.groups.key, at: Math.max(at, c?.at ?? at) });
+      if (c && (c.p === p || at > c.at)) { calls.delete(id); ended += 1; }
+    } else if (at != null && (since == null || at > since)) calls.set(id, { p, key: m.groups?.key, at: Math.max(at, c?.at ?? at) });
   }
-  return { calls: [...calls].map(([pr, c]) => ({ pr, ...c })).sort((a, b) => b.at - a.at), ended };
+  return { calls: [...calls].map(([id, c]) => ({ [by]: id, ...c })).sort((a, b) => b.at - a.at), ended };
 }
 
 // Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
@@ -553,7 +553,7 @@ const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
 // the pass ended), or { error } when GitHub did not say before an open one was found. `held` gets the
 // call and GitHub's read of its PR.
 function openCall(t, ctx, since, held = () => null) {
-  const { calls, ended } = prCalls(t, ctx, since);
+  const { calls, ended } = callsBy(t, ctx, since, 'pr');
   if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
   let excused = null;
   const open = [];
@@ -611,19 +611,6 @@ export function spawnHeld(q, key, cap) {
 function spawnRefused(ctx, c) {
   if (!c?.p || !c.key) return null;
   try { return ctx.spawnHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
-}
-
-// The newest call per ticket that trigger `t` logged after `since` (ms, null for any), newest first,
-// as { p, key, at }: one its `settled` line follows for the same ticket (in the same log, else at a
-// later time) is left out.
-function keyCalls(t, ctx, since) {
-  const calls = new Map();
-  for (const { p, m, at, k } of logMatches(t, ctx, [t.pattern, ...(t.settled ? [t.settled] : [])])) {
-    const key = m.groups?.key, c = calls.get(key);
-    if (k === 1) { if (c && (c.p === p || at > c.at)) calls.delete(key); }
-    else if (at != null && (since == null || at > since)) calls.set(key, { p, key, at });
-  }
-  return [...calls.values()].sort((a, b) => b.at - a.at);
 }
 
 // Those words where `held` excused every call in `calls`, else null: one call no hold refused is a
@@ -769,7 +756,7 @@ function rowsOf(flows, ctx, now) {
         hold = open.held ?? null;
         unanswered = open.open ?? null;
       } else if (f.spawns) {
-        const open = keyCalls(f.trigger, ctx, e.at);
+        const open = callsBy(f.trigger, ctx, e.at, 'key').calls;
         if (!open.length) return { ...base, ...seen, state: 'n/a', why: `each ticket it was called for since owes no worker: ${f.trigger.settledWords ?? 'its settled line followed the call'}` };
         called = open[0].at;
         const waiting = dueYet(called);
