@@ -892,6 +892,47 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('DS-1774 AC2 web, whose pass always runs second, never waits more than 2 lifetimes for a start', gap(starts.acme__web) <= 2 * lifetime, true);
   t('DS-1774 AC2 nor does skills', gap(starts.acme__skills) <= 2 * lifetime, true);
   t('DS-1774 AC2 and both keep starting all day', [starts.acme__web.length > 10, starts.acme__skills.length > 10].join(), 'true,true');
+
+  // A turn is a repo's: repo a runs two batches, a1 last started at 00:00 and a2 at 02:00, and repo b's
+  // one batch at 01:00. Repo a started more recently than b, so the freed slot goes to b.
+  const a1 = other('acme__a', 1, at(0)), a2 = other('acme__a', 0, at(120), { batch: 'A-2' }), b = other('acme__b', 0, at(60));
+  t('DS-1774 AC1 repo b, older than repo a\'s newest start, takes the slot though a1\'s own stamp is older',
+    Math.min(passOf('acme__b', 0, at(60), [a1, a2]).slots, 1), 1);
+  t('DS-1774 AC1 and a1\'s pass, running first, holds it for b', passOf('acme__a', 1, at(0), [a2, b]).slots, 0);
+  t('DS-1774 AC1 a2\'s pass holds it for b too', passOf('acme__a', 0, at(120), [a1, b]).slots, 0);
+  t('DS-1774 AC1 an idle sibling\'s start still counts for its repo', passOf('acme__a', 1, at(0), [{ ...a2, live: false }, b]).slots, 0);
+  t('DS-1774 AC1 a1\'s line names repo a\'s newest start against b\'s',
+    /goes first to acme\/b \(8 ready, 0 of its own 3 running, last started 2026-12-19T01:00Z\)/.test(passOf('acme__a', 1, at(0), [a2, b]).line), true);
+
+  // AC3 where the memory ceiling binds and the worker count does not: the hold is kept, and said.
+  const tight = (o) => passOf('acme__skills', 1, at(30), [other('acme__web', 0, at(-538), { ready: 1 })], { machine: 3, ...o });
+  t('DS-1774 AC1 by worker count alone the newer repo starts its one free slot', tight({}).slots, 1);
+  t('DS-1774 AC1 with memory for only one more, it holds that one for the older repo', tight({ roomCap: 1 }).slots, 0);
+  const memWeb = passOf('acme__web', 0, at(-538), [other('acme__skills', 1, at(30))], { roomCap: 0 });
+  t('DS-1774 AC3 the memory ceiling full: the older repo\'s pass names itself', /: the machine's memory ceiling is full \(machine 2: 1 running, 2 claimed by other batches\), and the next to free is held for this batch, last started 2026-12-18T15:02Z/.test(memWeb.line), true);
+  t('DS-1774 AC3 and its next names the repo', memWeb.next, 'the next free machine slot is held for this batch (acme/web)');
+  t('DS-1774 AC3 the newer repo\'s next names the older', tight({ roomCap: 0 }).next, 'the next free machine slot is held for acme/web (last started 2026-12-18T15:02Z)');
+  // AC3 where the claims cannot be counted, borrowing off or on: said, as held for no repo in turn.
+  const lockNext = 'the next free machine slot is held for no repo in turn: the machine lock was busy, so the waiting repos cannot be counted';
+  t('DS-1774 AC3 borrowing off, uncounted, the plan still says who the slot is held for', passOf('acme__skills', 1, at(30), [], { lock: 'the machine lock was busy' }).next, lockNext);
+  t('DS-1774 AC3 borrowing on, uncounted, the same', passOf('acme__skills', 1, at(30), [], { lock: 'the machine lock was busy', on: true }).next, lockNext);
+  t('DS-1774 AC3 an unreadable queue is named', passOf('acme__skills', 1, at(30), [{ slug: 'acme__web', batch: null, error: 'bad json' }], { on: true }).next,
+    'the next free machine slot is held for no repo in turn: another repo\'s queue cannot be read (bad json), so the waiting repos cannot be counted');
+
+  // decideSlots adds it to the machine budget line wherever that budget leaves the pass short.
+  const { decideSlots } = await import(join(BIN, 'pass', 'eligibility.mjs'));
+  const snap = (o) => decideSlots({
+    borrowOn: false, concurrency: 3, cap: 3, running: 0, spawnable: 2, others: [], machineCap: 2, memory: { avail: 32, start: 8 }, spawnHeld: null, lockWhy: null,
+    ownBaseFix: 0, auditWorkers: 0, baseWanted: false, machineProfiled: true, repoCaps: { acme__skills: 3 }, repoBatches: [], batch: null, maintHold: false,
+    slug: 'acme__web', lastStart: at(-538), priority: 'normal',
+    otherRepos: [{ slug: 'acme__skills', batch: null, q: { tickets: { x: { key: 'x', state: 'running' } } } }], ...o,
+  })[0];
+  const ceilinged = snap({ machineCeiling: 10, weight: { gb: 6, set: true }, repoWeights: { acme__skills: 6 }, others: [other('acme__skills', 1, at(30))] });
+  t('DS-1774 AC3 decideSlots: the memory ceiling binds and nothing starts', ceilinged.slots, 0);
+  t('DS-1774 AC3 decideSlots: the machine budget line names the repo the next slot is held for', ceilinged.machineLine.endsWith('so nothing starts this pass; the next free machine slot is held for this batch (acme/web)'), true);
+  const unlocked = snap({ lockWhy: 'the machine lock was busy', otherRepos: [{ slug: 'acme__skills', batch: null, q: { tickets: { x: { key: 'x', state: 'running' }, y: { key: 'y', state: 'running' } } } }] });
+  t('DS-1774 AC3 decideSlots: counted without the lock, the line says the slot is held for no repo in turn', unlocked.machineLine.endsWith(`(counted without the lock: the machine lock was busy); ${lockNext}`), true);
+  t('DS-1774 AC3 decideSlots: with room, the line adds nothing', /held for/.test(snap({ otherRepos: [] }).machineLine), false);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');

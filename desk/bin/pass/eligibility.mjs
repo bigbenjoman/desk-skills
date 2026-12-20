@@ -239,7 +239,7 @@ export function expediteLine(e, { started, share, cap, why = null }) {
 // so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
 const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
   on, share: shareOf(s), cap: s.cap, running: workers, wanted: s.spawnable,
-  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null, last: s.lastStart ?? null,
+  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null, last: s.lastStart ?? null, roomCap: s.roomCap ?? Infinity,
   elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
 
@@ -260,6 +260,17 @@ const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
 //   batch, lastStart, maintHold
 //   memPool       the memory reservations (mem-lease.mjs memPool), or null where they are not read
 export function decideSlots(s) {
+  // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
+  const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
+  const budgetOf = (wanted) => machineBudget({
+    running: busy, wanted, machine: s.machineCap, queues: s.otherRepos,
+    profiled: s.machineProfiled, capOf: (slug) => s.repoCaps[slug],
+    ceiling: s.machineCeiling ?? null, weight: s.weight ?? null, weightOf: (slug) => s.repoWeights?.[slug] ?? null,
+    sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
+  });
+  // The machine's room by memory as well as by count goes into the borrow plan, so a slot the memory
+  // ceiling frees is held for the repo whose turn it is, as one the worker count frees is.
+  s = { ...s, roomCap: Math.min(budgetOf(0).room, memBudget(s.memPool).room) };
   const plan = planOf(s, s.running);
   const tickets = Math.min(plan.slots, s.spawnable);
   // A due audit adds its one slot where the batch's own number has one the tickets leave free, and a
@@ -268,14 +279,7 @@ export function decideSlots(s) {
   const priorityRoom = plan.priorityRoom ?? Infinity;
   const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix && tickets < priorityRoom ? 1 : 0;
   const wanted = (tickets + audit) || (s.baseWanted ? 1 : 0);
-  // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
-  const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
-  const workers = machineBudget({
-    running: busy, wanted, machine: s.machineCap, queues: s.otherRepos,
-    profiled: s.machineProfiled, capOf: (slug) => s.repoCaps[slug],
-    ceiling: s.machineCeiling ?? null, weight: s.weight ?? null, weightOf: (slug) => s.repoWeights?.[slug] ?? null,
-    sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
-  });
+  const workers = budgetOf(wanted);
   // The memory reservations sit beside the worker count, and the stricter of the two decides.
   const mem = memBudget(s.memPool, { wanted });
   const machine = mem.room < workers.room ? mem : workers;
@@ -293,7 +297,9 @@ export function decideSlots(s) {
   // clamps the batch's number to it, and this holds it should a number above it reach here.
   const capRoom = Number.isFinite(s.cap) ? Math.max(0, s.cap - busy) : Infinity;
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room, capRoom);
-  const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
+  // A pass the machine budget leaves waiting names the repo the next free slot is held for (borrowPlan next).
+  const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '')
+    + (wanted > 0 && machine.room < wanted && plan.next ? `; ${plan.next}` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);

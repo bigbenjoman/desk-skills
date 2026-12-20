@@ -503,8 +503,10 @@ const machineCount = (machine, running, claimed) => `machine ${machine}: ${runni
 //   slug      this repo's slug, so a claim from one of its other batches counts this batch's workers
 //             against the §3b cap they share; null where it is not known
 //   last      when this batch last started a worker (its queue's last_start), or null for never
-// -> { slots, own, borrow, line, count, yielded, priorityRoom, priorityLine, firstBy }   line is null when
-//    there is nothing to say; priorityRoom, priorityLine and firstBy are set only behind a claim that goes first
+//   roomCap   the machine's room by memory too (machineBudget's and the memory reservations'), Infinity for none
+// -> { slots, own, borrow, line, count, yielded, priorityRoom, priorityLine, firstBy, next }   line is null when
+//    there is nothing to say; priorityRoom, priorityLine and firstBy are set only behind a claim that goes
+//    first; next names the repo the next free machine slot is held for
 //
 // Another live batch below its own number with ready tickets has first claim on the free slots: while
 // any such claim is open this batch borrows nothing, a handoff's next session above its own number
@@ -514,7 +516,7 @@ const machineCount = (machine, running, claimed) => `machine ${machine}: ${runni
 // first after a worker exits, the slot is held for the repo that has waited longest, and once it
 // starts, its start is the newest and the next slot goes to the other. A sibling batch of
 // this repo is left to repoBudget, which deals the repo's §3b cap the same way.
-export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal', elsewhere = 0, slug = null, last = null }) {
+export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal', elsewhere = 0, slug = null, last = null, roomCap = Infinity }) {
   const base = Math.max(0, share - running);
   const lowMemory = !!memory && memory.start > 0 && memory.avail < memory.start;
   if (held || lowMemory) {
@@ -529,39 +531,56 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
   // in `elsewhere`), as machineBudget counts them.
   const sides = [...new Map(others.filter((o) => o.slug !== slug).map((o) => [o.slug, o.repoSide ?? 0])).values()];
   const runningAll = running + elsewhere + (counted ? others.reduce((n, o) => n + o.running, 0) + sides.reduce((a, n) => a + n, 0) : 0);
+  // A turn is a repo's: its last start is the newest across every batch of it, idle ones included, and
+  // this repo's takes in this batch's own. Each claim carries its repo's, so a repo running two batches
+  // cannot put the older one's stamp ahead of a repo that has waited longer.
+  const repoLast = new Map();
+  for (const [s, l] of [[slug, last], ...others.filter((o) => !o.error).map((o) => [o.slug, o.last ?? null])]) {
+    if (!repoLast.has(s) || startedAt(l) > startedAt(repoLast.get(s))) repoLast.set(s, l);
+  }
+  const mine = repoLast.get(slug) ?? null;
   // The other live batches' first claims, a higher Batch priority first, then the oldest last start.
   const claims = repoCapped(counted ? others : [], { slug, running: running + elsewhere })
-    .filter((o) => o.claim > 0).sort((a, b) => rankOf(b.priority) - rankOf(a.priority) || startedAt(a.last) - startedAt(b.last));
+    .filter((o) => o.claim > 0).map((o) => ({ ...o, last: repoLast.get(o.slug) ?? null }))
+    .sort((a, b) => rankOf(b.priority) - rankOf(a.priority) || startedAt(a.last) - startedAt(b.last));
   const claimed = claims.reduce((n, o) => n + o.claim, 0);
   const higher = (o) => rankOf(o.priority) > rankOf(priority);
-  const older = (o) => o.slug !== slug && rankOf(o.priority) === rankOf(priority) && startedAt(o.last) < startedAt(last);
+  const older = (o) => o.slug !== slug && rankOf(o.priority) === rankOf(priority) && startedAt(o.last) < startedAt(mine);
   const ahead = claims.filter((o) => higher(o) || older(o));
   const aheadN = ahead.reduce((n, o) => n + o.claim, 0);
-  const room = Math.max(0, machine - runningAll);
+  // The machine's room by worker count, and by memory where `roomCap` (machineBudget's and the memory
+  // reservations' room) is smaller, so a slot the memory ceiling frees is held in the same turn.
+  const byMemory = roomCap < machine - runningAll;
+  const room = Math.max(0, Math.min(machine - runningAll, roomCap));
+  // Which repo the next free machine slot is held for, said wherever the machine budget leaves a pass
+  // waiting (decideSlots adds it to the machine budget line): none where the claims cannot be counted.
+  const next = !counted ? `the next free machine slot is held for no repo in turn: ${bad.length ? `another repo's queue cannot be read (${bad.map((o) => o.error).join('; ')})` : machine == null ? 'there is no machine total' : lock}, so the waiting repos cannot be counted`
+    : ahead.length ? `the next free machine slot is held for ${queueName(ahead[0])} (${higher(ahead[0]) ? 'Batch priority high' : ahead[0].last ? `last started ${shortTime(ahead[0].last)}` : 'never started one'})`
+      : `the next free machine slot is held for this batch${slug ? ` (${repoName(slug)})` : ''}`;
   const count = counted ? machineCount(machine, runningAll, claimed) : null;
   const want = Math.min(base, wanted);
   // Its own number, less what a claim that goes first takes of the free slots.
   const own = Math.min(want, Math.max(0, room - aheadN));
   const firstWord = ahead.some(higher) ? 'batch priority: ' : 'machine slots: ';
-  const aheadLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: ${goFirst(ahead, room - own, last)}, and the rest start once ${ahead.length === 1 ? 'it has' : 'they have'} (${count})`;
+  const aheadLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: ${goFirst(ahead, room - own, mine)}, and the rest start once ${ahead.length === 1 ? 'it has' : 'they have'} (${count})`;
   // With nothing going first and the machine short of its own number, the next slot to free is this
   // batch's: said, with the batches that wait behind it, so every waiting repo's pass names the one.
   const behind = claims.filter((o) => o.slug !== slug);
-  const heldHere = `the next to free is held for this batch${last ? `, last started ${shortTime(last)}` : ', which has never started one'}${behind.length ? `, before ${claimNames(behind, last)}` : ''}`;
-  const fullLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the machine is full (${count}), and ${heldHere}`;
+  const heldHere = `the next to free is held for this batch${mine ? `, last started ${shortTime(mine)}` : ', which has never started one'}${behind.length ? `, before ${claimNames(behind, mine)}` : ''}`;
+  const fullLine = (lead) => `${lead}starting ${own} of the ${want} the batch's own number of ${share} leaves room for: the ${byMemory ? "machine's memory ceiling is full" : 'machine is full'} (${count}), and ${heldHere}`;
   // How much of its own number the machine has room for that a higher-priority claim takes.
   const yielded = (n) => Math.max(0, Math.min(n, room) - Math.min(n, Math.max(0, room - aheadN)));
   // What a higher-priority claim leaves of the free machine slots for every worker this batch starts,
   // an audit or a base worker as well as a ticket (decideSlots, pass.mjs), and the line saying why
   // none is left; null with no such claim.
   // `firstBy` says why: a higher Batch priority (`priority`), or an equal one's older last start (`turn`).
-  const ranked = ahead.length ? { priorityRoom: Math.max(0, room - aheadN), priorityLine: `${firstWord}${goFirst(ahead, room, last)} (${count})`,
-    firstBy: ahead.some(higher) ? 'priority' : 'turn' } : {};
+  const ranked = ahead.length ? { priorityRoom: Math.max(0, room - aheadN), priorityLine: `${firstWord}${goFirst(ahead, room, mine)} (${count})`,
+    firstBy: ahead.some(higher) ? 'priority' : 'turn', next } : { next };
   if (!on) {
     if (!ahead.length) {
       // Waiting on the machine budget with nothing ahead: the line says the next slot is this batch's.
       const line = counted && own < want ? fullLine('machine slots: ') : null;
-      return { slots: base, own: base, borrow: 0, line, ...(line ? { count, machine, runningAll, claimed } : {}) };
+      return { slots: base, own: base, borrow: 0, line, next, ...(line ? { count, machine, runningAll, claimed } : {}) };
     }
     // With no ticket to start (want 0) the slots are still capped, so an audit or a base worker the
     // pass adds to them does not take a slot the claim that goes first has.
@@ -570,7 +589,7 @@ export function borrowPlan({ on, share, cap, running, wanted, others = [], machi
     return { slots: own, own, borrow: 0, line: aheadLine(firstWord), count, machine, runningAll, claimed, yielded: yielded(base), ...ranked };
   }
   // The slots cannot be counted: up to its own number, as with borrowing off, and nothing above.
-  const uncounted = (why) => ({ slots: base, own: base, borrow: 0, line: `borrowing: ${why}, so the free slots cannot be counted: starting up to the batch's own number of ${share} and nothing above it` });
+  const uncounted = (why) => ({ slots: base, own: base, borrow: 0, next, line: `borrowing: ${why}, so the free slots cannot be counted: starting up to the batch's own number of ${share} and nothing above it` });
   if (bad.length) return uncounted(`another repo's queue cannot be read (${bad.map((o) => o.error).join('; ')})`);
   if (machine == null) return uncounted('the machine profile has no autopilot-concurrency, so there is no machine total');
   if (lock) return uncounted(lock);
