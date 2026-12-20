@@ -30,10 +30,9 @@ import {
   readTriageSeen,
   settlesByScript,
 } from './batch-state.mjs';
-import { fixTriesLeft, prInConflict, reviewTriesSpent } from './fix-tries.mjs';
+import { fixTriesLeft, prInConflict, repoGate, reviewTriesSpent } from './fix-tries.mjs';
 import { evaluateGate } from './gate.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
-import { parseLevers } from './config-schema.mjs';
 import { batchSkip } from './driver-sweep.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -574,15 +573,6 @@ export function driverState(repo, stateDir, q, { batch = null, queue = null } = 
   return { state: 'dead', source, since: mtime(source) };
 }
 
-// What green means for repo `slug` and the levers it runs, as desk-q-model.mjs holdContext gives prNeed
-// them: { required, advisory, levers }. A row that cannot be read is empty.
-function gateOf(slug) {
-  const list = (id) => { try { const v = E.repoConfigValues(slug, id); return v && !E.isNone(v) ? v : []; } catch { return []; } };
-  let levers = null;
-  try { levers = parseLevers(E.repoConfigValues(slug, 'levers')); } catch { /* every lever off */ }
-  return { required: list('required-checks'), advisory: list('advisory-checks'), levers };
-}
-
 // `queue`: the batch's queue file, else the one its repo and name keep it at.
 export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
   if (!queue && repo) { try { queue = E.batchPaths(repo, batch).queue; } catch { /* no path known */ } }
@@ -599,7 +589,7 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
     }
     return recs.get(key);
   };
-  return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: gateOf(repo),
+  return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: repoGate(repo),
     register: reg.ok ? reg.entries : new Map(), triage };
 }
 

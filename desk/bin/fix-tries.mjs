@@ -73,6 +73,8 @@ import {
   isNone,
   levers,
   pairs,
+  parseLevers,
+  repoConfigValues,
   repoRoot,
   ticketlessLabel,
 } from './desk-env.mjs';
@@ -570,6 +572,14 @@ const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind)
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
 // Whether ticket `t` has a fix try left for a red check: under the progress budget (budgetOn, `row` its
 // repo's levers) fewer than PROGRESS_CEILING counted, else fewer than FIX_TRIES_MAX made.
+// Repo `slug`'s §3b Phase 0 levers, as parseLevers gives them; an unreadable row reads as every lever off.
+export const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, 'levers')); } catch { return { on: [], unknown: [] }; } };
+// What green means for repo `slug` and the levers it runs, as the fix tries read them: { required,
+// advisory, levers } (§4 Required and Advisory checks; a row that cannot be read is empty).
+export function repoGate(slug) {
+  const list = (id) => { try { const v = repoConfigValues(slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
+  return { required: list('required-checks'), advisory: list('advisory-checks'), levers: repoLevers(slug) };
+}
 export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the

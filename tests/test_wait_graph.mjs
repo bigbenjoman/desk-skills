@@ -447,7 +447,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   writeFileSync(join(sd, 'archive-driver-stopped.json'), JSON.stringify({ at: AT }));
   t('DS-1805 AC3 a batch being archived reads archived, from its marker\'s time', j(driverState('acme__app', sd, {})), j({ state: 'archived', source: join(sd, 'archive-driver-stopped.json'), since: AT }));
 
-  // ---- review round 1: red and the fix tries read as prNeed reads them, and every edge's source and time
+  // ---- red and the fix tries read as prNeed reads them, and every edge's source and time
   const { prStates } = await import('../desk/bin/wait-graph.mjs');
   const advisoryRed = openPr(31, { checks: [{ name: 'preview', status: 'completed', conclusion: 'failure' }, { name: 'tests', status: 'completed', conclusion: 'success' }] });
   t('DS-1805 AC2 a PR failing only an advisory check is not red', j(prStates(advisoryRed, advisoryRed.pr_status, { required: ['tests'], advisory: ['preview'] })), j([]));
@@ -456,6 +456,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   const { onDisk } = await import('../desk/bin/wait-graph.mjs');
   const od = onDisk('acme__app', null, join(T, 'od'), { tickets: {} });
   t('DS-1805 AC4 a batch read with no queue path names the queue file its repo keeps', od.queue, join(process.env.DESK_HOME, 'repos', 'acme__app', 'queue.json'));
+  t('DS-1805 AC2 a repo whose rows cannot be read gives prNeed\'s gate: no checks, every lever off', j(od.gate), j({ required: [], advisory: [], levers: { on: [], unknown: [] } }));
   const bare = buildGraph([{ ...batch('acme__app', '/s/bare', { 'B-1': { state: 'parked', held_by: 'B-2', park: { question: 'held by orchestrator: blocked by B-2 — starts once their PRs merge' } }, 'B-2': { state: 'running' } }), queue: '/q/bare/queue.json', queueAt: AT }]);
   t('DS-1805 AC4 a wait the queue keeps no time for starts at the queue file\'s last write', bare.nodes.get('/s/bare\tB-1').edges[0].since, AT);
 
