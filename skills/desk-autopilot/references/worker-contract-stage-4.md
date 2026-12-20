@@ -114,15 +114,16 @@ are yours to run too, capped and locked:
   still exercises its own subject. Never weaken an assertion, skip a test, or relax your change to
   get green**: if a test genuinely asserts behaviour your change made obsolete, park and say which
   test and why.
-- **Your database variables.** Every §4 Database URL variable (`desk-env list db-url-var`) in your
-  worktree's env files points at your own per-ticket database when one was made (your briefing names
-  it), and is **blank** otherwise (§4 Local database, `desk-env get local-db`, `none`, or §3 `db-per-ticket` not `yes`). Never fill it in, never
-  copy a URL from another env file or the primary checkout, and never run §4 Database migrate
-  (`desk-env cmds db-migrate-cmd`) without a per-ticket database (it is denied). With your own database, database-backed suites are
-  safe to run against it; two integration runs in different worktrees still collide on their
-  per-worker schemas, so check nobody else is in one first (the batch notes carry the command) and
-  follow §3 `tests-shared-db`. With a blank database, a suite that needs one is a park naming the
-  suite, not a skip.
+- **Your database variables.** Each §4 Database URL variable (`desk-env list db-url-var`) in your
+  env files names your own database (your briefing gives it), or is **blank**. Never
+  fill one in or copy a URL, and never run §4 Database migrate (`desk-env cmds db-migrate-cmd`)
+  without your own database (it is denied). Suites may use your own; integration runs in two
+  worktrees collide on per-worker schemas, so check nobody else is in one (the batch notes carry
+  the command) and follow §3 `tests-shared-db`. **With a blank database, a suite
+  that needs one does not park you here**: put `not run locally: no per-ticket database; CI's
+  "<check>" covers it` (a §4 Required checks item) in the PR's Testing, open your draft PR, finish
+  the rest and **park last**: `AUTOPILOT_PARK_CLEARS_WHEN: check "<check>" on pr <n>
+  passes`. With no such check, park here naming the suite.
 
 **A CI or end-to-end run you ask for is the narrowest one that covers your change.** Whether you park
 asking for a run or run one of the §4 Worker workflows commands your settings allow, the request
