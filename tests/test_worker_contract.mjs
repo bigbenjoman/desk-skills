@@ -211,8 +211,8 @@ t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.inc
   t('DS-1651 the old park-before-PR rule is gone', s4.includes('a suite that needs one is a park naming the suite, not a skip'), false);
 }
 
-// DS-1756: other desk comments (a priority note) carry the bare marker, so Stage 8 skips its comment
-// only where one carries the marker and the PR link, as desk-jira's Idempotency does.
+// Other desk comments (a priority note) carry the bare marker, so Stage 8 skips its comment only
+// where one carries the marker and the PR link, as desk-jira's Idempotency does.
 {
   const flat = (s) => s.replace(/\s+/g, ' ');
   const stage8 = flat(read('worker-contract-stage-8.md'));
