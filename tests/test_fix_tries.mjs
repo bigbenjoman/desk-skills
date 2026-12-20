@@ -17,6 +17,7 @@ import {
   namedSuite,
 } from '../desk/bin/diagnose.mjs';
 import {
+  NO_FAILURE_MARKERS,
   errorLinesIn,
   pathsIn,
   readError,
@@ -46,6 +47,7 @@ import {
   budgetSpent,
   budgetTries,
   captureTry,
+  cleanApprovalText,
   confirmMergeable,
   conflictFix,
   conflictSpent,
@@ -119,6 +121,7 @@ import {
   verdictHandle,
 } from '../desk/bin/pass/shared.mjs';
 import {
+  THREADS_QUERY,
   externalReview,
   localReviewSet,
   readThreads,
@@ -132,6 +135,7 @@ import {
 } from '../desk/bin/undraft.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import {
+  PULLBOT_APPROVAL,
   PULLBOT_CLEAN_COUNTS,
   PULLBOT_SHA,
   pullbotRound,
@@ -1476,6 +1480,48 @@ t('#1249 counts that leave a severity unnamed are feedback', bodyFeedback('p1=0 
 t('#1249 counts all 0 decide, whatever the body lists', bodyFeedback('p0=0 p1=0 p2=0\n- P1 src/a.ts:10 race\n  — refuted. The lock at src/a.ts:20 serialises it.'), false);
 t('#737 externalTry is undefined with no external check red', externalTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE }), undefined);
 t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'tests', status: 'in_progress' }, red('🔐 Review gate', '88')]), extCtx(extPl([bot(HEAD, 'P0')]))), null);
+// DS-1780: PullBot's review at a head merges from the base alone moved there, listing the findings its
+// review of the earlier head did, which a reply posted after that review already answered: no fix try,
+// the person asks for a fresh review.
+{
+  const pbBody = (sha) => [pullbotRound(sha, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` the PR description omits `retryCap`'].join('\n');
+  const at = (r, when, oid) => ({ ...r, submittedAt: when, commit: { oid } });
+  const pl = ({ reviews, comments = [], edited = null, pushed = '2026-12-01T12:00:00Z' }) => {
+    const p = extPl(reviews);
+    Object.assign(p.data.repository.pullRequest, { comments: { nodes: comments }, commits: { nodes: [{ commit: { oid: HEAD, committedDate: pushed } }] }, ...(edited ? { lastEditedAt: edited.at, editor: { login: edited.by, __typename: edited.type ?? 'User' } } : {}) });
+    return p;
+  };
+  const carriedRvs = [at(bot(OLD_737, pbBody(OLD_737), 'COMMENTED', 'R1'), '2026-12-01T10:00:00Z', OLD_737), at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)];
+  const reply = { id: 'C1', author: { login: 'avr' }, body: 'Fixed: the description now names retryCap', createdAt: '2026-12-01T11:00:00Z' };
+  const ext = (payload, o = {}) => externalTry(tk(), extRed, { ...extCtx(payload), mergedOnly: () => true, ...o });
+  const c = ext(pl({ reviews: carriedRvs, comments: [reply] }));
+  t('DS-1780 AC1 a carried-forward review a reply already answered spends no fix try: the person asks for a fresh review', `${c?.call} | ${/carries its review of c{12} forward through a merge from the base alone, with the same findings, and avr's comment at 2026-12-01T11:00:00Z posted after that review already answers them: ask agent-pullbot for a fresh review of the head/.test(c?.why ?? '')}`, 'stuck | true');
+  t('DS-1780 AC1 an edit of the PR body after the review answers it too', ext(pl({ reviews: carriedRvs, edited: { by: 'avr', at: '2026-12-01T11:30:00Z' } }))?.call, 'stuck');
+  t('DS-1780 the review read names the prior review and the reply', JSON.stringify([externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').prior?.head === OLD_737, externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').replies]), JSON.stringify([true, [{ by: 'avr', at: '2026-12-01T11:00:00Z', what: 'comment' }]]));
+  t('DS-1780 with no reply after the earlier review, the try goes as before', ext(pl({ reviews: carriedRvs }))?.call, 'requeue');
+  t('DS-1780 nor does the bot\'s own comment count as a reply', ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'agent-pullbot' } }] }))?.call, 'requeue');
+  t('DS-1780 nor another bot\'s comment or body edit', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'vercel' } }, { ...reply, id: 'C2', author: { login: 'preview', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'github-actions', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 an app bot outside BOT_LOGINS is known by the __typename the read selects, on a comment and a body edit', [/comments\(last:\d+\)\{nodes\{id author\{login __typename\}/.test(THREADS_QUERY), /editor\{login __typename\}/.test(THREADS_QUERY), ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'linear', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'linear', type: 'Bot', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'true,true,requeue,requeue');
+  t('DS-1780 nor a reply before the earlier review, or after the push', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T09:00:00Z' }] }))?.call, ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T12:01:00Z' }] }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 a head with a commit of the PR\'s own since gets its try', ext(pl({ reviews: carriedRvs, comments: [reply] }), { mergedOnly: () => false })?.call, 'requeue');
+  const otherBody = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/b.ts:9` the export job logs `apiToken` in plain text'].join('\n');
+  t('DS-1780 findings that differ from the earlier review get their try', ext(pl({ reviews: [carriedRvs[0], at(bot(HEAD, otherBody, 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)], comments: [reply] }))?.call, 'requeue');
+  const fresh = [...carriedRvs, at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R3'), '2026-12-01T13:00:00Z', HEAD)];
+  t('DS-1780 a fresh review at the head, the bot\'s second there, gets its try', ext(pl({ reviews: fresh, comments: [reply] }))?.call, 'requeue');
+  t('DS-1780 git is not read where no reply answers the review', ext(pl({ reviews: carriedRvs }), { mergedOnly: () => { throw new Error('asked'); } })?.call, 'requeue');
+}
+// DS-1711: a clean PullBot approval in its own words (no counts, no marker) is no feedback.
+const approved1711 = `PullBot reviewed ${HEAD.slice(0, 7)} and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot`;
+const protLine1711 = 'Approval required — 2 protected file(s): `prisma/migrations/1_init/migration.sql`, `prisma/schema.prisma`';
+const ex1711 = externalTry(tk(), pr([ok('tests'), { ...red('🔐 Review gate', '88'), errors: [protLine1711] }]), extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])));
+t('DS-1711 AC1 a clean approval at the head starts no feedback try', ex1711?.call === 'requeue' || ex1711?.feedback === true, false);
+t('DS-1711 AC2 red on a protected-path approval, it is stuck on that approval, as a red check needs-you reads', ex1711?.why, 'still red: its "🔐 Review gate" check asks a person\'s approval for protected files, and agent-pullbot reviewed the head with nothing to work');
+t('DS-1711 with no approval asked, a clean approval is a red check with nothing to work, as before', /re-run the check if its run started before that review/.test(externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])))?.why ?? ''), true);
+t('DS-1711 an approval listing an open finding is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, with one fix first:\n- P1 `src/a.ts:3` drops the row', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 an approval asking for a change in prose is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, but please rename the helper before it merges.', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
+t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
+t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.', 'Approved. No issues apart from the missing null check in parse.', 'Approved. I found no issues in the parser, the retry loop never exits.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false,false,false');
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.
@@ -1731,6 +1777,24 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+
+  // DS-1776: a Playwright job's failed log, passed and skipped titles naming errors beside two failures.
+  const E2E = readFileSync(new URL('./fixtures/ds-1776-e2e-log.txt', import.meta.url), 'utf8');
+  const e2eLines = errorLinesIn(E2E);
+  t('DS-1776 AC1 an end-to-end log\'s error lines are its failure headings, their Error lines, then a failed mark', e2eLines.join('|'), [
+    '1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code', 'Error: expect(received).toBe(expected) // Object.is equality',
+    '2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation', 'Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)',
+    '✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)'].join('|'));
+  t('DS-1776 AC2 no passed or skipped test is quoted', e2eLines.some((l) => /^[✓-]\s|declined|failed upload|validation error|error report|404 page/.test(l)), false);
+  const e2eCall = (lines) => fixCall(tk({ fix_tries: spentTries }), pr([named({ error: null, errors: [], log_errors: lines })]), ctx());
+  t('DS-1776 AC4 the failed test\'s rate limit now reaches the fix call', e2eCall(e2eLines)?.why.includes('names a rate limit ("Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)")'), true);
+  const e2eBrief = fixBrief(tk({ fix: e2eCall(errorLinesIn(E2E.replace('429 Too Many Requests (rate limit exceeded)', 'the inbox stayed empty'))).fix }));
+  t('DS-1776 AC4 the extra try\'s brief quotes the failures', e2eBrief.includes('- tests: Error: Email provider rejected the send: the inbox stayed empty'), true);
+  t('DS-1776 AC4 and no passed or skipped test', /retries a failed upload|emails the error report|card is declined|validation error/.test(e2eBrief), false);
+  const unmarked = errorLinesIn(['Running 2 tests using 1 worker', '  -  1 [chromium] › a.spec.ts:3:7 › a › reports an error', 'Error: worker process exited unexpectedly', '  1 skipped', '  1 interrupted', '##[error]Process completed with exit code 1.']
+    .map((l) => `e2e\tRun\t2026-12-18T10:00:00.0Z ${l}`).join('\n'));
+  t('DS-1776 AC3 with no failure marker, the log\'s last lines and a line saying so', unmarked.join('|'), ['Running 2 tests using 1 worker', 'Error: worker process exited unexpectedly', '1 skipped', '1 interrupted', NO_FAILURE_MARKERS].join('|'));
+  t('DS-1776 out of scope: another runner\'s log is read as before', errorLinesIn('job\tRun\t2026-11-04T10:00:00.000Z ✓ passes\njob\tRun\t2026-11-04T10:00:01.000Z ReferenceError: x').join('|'), 'ReferenceError: x');
 }
 
 // Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the

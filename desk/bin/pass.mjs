@@ -78,8 +78,8 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  redSigField,
   repairAfter,
+  repairFields,
   repairTicket,
   repairTriage,
   setupOnly,
@@ -2655,12 +2655,12 @@ function onBranchPr(t, fields, decide) {
 // and reviews count as the user's own (E.verdictLogins), or null unread.
 const conflictHandle = E.verdictLogins();
 // What a finished ticket's done line says of its review, read from its PR at its head (doneVerdictLine).
-// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle):
-// on a cloud ticket's PR, its opener's too.
+// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
 function prVerdict(pr, t = null) {
   if (!conflictHandle) return 'review read from the PR: unread, no GitHub handle to read verdicts by (§1)';
   try {
-    return doneVerdictLine(JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true })), verdictHandle(t, pr, conflictHandle));
+    const view = JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true }));
+    return doneVerdictLine(view, verdictHandle(t, pr, conflictHandle, view?.reviews));
   } catch (e) { return `review read from the PR: unread (${String(e?.message ?? e)})`; }
 }
 // The ticket a phase's `pr-verdict` step names, from the phase's own snapshot.
@@ -2696,7 +2696,7 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   const verdict = (pr) => {
     if (!localReviewSet(E.configValue('local-review')) || !conflictHandle) return null;
     const fb = readFeedback(CTX, pr.number, false, t);
-    return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
+    return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle, fb.payload?.data?.repository?.pullRequest?.reviews?.nodes), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
   };
   return FACTS.onBranch(t, 'number,headRefOid,statusCheckRollup', (read) => mergePark(cond, readPr(read), { ...gateLists(), verdict, ready, merge }), { clear: grantedOnly, before: onBranchPr });
 }
@@ -5137,8 +5137,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
-  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
-  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
+  // The failure it repairs, for the cap (repairAfter), and its failed runs, which it holds while parked (sameRun).
+  if (r.ok) qTry(['set', key, ...repairFields(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
@@ -5147,7 +5147,7 @@ function admitRepairAs(key, note, after = null) {
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
   const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
-    prClosed: closedForGood });
+    prClosed: closedForGood, state: STATE });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
@@ -8450,7 +8450,7 @@ function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
-  return statusOfView(v, n, { handle: conflictHandle });
+  return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict') });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
 // (gate.mjs workflowsCache).
@@ -9013,7 +9013,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => FACTS.draft(a.pr, PR_TICK),
+  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
@@ -10029,7 +10029,7 @@ runSteps({
   decide: decideEpicPr,
   handlers: {
     ...OUT_HANDLERS,
-    feedback: (a) => readFeedback(CTX, a.pr),
+    feedback: (a) => readFeedback(CTX, a.pr, false, null, a.fresh),
     verdict: ({ fb }) => {
       const git = (args) => shOut('git', ['-C', MAIN, ...args]);
       // The epic PR is no ticket, so it reads the review-reuse lever from the row, not a pin.
@@ -10589,9 +10589,9 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
-    // was waiting on it, not only this pass's own suite starts ahead.
+    // The suite-bound tickets the test-lock queue held (held_by counts them under slots), and whether a run was waiting on it, not only this pass's own suite starts ahead.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
+    ...(lockWhy ? { borrow_lock: lockWhy } : {}), // why the pass could not take the borrow lock, naming its holder where it recorded itself (borrow.mjs takeSlotLocks)
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),

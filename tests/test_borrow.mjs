@@ -14,6 +14,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -491,6 +492,32 @@ const second = await B.takeBorrowLock({ waitMs: 300, pollMs: 20, pid: process.pi
 t('a live holder is given up on after the wait, naming it', second.ok === false && second.why.includes(`pid ${process.pid}`), true);
 taken.release();
 t('the lock is released', existsSync(join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d')), false);
+
+// A pass names the machine-wide lock's holder by repo, batch and when it took the lock.
+{
+  process.env.DESK_BATCH = 'batch-17';
+  const machineDir = join(env.DESK_LOCK_DIR, 'desk-borrow.lock.d');
+  const before = Date.now();
+  const holder = await B.takeSlotLocks({ slug: 'acme__a', waitMs: 2000, pollMs: 20 });
+  const what = readFileSync(join(machineDir, 'what'), 'utf8');
+  const match = /^acme\/a's pass \(batch batch-17\), holding it since (.+Z)$/.exec(what);
+  t('DS-1771 AC1 a pass records its repo, batch and since-when beside the lock', match != null, true);
+  t('DS-1771 AC1 the recorded time is when the lock was taken', Date.parse(match?.[1]) >= before - 1000 && Date.parse(match?.[1]) <= Date.now() + 1000, true);
+  const waiter = await B.takeSlotLocks({ slug: 'acme__b', waitMs: 40, pollMs: 10, pid: process.pid + 1 });
+  t('DS-1771 AC2 a pass that gives up names the holder', waiter.why, `the borrow lock is held by ${what} (pid ${process.pid}; waited 0s)`);
+  rmSync(join(machineDir, 'what'));
+  const fallback = await B.takeSlotLocks({ slug: 'acme__b', waitMs: 40, pollMs: 10, pid: process.pid + 1 });
+  t('DS-1771 AC3 a missing holder record falls back to the pid wording', fallback.why, `the borrow lock is held by pid ${process.pid} (waited 0s)`);
+  mkdirSync(join(machineDir, 'what'));
+  const unreadable = await B.takeSlotLocks({ slug: 'acme__b', waitMs: 40, pollMs: 10, pid: process.pid + 1 });
+  t('DS-1771 AC3 an unreadable holder record falls back too', unreadable.why, `the borrow lock is held by pid ${process.pid} (waited 0s)`);
+  holder.release();
+  delete process.env.DESK_BATCH;
+  const standing = await B.takeSlotLocks({ slug: 'acme__a', waitMs: 2000, pollMs: 20 });
+  t('DS-1771 AC1 a standing-batch pass names its batch as the standing batch',
+    /^acme\/a's pass \(the standing batch\), holding it since .+Z$/.test(readFileSync(join(machineDir, 'what'), 'utf8')), true);
+  standing.release();
+}
 
 // A slow pass in one repo holds the machine-wide lock only while it counts and claims (takeSlotLocks):
 // its repo's lock stays held while it starts workers, and its claim counts as running elsewhere.

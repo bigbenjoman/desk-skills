@@ -2,6 +2,7 @@
 // (screen-spec §6.7), the Usage tab's tokens by day and top tickets (§11.1) and the Bills tab (§11.2).
 // The figures are token-log.mjs's and desk-q-model.mjs billsJson's; this file only words and draws them.
 import { useRef, useState } from 'react';
+import { Field, Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
 import { useRead } from './fetch-json.js';
 import { TicketLink } from './frame.jsx';
 import { Icon } from './icons.jsx';
@@ -36,15 +37,25 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const Unknown = ({ muted = false }) => (
   <span title={UNKNOWN_TIP} data-unknown="" className={`cursor-help underline decoration-dotted underline-offset-3 ${muted ? 'text-muted-fg' : ''}`}>unknown</span>
 );
-const Stat = ({ label, children }) => (
-  <div className="flex flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums">{children}</span></div>
+// A total, or with no value a dash (held while pending): an unanswered read's error goes once under the row.
+const Stat = ({ label, children, pending = false, missing = false }) => (
+  <div className="flex w-32 shrink-0 flex-col"><span className="text-xs text-muted-fg">{label}</span><span className="text-2xl font-semibold tracking-tight tabular-nums"><Field value={pending || missing ? null : children} pending={pending} width="100%" /></span></div>
 );
 
 // The ticket's Cost tab: its rounds' totals, then one row per round, an unrecorded one unknown.
-export function CostTab({ ticket, get, base }) {
-  const [read] = useRead(get, `${base}/cost`, (m) => ({ error: m === null ? `The server didn't answer, so ${ticket}'s cost can't be read.` : m || `${ticket}'s cost can't be read.` }), [ticket]);
-  if (!read) return <p role="status" className="m-0 p-5 text-[13px] text-muted-fg">Reading {ticket}'s cost…</p>;
-  if (read.error) return <div className="p-5"><p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p></div>;
+export function CostTab(props) {
+  return <div className="flex min-h-full flex-col">
+    <PaneHead title="Cost"><ResourceStamp url={`${props.base}/cost`} /></PaneHead>
+    <CostBody {...props} />
+  </div>;
+}
+
+function CostBody({ ticket, get, base }) {
+  const [read, refresh] = useRead(get, `${base}/cost`, (m) => ({ error: m === null ? `The server didn't answer, so ${ticket}'s cost can't be read.` : m || `${ticket}'s cost can't be read.` }), [ticket]);
+  if (!read || read.error) return <div className="flex max-w-[860px] flex-col gap-3.5 p-5">
+    <div className="flex gap-7">{['Tokens', 'Notional', 'Wall'].map((label) => <Stat key={label} label={label} pending={!read} missing={!!read} />)}</div>
+    {read && <Unanswered error={read.error} retry={refresh} />}
+  </div>;
   if (!read.rounds.length) {
     return <div className="p-5"><p data-cost-state="none" className="m-0 text-sm text-muted-fg">No rounds recorded yet. A round's cost is recorded when its worker finishes.</p></div>;
   }
@@ -89,7 +100,7 @@ const UNREADABLE = "Costs can't be read.";
 // The costs read Usage & costs draws from: [read, refresh, kept] for `days` and one repo's slug or all;
 // another range or repo keeps the last figures (kept) until its own answer.
 export const useCosts = (get, days, repo) => useRead(get, `/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`,
-  (m, was) => ({ ...(was ?? {}), error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
+  (m) => ({ error: m === null ? "The server didn't answer, so costs can't be read." : m || UNREADABLE }), [], { keep: true });
 
 // Every caller's tokens for `days` (desk-ui.mjs GET /api/costs/callers), none while `on` is false.
 export const useCallers = (get, days, on) => useRead(get, on ? `/api/costs/callers?days=${days}` : null,
@@ -161,8 +172,9 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-const Skeleton = ({ h = 'h-[230px]' }) => <div aria-busy="true" aria-label="Loading" className={`${h} animate-pulse rounded-md bg-muted`} />;
-const Failed = ({ children }) => <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{children}</p>;
+const Skeleton = ({ h = 'h-[230px]' }) => <Hold className={`block w-full ${h}`} />;
+// A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
+const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
   return (
     <div className="flex flex-wrap items-center gap-4 text-xs text-muted-fg" data-legend="">
@@ -176,7 +188,7 @@ function Legend({ series }) {
 // caller from the session transcripts (`callers`, all repos), or the model each worker round ran on.
 // `days` and `repo` are the choice the controls show; `drawn` ({ days, repo }) and `callersDays` the range
 // and repo the figures on screen were read for, which differ while a new choice's read is out.
-export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {}, drawn = { days, repo }, callersDays = days }) {
+export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos, view = 'repo', setView = () => {}, drawn = { days, repo }, callersDays = days, retry, retryCallers }) {
   const tk = read?.tokens;
   const t = tk?.total;
   const byCaller = view === 'caller';
@@ -186,7 +198,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
     body = !callers ? <Skeleton />
-      : !callers.by_day ? <Failed>{callers.error ?? "The callers can't be read."}</Failed>
+      : !callers.by_day ? <Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed>
         : (
           <>
             <p className="m-0" data-tokens-total="">{`Tokens ${mtok(callers.total)} · every caller, from the session transcripts`}</p>
@@ -197,7 +209,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
     body = !read ? <Skeleton />
-      : !tk ? <Failed>{read.error ?? UNREADABLE}</Failed>
+      : !tk ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
         : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
           : (
             <>
@@ -236,7 +248,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
 }
 
 // The window's tokens by caller, every repo's, with each caller's cache hit and share of the total.
-export function ByCaller({ read, days }) {
+export function ByCaller({ read, days, retry }) {
   return (
     <section aria-labelledby="by-caller" className="rounded-lg border border-border">
       <div className="flex items-baseline gap-2 border-b border-border px-4 py-2.5">
@@ -244,7 +256,7 @@ export function ByCaller({ read, days }) {
         <span className="text-[12.5px] text-muted-fg">{`· last ${days} days · all repos`}</span>
       </div>
       {!read ? <div className="p-4"><Skeleton h="h-40" /></div>
-        : !read.callers ? <div className="p-4"><Failed>{read.error ?? "The callers can't be read."}</Failed></div>
+        : !read.callers ? <div className="p-4"><Failed retry={retry}>{read.error ?? "The callers can't be read."}</Failed></div>
           : (
             <table className="w-full text-[12.5px]">
               <thead className="sr-only"><tr><th>Caller</th><th>Tokens</th><th>Share</th><th>Cache hit</th></tr></thead>
@@ -278,14 +290,14 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Each repo's batch budget and how much of it its current batch has used, toned as the usage meters
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
-export function Budgets({ read }) {
+export function Budgets({ read, retry }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
       <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
         {!read ? <Skeleton h="h-16" />
-          : rows === undefined ? <Failed>{read.error ?? UNREADABLE}</Failed>
+          : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {
@@ -373,9 +385,9 @@ function triedLine(tried, label) {
 export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [tries, tryAgain] = useTryAgain(get, refresh, read);
   const [zeros, setZeros] = useState(false);
-  if (!read) return <div aria-busy="true" aria-label="Loading" className="m-5 h-40 animate-pulse rounded-md bg-muted" />;
+  if (!read) return <div className="m-5"><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
-  if (!b) return <p role="alert" className="m-5 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]">{read.error ?? UNREADABLE}</p>;
+  if (!b) return <Unanswered className="m-5" error={read.error ?? UNREADABLE} retry={refresh} />;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
   const cut = b.header.indexOf(' in ');
   const labelOf = (s) => b.suppliers?.find((x) => x.supplier === s)?.label ?? s;
@@ -408,7 +420,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             </span>
             {get && (
               <WriteButton variant="outline" disabled={busy} aria-busy={busy || undefined} onClick={() => tryAgain(s.supplier)} className="gap-1.5">
-                {busy && <Icon name="loader-circle" size={12} className="animate-spin motion-reduce:animate-none" />}Try again
+                {busy && <Hold className="size-3" />}Try again
               </WriteButton>
             )}
           </div>

@@ -116,6 +116,8 @@ function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
       setLoginItemSettings: (s) => { loginItems.push(s); },
       getLoginItemSettings: () => ({ wasOpenedAtLogin: atLogin }),
       getPath: () => userData,
+      a11y: [],
+      setAccessibilitySupportEnabled(on) { this.a11y.push(on); },
     },
   };
   return { electron, ipc, appEvents, windows, cookies, ses, opened, notes, badges, natives, trays, shortcuts, loginItems, completed: () => completed, sending: () => sending,
@@ -578,6 +580,9 @@ const login = fakeElectron({ atLogin: true });
 const atLoginRun = run(login.electron, opts());
 login.ready();
 await settle();
+// DS-1787 AC4: the app turns its accessibility tree on once it is ready, before any window opens, so
+// macOS accessibility clients (computer use) read Desk's controls with no VoiceOver running.
+t('DS-1787 AC4 accessibility support is turned on once, when the app is ready', login.electron.app.a11y, [true]);
 t('AC12 started at login, the window starts hidden and the menu-bar icon shows', [login.windows[0]?.opts.show, login.windows[0]?.visible, login.trays.length, atLoginRun.shell.view], [false, false, 1, 'app']);
 const taken = fakeElectron({ taken: true });
 t('a hotkey another app holds leaves the popover on the icon alone', createShell(taken.electron, opts()).hotkey, false);

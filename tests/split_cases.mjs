@@ -318,6 +318,7 @@ export const SPLITS = [
       // a saved design is published to its design ref, never committed on the ticket's branch
       ['DS-1292', '**A Claude Design canvas is saved into the repo (Stages 0–1).**', 1],
       ['DS-1292', 'Then, on the branch after Stage 1:', 1],
+      ['DS-1756', 'comments and search for it before posting', 1], // other desk comments carry the marker too, so the check matches the PR link
     ],
   },
   {

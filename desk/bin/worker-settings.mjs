@@ -267,7 +267,9 @@ const READ_DENY = [
 // This repo's credentials directory (the Jira token): the token is denied to the Read tool by name,
 // and every read command is denied an argument naming the directory, absolute or from $HOME.
 const CREDS = E.credsDir();
-const credForms = !CREDS ? [] : [CREDS, ...(tilde(CREDS) ? [tilde(CREDS), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${CREDS.slice(E.HOME.length)}`)] : [])];
+// A path as a command may spell it: absolute, and under $HOME also from `~`, `$HOME`, `${HOME}` and `"$HOME"`.
+const homeForms = (p) => [p, ...(tilde(p) ? [tilde(p), ...['$HOME', '${HOME}', '"$HOME"'].map((h) => `${h}${p.slice(E.HOME.length)}`)] : [])];
+const credForms = !CREDS ? [] : homeForms(CREDS);
 const CREDS_DENY = !CREDS ? [] : [`Read(${abs(CREDS)}/*token*)`, ...READS.flatMap((b) => bash(b, ...credForms.map((c) => ` *${c}*`)))];
 // The user's cloud and tool credential files, which an SDK reads when no profile or path is set: denied
 // to the Read tool, and to every read command by an argument naming one, as the env files are.
@@ -541,13 +543,15 @@ if (mode === 'triage') {
   // ---- the toolchain: exact configured commands only ------------------------------------------
   // Every spelling with-lock.sh accepts for the item's directory: relative or under this worktree's
   // absolute path, the `--` optional, and at the root no --cwd at all.
-  const lockForms = (lock, dir, cmd) => {
-    const cwds = dir === '.' ? ['.', WT] : [dir, `${WT}/${dir}`];
-    return BIN_FORMS.flatMap((b) => withPrefix(cmd).flatMap((c) => [
-      ...(dir === '.' ? [`${b}/with-lock.sh ${lock} ${c}`, `${b}/with-lock.sh ${lock} -- ${c}`] : []),
-      ...cwds.flatMap((d) => [`${b}/with-lock.sh ${lock} --cwd ${d} -- ${c}`, `${b}/with-lock.sh ${lock} --cwd ${d} ${c}`]),
-    ]));
+  // The worktree is spelt as given or as its real path (WTS).
+  const lockHeads = (lock, dir) => {
+    const cwds = dir === '.' ? ['.', ...WTS] : [dir, ...WTS.map((w) => `${w}/${dir}`)];
+    return BIN_FORMS.flatMap((b) => [
+      ...(dir === '.' ? [`${b}/with-lock.sh ${lock}`, `${b}/with-lock.sh ${lock} --`] : []),
+      ...cwds.flatMap((d) => [`${b}/with-lock.sh ${lock} --cwd ${d} --`, `${b}/with-lock.sh ${lock} --cwd ${d}`]),
+    ]);
   };
+  const lockForms = (lock, dir, cmd) => withPrefix(cmd).flatMap((c) => lockHeads(lock, dir).map((h) => `${h} ${c}`));
   const probeBins = new Set();
   // §4 Install takes no arguments of the worker's unless §3 worker-dependency-install is `yes`:
   // `npm install <pkg>` is a new dependency, so the configured command is allowed exactly. Wrapped
@@ -819,15 +823,25 @@ if (mode === 'triage') {
   // Screenshot and image scripts, only under the browser lock and only from this worktree: a script at
   // its root or under node_modules (Playwright), a Storybook or Playwright binary, or a Python script.
   // Any script there that captures a screenshot or generates an image file runs by these same rules.
+  // Each in every spelling with-lock.sh takes at the worktree root: bare, after `--`, or after
+  // `--cwd .` or `--cwd <this worktree>` with or without the `--` (DS-1755). No other --cwd, so `./`
+  // is always this worktree's root.
   const SHOT_TOOLS = ['playwright', 'storybook', 'test-storybook', 'storycap'];
   const PYTHONS = ['python', 'python3', 'uv run python', 'uv run python3', '.venv/bin/python', `${WT}/.venv/bin/python`];
-  const shots = BIN_FORMS.flatMap((b) => [
-    ...withPrefix(`node ${WT}/`).map((c) => `Bash(${b}/with-lock.sh browser ${c}*)`),
-    ...withPrefix('node ./').map((c) => `Bash(${b}/with-lock.sh browser ${c}*)`),
-    ...NODE_BIN.flatMap((n) => SHOT_TOOLS.map((t) => rule(`${b}/with-lock.sh browser ${n}${t}`, ''))),
-    ...PYTHONS.flatMap(withPrefix).flatMap((py) => [`Bash(${b}/with-lock.sh browser ${py} ${WT}/*)`, `Bash(${b}/with-lock.sh browser ${py} ./*)`]),
+  const shots = lockHeads('browser', '.').flatMap((h) => [
+    ...withPrefix(`node ${WT}/`).map((c) => `Bash(${h} ${c}*)`),
+    ...withPrefix('node ./').map((c) => `Bash(${h} ${c}*)`),
+    ...NODE_BIN.flatMap((n) => SHOT_TOOLS.map((t) => rule(`${h} ${n}${t}`, ''))),
+    ...PYTHONS.flatMap(withPrefix).flatMap((py) => [`Bash(${h} ${py} ${WT}/*)`, `Bash(${h} ${py} ./*)`]),
   ]);
   grant('worker-screenshots', shots, []);
+  // Nothing under the browser lock names a secret, whatever the row says: the credentials folder, the
+  // §4 Staging bypass token's file or an env file, as the read commands are refused them. A capture
+  // reaches a protected preview through preview-bypass.mjs, which reads the token inside the script.
+  const bypass = (() => { const v = cfg('staging-bypass'); return v && !E.isNone(v) ? E.expandHome(v) : null; })();
+  const secretArgs = [...credForms, ...(bypass ? homeForms(bypass) : []), '.env',
+    ...new Set(ENV_FILES.map((p) => p.split('/').pop()))];
+  deny.push(...BIN_FORMS.flatMap((b) => secretArgs.map((s) => `Bash(${b}/with-lock.sh browser *${s}*)`)));
 
   // Reading the public web: searching, and fetching any URL on any host by GET (no domain limit).
   grant('worker-web-read', ['WebSearch', 'WebFetch']);

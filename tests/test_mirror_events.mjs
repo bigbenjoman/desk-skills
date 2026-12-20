@@ -263,6 +263,24 @@ const ok = (...hints) => ({ ok: true, hints, unread: 0 });
   t('AC5 health has no relay note on events', H.mirrorEventsNotes({ root, now: at(14.6) }), []);
 }
 
+// ---- on events, a stored UNKNOWN merge state is read again at the next cycle --------------------
+{
+  const { root, w, turn } = setup('unknown', [{ ...node(1), mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }, node(2, { head: 'shaB' })]);
+  turn(at(0.5), ok(beat(at(0.5))));
+  turn(at(1), null, true);
+  w.prs[0] = node(1);
+  w.calls.length = 0;
+  turn(at(1.9), { ...ok(), began: at(1.8) });
+  turn(at(2), null, true);
+  t('DS-1788 AC2 an events cycle reads whole the PR GitHub answered UNKNOWN for, and nothing else', w.calls, [{ kind: 'whole', numbers: [1] }]);
+  const prs = S.readPrs(REPO.slug, root).prs;
+  t('DS-1788 AC2 its stored merge state is the one read; the other PR counts current as before',
+    [prs[1].value.merge_state, prs[1].value.mergeable, prs[1].source, prs[2].source], ['CLEAN', 'MERGEABLE', 'hint', 'events']);
+  w.calls.length = 0;
+  turn(at(3), null, true);
+  t('DS-1788 AC2 once known, the next events cycle reads nothing', w.calls.length, 0);
+}
+
 // ---- AC6: the queue back after a gap reconciles every repo before its hints are handled ---------------------
 {
   const { w, ev, turn } = setup('ac6');

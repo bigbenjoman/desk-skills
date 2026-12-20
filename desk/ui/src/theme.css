@@ -142,3 +142,11 @@
   /* Settings · App · Density Compact (screen-spec §9.2): everything drawn a little tighter. */
   html[data-density="compact"] body { zoom: 0.92; }
 }
+
+/* Loading ink never pulses or changes the space reserved for a late figure. */
+.desk-hold { display:inline-block; position:relative; min-height:1em; vertical-align:middle; }
+.desk-placeholder { display:block; position:absolute; inset:0; border-radius:3px; background:var(--muted); }
+.desk-field { min-height:1lh; vertical-align:middle; display:inline-flex; flex-direction:column; flex-shrink:0; font-variant-numeric:tabular-nums; }
+.desk-field > .desk-hold { min-height:1lh; }
+.desk-read-stamp { display:inline-flex; min-height:1.25rem; margin-left:auto; align-items:center; }
+.desk-resource-stamp { display:inline-flex; width:28rem; max-width:50%; min-height:1.25rem; flex-shrink:0; white-space:nowrap; }
