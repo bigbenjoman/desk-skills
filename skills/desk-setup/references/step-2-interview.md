@@ -72,7 +72,11 @@ dev-server port (asked on their own, as the core says), and the Phase 0 levers a
 **Codex review's models on a new config.** Write the row's Recommended value with each `default`
 model replaced by the one `node ~/.claude/desk/bin/codex-catalog.mjs default` prints: the Codex
 login's catalog default. Where it prints nothing (the catalog is unreadable), `default` stays. A
-re-run keeps the row as it is.
+re-run keeps the row as it is. Either way, once the row is written run
+`node ~/.claude/desk/bin/codex-catalog.mjs check` and warn the user of each `CODEXCAT FAIL` line, as it
+prints it: the row names a model the reviews login's catalog does not list, so reviews run that role
+at another model the login serves, and autopilot spawns refuse until the row names one it lists (or
+`default`). Offer to set it to one of the models the line lists.
 
 **Before the autopilot round, or a start-point table that writes `autopilot-workers` `yes`, say this
 plainly:** autopilot runs detached `claude -p` workers, one
