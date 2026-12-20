@@ -127,7 +127,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1761 six ready PRs held behind the first in order, as the driver says it now, are no stall, from its record or its log', j(pass('HELD, not updated this loop')), j([[], []]));
   t('DS-1761 as it said it on 11 Dec, with no hold, all six were', j(pass('not updated this loop')), j([SIX.map(([pr]) => pr), SIX.map(([pr]) => pr)]));
 }
-// ---- DS-1784: the twelve stalls of 11 Dec, each at the time the pass reported it -------------------------
+// ---- DS-1784: the thirteen stalls of 11 Dec, each at the time the pass reported it -----------------------
 // Each PR's head, when it went ready, when the stall was reported and what the driver last said of it, from
 // the findings and merge-driver.log; `ask` is when the driver asked the pass for the PR's sync try.
 {
@@ -143,6 +143,8 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     [2547, 'DS-1569', '55c32574a', '09:10:59', '09:28:52', `${moved('desk/bin/ci-commands.mjs, desk/bin/desk-ci.mjs, desk/bin/desk-env-cli.mjs and 5 more', '1568b7aa1')}, and it is not next in order (#2534 is first) — not updated this loop`],
     [2548, 'DS-1559', '85c7c16c1', '09:31:45', '09:49:19', `${moved('desk/bin/covered.mjs, desk/bin/intake.mjs, tests/prose_code.covers and 2 more', '75eaeafd7')}, and it is not next in order (#2531 is first) — not updated this loop`],
     [2529, 'DS-1556', 'd0f9cc5b6', '10:13:10', '10:31:19', `${moved('desk/bin/github-signin.mjs, desk/bin/health.mjs, desk/bin/needs-you.mjs and 4 more', '7d115a6e3')}, and it is not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop`],
+    // DS-1793: held for the rest of the UTC day by the update cap, reported after the twelve above.
+    [2539, 'DS-1564', '838a527c0', '16:11:44', '16:29:31', `${moved('desk/bin/batch.mjs, tests/test_batch.mjs', '95e44a36a')}, and it is not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop`],
     [2529, 'DS-1556', '47f86eb6f', '08:27:44', '09:28:52', 're-check -> sync try asked of the pass at 47f86eb6f: a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges main in and runs them (the pass\'s sync try) rather than gh pr update-branch', '09:28:10'],
     [2536, 'DS-1561', '619dca58f', '11:51:50', '12:07:17', `${moved('desk-config.md, desk/bin/desk-env-cli.mjs, desk/bin/lever-changes.mjs and 10 more', 'fa3b6f5f0')}; update already requested at 619dca58f — waiting for it`, '11:53:00'],
   ];
@@ -153,7 +155,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     return mergeStalls({ tickets: [ticket], said: { [pr]: { at: day(at) - 30_000, lines: [`#${pr} ${line.startsWith('re-check') ? '' : `green at ${h}, `}${line}`] } }, seen: { [pr]: { head, since: day(since) } }, now: day(at), green }).stalls.length;
   };
   const turn = cases.filter((c) => !c[6]);
-  t('DS-1784 the ten held behind the PR first in order, as the driver said it then, read as stalls', j(turn.map((c) => stalls(...c.slice(0, 6)))), j(turn.map(() => 1)));
+  t('DS-1784 the eleven held behind the PR first in order or the update cap, as the driver said it then, read as stalls', j(turn.map((c) => stalls(...c.slice(0, 6)))), j(turn.map(() => 1)));
   t('DS-1784 as the driver says it now, HELD, none is', j(turn.map((c) => stalls(...c.slice(0, 5), c[5].replace(/ — not updated this loop$/, ' — HELD, not updated this loop')))), j(turn.map(() => 0)));
   const asked = cases.filter((c) => c[6]);
   t('DS-1784 the two waiting on a sync try asked of the pass read as stalls with no ask recorded on the ticket', j(asked.map((c) => stalls(...c.slice(0, 6)))), j([1, 1]));
