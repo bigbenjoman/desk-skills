@@ -535,6 +535,9 @@ export const redSigField = (r) => `red_sig=${JSON.stringify(redSignature(r))}`;
 const runKey = (url) => (url ? runIdFrom(url) ?? String(url) : null);
 export const redRuns = (r) => [...new Set((r?.checks ?? []).map((c) => runKey(c?.url)).filter(Boolean))];
 export const redRunsField = (r) => `red_runs=${JSON.stringify(redRuns(r))}`;
+// Both pairs the pass sets on a repair it admits for red `r`: its failure, for the cap, and its failed runs,
+// so a later red on the same run is held by it while it is parked (pass/base-repair-stalled.mjs).
+export const repairFields = (r) => [redSigField(r), redRunsField(r)];
 // Whether repair row `t` is of a failed run red `r` names: one it was admitted for (`red_runs`) or told of
 // since (`red_again`, the pass's note of a later red). A row with neither names no run, so it is of none.
 export function sameRun(t, r) {

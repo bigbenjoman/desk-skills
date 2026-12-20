@@ -78,9 +78,8 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  redRunsField,
-  redSigField,
   repairAfter,
+  repairFields,
   repairTicket,
   repairTriage,
   setupOnly,
@@ -5138,9 +5137,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
-  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
-  // And its failed runs, so a later red on the same run is held by it while it is parked (sameRun).
-  if (r.ok) qTry(['set', key, redSigField(BASE_RED), redRunsField(BASE_RED)]);
+  // The failure it repairs, for the cap (repairAfter), and its failed runs, which it holds while parked (sameRun).
+  if (r.ok) qTry(['set', key, ...repairFields(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its

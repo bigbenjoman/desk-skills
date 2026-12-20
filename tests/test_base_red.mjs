@@ -1438,11 +1438,11 @@ else process.exit(1);
     assert.deepEqual(redSignature(st([], [])), ['tests||']);
   });
   test('DS-1778 the failed runs the pass writes on a repair row come back as sameRun reads them', () => {
-    const { redRunsField, sameRun } = mod;
+    const { repairFields, redSignature, sameRun } = mod;
     const red = { ...rec, checks: [{ name: 'CI gate', sha: sha('b'), url: 'https://github.com/o/r/actions/runs/41/job/1' }, { name: 'deploy', sha: sha('b'), url: 'https://ci.example.com/build/9' }] };
     const t = { key: 'k', state: 'parked' };
-    applySet(t, [redRunsField(red)]);
-    assert.deepEqual(t.red_runs, ['41', 'https://ci.example.com/build/9']);
+    applySet(t, repairFields(red));
+    assert.deepEqual([t.red_runs, t.red_sig], [['41', 'https://ci.example.com/build/9'], redSignature(red)]);
     // The same run read again, its failed job re-run (a new job id under the run's id), is the same run.
     assert.equal(sameRun(t, { checks: [{ name: 'CI gate', url: 'https://github.com/o/r/actions/runs/41/job/7' }] }), true);
     assert.equal(sameRun(t, { checks: [{ name: 'CI gate', url: 'https://github.com/o/r/actions/runs/42/job/1' }] }), false);
