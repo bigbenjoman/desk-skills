@@ -3929,7 +3929,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const f = queueCmd(r, ['set', ticket, `fix=${JSON.stringify({ ...fix, ...classed, at: new Date(now).toISOString() })}`]);
     if (!f.ok) return `its fix was refused: ${f.out}`;
     const q = queueCmd(r, ['requeue', ticket]);
-    if (!q.ok) { queueCmd(r, ['set', ticket, 'fix=null']); return `the requeue was refused: ${q.out}`; }
+    if (!q.ok) return `the requeue was refused: ${q.out}${queueCmd(r, ['set', ticket, 'fix=null']).ok ? '' : '; its try could not be taken back either, so a pass closes it once it is five minutes old'}`;
     try { return notQueued(JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket], fix); } catch { return notQueued(null, fix); }
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix

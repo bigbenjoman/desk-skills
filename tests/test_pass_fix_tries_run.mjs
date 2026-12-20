@@ -124,6 +124,11 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   const own = fakeCtx({ live: { 'K-2': read } });
   applyFix(own.ctx, read, 702, HEAD, stuck);
   t('DS-1781 a ticket the queue holds as the pass read it is stuck as before', own.log.waits[0]?.[1], 'K-2: STUCK — PR #702: review feedback still open after 2 fix tries: 1 unresolved thread');
+  // Left on a done ticket past the send window, its requeue never came: nothing starts it, so it is no hold.
+  const orphan = { ...read, fix: { ...person, at: '2026-12-08T11:00:00.000Z' } };
+  const left = fakeCtx({ live: { 'K-2': orphan } });
+  applyFix(left.ctx, orphan, 702, HEAD, stuck);
+  t('DS-1781 a person\'s try left unrequeued on a done ticket holds nothing', left.log.waits[0]?.[1], 'K-2: STUCK — PR #702: review feedback still open after 2 fix tries: 1 unresolved thread');
 }
 
 // The widening reads: the PR's files outside its triaged scope, and the ticket's title, from its triage record.

@@ -2316,12 +2316,17 @@ export function personFeedbackFix(t, { pr, head, threads, external = null }) {
 // A try the person sent (byPerson) that no worker has started: needs-you writes it before its requeue, so
 // nothing but its own worker ends it, whatever the ticket's own tries left.
 export const personUnstarted = (f) => !!f && !f.finished && !f.started && byPerson(f);
+// On a ticket still done, only between that write and its requeue: written longer ago than this at `at`,
+// the requeue never came (refused, or needs-you stopped), and the try is closed as any other.
+const PERSON_SEND_MS = 5 * 60_000;
+export const personSending = (f, at) => personUnstarted(f) && Date.parse(at) - Date.parse(f.at) < PERSON_SEND_MS;
 // The unfinished fix try ticket `live` (the queue as it is now) holds that `t`, the read a pass decided
-// on, did not, or a person's not yet started: that try's to carry out, so nothing decided from `t` is
-// written over it. null otherwise.
-export function queuedSince(t, live) {
+// on at `at`, did not, or a person's not yet started and not left on a done ticket: that try's to carry
+// out, so nothing decided from `t` is written over it. null otherwise.
+export function queuedSince(t, live, at) {
   const f = live?.fix;
-  return f && !f.finished && (f.at !== t?.fix?.at || personUnstarted(f)) ? f : null;
+  const person = personUnstarted(f) && (live.state !== 'done' || personSending(f, at));
+  return f && !f.finished && (f.at !== t?.fix?.at || person) ? f : null;
 }
 // Why the person's try `fix`, written and requeued (needs-you.mjs sendFix), does not start as sent, read
 // from `back`, its ticket's queue record after the requeue; null where it is triaged with that try on it,
