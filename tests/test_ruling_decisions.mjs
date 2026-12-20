@@ -1,6 +1,6 @@
 // suite: a recorded scope ruling reaches the ticket's Decisions, in its ticket file and its tracker (DS-1238)
 // layer: L2
-// covers: desk/bin/ruling-decisions.mjs desk/bin/decisions-change.mjs desk/bin/answer.mjs
+// covers: desk/bin/ruling-decisions.mjs desk/bin/decisions-change.mjs desk/bin/answer.mjs desk/bin/accept-gaps.mjs
 // The module with a stub runner standing in for gh and desk-jira, then answer.mjs as a process against a
 // scratch queue, with a stub gh on PATH holding one issue's body in a file.
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -13,7 +13,10 @@ const B = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('desk-ruling-');
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k) || k === 'CLAUDE_CODE_SESSION_ID') delete process.env[k];
 
-const { settlesScope, answerEntry, ticketDecisions } = await import('../desk/bin/decisions-change.mjs');
+const { settlesScope, answerEntry, ticketDecisions, settledCriteria, criteriaNamed } = await import('../desk/bin/decisions-change.mjs');
+const { acceptsByLabel: byLabel, acceptedLabels, acceptComment, grantComment } = await import('../desk/bin/accept-gaps.mjs');
+// As answer.mjs asks it: the entry's labels are read as decisions-change.mjs reads them.
+const acceptsByLabel = (text) => byLabel(text, criteriaNamed);
 const { asksDecisionsEntry, asksForRuling, trackerRow, trackerDecision, recordRuling, rulingPlaced } = await import('../desk/bin/ruling-decisions.mjs');
 
 let fails = 0;
@@ -142,12 +145,13 @@ else if (a[0] === 'issue' && a[1] === 'edit') fs.writeFileSync(f, fs.readFileSyn
 else process.exit(1);
 `);
 chmodSync(join(T, 'stub', 'gh'), 0o755);
-const answer = (key, text, { edit = 'yes', file = true } = {}) => {
+const PARKED = { state: 'parked', park: { kind: 'question', question: 'is the CSV export in scope?', since: '2026-12-02T00:00:00.000Z' } };
+const answer = (key, text, { edit = 'yes', file = true, tk = PARKED } = {}) => {
   const dir = join(T, key);
   const q = join(dir, 'queue.json');
   const state = join(dir, 'state');
   mkdirSync(join(state, 'tickets'), { recursive: true });
-  writeFileSync(q, `${JSON.stringify({ version: 1, batch: 'b', tickets: { [key]: { key, lane: 'A', state: 'parked', park: { kind: 'question', question: 'is the CSV export in scope?', since: '2026-12-02T00:00:00.000Z' } } } }, null, 2)}\n`);
+  writeFileSync(q, `${JSON.stringify({ version: 1, batch: 'b', tickets: { [key]: { key, lane: 'A', ...tk } } }, null, 2)}\n`);
   const tf = join(state, 'tickets', `${key}.md`);
   if (file) writeFileSync(tf, `# ${key}\n\n## Decisions\nNone.\n`);
   const n = key.replace(/^issue-/, '');
@@ -173,6 +177,55 @@ const RULING = 'Scope ruling: the CSV export is out of scope; do it in a follow-
 {
   const a = answer('issue-1922', 'the short copy');
   t('DS-1238 AC1 an answer settling no scope writes neither', [a.r.status, a.file, a.issue, a.ticket.ruling ?? null], [0, [], [], null]);
+}
+// DS-1689: an answer accepting a gap by its label is the person's ruling, though it answers no question:
+// a ticket done on its PR, between fix tries, holds none.
+{
+  const ON_PR = { state: 'done', result: { pr: 9 } };
+  const ACCEPT = 'I accept AC2 as built';
+  const a = answer('issue-1930', ACCEPT, { tk: ON_PR });
+  t('DS-1689 AC1 an answer accepting a gap by its label, answering no question, is a dated entry in the ticket file\'s Decisions', [a.r.status, a.file], [0, [`${today} the person (answer.mjs): ${ACCEPT}`]]);
+  t('DS-1689 AC1 which desk-review reads as settling that criterion', settledCriteria(readFileSync(join(T, 'issue-1930', 'state', 'tickets', 'issue-1930.md'), 'utf8')), ['AC2']);
+  t('DS-1689 AC1 and the tracker\'s Decisions gain it where config §3 lets desk edit it', a.issue, [`${today} the person (answer.mjs): ${ACCEPT}`]);
+  const hint = answer('issue-1931', 'AC2 still fails: the badge is green', { tk: ON_PR });
+  t('DS-1689 AC1 a note naming the criterion without accepting it stays in the briefing', [hint.r.status, hint.file, hint.issue], [0, [], []]);
+  const refused = answer('issue-1932', 'I do not accept AC2 as built', { tk: ON_PR });
+  t('DS-1689 AC1 nor does one refusing the gap', [refused.r.status, refused.file], [0, []]);
+}
+t('DS-1689 AC1 an answer accepting a gap by its label', [acceptsByLabel('I accept AC2 as built'), acceptsByLabel('Accepted AC 3'), acceptsByLabel('Accepting DoD1 as it stands'), acceptsByLabel('I accept AC2 as built\nI also accept AC4')], [true, true, true, true]);
+t('DS-1689 AC1 an acceptance test or the acceptance criteria accept nothing', [acceptsByLabel('Add an acceptance test for AC2'), acceptsByLabel('AC2 is in the acceptance criteria')], [false, false]);
+t('DS-1689 AC1 nor does accept used of the code, an acceptance a word limits, or a label on a line that accepts nothing', [acceptsByLabel('AC3 still fails: the endpoint must accept a CSV upload'), acceptsByLabel('I accept AC2 as built but AC3 still needs work'), acceptsByLabel('I accept AC2 as built\nAC3 still fails'), acceptsByLabel('AC2 accepted')], [false, false, false, false]);
+t('DS-1689 AC1 nor a label in a clause after the accepting one', [acceptsByLabel('I accept AC2; AC3 fails'), acceptsByLabel('I accept AC2 as built. AC3 needs the CSV upload.')], [false, false]);
+t('DS-1689 AC1 the ready comment desk gives the person accepts each gap it lists', [acceptsByLabel(acceptComment(['PERSON\'S CALL · AC2: "the badge is grey" — open'])), acceptsByLabel(acceptComment(['AC2: "the badge is grey"', 'AC4: "the export: a CSV"']))], [true, true]);
+t('DS-1689 AC1 but a list under a line that accepts nothing, or a bullet saying more after its label, does not', [acceptsByLabel('Still open:\n- AC2: the badge'), acceptsByLabel('I accept these requirement gaps as they stand on this PR:\n- AC2: fine. AC3 fails')], [false, false]);
+t('DS-1689 AC1 nor do words that refuse, or an acceptance naming no label', [acceptsByLabel('I won\'t accept AC2'), acceptsByLabel('AC2 rejected, but accepted the copy'), acceptsByLabel('I accept the gap'), acceptsByLabel(null)], [false, false, false, false]);
+// The Decisions entry keeps the answer's quotes and settles every label in them, so a quoted label is
+// judged where it stands: accepted, it counts; in a clause that accepts nothing, or refused, it does not.
+t('DS-1689 AC1 a label in a quote is judged as the entry settles it', [acceptsByLabel('I accept "AC2: the badge"'), acceptsByLabel('I accept AC2. The "AC3" gap needs the CSV upload.'), acceptsByLabel('I accept AC2, not "AC3: the CSV upload"'), acceptsByLabel('I accept AC2, not “AC3: the CSV upload”'), acceptsByLabel('I accept AC2 as built. See “AC3” still open')], [true, false, false, false, false]);
+t('DS-1689 AC1 a quote\'s other words limit nothing', acceptsByLabel('I accept AC2: "the badge is grey but readable"'), true);
+// Each place a label stands is judged, not the clause as a whole: an accepting clause accepts only the
+// labels it names straight after its opening, and a word said of a label after them is no acceptance.
+t('DS-1689 AC1 several labels joined after the opening are each accepted', [acceptedLabels('I accept AC2, AC3 and DoD1'), acceptedLabels('I accept AC2 and AC 3 as built'), acceptedLabels('Accepted AC2 & AC4'), acceptedLabels('I accept the gaps AC2/AC4 as they stand on this PR'), acceptedLabels('I accept "AC2", “AC4: the export”')], [['AC2', 'AC3', 'DOD1'], ['AC2', 'AC3'], ['AC2', 'AC4'], ['AC2', 'AC4'], ['AC2', 'AC4']]);
+t('DS-1689 AC1 a second label in the accepting clause that something is said of is not accepted, so nor is the answer', [acceptsByLabel('I accept AC2, AC3 needs the CSV upload'), acceptsByLabel('I accept AC2 and AC3 needs the CSV upload'), acceptsByLabel('I accept AC2, the "AC3" gap needs the CSV upload'), acceptsByLabel('I accept AC2 as built, AC3 fails'), acceptsByLabel('I accept AC2 - AC3 is still open'), acceptsByLabel('I accept that AC2 fails')], [false, false, false, false, false, false]);
+t('DS-1689 AC1 nor is a label accepted in one clause and failed in another', [acceptsByLabel('I accept AC2. AC2 fails on mobile'), acceptedLabels('I accept AC2 as built\nAC2: the badge is wrong')], [false, []]);
+// A criterion's own text can quote another criterion's label: the entry would settle that one too.
+t('DS-1689 AC1 a label quoted inside an accepted gap\'s criterion is not accepted, in desk\'s ready comment or in one line', [acceptsByLabel(acceptComment(['AC2: "Same export as AC1 but for CSV"'])), acceptsByLabel(acceptComment(['AC2: "the badge is grey"', 'AC4: "the export of AC3: a CSV"'])), acceptsByLabel('I accept AC2: "the badge matches AC1"'), acceptsByLabel('I accept "AC2: the badge matches AC1"'), acceptsByLabel(grantComment(['AC2: "the badge is grey" — AC1\'s path is untested']))], [false, false, false, false, false]);
+t('DS-1689 AC1 a label split over a line break is in the entry, which is one line, so it is not accepted unseen', [acceptsByLabel('I accept AC2 as built. The rest: AC\n3'), criteriaNamed(answerEntry({ text: 'I accept AC2 as built. The rest: AC\n3', who: 'ben', today: '2026-12-20' }))], [false, ['AC2', 'AC3']]);
+// What the answer accepts and what its entry settles are the same labels, for every answer read as one.
+{
+  const YES = ['I accept AC2 as built', 'Accepted AC 3', 'Accepting DoD1 as it stands', 'I accept AC2 as built\nI also accept AC4', 'I accept AC2, AC3 and DoD1', 'I accept "AC2: the badge"', 'I accept AC2: "the badge is grey but readable"', acceptComment(['AC2: "the badge is grey"', 'AC4: "the export: a CSV"']),
+    'I accept AC2, AC3.', 'I accept AC2,AC3 as built!', 'I accept AC2, and AC3', 'I accept ac2 & DoD 1 as they stand', 'I accept AC2 as built on PR #2834', 'I accept AC2 as built on this PR.', 'Accepted: AC2', '> I accept AC2 as built', '- I accept AC2 as built', 'I accept AC2\r\nI accept AC3\r\n', 'I accept AC2 and "AC3: the export"', 'Accepting AC2 as is.', 'I accept the following:\n- AC2\n\nI accept AC4',
+    'I accept these requirement gaps as they stand on this PR:\n- AC2\n- AC3: "the export"\n- "AC4: the copy"', 'Accepted:\n- AC2', 'I accept the following gaps:\n- AC2\n- AC4', 'I accept the following:\n- AC2, AC4'];
+  const file = (text) => `## Decisions\n${answerEntry({ text, who: 'ben', today: '2026-12-20' })}\n`;
+  t('DS-1689 AC1 every answer read as an acceptance settles exactly the labels it accepts', YES.map((x) => [acceptsByLabel(x), settledCriteria(file(x)).sort()]), YES.map((x) => [true, acceptedLabels(x).sort()]));
+  const NO = ['I accept AC2 (AC3 is next)', 'I accept AC2 — AC3 later', 'I accept AC2: fine for AC3 too', 'I accept AC2 "AC3"', 'I accept AC2"AC3"', 'I accept “AC2 and AC3”', 'I accept AC2 and “AC3: the export as in AC1”', 'I accept AC2 as built. AC2 is fine', 'I accept AC2 as built\n\nThanks, AC3 is next', 'I accept AC2 or AC3', 'I accept AC2 not AC3', 'I accept AC2 AC3', 'I accept AC2 and reject AC3', 'I accept AC2/3', 'I accept AC2.AC3 fails', 'I accept AC2?AC3', 'I accept AC2 as built, see the notes on AC3', 'I accept AC2 "the badge" needs work',
+    'I accept these requirement gaps as they stand on this PR:\n- AC2 needs work', 'I accept these requirement gaps as they stand on this PR:\n- AC2, AC3 fails', 'I accept these gaps but not all:\n- AC2', 'I accept AC2:\n- AC3',
+    // A line that accepts no list, a question, a condition on the acceptance, and a label the line break hides from the clauses.
+    'I accept none of these:\n- AC2\n- AC3', 'I accept nothing here:\n- AC2', 'Accepted AC2?', 'Accepting AC2? No', 'I accept AC2, if the upload lands', 'I accept AC2, once the CSV upload is in', 'I accept AC2 - only on mobile', 'I accept AC2, pending the upload', 'I accept AC2 once the upload lands', 'I accept AC2. The rest: AC\n2 fails',
+    // A remark of any kind, on an accepting line or on the line opening a list: no list of limiting words
+    // is ever whole, so no remark is read at all (round 5's "except:").
+    'I accept the review gaps, except:\n- AC3', 'I accept these gaps, but only once CI is green:\n- AC2', 'I accept the gaps, for now:\n- AC2', 'Accepted AC 3, ship it', 'I accept AC2, for now', 'I accept AC2 as built: the badge stays grey', 'I accept AC2 as built on this PR: grey is fine', 'Accepting AC2 as is, e.g. grey. Fine', 'Fine. I accept the following:\n- AC2', 'I accept the following:\n- AC2\nAC3 fails', 'I accept the following:\n- AC2\n\n- AC3'];
+  t('DS-1689 AC1 and an answer with a label standing anywhere outside an acceptance accepts none', NO.map((x) => [acceptsByLabel(x), acceptedLabels(x)]), NO.map(() => [false, []]));
 }
 
 console.log(`ruling decisions: ${fails ? `${fails} failed` : 'all passed'}`);
