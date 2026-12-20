@@ -202,7 +202,8 @@ const degradedLines = (w) => w.err().split('\n').filter((l) => l.includes('mirro
   store(root, [prValue(40, { contexts: [cx('test', 'IN_PROGRESS')], rollup: 'PENDING' })], { ago: 5 * 60000 });
   resetGh();
   const w = watch(['checks', '40'], { root });
-  const asked = () => (existsSync(join(root, 'requests')) ? readdirSync(join(root, 'requests')).filter((f) => f.startsWith(`${SLUG}@40`)) : []);
+  // The request file alone: its `.lock` directory, there while pr-watch writes it, is not a second request.
+  const asked = () => (existsSync(join(root, 'requests')) ? readdirSync(join(root, 'requests')).filter((f) => f === `${SLUG}@40.json`) : []);
   await until(() => asked().length >= 1);
   t('an old copy: a fresh one is asked of the mirror, no GitHub call', [w.running(), asked().length, ghCalls().length], [true, 1, 0]);
   store(root, [prValue(40, { contexts: [cx('test', 'COMPLETED', 'SUCCESS')] })], { ago: 0 }); // fetched after the request
