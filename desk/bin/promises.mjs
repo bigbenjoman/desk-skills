@@ -52,7 +52,9 @@
 // which the pass has settled, and any whose ticket no open PR names.
 //
 // A flow with `spawns` needs a worker started for it, and its trigger's named group `key` captures the
-// ticket each call is for. Its broken row reads n/a naming the hold, not stopped, only where a hold set
+// ticket each call is for. Where its calls name no PR, a call its `settled` pattern (naming the same
+// ticket, `settledWords` saying it) logs after it owes no worker, and the newest call per ticket is
+// the one owed. Its broken row reads n/a naming the hold, not stopped, only where a hold set
 // on purpose kept every call still owed from starting, each in the batch whose log holds it (spawnHeld,
 // `ctx.spawnHeld`): the call's ticket is held in that batch's queue, or that batch's last pass was held
 // by a usage limit or the maintenance window, or by a machine worker cap set by hand
@@ -234,7 +236,10 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
   { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?:^advanced: | \\| )(?<key>\\S+) handed off [^|]*: queued for a fresh session from Stage' }, when: SUPERVISED, spawns: true },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(?:^advanced: | \\| )(?<key>\\S+) handed off [^|]*: queued for a fresh session from Stage',
+      // pass/stuck-prs.mjs adoptOwnPr: a ticket recorded done on its own PR is the PR's fix tries' or the merge's, not a session's.
+      settled: '^PR status: (?<key>\\S+)\'s own PR #\\d+ is [^|]*: recorded it done on #\\d+', settledWords: 'the pass recorded its ticket done on its own PR, for the PR\'s fix tries or the merge to take' },
+    when: SUPERVISED, spawns: true },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
   { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
@@ -346,7 +351,8 @@ export function rowErrors(f) {
     if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
     if (f.trigger.green && !perPr(f.trigger)) out.push(`${f?.id}: only a log trigger naming its PR waits for it to be green`);
     if (f.trigger.settled != null) {
-      if (!perPr(f.trigger) || !String(f.trigger.settled).includes('(?<pr>')) out.push(`${f?.id}: only a log trigger naming its PR is settled, by a pattern naming one`);
+      const by = perPr(f.trigger) ? '(?<pr>' : f.spawns ? '(?<key>' : null;
+      if (!by || !String(f.trigger.settled).includes(by)) out.push(`${f?.id}: only a log trigger naming its PR, or a spawn's naming its ticket, is settled, by a pattern naming the same`);
       else try { new RegExp(f.trigger.settled); } catch { out.push(`${f?.id}: trigger settled pattern does not compile`); }
     }
   }
@@ -607,13 +613,25 @@ function spawnRefused(ctx, c) {
   try { return ctx.spawnHeld?.(BATCH_LOG.exec(c.p)?.[1] ?? null, c.key) ?? null; } catch { return null; }
 }
 
-// Those words where a hold refused every call trigger `t` logged after `since` (ms, null for any), each
-// still unanswered, else null: one call no hold refused is a flow that stopped.
-function everyCallRefused(t, ctx, since) {
+// The newest call per ticket that trigger `t` logged after `since` (ms, null for any), newest first,
+// as { p, key, at }: one its `settled` line follows for the same ticket (in the same log, else at a
+// later time) is left out.
+function keyCalls(t, ctx, since) {
+  const calls = new Map();
+  for (const { p, m, at, k } of logMatches(t, ctx, [t.pattern, ...(t.settled ? [t.settled] : [])])) {
+    const key = m.groups?.key, c = calls.get(key);
+    if (k === 1) { if (c && (c.p === p || at > c.at)) calls.delete(key); }
+    else if (at != null && (since == null || at > since)) calls.set(key, { p, key, at });
+  }
+  return [...calls.values()].sort((a, b) => b.at - a.at);
+}
+
+// Those words where `held` excused every call in `calls`, else null: one call no hold refused is a
+// flow that stopped.
+function everyCallRefused(calls, held) {
   let words = null;
-  for (const { p, m, at } of logMatches(t, ctx)) {
-    if (at == null || (since != null && at <= since)) continue;
-    words = spawnRefused(ctx, { p, key: m.groups?.key });
+  for (const c of calls) {
+    words = held(c);
     if (!words) return null;
   }
   return words;
@@ -731,14 +749,15 @@ function rowsOf(flows, ctx, now) {
         called = firstCall(f.trigger, ctx, Number.isFinite(from) ? from : null);
         if (called == null) return { ...base, ...seen, state: 'n/a', why: `nothing has called for it since ${new Date(from).toISOString()}, where its evidence read starts` };
       }
-      const within = Math.max(0, now - called);
-      if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      const dueYet = (at) => { const within = Math.max(0, now - at); return within <= parseSpan(f.window) ? `called for ${spanWords(within)} ago, due within ${f.window}` : null; };
+      const notYet = dueYet(called);
+      if (notYet) return { ...base, ...seen, state: 'ok', why: notYet };
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
       // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
       // every open PR is not green yet (notGreen).
       let hold = null, unanswered = null;
+      const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
       if (perPr(f.trigger)) {
-        const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
         const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
@@ -749,7 +768,14 @@ function rowsOf(flows, ctx, now) {
         called = open.at;
         hold = open.held ?? null;
         unanswered = open.open ?? null;
-      } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
+      } else if (f.spawns) {
+        const open = keyCalls(f.trigger, ctx, e.at);
+        if (!open.length) return { ...base, ...seen, state: 'n/a', why: `each ticket it was called for since owes no worker: ${f.trigger.settledWords ?? 'its settled line followed the call'}` };
+        called = open[0].at;
+        const waiting = dueYet(called);
+        if (waiting) return { ...base, ...seen, state: 'ok', why: waiting };
+        hold = everyCallRefused(open, spawnWait);
+      }
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
