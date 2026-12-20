@@ -1,6 +1,9 @@
 // suite: DS-1515: a ticket's own open PR in conflict or red, recorded done on it whatever its queue state, and a P1's stuck PR on needs-you
 // layer: L1
-import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
+import {
+  decidePrStatus,
+  statusOfView,
+} from '../desk/bin/pass/pr-status.mjs';
 import {
   noteCleanAt,
   stuckPrItems,
@@ -161,7 +164,7 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
     body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=4 -->\n**desk-review, round 4**` });
   const OLD = 'b'.repeat(40);
   t('DS-1783 a clean verdict at its head is clean at head; an unset row reads as desk-review\'s counts', [cleanAtHead([review(HEAD)], 'me', HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'), cleanAtHead([review(HEAD)], 'me', HEAD, 'none')], [true, true]);
-  noteCleanAt({ headRefOid: HEAD, reviews: [review(HEAD)] }, 2811, 'me', () => 'none');
+  statusOfView({ state: 'OPEN', headRefOid: HEAD, reviews: [review(HEAD)] }, 2811, { handle: 'me', cleanRow: () => 'none' });
   noteCleanAt({ headRefOid: HEAD, reviews: [review(OLD)] }, 2812, 'me', () => 'none');
   const noted = (n) => run([tk(`N-${n}`, DS1640)], { [n]: status(n) }, [listed(n, `fix/N-${n}-x`)]).of('adopt').length;
   t('DS-1783 with no cleanAt given, the pass\'s own read of the PR\'s reviews decides', [noted(2811), noted(2812)], [1, 0]);

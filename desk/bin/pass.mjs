@@ -1042,7 +1042,6 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
-import { noteCleanAt } from './pass/stuck-prs.mjs';
 import {
   claimCause,
   conversationHold,
@@ -8451,7 +8450,7 @@ function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
-  return statusOfView(noteCleanAt(v, n, conflictHandle, () => E.configValue('clean-verdict')), n, { handle: conflictHandle });
+  return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict') });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
 // (gate.mjs workflowsCache).
