@@ -212,6 +212,22 @@ t('#1946 a config reading it through a shared package, a package subpath, a dire
   "import base from './config';\nexport default base;\n", "export default { preset: '@r/jest-config' };\n"].map((x) => (jestCfg(x), cr())), [[], [], [], []]);
 t('#1946 a shared package that does not read it is still named', (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = {};\n'),
   jestCfg("import base from '@r/jest-config';\nexport default base;\n"), cr()), [CFG_DROP]);
+// DS-1673: a base config a package spreads that caps Jest at or under the test cap needs no variable.
+const crCap = () => capReach(['turbo', 'run', 'test'], { cwd: reach, cap: 4 });
+writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), "module.exports = { testEnvironment: 'node', maxWorkers: 2 };\n");
+jestCfg("const base = require('@r/jest-config');\nmodule.exports = { ...base, displayName: 'web' };\n");
+t('DS-1673 AC1 a spread base setting a numeric maxWorkers at or under the cap stays quiet', [crCap(),
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { "maxWorkers": 4 };\n'), crCap())], [[], []]);
+t('DS-1673 AC1 one over the cap, a percentage, an override of the base, or no cap given is still named', [
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 8 };\n'), crCap()),
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), "module.exports = { maxWorkers: '50%' };\n"), crCap()),
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 2 };\n'),
+    jestCfg("const base = require('@r/jest-config');\nmodule.exports = { ...base, maxWorkers: '50%' };\n"), crCap()),
+  (jestCfg("const base = require('@r/jest-config');\nmodule.exports = { ...base };\n"), cr())], [[CFG_DROP], [CFG_DROP], [CFG_DROP], [CFG_DROP]]);
+t('DS-1673 a package setting a capped maxWorkers before it spreads its base is judged by the base', [
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 8 };\n'),
+    jestCfg("const base = require('@r/jest-config');\nmodule.exports = { maxWorkers: 2, ...base };\n"), crCap()),
+  (writeFileSync(join(reach, 'packages', 'jest-config', 'main.js'), 'module.exports = { maxWorkers: 3 };\n'), crCap())], [[CFG_DROP], []]);
 rmSync(join(reach, 'packages', 'jest-config'), { recursive: true });
 rmSync(join(reach, 'packages', 'web', 'config'), { recursive: true });
 jestCfg("import base from './jest.base.mjs';\nexport default base;\n");
