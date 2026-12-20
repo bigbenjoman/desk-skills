@@ -74,7 +74,7 @@ export function borrowSetting(raw = E.configValue('borrow-idle')) {
 
 // Config §3b "Batch priority": `normal` or `high`, unset meaning normal. A `high` batch's first claim on
 // the machine's free slots comes before a `normal` batch's starts within its own number; between equals
-// each starts its own number as the slots free. Anything else is said and read as normal.
+// a freed slot goes to the repo whose last worker start is oldest. Anything else is said and read as normal.
 //   -> { value: 'normal' | 'high', bad: null | message }
 export function batchPriority(raw = E.configValue('batch-priority')) {
   const v = String(raw ?? '').trim().toLowerCase();
