@@ -200,6 +200,17 @@ t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.inc
   t('DS-839 AC1 Stage 8 puts a comment it may not post in the park file\'s approve', read('worker-contract-stage-8.md').replace(/\s+/g, ' ').includes('write the park file with the same body as its `approve`'), true);
 }
 
+// DS-1651: a worker with no per-ticket database goes on to its draft PR and parks after it, on CI's
+// integration run, rather than parking at Stage 4 before a review or PR exists.
+{
+  const s4 = read('worker-contract-stage-4.md').replace(/\s+/g, ' ');
+  t('DS-1651 a blank database does not park at Stage 4', s4.includes('**With a blank database, a suite that needs one does not park you here**'), true);
+  t('DS-1651 CI\'s required check is the evidence in the PR\'s Testing', s4.includes('`not run locally: no per-ticket database; CI\'s "<check>" covers it` (a §4 Required checks item) in the PR\'s Testing'), true);
+  t('DS-1651 it parks last, after the draft PR, clearing on the CI check', s4.includes('open your draft PR, finish the rest and **park last**: `AUTOPILOT_PARK_CLEARS_WHEN: check "<check>" on pr <n> passes`'), true);
+  t('DS-1651 with no required check running the suite, it parks at Stage 4', s4.includes('With no such check, park here naming the suite.'), true);
+  t('DS-1651 the old park-before-PR rule is gone', s4.includes('a suite that needs one is a park naming the suite, not a skip'), false);
+}
+
 // AC4: each heading and paragraph of the contract before the split is in exactly one of the new
 // files, word for word: the static stage's check (tests/split_cases.mjs).
 
