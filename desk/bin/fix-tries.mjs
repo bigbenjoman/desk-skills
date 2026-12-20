@@ -907,6 +907,8 @@ const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 function reviewTriesLeft(done) {
   return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade((done ?? []).filter((x) => !quoted(x))));
 }
+// Whether no review fix try is left (reviewTriesLeft).
+export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.

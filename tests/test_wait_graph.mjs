@@ -342,5 +342,108 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1140 an outside blocker assigned to the person reads as outside', j(g.ownerFrom('/s/r', 'O-1')), j({ owner: 'person', outside: true }));
 }
 
+// ---- DS-1805: typed edges for epic bases, PR state and merge drivers
+{
+  const { driverState } = await import('../desk/bin/wait-graph.mjs');
+  const AT = '2026-12-18T09:00:00.000Z';
+  const since = (x) => ({ ...x, park: { ...x.park, since: AT } });
+  const openPr = (pr, status = {}, extra = {}) => ({ state: 'done', result: { pr }, added_at: AT, pr_status: { pr, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head_at: AT, at: AT, ...status }, ...extra });
+  // The shape of an epic PR holding a long chain: an epic batch whose children have all merged into its
+  // base and whose epic PR is open, a standing batch on main whose first ticket waits on one of those
+  // children and 30 more chained behind it, one held on the epic key itself, and a child parked on a
+  // commit already on the epic base.
+  const epicChain = () => {
+    const epic = {
+      repo: 'acme__app', batch: 'ABC-1', stateDir: '/s/epic', queue: '/q/epic/queue.json',
+      q: { epic: 'ABC-1', base: 'epic/ABC-1', promotion: { pr: 901, since: AT }, tickets: {
+        'ABC-2': { key: 'ABC-2', state: 'done', result: { pr: 902 }, merged_at: AT, pr_status: { pr: 902, state: 'MERGED' } },
+        'ABC-3': since({ key: 'ABC-3', state: 'parked', promotion_wait: 'abc123', park: { question: 'waits for abc123 on main', clears_when: { kind: 'commit-on', sha: 'abc123', branch: 'main' } } }),
+      } },
+    };
+    const chain = { 'ABC-10': since(held('ABC-2', { held_outside: 'ABC-2' })), 'ABC-50': since(held('ABC-1', { held_outside: 'ABC-1' })) };
+    for (let i = 11; i <= 40; i++) chain[`ABC-${i}`] = since(held(`ABC-${i - 1}`));
+    return [epic, { ...batch('acme__app', '/s/std', chain), queue: '/q/std/queue.json' }];
+  };
+  const g = buildGraph(epicChain());
+  const top = g.edgeRoots[0];
+  t('DS-1805 AC1 the epic PR is the root of the typed edges', `${top.id} ${top.key} ${top.kind}`, 'pr:acme__app#901 #901 pr');
+  t('DS-1805 AC1 it holds at least 30 tickets', top.count >= 30, true);
+  t('DS-1805 AC1 it holds the chain, the ticket on the epic key and the child on a commit already on the base', top.count, 33);
+  const kinds = (from) => j((g.nodes.get(from).edges).map((e) => `${e.kind}>${e.to}`));
+  t('DS-1805 AC1 the chain\'s head waits on-base on the epic, not on the merged child', kinds('/s/std\tABC-10'), j(['on-base>epic:acme__app:ABC-1']));
+  t('DS-1805 AC1 a ticket held on the epic key waits on-base on the epic', kinds('/s/std\tABC-50'), j(['on-base>epic:acme__app:ABC-1']));
+  t('DS-1805 AC1 a child parked on a commit already on its base waits on-base on the epic', kinds('/s/epic\tABC-3'), j(['on-base>epic:acme__app:ABC-1']));
+  t('DS-1805 AC1 the epic waits on its open epic PR', kinds('epic:acme__app:ABC-1'), j(['epic-merge>pr:acme__app#901']));
+  t('DS-1805 AC1 the rest of the chain keeps its blocks edges', kinds('/s/std\tABC-11'), j(['blocks>/s/std\tABC-10']));
+  t('DS-1805 existing callers unchanged: roots over waits still end at the merged child', j(g.roots.map((r) => `${r.key} ${r.count}`)), j(['ABC-2 31', 'ABC-1 1']));
+  t('DS-1805 existing callers unchanged: waits stay ids', j(g.nodes.get('/s/std\tABC-10').waits), j(['/s/epic\tABC-2']));
+  t('DS-1805 AC4 every edge carries its kind, source file and start time',
+    g.edges.filter((e) => !e.kind || !e.source || !e.since).length, 0);
+  t('DS-1805 AC4 an edge names the queue file it was read from', g.nodes.get('/s/std\tABC-10').edges[0].source, '/q/std/queue.json');
+  t('DS-1805 AC4 an on-base edge starts when the blocker merged into its epic base', g.nodes.get('/s/std\tABC-10').edges[0].since, AT);
+
+  // Once the epic PR has taken the child to main the chain is no longer on-base; before an epic PR is
+  // open the epic waits on the children still holding it.
+  const landed = epicChain();
+  landed[0].q.promotion = { pr: 901, since: AT, merged_at: '2026-12-19T09:00:00.000Z' };
+  t('DS-1805 a child the epic PR has promoted is a plain blocks edge again', j(buildGraph(landed).nodes.get('/s/std\tABC-10').edges.map((e) => e.kind)), j(['blocks']));
+  const early = epicChain();
+  early[0].q.promotion = null;
+  early[0].q.tickets['ABC-4'] = { key: 'ABC-4', state: 'running', added_at: AT };
+  const eg = buildGraph(early);
+  t('DS-1805 before its epic PR opens, the epic waits on each child holding it', j(eg.nodes.get('epic:acme__app:ABC-1').edges.map((e) => `${e.kind}>${e.key} ${e.why}`)), j(['epic-merge>ABC-4 running']));
+  t('DS-1805 so that child is the root', eg.edgeRoots[0].key, 'ABC-4');
+
+  // ---- AC2: a done ticket's open PR, and what stops it merging
+  const prg = buildGraph([{ ...batch('acme__app', '/s/pr', {
+    'P-1': openPr(11, { isDraft: true }),
+    'P-2': openPr(12, { checks: [{ name: 'tests', status: 'completed', conclusion: 'failure' }] }),
+    'P-3': openPr(13, { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }),
+    'P-4': openPr(14, { mergeState: 'BEHIND' }),
+    'P-5': openPr(15, {}, { fix_tries: [1, 2, 3, 4].map((i) => ({ kind: 'review', at: AT, findings: [{ text: `a.mjs:${i} wrong` }] })) }),
+    'P-6': openPr(16, {}, { fix_tries: [{ kind: 'red', at: AT }, { kind: 'red', at: AT }] }),
+    'P-7': openPr(17),
+    'P-8': { ...openPr(18), pr_status: { pr: 18, state: 'MERGED' } },
+  }), queue: '/q/pr/queue.json' }]);
+  const states = (k) => { const e = prg.nodes.get(`/s/pr\t${k}`).edges.find((x) => x.kind === 'pr-state'); return e ? e.states : null; };
+  t('DS-1805 AC2 a draft PR\'s edge names draft', j(states('P-1')), j(['draft']));
+  t('DS-1805 AC2 a red PR\'s edge names red', j(states('P-2')), j(['red']));
+  t('DS-1805 AC2 a conflicted PR\'s edge names conflict', j(states('P-3')), j(['conflict']));
+  t('DS-1805 AC2 a PR behind its base names behind', j(states('P-4')), j(['behind']));
+  t('DS-1805 AC2 a PR out of review tries names review-tries', states('P-5').includes('review-tries'), true);
+  t('DS-1805 AC2 a PR out of fix tries names fix-tries', j(states('P-6')), j(['fix-tries']));
+  t('DS-1805 AC2 a mergeable open PR still has its edge, naming nothing', j(states('P-7')), j([]));
+  t('DS-1805 AC2 a merged PR has no pr-state edge', states('P-8'), null);
+  t('DS-1805 AC2 the edge goes to the PR node', prg.nodes.get('/s/pr\tP-1').edges[0].to, 'pr:acme__app#11');
+
+  // ---- AC3: a batch whose driver is dead or archived
+  const drv = (driver) => buildGraph([{ ...batch('acme__app', '/s/d', { 'D-1': openPr(21), 'D-2': openPr(22), 'D-3': { state: 'running' } }), batch: 'b1', driver }]);
+  const dead = drv({ state: 'dead', source: '/s/d/merge-driver.log', since: AT });
+  t('DS-1805 AC3 each unmerged PR of a batch whose driver is dead has an edge to that driver',
+    j(['pr:acme__app#21', 'pr:acme__app#22'].map((id) => dead.nodes.get(id).edges.map((e) => `${e.kind}>${e.to} ${e.state}`))),
+    j([['driver>driver:acme__app:b1 dead'], ['driver>driver:acme__app:b1 dead']]));
+  t('DS-1805 AC3 so the dead driver is the root holding both tickets', `${dead.edgeRoots[0].id} ${dead.edgeRoots[0].count}`, 'driver:acme__app:b1 2');
+  t('DS-1805 AC3 an archived batch\'s PRs wait on its driver too', drv({ state: 'archived', source: '/s/d/archive-driver-stopped.json', since: AT }).nodes.get('pr:acme__app#21').edges[0].state, 'archived');
+  t('DS-1805 AC3 negative control: a live driver gives no driver edge', drv(null).nodes.get('pr:acme__app#21').edges.length, 0);
+  // Read from disk: an archive marker, a handed-over batch with no driver holding its lock, and one not handed over.
+  const sd = join(T, 'drv');
+  mkdirSync(sd, { recursive: true });
+  writeFileSync(join(sd, 'merge-driver.log'), 'stopped\n');
+  t('DS-1805 AC3 a handed-over batch whose driver holds no lock reads dead, from its log', driverState('acme__app', sd, { supervised: true })?.state, 'dead');
+  t('DS-1805 AC3 a batch not handed over has no driver to wait on', driverState('acme__app', sd, {}), null);
+  writeFileSync(join(sd, 'archive-driver-stopped.json'), JSON.stringify({ at: AT }));
+  t('DS-1805 AC3 a batch being archived reads archived, from its marker\'s time', j(driverState('acme__app', sd, {})), j({ state: 'archived', source: join(sd, 'archive-driver-stopped.json'), since: AT }));
+
+  // ---- AC5: the same inputs give the same output, with no network call
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => { calls++; throw new Error('no network'); };
+  const out = () => { const x = buildGraph(epicChain()); return j({ edges: x.edges, roots: x.edgeRoots.map((r) => ({ ...r, behind: [...r.behind] })) }); };
+  const first = out();
+  t('DS-1805 AC5 building the graph twice gives identical output', out() === first, true);
+  t('DS-1805 AC5 no network call is made', calls, 0);
+  globalThis.fetch = realFetch;
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
