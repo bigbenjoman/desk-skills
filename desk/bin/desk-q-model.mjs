@@ -275,6 +275,7 @@ import {
   budgetOn,
   budgetTries,
   conflictTriesMade,
+  fixTriesLeft,
   personCall,
   prInConflict,
   stuckWhy,
@@ -987,7 +988,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
   // one) and leaves it for a person, so the item says the hold's step.
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
-  const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
+  const triesLeft = fixTriesLeft(t, ctx.levers);
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.

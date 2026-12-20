@@ -425,14 +425,39 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1805 AC3 so the dead driver is the root holding both tickets', `${dead.edgeRoots[0].id} ${dead.edgeRoots[0].count}`, 'driver:acme__app:b1 2');
   t('DS-1805 AC3 an archived batch\'s PRs wait on its driver too', drv({ state: 'archived', source: '/s/d/archive-driver-stopped.json', since: AT }).nodes.get('pr:acme__app#21').edges[0].state, 'archived');
   t('DS-1805 AC3 negative control: a live driver gives no driver edge', drv(null).nodes.get('pr:acme__app#21').edges.length, 0);
-  // Read from disk: an archive marker, a handed-over batch with no driver holding its lock, and one not handed over.
+  // Read from disk: an archive marker, a handed-over batch with no driver holding its lock, and the
+  // batches the driver's sweep runs no loop for on purpose (driver-sweep.mjs batchSkip).
   const sd = join(T, 'drv');
   mkdirSync(sd, { recursive: true });
   writeFileSync(join(sd, 'merge-driver.log'), 'stopped\n');
-  t('DS-1805 AC3 a handed-over batch whose driver holds no lock reads dead, from its log', driverState('acme__app', sd, { supervised: true })?.state, 'dead');
-  t('DS-1805 AC3 a batch not handed over has no driver to wait on', driverState('acme__app', sd, {}), null);
+  // acme__granted lets desk merge (§3 standing-merge yes); acme__app has no config, so no merge grant.
+  mkdirSync(join(T, 'config', 'repos', 'acme__granted'), { recursive: true });
+  writeFileSync(join(T, 'config', 'repos', 'acme__granted', 'config.md'), '## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| `standing-merge` | `yes` |\n');
+  const swept = { supervised: true, tickets: { 'D-1': { key: 'D-1' } } };
+  const deadAt = driverState('acme__granted', sd, swept);
+  t('DS-1805 AC3 a handed-over, granted batch whose driver holds no lock reads dead, from its log', `${deadAt?.state} ${deadAt?.source}`, `dead ${join(sd, 'merge-driver.log')}`);
+  t('DS-1805 AC3 a batch not handed over has no driver to wait on', driverState('acme__granted', sd, { ...swept, supervised: false }), null);
+  t('DS-1805 AC3 a handed-over batch with no merge grant has no driver to wait on: the person merges', driverState('acme__app', sd, swept), null);
+  t('DS-1805 AC3 a named batch with no tickets has no driver to wait on', driverState('acme__granted', sd, { ...swept, tickets: {} }, { batch: 'b1' }), null);
+  const sd2 = join(T, 'drv-nolog'), sq2 = join(sd2, 'queue.json');
+  mkdirSync(sd2, { recursive: true });
+  writeFileSync(sq2, '{}\n');
+  const noLog = driverState('acme__granted', sd2, swept, { queue: sq2 });
+  t('DS-1805 AC4 a dead driver with no log names the queue that hands it over, and that file\'s time', `${noLog?.source} ${!!noLog?.since}`, `${sq2} true`);
   writeFileSync(join(sd, 'archive-driver-stopped.json'), JSON.stringify({ at: AT }));
   t('DS-1805 AC3 a batch being archived reads archived, from its marker\'s time', j(driverState('acme__app', sd, {})), j({ state: 'archived', source: join(sd, 'archive-driver-stopped.json'), since: AT }));
+
+  // ---- review round 1: red and the fix tries read as prNeed reads them, and every edge's source and time
+  const { prStates } = await import('../desk/bin/wait-graph.mjs');
+  const advisoryRed = openPr(31, { checks: [{ name: 'preview', status: 'completed', conclusion: 'failure' }, { name: 'tests', status: 'completed', conclusion: 'success' }] });
+  t('DS-1805 AC2 a PR failing only an advisory check is not red', j(prStates(advisoryRed, advisoryRed.pr_status, { required: ['tests'], advisory: ['preview'] })), j([]));
+  const twoRed = openPr(32, {}, { fix_tries: [{ kind: 'red', at: AT }, { kind: 'red', at: AT }] });
+  t('DS-1805 AC2 under the progress budget two red tries leave tries, as prNeed counts them', j(prStates(twoRed, twoRed.pr_status, { levers: { on: ['progress-budget'], unknown: [] } })), j([]));
+  const { onDisk } = await import('../desk/bin/wait-graph.mjs');
+  const od = onDisk('acme__app', null, join(T, 'od'), { tickets: {} });
+  t('DS-1805 AC4 a batch read with no queue path names the queue file its repo keeps', od.queue, join(process.env.DESK_HOME, 'repos', 'acme__app', 'queue.json'));
+  const bare = buildGraph([{ ...batch('acme__app', '/s/bare', { 'B-1': { state: 'parked', held_by: 'B-2', park: { question: 'held by orchestrator: blocked by B-2 — starts once their PRs merge' } }, 'B-2': { state: 'running' } }), queue: '/q/bare/queue.json', queueAt: AT }]);
+  t('DS-1805 AC4 a wait the queue keeps no time for starts at the queue file\'s last write', bare.nodes.get('/s/bare\tB-1').edges[0].since, AT);
 
   // ---- AC5: the same inputs give the same output, with no network call
   const realFetch = globalThis.fetch;

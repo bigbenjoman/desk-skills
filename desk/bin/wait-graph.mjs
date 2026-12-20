@@ -30,9 +30,11 @@ import {
   readTriageSeen,
   settlesByScript,
 } from './batch-state.mjs';
-import { FIX_TRIES_MAX, prInConflict, reviewTriesSpent, triesMade } from './fix-tries.mjs';
+import { fixTriesLeft, prInConflict, reviewTriesSpent } from './fix-tries.mjs';
 import { evaluateGate } from './gate.mjs';
-import { listBatches } from './batches.mjs';
+import { archiveMarker, listBatches } from './batches.mjs';
+import { parseLevers } from './config-schema.mjs';
+import { batchSkip } from './driver-sweep.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { lookup, readRegister } from './not-now.mjs';
@@ -157,7 +159,7 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
     nodes,
     edges,
     get roots() { return (roots ??= allRoots()); },
-    get edgeRoots() { return (edgeRoots ??= edgeRootsOf(nodes, edges)); },
+    get edgeRoots() { return (edgeRoots ??= edgeRootsOf(nodes)); },
     get cycles() { return (cycles ??= cyclesOf(nodes)); },
     // The keys a chain of waits from `keys` in queue `q`'s batch ends at, never `self`.
     rootsFrom: (q, keys, self = null) => {
@@ -204,7 +206,8 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 // ---- typed edges -------------------------------------------------------------------------------
 // Beside the waits the walks above read, which they leave as they are, every node gets `edges`: each
 // { from, to, kind, source, since, ... } names what it waits on, why, the file that says so and when the
-// wait began (null where that file keeps no time). The kinds:
+// wait began (where the file keeps no time for it, the file's own last write; null only where neither is
+// known, a batch built in memory). The kinds:
 //   blocks      a hold on a key, as `waits` has it (`key`)
 //   on-base     a hold that waits for a key to reach the holder's base, which only an epic batch's epic
 //               PR takes there: a sibling merged into an epic base not yet promoted, the epic's own key,
@@ -215,25 +218,27 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   driver      a ticket PR waits on its batch's merge driver while that driver is dead or archived
 // Typed nodes: `pr:<repo>#<n>`, `epic:<repo>:<batch>` and `driver:<repo>:<batch>` (`standing` for the
 // standing batch), with `kind` pr, epic or driver; a ticket node's kind is ticket, or outside.
-// A batch may carry `queue` (its queue.json, each edge's source), `driver` ({ state: dead | archived,
-// source, since }, driverState) and `checks` ({ required, advisory }: §4 Required and Advisory checks).
+// A batch may carry `queue` (its queue.json, each edge's source) and `queueAt` (that file's last write),
+// `driver` ({ state: dead | archived, source, since }, driverState) and `gate` ({ required, advisory,
+// levers }: §4 Required and Advisory checks and §3b levers, as desk-q-model.mjs prNeed reads them).
 const EPIC_ID = (b) => `epic:${b.repo ?? ''}:${b.batch ?? 'standing'}`;
-const qSource = (b) => b?.queue ?? (b?.stateDir ? join(b.stateDir, 'queue.json') : null);
-// When a ticket's wait began: its park's start, else its last change, else when it was added.
-const startOf = (t) => t?.park?.since ?? t?.updated_at ?? t?.added_at ?? null;
+const qSource = (b) => b?.queue ?? null;
+// When ticket `t` of batch `b` began to wait: its park's start, else its last change, else when it was added.
+const startOf = (t, b) => t?.park?.since ?? t?.updated_at ?? t?.added_at ?? b?.queueAt ?? null;
 // An epic PR is open from when it is recorded until it merges; one recorded after the last merge is a new one.
 const epicPrOpen = (p) => p?.pr != null && (!p.merged_at || Date.parse(p.since ?? p.at ?? '') > Date.parse(p.merged_at));
 
-// What stops done ticket `t`'s open PR (status `ps`) merging, as pr-state edges name it.
-export function prStates(t, ps, checks = {}) {
-  const gate = evaluateGate(ps.checks ?? [], { required: checks.required ?? [], advisory: checks.advisory ?? [], untriggered: ps.untriggered ?? {} });
+// What stops done ticket `t`'s open PR (status `ps`) merging, as pr-state edges name it. Red and the fix
+// tries are read as prNeed reads them, from `gate` (a batch's `gate`).
+export function prStates(t, ps, gate = {}) {
+  const read = evaluateGate(ps.checks ?? [], { required: gate.required ?? [], advisory: gate.advisory ?? [], untriggered: ps.untriggered ?? {} });
   return [
     ps.isDraft === true && 'draft',
-    gate.failing.length > 0 && 'red',
+    read.failing.length > 0 && 'red',
     prInConflict(ps) && 'conflict',
     ps.mergeState === 'BEHIND' && 'behind',
     reviewTriesSpent(t.fix_tries) && 'review-tries',
-    triesMade(t.fix_tries) >= FIX_TRIES_MAX && 'fix-tries',
+    !fixTriesLeft(t, gate.levers ?? null) && 'fix-tries',
   ].filter(Boolean);
 }
 
@@ -257,11 +262,11 @@ function typedEdges(nodes, batches) {
     if (nodes.has(id)) return nodes.get(id);
     const node = typed(id, { kind: 'epic', key: b.q.epic, repo: b.repo ?? null, batch: b.batch ?? null, base: b.q.base });
     const p = b.q.promotion;
-    if (epicPrOpen(p)) add(node, { to: prNode(b, p.pr).id, kind: 'epic-merge', source: qSource(b), since: p.since ?? p.at ?? null, pr: Number(p.pr) });
+    if (epicPrOpen(p)) add(node, { to: prNode(b, p.pr).id, kind: 'epic-merge', source: qSource(b), since: p.since ?? p.at ?? b.queueAt ?? null, pr: Number(p.pr) });
     else {
       for (const h of epicHolders(b.q)) {
         const to = idOf(b.stateDir, h.key);
-        if (nodes.has(to)) add(node, { to, kind: 'epic-merge', source: qSource(b), since: startOf(nodes.get(to).t), key: h.key, why: h.why });
+        if (nodes.has(to)) add(node, { to, kind: 'epic-merge', source: qSource(b), since: startOf(nodes.get(to).t, b), key: h.key, why: h.why });
       }
     }
     return node;
@@ -280,18 +285,18 @@ function typedEdges(nodes, batches) {
     for (const w of n.waits) {
       const m = nodes.get(w);
       const e = epicOfKey(m.key, n.repo);
-      if (e) add(n, { to: epicNode(e).id, kind: 'on-base', source: src, since: startOf(t), key: m.key });
+      if (e) add(n, { to: epicNode(e).id, kind: 'on-base', source: src, since: startOf(t, n.b), key: m.key });
       else if (offBase(n, m)) add(n, { to: epicNode(m.b).id, kind: 'on-base', source: src, since: m.t.merged_at, key: m.key });
-      else add(n, { to: w, kind: 'blocks', source: src, since: startOf(t), key: m.key });
+      else add(n, { to: w, kind: 'blocks', source: src, since: startOf(t, n.b), key: m.key });
     }
     const c = t?.state === 'parked' ? t.park?.clears_when : null;
     if (t?.promotion_wait != null && epicBatch(n.b?.q) && c?.kind === 'commit-on' && String(c.sha) === String(t.promotion_wait)) {
-      add(n, { to: epicNode(n.b).id, kind: 'on-base', source: src, since: startOf(t), sha: String(c.sha) });
+      add(n, { to: epicNode(n.b).id, kind: 'on-base', source: src, since: startOf(t, n.b), sha: String(c.sha) });
     }
     const ps = prStatusOf(t);
     if (ps?.state === 'OPEN') {
       const pr = prNode(n.b, t.result.pr);
-      add(n, { to: pr.id, kind: 'pr-state', source: src, since: ps.head_at ?? ps.at ?? null, pr: pr.pr, states: prStates(t, ps, n.b?.checks) });
+      add(n, { to: pr.id, kind: 'pr-state', source: src, since: ps.head_at ?? ps.at ?? n.b?.queueAt ?? null, pr: pr.pr, states: prStates(t, ps, n.b?.gate) });
       prsOf.set(n.b, [...(prsOf.get(n.b) ?? []), pr]);
     }
   }
@@ -548,26 +553,39 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
   return { batches: out, unread };
 }
 
-// The merge driver of the batch at `stateDir` (queue `q`, repo `repo`) where it has stopped, as typed
-// driver edges read it: { state: 'archived', source, since } where the batch is being archived (the
-// marker's `at`, else its time), { state: 'dead', source, since } where the batch is handed over to
-// the supervisor and neither its own driver nor the repo's holds its lock (since: the driver log's last
-// write), else null.
-export function driverState(repo, stateDir, q) {
-  const mtime = (f) => { try { return statSync(f).mtime.toISOString(); } catch { return null; } };
-  const marker = join(stateDir, 'archive-driver-stopped.json');
+const mtime = (f) => { try { return f ? statSync(f).mtime.toISOString() : null; } catch { return null; } };
+// The merge driver of batch `batch` (null: the standing one) of repo `repo`, at `stateDir` with queue `q`
+// read from `queue`, where it has stopped, as typed driver edges read it: { state: 'archived', source,
+// since } where the batch is being archived (the marker's `at`, else its time); { state: 'dead', source,
+// since } where the driver's sweep should run a loop for it (driver-sweep.mjs batchSkip: handed over, with
+// tickets and a merge grant) and neither its own driver nor the repo's holds its lock (the driver log and
+// its last write, else the queue's); else null.
+export function driverState(repo, stateDir, q, { batch = null, queue = null } = {}) {
+  const marker = archiveMarker(stateDir);
   if (existsSync(marker)) {
     let at = null;
     try { at = JSON.parse(readFileSync(marker, 'utf8'))?.at ?? null; } catch { /* no time in it */ }
     return { state: 'archived', source: marker, since: at ?? mtime(marker) };
   }
-  if (q?.supervised !== true || E.mergeDriverHolder(stateDir) != null) return null;
+  if (batchSkip(repo, batch, q, stateDir) != null || E.mergeDriverHolder(stateDir) != null) return null;
   if (repo && E.mergeDriverHolder(E.batchPaths(repo, null).state, E.REPO_DRIVER_LOCK) != null) return null;
   const log = join(stateDir, 'merge-driver.log');
-  return { state: 'dead', source: log, since: mtime(log) };
+  const source = existsSync(log) ? log : queue;
+  return { state: 'dead', source, since: mtime(source) };
 }
 
+// What green means for repo `slug` and the levers it runs, as desk-q-model.mjs holdContext gives prNeed
+// them: { required, advisory, levers }. A row that cannot be read is empty.
+function gateOf(slug) {
+  const list = (id) => { try { const v = E.repoConfigValues(slug, id); return v && !E.isNone(v) ? v : []; } catch { return []; } };
+  let levers = null;
+  try { levers = parseLevers(E.repoConfigValues(slug, 'levers')); } catch { /* every lever off */ }
+  return { required: list('required-checks'), advisory: list('advisory-checks'), levers };
+}
+
+// `queue`: the batch's queue file, else the one its repo and name keep it at.
 export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
+  if (!queue && repo) { try { queue = E.batchPaths(repo, batch).queue; } catch { /* no path known */ } }
   // Read only, like the rest of the graph: never write a migration into any batch's register, even
   // the pass's own, which a dry run must leave untouched. The entries still come back migrated.
   const reg = readRegister(stateDir, { write: false });
@@ -581,7 +599,8 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
     }
     return recs.get(key);
   };
-  return { repo, batch, stateDir, q, queue, driver: driverState(repo, stateDir, q), register: reg.ok ? reg.entries : new Map(), triage };
+  return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: gateOf(repo),
+    register: reg.ok ? reg.entries : new Map(), triage };
 }
 
 // The graph of one queue alone, built once per queue object: desk-q's walks within a batch.

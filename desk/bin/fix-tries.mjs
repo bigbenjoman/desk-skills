@@ -568,6 +568,9 @@ export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || 
 // The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
+// Whether ticket `t` has a fix try left for a red check: under the progress budget (budgetOn, `row` its
+// repo's levers) fewer than PROGRESS_CEILING counted, else fewer than FIX_TRIES_MAX made.
+export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
