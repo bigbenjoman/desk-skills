@@ -40,7 +40,7 @@ export function repoLogin(ctx) {
   const login = sub.login;
   if (!login && sub.off) {
     const slug = repoSlug();
-    noLogin(ctx, `${slug}: ${sub.from} names ${sub.email}, which is off (claude ${sub.off.name}), so nothing new starts for ${slug}; it never falls back to another. ${sub.fix === 'the row' ? `Move ${slug} to another subscription with desk-env subscription set <slug> <default|email>` : `Change ${sub.fix}`}, or set ${sub.off.name} unused (desk-env logins set claude ${sub.off.name} unused)`);
+    noLogin(ctx, `${slug}: ${sub.from} names ${sub.email}, which is off (claude ${sub.off.name}), so nothing new starts for ${slug}; it never falls back to another. ${sub.fix === 'the row' ? `Move ${slug} to another subscription with desk-env subscription set <slug> <default|email>` : `Change ${sub.fix}`}, or set ${sub.off.name} unused (desk-env logins set claude ${sub.off.name} unused)`, { onPurpose: true });
     return null;
   }
   if (!login) {
@@ -101,7 +101,7 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
   const slug = repoSlug();
   const never = 'it never moves to another subscription';
   if (sub.rule === 'off') {
-    noLogin(ctx, `${slug} codes on ${label}, which is off, so nothing new starts for ${slug}; ${never}. Set it unused (desk-env logins set codex ${sub.name} unused), or move ${slug} to another subscription`);
+    noLogin(ctx, `${slug} codes on ${label}, which is off, so nothing new starts for ${slug}; ${never}. Set it unused (desk-env logins set codex ${sub.name} unused), or move ${slug} to another subscription`, { onPurpose: true });
     return null;
   }
   if (ctx.checkLogin(sub)?.state === 'signed out') {
@@ -128,11 +128,12 @@ export function chainPick(ctx, chain) {
   return pick ? { ...pick, chain: true } : null;
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
-// wait, not a stall.
+// wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below).
 //   -> the wait's line
 function subscriptionWait(ctx, why) {
   if (!ctx.noLoginWhy) {
     ctx.noLoginWhy = `${repoSlug()}: ${why}`;
+    ctx.loginHeld = ctx.noLoginWhy;
     ctx.sayWait('usage-reset', `${ctx.noLoginWhy}. Resumes carry on where they started`);
   }
   return ctx.noLoginWhy;
@@ -180,9 +181,15 @@ export function subscriptionCloudGap(repoSub, repoGo) {
   const c = repoSub?.codex;
   return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
 }
-export function noLogin(ctx, why) {
+// Why no new session can start for this repo, said once a pass as a stall for the person. `onPurpose`: the
+// login was set off by the person (desk-env logins set), so the first reason also goes in `ctx.loginHeld`,
+// which the pass records (its `login_held`) for the promised-flow checks to read as a hold set on purpose
+// (promises.mjs spawnHeld). Signed out, signed in to another account, a failed health check, or a missing
+// key or model is an accident: it records no hold.
+export function noLogin(ctx, why, { onPurpose = false } = {}) {
   if (ctx.noLoginWhy) return;
   ctx.noLoginWhy = why;
+  if (onPurpose) ctx.loginHeld = why;
   ctx.personStall(`${why}. Resumes carry on on their own logins`);
 }
 // Why a session cannot resume on its login, or null. A login that could not be checked goes on to its
