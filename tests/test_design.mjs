@@ -806,8 +806,16 @@ t('DS-1291 AC6 prepare: screens already of its version are not rendered again', 
   git(sRoot, 'fetch', '-q', upRoot, 'HEAD');
   const merge = () => { try { git(sRoot, 'merge', '-q', '--ff-only', 'FETCH_HEAD'); return 'merged'; } catch (e) { return /overwritten/.test(String(e.stderr)) ? 'refused' : `failed: ${e.stderr}`; } };
   t('DS-1804 a shadowed copy: git refuses a merge that changes it', merge(), 'refused');
-  t('DS-1804 unshadow: restores the tracked files, unmarked', `${unshadowDesigns(sRoot, DIR).length} ${read(join(sDir, 'project/index.html'))} ${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')} ${git(sRoot, 'status', '--porcelain').trim()}`, '2 <h1>stale copy</h1> HH ');
+  const unshadowed = () => `${unshadowDesigns(sRoot, DIR).length} ${read(join(sDir, 'project/index.html'))} ${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')} ${files(sDir).filter((f) => !f.startsWith('screens')).join()} ${git(sRoot, 'status', '--porcelain').trim()}`;
+  t('DS-1804 unshadow: restores the tracked files, unmarked, and takes the ref\'s own files away', unshadowed(), '2 <h1>stale copy</h1> HH project/index.html,source.json ');
+  const again = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  t('DS-1804 unshadow then prepare: the copy is shadowed afresh', `${again.state} ${again.shadowed === headTree} ${json(join(sDir, 'source.json')).version === refVersion}`, 'fetched true true');
+  put(join(sDir, 'mine.md'), 'a note of mine\n');
+  t('DS-1804 unshadow: a file that is not the ref\'s stays', `${unshadowDesigns(sRoot, DIR).length} ${read(join(sDir, 'mine.md')).trim()}`, '2 a note of mine');
+  git(sRoot, 'clean', '-q', '-f', '-x', '--', `${DIR}/DS-1300/mine.md`);
   t('DS-1804 unshadow: and the merge goes ahead', merge(), 'merged');
+  const after = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  t('DS-1804 the base removed the copy: the ref is read as for any untracked copy', `${after.state} ${after.shadowed ?? 'none'} ${json(join(sDir, 'source.json')).version === refVersion}`, 'fetched none true');
   t('DS-1804 unshadow: nothing shadowed is a no-op', unshadowDesigns(sRoot, DIR).length, 0);
   // AC3: a tracked copy that is the ref's newest version is read as before: nothing marked, nothing named.
   const eRoot = clone('design-shadow-equal');

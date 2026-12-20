@@ -1667,12 +1667,24 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
 
 // Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked
 // and restored as the index has it, so a merge, rebase or checkout that changes it goes ahead. The
-// ref's files beside them stay, untracked and excluded. -> the paths restored.
+// ref's other files beside them, still byte for byte the ref's, go too, so the folder is the branch's
+// copy again and the next prepare shadows it afresh; any other file (a save) stays. -> the paths restored.
 export function unshadowDesigns(root, dir) {
   const relGit = dir.split(sep).join('/').replace(/\/+$/, '');
   const marked = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${dir}/`]).split('\0')
     .filter((l) => l.startsWith('S ')).map((l) => l.slice(2)).filter((p) => p.startsWith(`${relGit}/`));
   if (!marked.length) return [];
+  const mine = new Set(marked);
+  for (const name of new Set(marked.map((p) => p.slice(relGit.length + 1).split('/')[0]))) {
+    let blobs;
+    try { blobs = gitRaw(root, ['ls-tree', '-r', '-z', `${DESIGN_REFS}${name}`]).split('\0').filter(Boolean); } catch { continue; }
+    for (const l of blobs) {
+      const [head, path] = l.split('\t');
+      const rel = `${relGit}/${name}/${path}`;
+      const abs = join(root, rel);
+      if (!mine.has(rel) && existsSync(abs) && gitOut(root, ['hash-object', '--no-filters', abs]) === head.split(' ')[2]) rmSync(abs);
+    }
+  }
   const input = `${marked.join('\0')}\0`;
   gitRaw(root, ['update-index', '-z', '--no-skip-worktree', '--stdin'], { input });
   gitRaw(root, ['checkout', '--pathspec-from-file=-', '--pathspec-file-nul'], { input });
