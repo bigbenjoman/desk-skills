@@ -696,6 +696,36 @@ a = res(archiveStop('X-4', { 9: 'MERGED' }));
 t('DS-525 AC1 the next tick archives it', a.archived === true && !existsSync(namedQ('X-4')), true);
 t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(' ').includes(`its merge driver (pid ${process.pid}) was stopped for it`), true);
 
+// DS-1797 AC1: a stop told for the archive stands only while the batch has nothing left to merge. Work
+// read for certain lifts it (the repo's driver skips the batch while it stands, sweepSkip) and wakes the
+// repo's driver; a PR whose state did not read keeps it. `wake` is injected and counted.
+{
+  const S = namedS('X-5'), stopFile = join(S, 'archive-driver-stopped.json');
+  const told = () => { mkdirSync(S, { recursive: true }); writeFileSync(stopFile, `${JSON.stringify({ pid: 4242, at: MERGED_AT })}\n`); };
+  const ask = (states) => res(run(`const s = ${JSON.stringify(states)}; const b = B.listBatches().find((x) => x.name === 'X-5'); let woke = 0;
+    const a = A.archiveCheck(b, { state: (n) => s[n] ?? null, mergedAt: () => '${MERGED_AT}', stop: () => {}, wake: () => { woke += 1; } });
+    const { readQueue } = await import('${join(BIN, 'batch-state.mjs')}');
+    console.log(JSON.stringify({ ...a, woke, skip: B.sweepSkip(b, readQueue(b.queue), { by: 'config' }) }))`));
+  const lifted = (a, why) => (a.lines ?? []).some((l) => l.includes(`batch X-5 is not finished after all (${why})`) && l.includes('(pid 4242)'));
+  const q5 = (tickets, more = {}) => writeQ('X-5', { epic: 'X-5', base: 'feat/x-5', supervised: true, promotion: { pr: 9 }, tickets, ...more });
+  q5({ 'X-51': { key: 'X-51', state: 'running' } }); told();
+  a = ask({ 9: 'MERGED' });
+  t('DS-1797 AC1 a ticket running in a batch told to stop for its archive lifts the stop and wakes the driver', `${existsSync(stopFile)} ${a.woke} ${a.skip}`, 'false 1 null');
+  t('DS-1797 AC1 the report names the batch, why, and the driver told', lifted(a, 'X-51 runs in it'), true);
+  a = ask({ 9: 'MERGED' });
+  t('DS-1797 AC1 with no stop standing the check says and wakes nothing more', `${a.woke} ${(a.lines ?? []).some((l) => l.includes('not finished after all'))}`, '0 false');
+  q5({ 'X-52': { key: 'X-52', state: 'done', result: { pr: 52 } } }); told();
+  a = ask({ 9: 'CLOSED' });
+  t('DS-1797 AC1 a ticket PR whose state did not read keeps the stop', `${existsSync(stopFile)} ${a.woke} ${a.skip}`, 'true 0 left to be archived');
+  a = ask({ 9: 'CLOSED', 52: 'OPEN' });
+  t('DS-1797 AC1 a ticket PR open in a shut batch lifts the stop, so the driver covers it again', `${existsSync(stopFile)} ${a.woke} ${a.skip} ${lifted(a, 'ticket PR #52 open in it')}`, 'false 1 null true');
+  q5({ 'X-53': { key: 'X-53', state: 'queued' } }, { promotion: undefined }); told();
+  a = ask({});
+  t('DS-1797 AC1 a ticket waiting to run in a batch with no promotion lifts it too', `${existsSync(stopFile)} ${lifted(a, 'X-53 waits to run in it')}`, 'false true');
+  rmSync(dirname(namedQ('X-5')), { recursive: true, force: true });
+  rmSync(S, { recursive: true, force: true });
+}
+
 // DS-1529: a held batch that still waits on something is neither logged as ready nor marked for the
 // batch-archive promise as an archive due; one with nothing left to wait for is both, and the promise
 // raises if no archive follows.

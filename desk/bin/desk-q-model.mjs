@@ -767,7 +767,7 @@ function holdContext(r) {
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, driverLive: driver, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -5416,10 +5416,18 @@ function prSegs(r, t, now) {
     // A Merging PR with no change for STALL_MS keeps its first reason and says so, which a 52-column
     // row has room for; the rest is moving nothing.
     const m = prNeed(r.q, t, r.ctx, now), stall = groupOf(m.k) === 'merging' ? stalledFor(t, now) : null;
-    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...tail];
+    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...noDriver(r, m), ...tail];
   }
-  return [...lead, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(prNeed(r.q, t, r.ctx, null).segs)}${held ? ` · ${held}` : ''}`, GREY]];
+  const m = prNeed(r.q, t, r.ctx, null);
+  return [...lead, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(m.segs)}${held ? ` · ${held}` : ''}`, GREY], ...noDriver(r, m)];
 }
+// A PR shown as merging promises a merge driver that owns it: the repo's driver points the lock of each
+// batch it covers, so with none holding the batch's lock (holdContext `driverLive`), the row says so
+// rather than reading as moving for days with nothing merging it (DS-1797). Only where desk merges for the
+// batch (holdContext `merges`): a batch a session merges for already says it waits on whoever does
+// (batchMergesText), and one with no grant is merged by nobody desk starts.
+export const NO_DRIVER = 'no merge driver is running';
+const noDriver = (r, m) => (groupOf(m.k) === 'merging' && r.ctx?.merges && r.ctx.driverLive === false ? [[` · ${NO_DRIVER}`, WARN]] : []);
 
 // A ticket on a fix try: its PR, what is wrong with it, and that a worker repairs it, running or next.
 // One not running that startWait holds back says what it waits for first, and one nothing holds the

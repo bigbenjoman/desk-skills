@@ -1089,7 +1089,15 @@ const macos = { name: 'tests (macos-latest)', status: 'queued', conclusion: null
 const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/acme/land/pull/164', checks, at: ago194(1) });
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
-// Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
+// Repo `name`'s merge driver running: this process holds its batch's lock, as the repo's driver points it
+// for each batch it covers (DS-1797: a merging row with no live driver says none is running).
+const driverUp = (name) => {
+  const d = join(I.env.HOME, '.desk-autopilot', `acme__${name}`, 'merge-driver.lock.d');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, 'pid'), String(process.pid));
+};
+// Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself
+// once a driver runs; none does here, so its merging row says so.
 function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {}, tri1 = {} } = {}) {
   put(I.T, I.env, 'land', { port: 4900, conc: '2 / 3', beat, perms: { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' }, queue: { batch: 'land', concurrency: 2, supervised: true, tickets: {
     'LD-1': { state: 'done', result: { pr: 164 }, pr_status: ps, ...ld1 },
@@ -1104,7 +1112,20 @@ const landRow = (ls, key) => ls.find((l) => new RegExp(`^ +(-|\\d+) {2}${key} `)
 const lq = landQueue(landRepo([ubuntu, macos]));
 t('DS-194 AC3 (DS-279 AC4) the PR in CI is in a Merging group above Waiting', lq.indexOf('  Merging · 1') >= 0 && lq.indexOf('  Merging · 1') < lq.indexOf('  Waiting · 2'), true);
 t('DS-194 AC3 (DS-279 AC8) its state reads ▸ merging, and WHAT IT NEEDS its PR, the check holding it, then how many are done', landRow(lq, 'LD-1'),
-  `     -  LD-1      ▸ merging    ${'#164 · macOS: no runner, 14m · 1 of 2 done'.padEnd(52)}${'started'.padEnd(13)}${'—'.padEnd(14)}resume from the last round`);
+  `     -  LD-1      ▸ merging    #164 · macOS: no runner, 14m · 1 of 2 done · no me… ${'started'.padEnd(13)}${'—'.padEnd(14)}resume from the last round`);
+// DS-1797 AC3: a PR shown as merging has a live driver owning it, or its row says none is running.
+{
+  const lock = join(I.env.HOME, '.desk-autopilot', 'acme__land', 'merge-driver.lock.d');
+  const need = (r) => Q.needText(r, r.prs.find((p) => p.t.key === 'LD-1'));
+  const gone = landRepo([ubuntu, macos]);
+  t('DS-1797 AC3 with no driver, the merging row says none is running', need(gone).endsWith(' · no merge driver is running'), true);
+  t('DS-1797 AC3 so does the row with passes stopped', need({ ...gone, live: false }).endsWith(' · no merge driver is running'), true);
+  mkdirSync(lock, { recursive: true }); writeFileSync(join(lock, 'pid'), '999999');
+  t('DS-1797 AC3 a lock a dead driver left owns nothing', need(Q.loadRepos(NOW).find((x) => x.name === 'land')).endsWith(' · no merge driver is running'), true);
+  driverUp('land');
+  t('DS-1797 AC3 with a live driver holding the batch\'s lock, the row says nothing of one', need(Q.loadRepos(NOW).find((x) => x.name === 'land')).includes('no merge driver'), false);
+  rmSync(lock, { recursive: true, force: true });
+}
 // AC4 and the colours, on the screen.
 async function landingRaw(checks, key = 'LD-1', opts) {
   landRepo(checks, opts);
@@ -1162,7 +1183,7 @@ const p2 = lines(Q.ticketScreen(landRepo([ubuntu, macos]), 'LD-2', { now: NOW })
 const i7 = p2.findIndex((l) => l.startsWith('Blockers  '));
 const lead194 = ' '.repeat(14);
 t('DS-194 AC7 the merging blocker, one line per check, then when the last pass read them', p2.slice(i7 + 1, i7 + 5).join('\n'), [
-  '  ▸ LD-1      merging    #164 · macOS: no runner, 14m · 1 of 2 done',
+  '  ▸ LD-1      merging    #164 · macOS: no runner, 14m · 1 of 2 done · no merge driver is running',
   `${lead194}✓  ${'tests (ubuntu-latest)'.padEnd(26)}passed in 7m 35s`,
   `${lead194}◌  ${'tests (macos-latest)'.padEnd(26)}queued 14m, no runner yet`,
   `${lead194}checked by the last pass, 1m ago · https://github.com/acme/land/pull/164`].join('\n'));
@@ -1279,7 +1300,7 @@ const rail217 = (name, key) => railText(Q.ticketScreen(repo217(name), key, { now
 t('DS-218 AC1 (DS-279) a PR\'s own page says whether it needs you: a draft, one nothing merges, a conflict a fix try takes on, a merge hold',
   ['hold B-DRAFT', 'hold B-READY', 'holdsup B-CONF', 'holdsup B-HOLD'].map((s) => rail217(...s.split(' '))).join(' / '),
   'Needs you: PR #175, draft · undraft it once it is reviewed. / Needs you: PR #176, tests running, 0m · 0 of 1 done · merge it once green. / '
-  + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first, checks running · take that step; merge it once its checks are green.');
+  + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2 · no merge driver is running. / Needs you: PR #180, only a person merges it: build and push the Lambda images first, checks running · take that step; merge it once its checks are green.');
 // DS-503 asked for a check for such a hold; DS-1157 asks it only once desk ships a hold check to name
 // (gate.mjs holdConfigGap, tested in test_gate.mjs), and desk ships none yet.
 t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step', rail217('holdsup', 'B-DRY'),
@@ -2109,7 +2130,7 @@ t('DS-279 AC6 a question, a stopped worker, an operator check, red after both tr
   ['V-500', 'V-501', 'V-696', 'V-698', 'V-700', 'V-702'].filter((k) => !/ ◆ needs you +\S/.test(row279(k))).join(), '');
 t('DS-279 AC7 all 23 checks passed: merges at the next pass, or needs you to merge it where pr-merge-green is not yes',
   `${row279('V-701').includes('#701 · all 23 checks passed · merges at the next')} ${rail279('V-701')} | ${rail279('V-701', repos279.find((r) => r.name === 'boardask'))}`,
-  'true Moves without you: PR #701, all 23 checks passed · merges at the next pass. | Needs you: PR #701, all 23 checks passed · merge it.');
+  'true Moves without you: PR #701, all 23 checks passed · merges at the next pass · no merge driver is running. | Needs you: PR #701, all 23 checks passed · merge it.');
 t('DS-279 AC8 the check holding it, how long, and how many are done', row279('V-693').includes('#693 · Backend tests running, 4m · 18 of 21 done'), true);
 t('DS-279 AC9 11 failed checks on try 1: a worker repairs it while running, a worker at the next pass while queued with nothing holding it',
   `${rail279('V-705').includes('11 checks failed · a worker repairs it, try 1 of 2')} ${rail279('V-697').includes('#697 · 11 checks failed · a worker at the next pass repairs it, try 1 of 2')}`, 'true true');
@@ -2155,6 +2176,7 @@ const grant = { 'autopilot-merge': 'yes', 'pr-merge-green': 'yes' };
 put(I.T, I.env, 'fixgo', { port: 5620, conc: '3 / 5', beat: 1, perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'fixgo', concurrency: 3, supervised: true, base: 'develop', tickets: fx } });
 put(I.T, I.env, 'fixno', { port: 5630, conc: '3 / 5', beat: 1, queue: { batch: 'fixno', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 put(I.T, I.env, 'fixrr', { port: 5640, conc: '3 / 5', beat: 1, perms: grant, queue: { batch: 'fixrr', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
+driverUp('fixgo'); driverUp('fixrr');
 const reposFx = Q.loadRepos(NOW), rGo = reposFx.find((r) => r.name === 'fixgo'), rNo = reposFx.find((r) => r.name === 'fixno'), rRr = reposFx.find((r) => r.name === 'fixrr');
 const qGo = lines(Q.repoScreen(rGo, { now: NOW })), qNo = lines(Q.repoScreen(rNo, { now: NOW })), qRr = lines(Q.repoScreen(rRr, { now: NOW }));
 t('DS-279 (DS-280 AC2) a red PR the merge driver reruns is merging, and names the check and the rerun next',
@@ -2284,6 +2306,7 @@ const ds280 = {
   'V-510': { ...heldBy('V-698'), open_questions: 1 },
 };
 put(I.T, I.env, 'ds280', { port: 5650, conc: '3 / 5', beat: 1, perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'ds280', concurrency: 3, supervised: true, tickets: ds280 } });
+driverUp('ds280');
 const r280 = Q.loadRepos(NOW).find((r) => r.name === 'ds280');
 const q280 = lines(Q.repoScreen(r280, { now: NOW, width: 200 }));
 const row280 = (key) => fxRow(q280, key);
@@ -2316,6 +2339,7 @@ t('DS-280 AC4 (issue-1419 AC2) WAITING says how long a PR has been in Merging, a
     'G-3': { ...prOn(953, [...okChecks(2), gate1417, lint], { reruns: {}, rerun_at: null, ...fresh }), group: at280(5) },
   };
   put(I.T, I.env, 'ds1417', { port: 5651, conc: '3 / 5', beat: 1, perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'ds1417', concurrency: 3, supervised: true, tickets } });
+  driverUp('ds1417');
   const slug = 'acme__ds1417';
   const cfg1417 = join(I.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
   writeFileSync(cfg1417, `${readFileSync(cfg1417, 'utf8')}\n## 4. Checks\n\n| Field | Value |\n|---|---|\n| State checks | \`🔐 Review gate: external agent-pullbot\` |\n`);
@@ -2366,6 +2390,7 @@ t('DS-280 AC6 no change for 2 hours: WHAT IT NEEDS ends saying so', cells280('M-
 t('DS-280 AC7 a check that changed 30 minutes ago: no note', `${cells280('M-4')[0]} | ${q280.filter((l) => /no change/.test(l)).length}`, '#904 · check 1 running, 30m · 2 of 3 done | 1');
 t('DS-280 a stamp of another group, before the next pass, shows no age', (() => {
   put(I.T, I.env, 'ds280b', { port: 5660, conc: '3 / 5', beat: 1, perms: { ...grant, 'ci-rerun': 'yes' }, queue: { batch: 'ds280b', concurrency: 3, supervised: true, tickets: { 'M-9': { ...ds280['M-4'], group: { g: 'running', at: ago194(300) } } } } });
+  driverUp('ds280b');
   const ls = lines(Q.repoScreen(Q.loadRepos(NOW).find((r) => r.name === 'ds280b'), { now: NOW, width: 200 }));
   return `${cellOf(ls, 'M-9', 'STARTS')} ${cellOf(ls, 'M-9', 'WAITING')}`;
 })(), 'started null');

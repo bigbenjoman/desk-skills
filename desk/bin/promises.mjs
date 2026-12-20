@@ -16,6 +16,10 @@
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
 //             and from `event` where each is given, however many newer runs ended otherwise
+//   live      what holds right now, read by the context's `live[check]()`: { gaps: [{ name, why, since }] },
+//             each a place the promise is not kept, `since` when it stopped being kept (ms, or null when
+//             unknown). No gap is ok; a gap older than the window, or of unknown age, is broken, its row
+//             naming each (liveRow). `words` say what is promised.
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
 // checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
@@ -73,8 +77,10 @@
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { isHeld } from './batch-state.mjs';
+import { driverOwed, listBatches } from './batches.mjs';
 import {
   BATCHES_DIR,
+  REPO_DRIVER_LOCK,
   SCREENSHOT_FILE,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
@@ -122,7 +128,7 @@ import {
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
-const KINDS = ['file', 'log', 'workflow'];
+const KINDS = ['file', 'log', 'workflow', 'live'];
 const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'lever', 'last'];
 const TRIGGER_KINDS = ['file', 'log'];
 
@@ -157,6 +163,10 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // The row above is owed only while a driver is recorded running, so a driver that died or was stopped
+  // for an archive left it n/a while children waited (DS-1797): this one reads each batch now.
+  { id: 'merge-driver-live', what: 'a batch with ticket PRs still to merge has a live merge driver', source: 'docs/guide/autopilot.md "A batch with ticket PRs still to merge always has a live merge driver"',
+    window: '15m', evidence: { kind: 'live', check: 'unownedBatches', words: 'a live merge driver for each batch with ticket PRs still to merge' }, when: SUPERVISED },
   // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
     window: '1d', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
@@ -357,6 +367,8 @@ export function rowErrors(f) {
   if (f?.spawns && !(f.trigger?.kind === 'log' && String(f.trigger.pattern).includes('(?<key>'))) out.push(`${f?.id}: a flow that spawns needs a log trigger naming each call's ticket, (?<key>...)`);
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
+  if (ev.kind === 'live' && (!ev.check || !ev.words)) out.push(`${f?.id}: live evidence needs a check and its words`);
+  if (ev.kind === 'live' && f?.trigger != null) out.push(`${f?.id}: live evidence takes no trigger`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
   for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
   for (const l of f?.when?.last ?? []) if (!Array.isArray(l) || l.length !== 3 || !l[0] || !l[1]) out.push(`${f?.id}: when last ${JSON.stringify(l)} is not [path, field, value]`);
@@ -651,6 +663,12 @@ function evidenceTime(f, ctx) {
       return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs))).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
+    case 'live': {
+      const read = ctx.live?.[ev.check];
+      if (typeof read !== 'function') return { error: `no ${ev.check} check is read here` };
+      const r = read();
+      return r?.error ? { error: r.error } : { gaps: Array.isArray(r?.gaps) ? r.gaps : [] };
+    }
     case 'workflow': {
       // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
@@ -734,6 +752,7 @@ function rowsOf(flows, ctx, now) {
     const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
     if (not) return { ...base, ...seen, state: 'n/a', why: not.why, passing: true };
     if (e.error) return { ...base, state: 'unread', why: e.error };
+    if (f.evidence.kind === 'live') return liveRow(f, base, e.gaps, now);
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
       let called = evidenceTime({ evidence: f.trigger }, ctx).at;
@@ -788,6 +807,20 @@ function rowsOf(flows, ctx, now) {
   });
 }
 
+// A live row from the gaps its check read: ok with none, or only ones younger than the window; else
+// broken, naming each gap past it (`gaps`), its `last` and `age` the oldest one's, `never` where no
+// gap's start is known.
+function liveRow(f, base, gaps, now) {
+  const win = parseSpan(f.window);
+  const past = gaps.filter((g) => !Number.isFinite(g.since) || now - g.since > win);
+  if (!past.length) return { ...base, state: 'ok', why: gaps.length ? `${gaps.map((g) => g.why).join('; ')}, for under ${f.window}` : null };
+  const starts = past.map((g) => g.since).filter(Number.isFinite);
+  const at = starts.length === past.length ? Math.min(...starts) : null;
+  return { ...base, ...(at == null ? {} : { last: new Date(at).toISOString(), age: Math.max(0, now - at) }), state: at == null ? 'never' : 'late',
+    why: past.map((g) => `${g.why}${Number.isFinite(g.since) ? ` since ${new Date(g.since).toISOString()}` : ''}`).join('; '),
+    due: `${past.map((g) => g.name).join(', ')}: ${f.evidence.words}`, gaps: past.map((g) => g.name) };
+}
+
 // The `when` conditions a flow with no trigger is owed under, met wherever check() reads it broken, in words.
 const owedWords = (f) => conditions(f).map((k) => k.is).join(', ') || 'desk promises it on every machine';
 
@@ -799,6 +832,7 @@ const owing = (r) => broken(r) && !!r.due;
 function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
+  if (ev.kind === 'live') return ev.words;
   const paths = [ev.path].flat().join(' or ');
   if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : paths;
   return `${paths} /${ev.pattern}/`;
@@ -860,7 +894,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
       id: `promise-${r.id}-${raised ? `raised-${raised}` : r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
       source: 'promises', at,
       finding: {
-        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
+        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : f.evidence.kind === 'live' ? r.why : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
@@ -912,6 +946,7 @@ export function readWatch(dir) {
 // What is missing, in words: the trigger's why, none found, or the last evidence and the window.
 function missingWords(r, f) {
   if (f.trigger) return `it was ${r.why}`;
+  if (f.evidence.kind === 'live') return r.why;
   return r.state === 'never' ? `no ${evidenceWords(f)} was ever found` : `its evidence (${evidenceWords(f)}) last appeared ${r.last}, outside its ${f.window} window`;
 }
 
@@ -1164,6 +1199,34 @@ export async function liveWatchDeps(E, dir) {
 }
 
 // The machine and repo the checker reads, built from desk-env: what desk-env promises passes check().
+// The merge-driver-live row's check: each batch whose ticket PRs wait on the repo's merge driver as its
+// queue records them (batches.mjs driverOwed) while no live driver owns it, as { gaps: [{ name, why,
+// since }] }. A driver owns a batch while it holds the batch's lock, which the repo's driver points for
+// each batch it covers; while the repo's own lock is held, its driver covers every such batch from its
+// next sweep, so none is a gap. A batch its last pass found idle is left out: that pass read its PRs
+// merged or closed, which its queue may not record yet. `since`: when the supervisor last found the
+// repo's driver stopped (supervisor.json driver.stopped_at), else the last write to its log, else null.
+// `batches` [{ name, queue, state }], the standing batch first; `read(queue)`; `grant(q)` (mergeGrant);
+// `holder(state, lock?)` (mergeDriverHolder).
+export function unownedBatches({ batches, read, grant, holder }) {
+  const standing = batches[0]?.state;
+  if (!standing || holder(standing, REPO_DRIVER_LOCK) != null) return { gaps: [] };
+  const stopped = Date.parse(lastField(join(standing, 'supervisor.json'), 'driver.stopped_at') ?? '');
+  let logged = null;
+  try { logged = statSync(join(standing, 'merge-driver.log')).mtimeMs; } catch { /* no driver has written one */ }
+  const since = Number.isFinite(stopped) ? stopped : logged;
+  const gaps = [];
+  for (const b of batches) {
+    let q;
+    try { q = read(b.queue); } catch { continue; /* its own tick says the queue is unreadable */ }
+    if (lastField(join(b.state, 'supervisor.json'), 'idle') != null) continue;
+    const prs = driverOwed(b, q, grant(q));
+    const name = b.name ? `batch ${b.name}` : 'the standing batch';
+    if (prs.length && holder(b.state) == null) gaps.push({ name, why: `${name} has ${prs.join(', ')} to merge and no live merge driver`, since });
+  }
+  return { gaps };
+}
+
 export function liveContext(E) {
   const home = homedir(), src = E.sourceCheckout();
   const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
@@ -1195,5 +1258,11 @@ export function liveContext(E) {
     // The words for the hold set on purpose that keeps ticket `key`'s spawn from starting in batch `b`
     // (null: the standing batch), else null.
     spawnHeld: (b, key) => quiet(() => spawnHeld(readQueueAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
+    live: {
+      unownedBatches: () => {
+        try { return unownedBatches({ batches: listBatches(), read: readQueueAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
+        catch (e) { return { error: `the batches could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
+      },
+    },
   };
 }

@@ -153,7 +153,7 @@ import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -1878,7 +1878,10 @@ function watchOrStart(state, batches) {
   const was = JSON.stringify(s.driver ?? null);
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
-  if (!holder && (driverWanted || standingWantsDriver(batches))) {
+  // Read every tick, whatever this round's passes asked: a driver that died, or one stopped for a batch's
+  // archive, would otherwise wait on a pass that asks again, which an unchanged batch may not run (DS-1797).
+  const owed = holder || driverWanted ? [] : owedBatches(batches);
+  if (!holder && (driverWanted || standingWantsDriver(batches) || owed.length)) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };
@@ -1892,13 +1895,28 @@ function watchOrStart(state, batches) {
       child.unref();
       if (child.pid) driverStarted = { pid: child.pid, started: startOf(child.pid) };
       s.driver = { failures: 0, notified: false, ...s.driver, pid: child.pid, started: new Date().toISOString(), from };
-      lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches; its log is ${driverLog(state)}`);
+      const why = owed.length ? `, since none ran while ${owed.map((o) => `${o.name ? `batch ${o.name}` : 'the standing batch'} has ${o.prs.join(', ')} to merge`).join(' and ')}` : '';
+      lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches${why}; its log is ${driverLog(state)}`);
     } catch (e) { lines.push(`merge driver: could not start: ${e.message}`); }
     finally { if (fd !== undefined) closeSync(fd); }
   }
   // A running driver ends a run of failed starts, which is kept though nothing is logged.
   if (lines.length || JSON.stringify(s.driver ?? null) !== was) writeState(state, s);
   return lines;
+}
+// The batches whose unmerged PRs wait on the repo's driver as their queues record them (batches.mjs
+// driverOwed), each { name, prs }. A batch its last pass found idle is left out: that pass read each
+// of its PRs merged or closed on GitHub, which its queue may not record yet. An unreadable queue is
+// left to its own tick.
+function owedBatches(batches) {
+  return batches.flatMap((b) => {
+    try {
+      const q = readQueue(b.queue);
+      if (restOf(q, readState(b.state)).idle) return [];
+      const prs = driverOwed(b, q, E.mergeGrant(q));
+      return prs.length ? [{ name: b.name ?? null, prs }] : [];
+    } catch { return []; }
+  });
 }
 const logSize = (f) => { try { return statSync(f).size; } catch { return 0; } };
 const STAMP = /^\d\d:\d\d:\d\dZ /;
@@ -1934,11 +1952,13 @@ function watchDriver(state, s, holder) {
   if (!d) return [];
   const lines = [];
   if (holder === 'starting') return lines;
-  if (holder) { d.failures = 0; d.notified = false; return lines; }
+  // `stopped_at`: when a tick first found no driver running after one stopped, kept through failed starts
+  // in a row, so promises.mjs's merge-driver-live row reads how long batches have waited on none.
+  if (holder) { d.failures = 0; d.notified = false; delete d.stopped_at; return lines; }
   if (d.pid) {
     const { code, reason } = driverStop(state, d.from ?? 0);
     lines.push(`merge driver: stopped (pid ${d.pid}, started ${d.started}, ${code == null ? 'no exit code logged' : `exit ${code}`}): ${reason}`);
-    Object.assign(d, { pid: null, code, reason, failures: code === 0 ? 0 : (d.failures ?? 0) + 1 });
+    Object.assign(d, { pid: null, code, reason, failures: code === 0 ? 0 : (d.failures ?? 0) + 1, stopped_at: d.stopped_at ?? new Date().toISOString() });
     if (code === 0) d.notified = false;
   }
   // Retried each tick until it is out, so a notification that failed is not lost.
