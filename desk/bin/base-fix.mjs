@@ -237,6 +237,15 @@ export function epicAcceptCall(rec, v, accepted) {
   return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, accepted } };
 }
 
+// Whether a review try of the epic PR is due, for the pass to claim its slot: one of its FIX_TRIES_MAX,
+// or, once they are spent, the one more an acceptance recorded on `stuck` (promotion.review_stuck, as
+// pass/promotion-pr.mjs writes it) starts. No try of the base is running.
+export function epicTryDue(rec, v, stuck) {
+  const c = epicReviewCall(rec, v, { alive: false }).call;
+  const acc = stuck?.pr === v.pr ? stuck.accepted : null;
+  return c === 'spawn' || (c === 'stuck' && !!acc && epicAcceptCall(rec, v, acc).call === 'spawn');
+}
+
 const acceptedBy = (a) => `${a.by} accepted ${a.gaps.join(', ')} on the PR at ${a.at}${a.url ? ` (${a.url})` : ''}`;
 
 export function epicReviewTicket({ key, base, source, epic, fix }) {

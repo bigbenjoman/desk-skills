@@ -161,17 +161,23 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   const accepted = stuckRun({}, { acceptance: acc });
   t('DS-1796 AC3 the person\'s acceptance is recorded with the spent tries', j(sets(accepted)), j([`promotion.review_stuck=${j({ ...rec, accepted: acc })}`]));
   t('DS-1796 AC3 and it is no longer a wait on the person', j([accepted.some((a) => a.list === 'waiting'), lines(accepted)]),
-    j([false, ['epic PR #7: no clean review at abc after 2 review tries; bigben\'s comment at 2026-11-18T11:00:00Z accepts AC2, recorded on the batch, so one more review try reviews its head with those gaps accepted']]));
-  t('DS-1796 AC3 the acceptance starts one more review try, carrying it', j(accepted.at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 3, of: 3, head: 'abc', pr: 7, accepted: acc } }));
-  t('DS-1796 AC3 the try waits for room as any review try does', j(lines(stuckRun({ baseWt: null }, { acceptance: acc })).at(-1)), j('epic PR #7: review try 3 of 3 waits on the base worktree'));
+    j([false, ['epic PR #7: no clean review at abc after 2 review tries; bigben\'s comment at 2026-11-18T11:00:00Z accepts AC2, recorded on the batch, so one more review try reviews its head with those gaps accepted, from the next pass']]));
+  // The pass claims the try's slot only for an acceptance recorded before it began (pass.mjs epicReviewDue).
+  t('DS-1796 AC3 negative: an acceptance first read this pass starts no try, its slot unclaimed', accepted.some((a) => a.type === 'start-try'), false);
+  const recAcc = (a = acc) => ({ promotion: { pr: 7, url: 'https://x/7', review_stuck: { ...rec, accepted: a } } });
+  const next = stuckRun(recAcc(), { acceptance: acc });
+  t('DS-1796 AC3 at the next pass the acceptance starts one more review try, carrying it', j(next.at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 3, of: 3, head: 'abc', pr: 7, accepted: acc } }));
+  t('DS-1796 AC3 and the record, unchanged, is not written again', j(sets(next)), '[]');
+  t('DS-1796 AC3 the try waits for room as any review try does', j(lines(stuckRun({ ...recAcc(), baseWt: null }, { acceptance: acc })).at(-1)), j('epic PR #7: review try 3 of 3 waits on the base worktree'));
   t('DS-1796 AC3 the unclean verdict it follows at its head does not hold it back',
-    drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent } }), { feedback: (a) => (a.fresh ? { ...fb, verdict: { clean: false } } : fb), verdict: { clean: false }, acceptance: acc }).actions.at(-1).type, 'start-try');
+    drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent }, ...recAcc() }), { feedback: (a) => (a.fresh ? { ...fb, verdict: { clean: false } } : fb), verdict: { clean: false }, acceptance: acc }).actions.at(-1).type, 'start-try');
   // Once a try has carried that acceptance, the PR is the person's again, and listed.
   const carried = stuckRun({ bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: acc });
   const after = { ...rec, why: 'no clean review at abc after the review try that carried your acceptance of AC2', tried: 3 };
   t('DS-1796 AC3 after the try that carried it, the record drops the acceptance and says why', j(sets(carried)), j([`promotion.review_stuck=${j(after)}`]));
   t('DS-1796 AC3 and it is a wait on the person again', carried.some((a) => a.list === 'waiting'), true);
-  t('DS-1796 AC3 a newer acceptance starts a try again', j(stuckRun({ bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: { ...acc, at: '2026-11-19T10:00:00Z' } }).at(-1).fix?.try), '4');
+  const newer = { ...acc, at: '2026-11-19T10:00:00Z' };
+  t('DS-1796 AC3 a newer acceptance, once recorded, starts a try again', j(stuckRun({ ...recAcc(newer), bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: newer }).at(-1).fix?.try), '4');
   t('DS-1796 AC3 the acceptance is read from the PR\'s review payload', j(stuckRun({}, { acceptance: (a) => { t('the acceptance read gets the review read', a.fb, fb); return null; } }).filter((a) => a.type === 'acceptance').length), '1');
   const was = { promotion: { pr: 7, url: 'https://x/7', review_stuck: rec } };
   t('DS-1796 a clean review at its head clears the record', sets(drive(decideEpicPr, epicSnap(was), { feedback: fb, verdict: { clean: true }, merger: { driver: true }, ready: { ok: true, out: '' } }).actions).includes('promotion.review_stuck=null'), true);

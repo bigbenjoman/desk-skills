@@ -265,8 +265,11 @@ function* spentReviews(s, p, fb, c, link) {
   const rec = { pr: n, head: fb.head, why, tried: c.tried, since: was?.since ?? s.at, ...(go ? { accepted } : {}) };
   if (!s.dry && JSON.stringify(was) !== JSON.stringify(rec)) yield setBatch(`promotion.review_stuck=${JSON.stringify(rec)}`);
   if (go) {
-    yield out(`epic PR #${n}: ${c.why}; ${accepted.by}'s comment at ${accepted.at} accepts ${accepted.gaps.join(', ')}, recorded on the batch, so one more review try reviews its head with those gaps accepted`);
-    return a.fix;
+    // The pass claims the try's slot only for an acceptance already recorded when it began (pass.mjs
+    // epicReviewDue), so one recorded this pass starts at the next.
+    const claimed = was?.accepted?.at === accepted.at;
+    yield out(`epic PR #${n}: ${c.why}; ${accepted.by}'s comment at ${accepted.at} accepts ${accepted.gaps.join(', ')}, recorded on the batch, so one more review try reviews its head with those gaps accepted${claimed ? '' : ', from the next pass'}`);
+    return claimed ? a.fix : null;
   }
   yield waiting('step', `EPIC PR: #${n} stays draft: ${why}. Review it yourself, fix it on ${s.base}, or post a clean review at its head; it leaves draft once one stands there. A comment from you accepting the gaps its review lists starts one more review try at the next pass. ${link}`);
   return null;
