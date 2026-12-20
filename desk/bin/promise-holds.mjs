@@ -1,4 +1,4 @@
-// Whether the passes after a call for a spawn (a requeued fix try) were free to start it, read from the
+// Whether the passes after a call for a spawn (a requeued fix try, a handoff) were free to start it, read from the
 // pass log that holds the call: promises.mjs uses it so a flow whose spawn a pass held on purpose (a
 // timed spawn hold, a worker cap, the memory budget, a usage limit, no login) reads as held, naming the
 // hold and since when, and is broken only once the passes were free to start it for longer than its
@@ -7,7 +7,8 @@
 // A pass is the block of its report from its `== <time>Z pass:` header to the next one. It held ticket
 // `key` where its report says so: its `why idle:` line names a hold that kept every spawn from starting
 // (pass/report.mjs whyIdle, from heldText), or names one against `key` in its per-ticket reasons, or
-// `key`'s own line says it waits for a free local slot.
+// `key`'s own line says it waits for a free local slot (a fronted start's, or a handoff's
+// batch-state.mjs slotWaitWords).
 
 const PASS_HEAD = /^== (\S+Z) pass:/;
 const WHY_IDLE = /^why idle: \d+ eligible ticket\(s\) spawned nothing — (.*)$/;
@@ -35,7 +36,7 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The hold one line of a pass's report puts on ticket `key`, by name, else null.
 export function passHoldOn(line, key) {
-  if (new RegExp(`^\\s*${esc(key)}: .*held for a free local slot`).test(line)) return 'no free local slot';
+  if (new RegExp(`^\\s*${esc(key)}: (.*held for a free local slot|waiting for a slot \\(held by )`).test(line)) return 'no free local slot';
   const idle = WHY_IDLE.exec(line);
   if (!idle) return null;
   // Per-ticket reasons read `<keys>: <why>; <keys>: <why>`: the one naming `key`, else the whole line's.

@@ -1161,7 +1161,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   log('a', quiet);
   // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
   log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
-  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  // Without its `settled` (DS-1675): a pattern settling a call by its ticket is a spawning flow's only.
+  const { settled: _s, settledWords: _w, ...noSettle } = flow('handoff-spawn').trigger;
+  const noSpawn = { ...flow('handoff-spawn'), trigger: noSettle, spawns: false };
   t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
   log(null, quiet);
 
@@ -1225,6 +1227,31 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1779 its evidence list keeps the paths and pattern', finding.evidence[1].startsWith('<state>/supervisor.log or <state>/batches/*/supervisor.log /^spawned: '), true);
   log(null, quiet);
 
+  // DS-1675: a handoff the pass then recorded done on its own PR owes no fresh session, and one the
+  // passes after it held for a slot is held, as a fix try is.
+  const handoff = (key) => `advanced: ${key} handed off at the end of Stage 6: queued for a fresh session from Stage 7\n`;
+  const recorded = (key, pr, verb = 'recorded') => `PR status: ${key}'s own PR #${pr} is red on , and the ticket was triaged to resume at Stage 7: ${verb} it done on #${pr}, so its fix tries take the PR this pass\n`;
+  const handoffRow = (first, body = () => '') => { log(null, Array.from({ length: 7 }, (_, i) => `== ${new Date(Date.parse('2026-12-12T20:50:00Z') + i * 30 * 60 * 1000).toISOString().replace('.000', '')} pass: exit 10\n${i ? '' : first}${body(i)}`).join('')); return row(queues({})); };
+  t('DS-1675 a handoff 3h old with free passes and no spawn is still broken', handoffRow(handoff('DS-1')).state, 'never');
+  const adopted = handoffRow(handoff('DS-1') + recorded('DS-1', 12));
+  t('DS-1675 AC one the pass recorded done on its own PR in the same pass owes no worker, saying so', [adopted.state, adopted.why, adopted.due],
+    ['n/a', 'each ticket it was called for since owes no worker: the pass recorded its ticket done on its own PR, for the PR\'s fix tries or the merge to take', undefined]);
+  t('DS-1675 so does one recorded done by a later pass', handoffRow(handoff('DS-1'), (i) => (i === 2 ? recorded('DS-1', 12) : '')).state, 'n/a');
+  t('DS-1675 a dry run\'s line, another ticket\'s, or one before the call settles nothing', [
+    handoffRow(handoff('DS-1') + recorded('DS-1', 12, 'would record')).state,
+    handoffRow(handoff('DS-1') + recorded('DS-2', 13)).state,
+    handoffRow(recorded('DS-1', 12) + handoff('DS-1')).state], ['never', 'never', 'never']);
+  t('DS-1675 a settled handoff beside one still owed leaves the flow broken', handoffRow(`advanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | ${handoff('DS-2')}${recorded('DS-2', 13)}`).state, 'never');
+  const slotFull = 'why idle: 25 eligible ticket(s) spawned nothing — DS-1, DS-2: every slot is taken: 1 worker(s) running against the batch\'s cap of 2\n';
+  const waitSlot = '  DS-1: waiting for a slot (held by DS-9) — its Stage 7 session starts once one frees, and its 15-minute deadline runs from then\n';
+  const capped = handoffRow(handoff('DS-1'), () => slotFull);
+  t('DS-1675 AC a handoff the passes held at the batch\'s cap for 3h is held, naming it', [capped.state, capped.why.startsWith('the pass held it (the batch\'s worker cap) from 2026-12-12T20:50:00.000Z on every pass since')], ['n/a', true]);
+  t('DS-1675 so is one whose own line waited for a slot', handoffRow(handoff('DS-1'), () => waitSlot).why.startsWith('the pass held it (no free local slot)'), true);
+  t('DS-1675 a slot wait for another ticket holds nothing', handoffRow(handoff('DS-2'), () => waitSlot).state, 'never');
+  t('DS-1675 a settled pattern on a ticket\'s flow must name the ticket', [
+    rowErrors({ ...flow('handoff-spawn'), trigger: { ...flow('handoff-spawn').trigger, settled: 'recorded it done' } }),
+    rowErrors({ ...flow('epic-close-out'), trigger: { ...flow('epic-close-out').trigger, settled: '(?<key>\\S+) done' } })],
+  [['handoff-spawn: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same'], ['epic-close-out: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same']]);
   // DS-1751: no usable worker login, set so on purpose (a login set off, a subscription waiting at its
   // usage limit: the pass records it as `login_held`), is the hold for each flow needing a spawn whose
   // ticket it refused a new session, and is said once. A login off by accident records no hold.
