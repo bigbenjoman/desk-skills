@@ -328,7 +328,6 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  repoVerdictLogins,
   subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
@@ -423,7 +422,6 @@ import {
   reviewGapsHeld,
   stuckFindings,
   treeConflicting,
-  verdictReviewAt,
 } from './fix-tries.mjs';
 import {
   followGit,
@@ -467,8 +465,8 @@ import {
 } from './health.mjs';
 import {
   TRIAL_DAYS,
+  heldLog,
   kindMode,
-  readLog,
   restartTrial,
   trialOf,
 } from './leases.mjs';
@@ -505,6 +503,12 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
+import {
+  draftReviewOf,
+  offHeadNeed,
+  offHeadNow,
+  offHeadResume,
+} from './needs-you-draft.mjs';
 import {
   claimAfter,
   dropHold,
@@ -710,16 +714,6 @@ const STEP_WHY = "a worker can't run the step you approved, so it needs you: run
 const STEP_DONE = ['done', null, 'once you have run the step, done sends the ticket back to a worker with it recorded as done'];
 const STEP_ANSWER = ['answer', null, 'if you did not mean to approve running it, answer again: an answer approving no step makes it an ordinary park you can resume'];
 const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stateDir, queue: r.queuePath }];
-// A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
-// undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
-// cannot be read.
-function draftReviewOf(r, t, reads) {
-  const at = /\bverdict at ([0-9a-f]{7,40})\b/.exec(String(t.undraft?.why ?? ''))?.[1];
-  const logins = repoVerdictLogins(r.slug);
-  if (!reads || t?.result?.pr == null || !at || !logins) return null;
-  const { v } = reads.pr(r, t.result.pr, ',reviews');
-  return verdictReviewAt(v?.reviews, logins, at);
-}
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
 // gap under its gaps heading, cannot be read.
 function draftGapsOf(r, t, reads) {
@@ -1216,7 +1210,8 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'stuck': return `${stuckPlain(r, n, ask ? { ...w.stuck, checks: w.stuck.checks.filter((c) => !ask.names.has(c.name)) } : w.stuck, t, reads)}${also}`;
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
-    case 'draft': return draftPlain(r, n, w.undraft, gapLines, t, reads);
+    // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
+    case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on a person's approval: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. Review and approve it on GitHub; desk then merges it.`;
@@ -2404,10 +2399,10 @@ export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWai
 const LEASE_TRIAL = 'lease-trial';
 const LEASE_ENV = { machineValue, psRows };
 // The trial's facts once it has ended with a kind still in shadow, else null (no log, a log or
-// profile that cannot be read, the trial still running, or no kind in shadow).
+// profile that cannot be read, the trial still running, or no kind in shadow), from the log as heldLog reads it.
 export function leaseTrialAsk(now = Date.now()) {
   let log, modes;
-  try { log = readLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
+  try { log = heldLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
   const trial = trialOf(log);
   const shadow = LEASE_KINDS.filter((k) => modes[k] === 'shadow');
   if (!trial || now < trial.ends || !shadow.length) return null;
@@ -3053,6 +3048,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     // A hold with no check whose step an agent can check waits on a config change, not on the person's step.
     const w = prWhy(r, t);
     if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
+    // A draft whose verdict at its head is not clean goes to a worker on the PR, never to another review.
+    const fixAt = w?.code === 'draft' ? offHeadResume(offHeadNow(r, t, w.undraft, reads)) : null;
+    if (fixAt) return { kind: 'pr', need, note, actions: [[...fixAt, SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     return openPr(['done', `only you can do this step; say done once you have, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }
   // A worktree the pass will not spawn into (desk-q worktreeBusy): only the person, or the session in

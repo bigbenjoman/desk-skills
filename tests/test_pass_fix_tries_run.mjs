@@ -3,6 +3,7 @@
 import { fixClass } from '../desk/bin/failure-class.mjs';
 import {
   applyFix,
+  recordPosted,
   scopeOutside,
   triageTitle,
 } from '../desk/bin/pass/fix-tries-run.mjs';
@@ -131,6 +132,28 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1567 AC2 held on a called job the driver does not hold, it keeps its own line', held(['base tests / plan']), own);
   t('DS-1567 AC2 and on a check of another caller, the same', held(['tests', 'security / tests']), own);
   t('DS-1567 AC6 red beside it on a check a person clears, it keeps its own line', held(['base tests / tests'], { theirs: ['Flows image'] }), own);
+}
+
+// DS-1668 (review round 4, F1): the verdict a live read finds at a ready PR's head before a review try is
+// recorded at that head, so reviewTry sends it no try on the next pass; a cloud session's is enrolled for
+// its shadow review as atHead enrols one, and a verdict for another head records nothing.
+{
+  const OLD = 'c'.repeat(40);
+  const verdict = (sha, login, more = {}) => ({ id: `R-${login}`, author: { login }, commit: { oid: sha }, ...more,
+    body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\n**desk-review, round 1: clean at \`${sha.slice(0, 7)}\`**` });
+  const payload = (...nodes) => ({ data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes } } } } });
+  const record = (tk, p) => {
+    const log = { verdicts: [], shadows: [] };
+    const ctx = { conflictHandle: 'me', recordVerdict: (...a) => log.verdicts.push(a), enrollShadow: (key, pr, head, reviews, handle) => log.shadows.push([key, pr, head, reviews.length, handle]) };
+    return j([recordPosted(ctx, tk, { pr: 702, head: HEAD }, p), log.verdicts, log.shadows]);
+  };
+  t('DS-1668 F1 a verdict the handle posted at the head is recorded there as a local one', record(ticket(), payload(verdict(HEAD, 'me'))), j([true, [['K-2', 702, HEAD, 'local']], []]));
+  const cloud = ticket({ location: 'cloud', cloud: { pr: 702, head: HEAD, opener: 'cloud-bot' } });
+  t('DS-1668 F1 a cloud session\'s, under the login that opened its PR, as a cloud one, enrolled for its shadow review',
+    record(cloud, payload(verdict(HEAD, 'cloud-bot'))), j([true, [['K-2', 702, HEAD, 'cloud']], [['K-2', 702, HEAD, 1, ['me', 'cloud-bot']]]]));
+  t('DS-1668 F1 a verdict for an older head records nothing', record(ticket(), payload(verdict(OLD, 'me'))), j([false, [], []]));
+  t('DS-1668 F1 nor does one another login posted', record(ticket(), payload(verdict(HEAD, 'stranger'))), j([false, [], []]));
+  t('DS-1668 F1 nor a payload with no reviews', record(ticket(), {}), j([false, [], []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
