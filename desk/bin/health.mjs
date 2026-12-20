@@ -1211,7 +1211,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
         continue;
       }
       const f = await runCommand(['/bin/sh', '-c', command], timeoutMs * 3, undefined, false, fixCwd());
-      const again = await runCheck(id, env, timeoutMs, retryMs, false, now, {});
+      // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
+      // never kept, so this one is made afresh), and a failing database still capped where it was.
+      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, {});
+      const again = id === 'claude' ? real('claude', own, ran) : id === 'database' && !ran.ok && r.capped ? { ...ran, capped: true } : ran;
       const tried = `desk ran its §4 Health fixes command (${command})${f.ok ? '' : `, which failed (${f.why})`}, and the check ${again.ok ? 'passed' : `still failed (${again.why})`}`;
       // A fix that cleared it is the line's `fixed:` note, below, not one more thing desk tried.
       results[id] = again.ok ? { ...again, ...(r.tried?.length ? { tried: r.tried } : {}) } : { ...again, tried: [...(r.tried ?? []), tried] };

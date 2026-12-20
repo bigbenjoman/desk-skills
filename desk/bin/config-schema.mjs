@@ -630,14 +630,14 @@ export function parseOperatorChecks(items) {
 }
 
 // §4 Health fixes items: `<check id>: <command>`, split on the first `: `, the check one of health.mjs
-// CHECKS by id (HEALTH_FIX_CHECKS, which the health suite holds equal to them) and each check once. A
-// pass runs the command once per failure streak of that check, in the main checkout, then runs the
+// CHECKS by id that can hold a spawn (HEALTH_FIX_CHECKS, which the health suite holds equal to CHECKS
+// less HOLDS_NO_SPAWN: a browser fix would never run) and each check once. A pass runs the command once per failure streak of that check, in the main checkout, then runs the
 // check again (health.mjs). A command that raises its privileges (sudo, doas, su, pkexec, anywhere in
 // it) is refused: a pass runs unattended and nothing may wait on a password or act as root.
 // -> { fixes: [{ check, command }], errors: [why] }, the refused items left out of fixes.
-export const HEALTH_FIX_CHECKS = Object.freeze(['gh', 'jira', 'claude', 'codex', 'browser', 'disk', 'database']);
+export const HEALTH_FIX_CHECKS = Object.freeze(['gh', 'jira', 'claude', 'codex', 'disk', 'database']);
 export const HEALTH_FIX_FORM = `\`<check id>: <command>\`, the check one of ${HEALTH_FIX_CHECKS.join(', ')}, each check once`;
-const ELEVATES = /(?:^|[\s;&|(`])(?:\S*\/)?(?:sudo|doas|su|pkexec)(?=\s|$|[;&|)`])/;
+const ELEVATES = /(?:^|[\s;&|(`'"])(?:[^\s'"]*\/)?(?:sudo|doas|su|pkexec)(?=\s|$|[;&|)`'"])/;
 export function parseHealthFixes(items) {
   const fixes = [];
   const errors = [];

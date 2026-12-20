@@ -64,6 +64,7 @@ import {
 import { DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { supervisorLoaded } from './run-by.mjs';
+import { since as spanOf } from './since.mjs';
 import { readHold } from './spawn-hold.mjs';
 import {
   diagnose,
@@ -91,11 +92,6 @@ export const NO_START_MS = 60 * 60 * 1000;
 
 const utc = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 const mins = (ms) => `${Math.round(ms / 60000)} min`;
-// A hold's age in hours and minutes once it is an hour or more.
-const span = (ms) => {
-  const m = Math.round(ms / 60000);
-  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
-};
 
 // The supervisor's record of the last tick it finished for a batch, <batch state>/supervisor.ticked:
 // { at, began, driver, next, held }, written by every tick that reaches the batch and does not crash
@@ -258,7 +254,7 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
     const retell = slot && slot.at.getTime() >= held.since + HEALTH_RETELL_MS ? slot.id : null;
     return {
       key: `health:${slug}:${held.id}${retell ? `:held:${retell}` : ''}`, cause: 'health', since: held.since, fix,
-      need: `${where}: the ${checkName(held.id)} health check has failed since ${utc(held.since)} (${r.why ?? 'failing'}), so no new worker has started there for ${span(heldMs)}. ${triedOf(r) || 'Desk tried nothing: it has no remedy for this check.'} Fix: ${fix}`,
+      need: `${where}: the ${checkName(held.id)} health check has failed since ${utc(held.since)} (${r.why ?? 'failing'}), so no new worker has started there for ${spanOf(heldMs)}. ${triedOf(r) || 'Desk tried nothing: it has no remedy for this check.'} Fix: ${fix}`,
     };
   }
   // A handed-over batch under a loaded timer whose heartbeat has stopped. Only a pass and an idle tick

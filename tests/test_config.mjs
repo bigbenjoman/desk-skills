@@ -994,10 +994,10 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-1800 none is none', JSON.stringify(checkRow(row, ['none']).value), '["none"]');
   const refused = (items) => checkRow(row, items).errors.length;
   t('DS-1800 AC5 a fix raising privileges is refused, however it is written',
-    [['database: sudo docker start x'], ['database: /usr/bin/sudo orb start'], ['database: orb start && sudo docker start x'], ['database: doas x'], ['database: su -c x'], ['database: (pkexec x)']].map(refused).join(' '), '1 1 1 1 1 1');
+    [['database: sudo docker start x'], ['database: /usr/bin/sudo orb start'], ['database: orb start && sudo docker start x'], ['database: doas x'], ['database: su -c x'], ['database: (pkexec x)'], ["database: sh -c 'sudo docker start x'"], ['database: bash -c "/usr/bin/sudo orb start"']].map(refused).join(' '), '1 1 1 1 1 1 1 1');
   t('DS-1800 a word holding sudo is no sudo', refused(['database: ./scripts/pseudo-start.sh --sudoers-free']), 0);
-  t('DS-1800 an unknown check, a missing command or a check named twice is refused',
-    [['network: x'], ['database:'], ['database: a', 'database: b']].map(refused).join(' '), '1 1 1');
+  t('DS-1800 an unknown check, a missing command, a check named twice or the browser check (it holds no spawn) is refused',
+    [['network: x'], ['database:'], ['database: a', 'database: b'], ['browser: x']].map(refused).join(' '), '1 1 1 1');
   const { parseHealthFixes } = await import('../desk/bin/config-schema.mjs');
   t('DS-1800 a refused item is left out of the fixes the pass runs', JSON.stringify(parseHealthFixes(['database: sudo x', 'disk: df']).fixes), JSON.stringify([{ check: 'disk', command: 'df' }]));
 }

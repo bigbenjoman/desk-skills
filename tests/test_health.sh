@@ -540,6 +540,13 @@ pj
 check "DS-812 AC1 the default login refused with 403 is marked failing, holding spawns" 'grep -q "health: 1 check(s) failing — claude — holding new spawns" <<< "$out" && [ "$(field H-30 state)" = triaged ]'
 check "DS-812 AC1 with the error text"                        'grep -qF "health: Claude (claude auth status) failed: a real call was refused: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare)" <<< "$out"'
 check "DS-812 AC1 told at once, under the claude key"         '[[ "$(pushes)" =~ ^health:.+:claude$ ]]'
+# DS-1800: a §4 Health fixes command for Claude is checked again through a real call too, so a sign-in
+# the API still refuses is not read as fixed.
+rm -f "$T/state/health.json"; : > "$T/calls.fix"
+EXTRA="| Health fixes | \`claude: echo ran >> $T/calls.fix\` |" SUBROW=b@example.com config yes yes
+pj
+check "DS-1800 a Claude fix whose real call is still refused keeps holding" '[ "$(calls fix)" = 1 ] && [ "$(field H-30 state)" = triaged ] && grep -qF "desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed (a real call was refused" <<< "$out"'
+SUBROW=b@example.com config yes yes
 rm -f "$T/mode.api" "$T/state/health.json"; echo 401 > "$HOME/.claude-logins/b/refused"
 pj
 check "DS-812 AC1 the pinned login refused with 401 is named with the error" 'grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API (a real call was refused: the Claude API refused the call with HTTP 401" <<< "$out"'
@@ -754,7 +761,7 @@ mode docker ok; pj
 rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
 
 # ---- DS-1800: a §4 Health fixes command runs once per failure streak, then the check again ---------
-check "DS-1800 the row takes exactly health's check ids" 'node --input-type=module -e "const [{ CHECKS }, { HEALTH_FIX_CHECKS }] = await Promise.all([import(process.argv[1]), import(process.argv[2])]); process.exit(CHECKS.map((c) => c.id).join() === HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
+check "DS-1800 the row takes exactly health's check ids that can hold a spawn" 'node --input-type=module -e "const [{ CHECKS, HOLDS_NO_SPAWN }, { HEALTH_FIX_CHECKS }] = await Promise.all([import(process.argv[1]), import(process.argv[2])]); process.exit(CHECKS.map((c) => c.id).filter((id) => !HOLDS_NO_SPAWN.has(id)).join() === HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
 : > "$T/calls.docker"
 EXTRA='| Health fixes | `database: docker start acme-pg` |' DBROW="postgres container acme-pg" config yes yes
 q add H-60; q set H-60 state=triaged branch=fix/H-60
