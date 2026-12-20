@@ -6,7 +6,10 @@
 // records the acceptance in the review's verdict (fix-tries.mjs gapsFix).
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The tag a review puts on a gap only the person can settle.
@@ -162,6 +165,57 @@ const ACCEPT_LINE = /^[\s>*-]*(?:I\s+(?:hereby\s+|also\s+)?accept|I(?:['’]m| a
 // person's to settle. A criterion quoted in the comment is the ticket's words, not the person's.
 const unquoted = (body) => body.replace(/"[^"\n]*"|“[^”\n]*”/g, '');
 const REFUSES = /\b(?:not|never|no longer|cannot)\s+(?:\w+\s+){0,2}accept|n['’]t\s+(?:\w+\s+){0,2}accept|\breject|\b(?:but|except)\s+(?:not|for)\b|\bnot\s+(?:yet\b|AC\s?\d)/i;
+// Whether an answer accepts a gap by its criterion's label (AC2, DoD1). Such an answer is the person's
+// ruling on that criterion wherever it comes from (answer.mjs recordDecision), so it reaches the ticket's
+// Decisions, where the next review reads the gap as settled. The entry keeps the answer's words and
+// settles every label in them, so free text is never read as one: an answer counts only when every line
+// is one of the exact shapes below, with nothing else said. Any remark, limit or condition ("for now",
+// "except:", "AC3 fails") leaves it in the briefing, where --decision still records it. DS-1689.
+//   I accept AC2[, AC3 and DoD1] [as built] [on this PR][.]        (also "Accepted", "Accepting")
+//   I accept these requirement gaps as they stand on this PR:       (acceptComment's first line, or
+//   - AC2: "the criterion"                                          "Accepted:", "I accept the following:")
+//   - "AC3: the criterion"                                          then bullets naming labels only
+const LABEL = /\b(?:AC|DoD)\s?\d+\b/i;
+const LABELS = new RegExp(LABEL.source, 'gi');
+// A quote holds the ticket's words, not the person's: it reads as the labels inside it, in its quote
+// marks, so `"AC2: the badge"` is `"AC2"`, `"the badge"` is `""` and `"AC2 matches AC1"` is `"AC2 AC1"`,
+// which no shape takes.
+const quotesAsLabels = (s) => s.replace(/"([^"\n]*)"|“([^”\n]*)”/g, (_, a, b) => `"${((a ?? b).match(LABELS) ?? []).join(' ')}"`);
+// One accepted label: bare, bare with its criterion quoted after a colon, or the one label of a quote.
+const ITEM = `(?:${LABEL.source}(?:\\s*:\\s*"")?|"${LABEL.source}")`;
+const RUN = `(${ITEM}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s*[&/]\\s*)${ITEM})*)`;
+const OPEN = '^[\\s>*-]*(?:I\\s+(?:hereby\\s+|also\\s+)?accept|I(?:[\'’]m| am) accepting|Accept(?:ed|ing))\\b\\s*:?\\s*';
+const WHICH = '(?:(?:the|this|these|both)\\s+)?(?:following\\b\\s*)?(?:(?:requirement|review)\\s+)?(?:(?:gaps?|criteri(?:on|a))\\b\\s*)?';
+const HOW = '(?:\\s*(?:as\\s+(?:built|is|shipped|delivered|recommended|it\\s+(?:is|stands)|they\\s+(?:are|stand))|(?:on|for|in)\\s+(?:this\\s+PR|(?:PR\\s*)?#\\d+))\\b)*';
+const ACCEPTS_LINE = new RegExp(`${OPEN}${WHICH}${RUN}${HOW}\\s*[.!]?\\s*$`, 'i');
+const LEADS_LINE = new RegExp(`${OPEN}${WHICH}${HOW}\\s*:\\s*$`, 'i');
+const BULLET_LINE = new RegExp(`^[\\s>]*[-*]\\s+${RUN}\\s*$`, 'i');
+// The labels an answer accepts, upper-cased, once each, or none unless every line is a shape above.
+export function acceptedLabels(text) {
+  const s = quotesAsLabels(String(text ?? ''));
+  if (REFUSES.test(s)) return [];
+  const accepted = new Set();
+  let list = false;
+  for (const line of s.split(/\r?\n/)) {
+    if (!line.trim()) { list = false; continue; }
+    const m = (list && BULLET_LINE.exec(line)) || ACCEPTS_LINE.exec(line);
+    if (m) {
+      for (const l of m[1].match(LABELS)) accepted.add(l.replace(/\s+/g, '').toUpperCase());
+      if (!BULLET_LINE.test(line)) list = false;
+      continue;
+    }
+    if (!LEADS_LINE.test(line)) return [];
+    list = true;
+  }
+  return [...accepted];
+}
+// And the entry, the answer on one line (decisions-change.mjs answerEntry), settles no other label:
+// `namedIn` reads its labels as the review will (decisions-change.mjs criteriaNamed), passed in so this
+// file stays free of that import.
+export function acceptsByLabel(text, namedIn) {
+  const accepted = acceptedLabels(text);
+  return accepted.length > 0 && namedIn(String(text ?? '').replace(/\s+/g, ' ')).every((c) => accepted.includes(c));
+}
 // The person's acceptance of any of `gaps` on the PR: the newest comment or review by `handle` posted
 // after `since` (the review that listed the gaps) with a line that accepts (ACCEPT_LINE), no words that
 // refuse (REFUSES), and a gap's criterion named, by its label or its quoted text. `items`: the PR's comments and reviews as `gh pr view --json comments,reviews`
