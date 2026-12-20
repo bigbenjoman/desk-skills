@@ -175,7 +175,8 @@ it off and size the parent.
 
 ## Before you file
 
-1. Every section of the type is there, under its `##` heading, in this order.
+1. Every section of the type is there, under its `##` heading, in this order. `desk-jira new <type>`
+   writes them, with the field pairs §4 asks for.
 2. Every criterion is Given / When / Then, one `when` each, and a worker can do it.
 3. No status or priority line, and no size line beyond the allowed first one; no open decision; no
    dependency in prose. `desk-jira lint body.md <type> [field=value ...]` checks these, that the

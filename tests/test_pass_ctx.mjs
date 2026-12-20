@@ -96,5 +96,39 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   t('AC3 and the notes in the context\'s notes', j(ctx.notes), j(['ABC-1: a note', 'ABC-2: a note']));
 }
 
+// DS-1751: the pass record's `login_held` is a login hold set on purpose and the tickets the spawn loop
+// stopped at the login step, each once; with no hold set on purpose (none, or signed out) it is null.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.loginRefused.push('ABC-1');
+  t('DS-1751 AC3 a pass with no login hold set on purpose records none', ctx.loginHeldRec(), null);
+  ctx.loginRefused.push('ABC-2', 'ABC-1');
+  ctx.noLoginWhy = 'o/r: work is off';
+  ctx.loginHeld = 'o/r: work is off';
+  t('DS-1751 AC1 one set on purpose records its words and each ticket it refused, once', j(ctx.loginHeldRec()), j({ why: 'o/r: work is off', tickets: ['ABC-1', 'ABC-2'] }));
+}
+// A hold set on purpose elsewhere (a Go resume at its limit) while the login step stopped tickets for an
+// accident (signed out): those tickets are the accident's, so `login_held` leaves them out.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.noLoginWhy = 'o/r: signed out of work';
+  ctx.loginRefused.push('ABC-9');
+  ctx.loginHeld = 'o/r: new work waits for #1 Go Plus, which is at its monthly limit';
+  ctx.heldBy('ABC-5', ctx.loginHeld);
+  t('DS-1751 AC3 a ticket an accidental no-login stopped is not among those the hold refused', j(ctx.loginHeldRec()), j({ why: ctx.loginHeld, tickets: ['ABC-5'] }));
+}
+// A start that waits (a preflight refused at a subscription's limit, a resume at its Go limit) counts its
+// ticket only where it waits for that hold: a Claude login's own usage limit, or no hold, records nothing.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.heldBy('ABC-1', 'o/r: new work waits for #2 OpenCode Go, which is at its limit');
+  t('DS-1751 AC3 a wait with no hold set on purpose records nothing', j([ctx.heldKeys, ctx.loginHeldRec()]), j([[], null]));
+  ctx.loginHeld = 'o/r: new work waits for #2 OpenCode Go, which is at its limit';
+  ctx.heldBy('ABC-2', ctx.loginHeld);
+  ctx.heldBy('ABC-3', 'its preflight was refused at the usage limit on login work');
+  ctx.heldBy('ABC-4', null);
+  t('DS-1751 AC1 a start waiting for the hold set on purpose is among the tickets it refused, and only that one', j(ctx.loginHeldRec()), j({ why: ctx.loginHeld, tickets: ['ABC-2'] }));
+}
+
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');
 process.exit(fails ? 1 : 0);
