@@ -750,9 +750,13 @@ function rowsOf(flows, ctx, now) {
       // A flow that needs a spawn, while a hold set on purpose kept every call still owed from starting,
       // is held (`hold`, the words for it): n/a naming the hold, never a stopped flow. So is a merge whose
       // every open PR is not green yet (notGreen).
+      // `onPurpose` keeps the words spawnRefused gave: only those are a hold set on purpose. A pass that held
+      // the ticket (passesHeld: a signed-out login, the memory budget, a slot) excuses the call, not as one.
       let hold = null, unanswered = null;
+      const onPurpose = new Set();
       if (perPr(f.trigger)) {
-        const spawnWait = (c) => spawnRefused(ctx, c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
+        const refused = (c) => { const w = spawnRefused(ctx, c); if (w) onPurpose.add(w); return w; };
+        const spawnWait = (c) => refused(c) ?? passesHeld(logLines(c.p, ctx), c, now, parseSpan(f.window), spanWords);
         const open = openCall(f.trigger, ctx, e.at, f.spawns ? spawnWait : f.trigger.green ? (c, pr) => notGreen(c, pr, ctx.perm) : undefined);
         if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
         if (open.at == null) {
@@ -763,7 +767,7 @@ function rowsOf(flows, ctx, now) {
         called = open.at;
         hold = open.held ?? null;
         unanswered = open.open ?? null;
-      } else if (f.spawns) hold = everyCallRefused(f.trigger, ctx, e.at);
+      } else if (f.spawns && (hold = everyCallRefused(f.trigger, ctx, e.at))) onPurpose.add(hold);
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
@@ -774,7 +778,7 @@ function rowsOf(flows, ctx, now) {
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
-      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns ? { held: hold } : {}) };
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
       const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
     }
@@ -963,7 +967,7 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
     const r = settled(id, was);
     if (!r) continue;
     const dir = was.dir ? { dir: was.dir } : {};
-    clear.push({ flow: id, ask: was.ask ?? null, state: r.state, since: was.since, ...dir, ...(was.ask_dir ? { ask_dir: was.ask_dir } : {}) });
+    clear.push({ flow: id, ask: was.ask ?? null, state: r.state, since: was.since, ...dir, ...(was.ask_dir ? { ask_dir: was.ask_dir } : {}), ...(r.state === 'n/a' && r.held ? { held: r.held } : {}) });
     delete open[id];
     if (was.finding) recovered.push({ flow: id, finding: was.finding, state: r.state, why: r.why ?? null, at, recovered_at: r.state === 'ok' ? r.last ?? at : at, ...dir });
   }
@@ -1068,11 +1072,21 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
       if (told != null && e.ask != null && (told?.ask ?? told) !== e.ask) { unclear.push(told); unask(told, x.flow); }
       if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && (!x.again || x.retell) ? `, serious finding ${x.finding}` : ''}`);
     }
+    // A flow cleared because a hold set on purpose now excuses it is said in that hold's notice, with the
+    // items it cleared, not on a line of its own.
+    const folded = new Map();
     for (const x of plan.clear) {
       const gone = x.item == null || unask(x.item, x.flow);
+      if (x.held && plan.told.some((n) => n.hold === x.held && n.flows.includes(x.flow))) {
+        if (gone && x.ask != null) folded.set(x.held, [...(folded.get(x.held) ?? []), x.ask]);
+        continue;
+      }
       lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
     }
-    for (const n of plan.told) lines.push(`promises: ${noticeLine(n)}`);
+    for (const n of plan.told) {
+      const ids = folded.get(n.hold) ?? [];
+      lines.push(`promises: ${noticeLine(n)}${ids.length ? `; needs-you item${ids.length > 1 ? 's' : ''} ${ids.join(', ')} cleared` : ''}`);
+    }
   };
   // Each recovery waiting on its finding's issue: commented once it is filed, kept till then. One that
   // fails goes last, so several that hang never keep the others from their turn.

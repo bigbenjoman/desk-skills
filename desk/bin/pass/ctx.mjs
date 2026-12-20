@@ -71,7 +71,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
   // pass by pass/start-login.mjs, and `loginHeld` that stall again where the person set it on purpose (a
   // login set off, a subscription waiting at its usage limit), else null. `loginRefused` is the tickets the
-  // spawn loop stopped at the login step this pass, and `loginHeldRec()` the pass record's `login_held`: that
+  // spawn loop stopped at the login step or a wait for that hold (`heldBy`) this pass, and `loginHeldRec()` the pass record's `login_held`: that
   // hold and the tickets it refused a new session, else null, which the promised-flow checks read as the
   // cause of a spawn not started (promises.mjs spawnHeld). `cloudAttempts` is the cloud slots the spawn loop has taken and
   // `cloudSpawned` the cloud sessions started this pass, and `cloudModeRefused` why a start the CLI
@@ -88,5 +88,8 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
     loginHeldRec() { return this.loginHeld ? { why: this.loginHeld, tickets: [...new Set(this.loginRefused)] } : null; },
+    // A start that waits for `why` (limitPreflight's wait, a resume's subscription limit) counts the
+    // ticket among those the login hold refused, where `why` is that hold; any other wait is not one.
+    heldBy(key, why) { if (why && why === this.loginHeld) this.loginRefused.push(key); },
   };
 }

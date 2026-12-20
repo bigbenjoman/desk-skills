@@ -106,6 +106,18 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   ctx.loginHeld = 'o/r: work is off';
   t('DS-1751 AC1 one set on purpose records its words and each ticket it refused, once', j(ctx.loginHeldRec()), j({ why: 'o/r: work is off', tickets: ['ABC-1', 'ABC-2'] }));
 }
+// A start that waits (a preflight refused at a subscription's limit, a resume at its Go limit) counts its
+// ticket only where it waits for that hold: a Claude login's own usage limit, or no hold, records nothing.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.heldBy('ABC-1', 'o/r: new work waits for #2 OpenCode Go, which is at its limit');
+  t('DS-1751 AC3 a wait with no hold set on purpose records nothing', j([ctx.loginRefused, ctx.loginHeldRec()]), j([[], null]));
+  ctx.loginHeld = 'o/r: new work waits for #2 OpenCode Go, which is at its limit';
+  ctx.heldBy('ABC-2', ctx.loginHeld);
+  ctx.heldBy('ABC-3', 'its preflight was refused at the usage limit on login work');
+  ctx.heldBy('ABC-4', null);
+  t('DS-1751 AC1 a start waiting for the hold set on purpose is among the tickets it refused, and only that one', j(ctx.loginHeldRec()), j({ why: ctx.loginHeld, tickets: ['ABC-2'] }));
+}
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');
 process.exit(fails ? 1 : 0);

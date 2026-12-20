@@ -1234,7 +1234,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1751 AC1 a login hold set on purpose names itself for each ticket it refused, and only those', [spawnHeld(loginHold('DS-1'), 'DS-1', null), spawnHeld(loginHold('DS-1'), 'DS-2', null)], [loginWords, null]);
   t('DS-1751 AC3 a pass that recorded no login hold, or one with no words, excuses nothing', [spawnHeld({ pass: { login_held: null } }, 'DS-1', null), spawnHeld({ pass: { login_held: { why: '', tickets: ['DS-1'] } } }, 'DS-1', null)], [null, null]);
   // A call for each flow needing a spawn, 27h ago in the standing batch's log (worker-resume's window is a day).
-  log(null, `== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | DS-2 killed before it finished (exit 137): queued to resume\n${fixCall('DS-3', 33)}capture try: DS-4 requeued for PR #34 — 1 screenshot(s) not taken: after.png\n`);
+  const callLog = `== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | DS-2 killed before it finished (exit 137): queued to resume\n${fixCall('DS-3', 33)}capture try: DS-4 requeued for PR #34 — 1 screenshot(s) not taken: after.png\n`;
+  log(null, callLog);
   Object.assign(prStates, { 33: 'OPEN', 34: 'OPEN' });
   const spawnFlows = FLOWS.filter((f) => f.spawns);
   const later = Date.parse('2026-12-14T00:00:00Z');
@@ -1260,6 +1261,24 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1751 AC2 the watch raises no item or finding for a flow the hold excuses', [first.raise, first.findings], [[], []]);
   t('DS-1751 AC2 it says the hold once, with the flows it excuses', first.told, [{ hold: loginWords, flows: ['handoff-spawn', 'worker-resume', 'capture-try', 'fix-try'] }]);
   t('DS-1751 AC2 and a later check with the same hold says nothing again', watchPlan(all, FLOWS, { open: {}, recovered: [], unclear: [], held: first.held }, '2026-12-14T01:00:00Z').told, []);
+  // Flows the watch raised before the hold was set: their items clear inside the hold's one notice, with
+  // no line per flow.
+  log(null, callLog);
+  const stopped = rowsOf({ '': { pass: { hold: null, login_held: null } } });
+  const HW = join(S, '1751-watch'), asks = [];
+  mkdirSync(HW, { recursive: true });
+  const hdeps = (rows) => ({ flows: FLOWS, rows: () => rows, addFindings: () => {}, ask: (text) => { asks.push(text); return asks.length; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) });
+  await watchTick(HW, hdeps(stopped), { now: later });
+  t('DS-1751 AC3 with no hold set on purpose the watch raises each stopped flow, as before', asks.length, 4);
+  const cleared = await watchTick(HW, hdeps(all), { now: later + 3600_000 });
+  t('DS-1751 AC2 once the hold is set on purpose, the flows it excuses clear in its one notice, with no line per flow', cleared.lines,
+    [`promises: held on purpose: ${loginWords}; this excuses handoff-spawn, worker-resume, capture-try, fix-try, which start once it lifts; needs-you items 1, 2, 3, 4 cleared`]);
+  log(null, quiet);
+  // A fix try a pass held only for a login signed out by accident reads as it did before DS-1751 (n/a,
+  // naming the passes that held it), and is no hold set on purpose: no `held`, no notice.
+  const signedOut = fixRow(() => 'why idle: 1 eligible ticket(s) spawned nothing — DS-30: no login could start a new session: signed out\n');
+  t('DS-1751 AC3 a fix try held only by a signed-out login reads as before, not as held on purpose',
+    [signedOut.state, signedOut.why.startsWith('the pass held it (no login to start a session on) from'), signedOut.held, reportLines([signedOut]).some((l) => l.startsWith('held on purpose: ') || l.includes('named once below'))], ['n/a', true, undefined, false]);
   log(null, quiet);
 }
 
