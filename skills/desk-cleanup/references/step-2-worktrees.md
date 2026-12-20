@@ -10,14 +10,16 @@ Gated on config §3 **`worktree-remove`**:
 
 | Setting | `SAFE` rows | `UNTRACKED`, `CHECK` and `ORPHAN` rows |
 |---|---|---|
-| `yes` | removed in this step without waiting: print the plan's `worktrees` lines first, then run `remove` on exactly those paths and print its output | proposed in the plan, removed only on approval |
+| `yes` | removed in this step without waiting, once each has passed the agent's own checks below (the tracker half of the ownership test, and the open-file and port checks in "Check for live processes"): print the plan's `worktrees` lines first, then run `remove` on exactly those paths and print its output. A row that fails a check is `KEEP`, reported with the reason | proposed in the plan, removed only on approval |
 | `ask` | proposed in the plan, removed only on approval | the same |
 | `no` or `TODO` | reported only | reported only |
 
-**Why `yes` acts:** config rule 6 is "`yes` removes the wait, never the record". A `SAFE` row has
-already passed both signals, the ownership test and the live-process check, and `remove` re-checks
-each path and backs up its extras before it removes anything, so a wait there added nothing but a
-missed answer. Merged worktrees piled up when it waited: 21 on one machine, the oldest a month old.
+**Why `yes` acts:** config rule 6 is "`yes` removes the wait, never the record". It removes the
+wait, never a check. The scan's `SAFE` covers both signals, the PR half of the ownership test and
+live processes by cwd only; the tracker half and the open-file and port checks are still the
+agent's, before `remove` (SKILL.md, "The rules below are what the script implements"). `remove`
+re-checks each path, by cwd again, and backs up its extras. Once all of that has passed, a wait
+there added nothing but a missed answer. Merged worktrees piled up when it waited: 21 on one machine, the oldest a month old.
 The rows that still wait are the ones where a person's judgement is the second signal: untracked
 files to be deleted, a tip the method's check had to confirm, or an `rm -rf`.
 
