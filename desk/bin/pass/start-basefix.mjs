@@ -41,7 +41,7 @@ import {
 } from '../handoff.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
-import { decideSlots } from './eligibility.mjs';
+import { decideSlots, machineWait } from './eligibility.mjs';
 import {
   sameLogin,
   tryNo,
@@ -122,7 +122,7 @@ export async function sharedRoom(ctx) {
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });
-  const none = again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
+  const none = again.machine.room <= 0 ? machineWait(again) : again.baseRepo.room <= 0 ? again.baseRepo.line
     : again.priorityRoom <= 0 ? again.priorityLine : null;
   l.claimSlots({ n: none ? 0 : 1, running: runningIn(queue(), null, { claim: false }), write: qRun, dry });
   return none;

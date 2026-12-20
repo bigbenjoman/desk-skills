@@ -314,6 +314,10 @@ export function decideSlots(s) {
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
+// Why a worker waits on the machine budget, for a caller that found it full: the budget that binds (the
+// worker count's or the memory ceiling's) and the repo the next free slot is held for (borrowPlan next).
+export const machineWait = (d) => (d.plan?.next ? `${d.machine.line}; ${d.plan.next}` : d.machine.line);
+
 // A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
 // none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds

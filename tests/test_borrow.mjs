@@ -933,6 +933,17 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   const unlocked = snap({ lockWhy: 'the machine lock was busy', otherRepos: [{ slug: 'acme__skills', batch: null, q: { tickets: { x: { key: 'x', state: 'running' }, y: { key: 'y', state: 'running' } } } }] });
   t('DS-1774 AC3 decideSlots: counted without the lock, the line says the slot is held for no repo in turn', unlocked.machineLine.endsWith(`(counted without the lock: the machine lock was busy); ${lockNext}`), true);
   t('DS-1774 AC3 decideSlots: with room, the line adds nothing', /held for/.test(snap({ otherRepos: [] }).machineLine), false);
+
+  // The base worker's recount under the lock (start-basefix.mjs sharedRoom) waits with machineWait: it
+  // names the repo too, whichever budget binds, though the unlocked count found room.
+  const { machineWait } = await import(join(BIN, 'pass', 'eligibility.mjs'));
+  const held = 'the next free machine slot is held for this batch (acme/web)';
+  const baseFull = snap({ machineCap: 1, spawnable: 0, baseWanted: true });
+  t('DS-1774 AC3 base recount: the worker count full, no room', baseFull.machine.room, 0);
+  t('DS-1774 AC3 base recount: the wait names the repo the next slot is held for', machineWait(baseFull), `${baseFull.machine.line}; ${held}`);
+  const baseMem = snap({ spawnable: 0, baseWanted: true, machineCeiling: 10, weight: { gb: 6, set: true }, repoWeights: { acme__skills: 6 }, others: [other('acme__skills', 1, at(30))] });
+  t('DS-1774 AC3 base recount: the memory ceiling full, its line binds and names the repo', [baseMem.machine.room <= 0, machineWait(baseMem).startsWith(baseMem.machine.line), machineWait(baseMem).endsWith(held)].join(), 'true,true,true');
+  t('DS-1774 AC3 base recount: with no next, the budget line alone', machineWait({ machine: { line: 'machine budget: x' }, plan: {} }), 'machine budget: x');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');
