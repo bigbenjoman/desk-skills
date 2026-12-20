@@ -413,6 +413,30 @@ check "AC3 Storybook and Python capture under the browser lock" \
       "$L browser uv run python ./shot.py" "$L browser python3 $W/shot.py" "$L browser .venv/bin/python ./tools/shot.py"'
 check "AC3 never outside the worktree or without the lock"  'no "$L browser node ../x.mjs" "$L browser node ./../x.mjs" "$L browser python3 /etc/x.py" "$L browser python3 ./a/../../x.py" \
       "$L browser node $T/other/shot.mjs" "$L browser python3 -c print" "node ./shot.mjs" "python3 ./shot.py" "./node_modules/.bin/playwright test"'
+# DS-1755: every with-lock.sh browser command the Stage 3 commands file shows for a screenshot script,
+# read from its bullet with the installed bin spelled as this test's.
+STAGE3C="$SRC/skills/desk-autopilot/references/worker-contract-stage-3-commands.md"
+shot_cmds(){ awk '/^- \*\*Screenshot and image scripts\*\*/,/^- \*\*A preview/' "$STAGE3C" | tr '\n' ' ' | tr -s ' ' \
+  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh browser [^`]*`' | tr -d '`' | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<worktree>#'"$W"'#g' -e 's#<script>#shot#g'; }
+all_ok(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; ok "$c" || return 1; n=$((n+1)); done; [ "$n" -ge 2 ] || { out="only $n contract commands read"; return 1; }; }
+check "DS-1755 AC1 AC4 each screenshot command the Stage 3 contract shows is allowed, with and without --cwd" \
+  '[ "$(shot_cmds | grep -c -- "--cwd")" -ge 1 ] && [ "$(shot_cmds | grep -vc -- "--cwd")" -ge 1 ] && all_ok < <(shot_cmds)'
+check "DS-1755 AC1 every with-lock.sh spelling at the worktree root, for node, binaries and Python" \
+  'ok "$L browser -- node ./shot.mjs" "$L browser --cwd . node ./shot.mjs" "$L browser --cwd . -- node ./shot.mjs" "$L browser --cwd $W -- node $W/shot.mjs" \
+      "$L browser --cwd $W node ./shot.mjs" "$L browser --cwd . -- ./node_modules/.bin/playwright test" "$L browser --cwd . -- python3 ./shot.py"'
+check "DS-1755 AC2 no other directory, no .., nothing outside the lock or beyond a script" \
+  'no "$L browser --cwd apps/web -- node ./shot.mjs" "$L browser --cwd $T/other -- node ./shot.mjs" "$L browser --cwd .. -- node ./shot.mjs" \
+      "$L browser --cwd . -- node ../x.mjs" "$L browser --cwd . -- node -e 1" "$L browser --cwd . -- cat .env" "$L browser --cwd . -- bash ./x.sh" \
+      "$L browser -- node -e 1" "$L nolock --cwd . -- node ./shot.mjs" "$L test --cwd . -- node ./shot.mjs"'
+check "DS-1755 AC2 a capture naming the credentials folder or an env file is refused, with and without --cwd" \
+  'no "$L browser node ./shot.mjs $CREDS/atlassian-token" "$L browser --cwd . -- node ./shot.mjs ~/.config/desk/repos/acme__widgets/x" \
+      "$L browser --cwd . -- node ./shot.mjs .env" "$L browser node ./shot.mjs apps/web/.env.local" "$L browser --cwd . -- python3 ./shot.py $W/.env"'
+PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC
+| Staging bypass token location | \`~/tokens/vercel-bypass\` |" "$(rows3 worker-screenshots=yes)"
+check "DS-1755 AC2 AC3 the §4 Staging bypass token's own file is refused on a capture's command line" \
+  '[ $rc -eq 0 ] && no "$L browser node ./shot.mjs ~/tokens/vercel-bypass" "$L browser --cwd . -- node ./shot.mjs $HOME/tokens/vercel-bypass" \
+     "$L browser node ./shot.mjs \$HOME/tokens/vercel-bypass" "$L browser -- node ./shot.mjs \${HOME}/tokens/vercel-bypass" "$L browser node ./shot.mjs \"\$HOME\"/tokens/vercel-bypass" && ok "$L browser --cwd . -- node ./shot.mjs"'
+PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC" "$(rows3 worker-dependency-install=yes worker-screenshots=yes worker-local-services=yes)"
 check "AC5 local-services yes: compose up for a §4 entry, in the main checkout's project" 'ok "$UP typesense" "$UP mailpit"'
 check "DS-873 AC1 an item written name: port is that service, with no warning" '[[ "$out" != *"§4 Local services item"* ]] && ok "$UP search"'
 check "DS-873 AC2 an item written name :port is allow-listed as before" 'ok "$UP typesense" "docker-compose -f $T/repo/compose.yaml up -d --no-recreate --no-deps typesense"'
