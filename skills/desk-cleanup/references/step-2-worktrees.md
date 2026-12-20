@@ -6,8 +6,26 @@ order, the precondition, what is never touched, the confirmation and the red fla
 
 ## 2. Worktrees whose work has landed
 
-Gated on config §3 **`worktree-remove`**: `yes` or `ask` → propose in the plan and wait (deliberate:
-removal always shows the list first, even at `yes`); `no` or `TODO` → report candidates only.
+Gated on config §3 **`worktree-remove`**:
+
+| Setting | `SAFE` rows | `UNTRACKED`, `CHECK` and `ORPHAN` rows |
+|---|---|---|
+| `yes` | removed in this step without waiting, once each has passed the agent's own checks below (the tracker half of the ownership test, and the open-file and port checks in "Check for live processes"): print the plan's `worktrees` lines first, then run `remove` on exactly those paths and print its output. A row that fails a check is `KEEP`, reported with the reason | proposed in the plan, removed only on approval |
+| `ask` | proposed in the plan, removed only on approval | the same |
+| `no` or `TODO` | reported only | reported only |
+
+**Why `yes` acts:** config rule 6 is "`yes` removes the wait, never the record". It removes the
+wait, never a check. The scan's `SAFE` covers both signals, the PR half of the ownership test and
+live processes by cwd only; the tracker half and the open-file and port checks are still the
+agent's, before `remove` (SKILL.md, "The rules below are what the script implements"). `remove`
+re-checks each path, by cwd again, and backs up its extras. Once all of that has passed, a wait
+there added nothing but a missed answer. Merged worktrees piled up when it waited: 21 on one machine, the oldest a month old.
+The rows that still wait are the ones where a person's judgement is the second signal: untracked
+files to be deleted, a tip the method's check had to confirm, or an `rm -rf`.
+
+The record still comes first at `yes`: the path, branch, PR, tip SHA and restore line of each row
+are printed before it is removed, and the `remove` output (each `DONE`, `SKIP` or `FAIL`, and the
+`restore.tsv` path) goes in the report.
 
 **Start with `cleanup-scan.mjs worktrees`.** It fetches, refuses a shallow clone (exit 3), applies
 the PR half of the ownership test, and checks process cwds by prefix. It prints one TSV row per
