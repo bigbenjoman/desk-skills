@@ -182,7 +182,8 @@ JQ_LINK='def brief: "\(.key) (\(.fields.issuetype.name // "-"), \(.fields.status
   def link_line: if .inwardIssue then "\(.type.inward // .type.name) \(.inwardIssue | brief)"
     else "\(.type.outward // .type.name) \(.outwardIssue | brief)" end;'
 
-die() { printf '%s\n' "$*" >&2; exit 1; }
+DIE_WHY=''
+die() { DIE_WHY="$*"; printf '%s\n' "$*" >&2; exit 1; }
 
 # DESK_SLUG names the repo a caller means; it never picks one. A call that resolved to another site or
 # project than that repo's config names is refused, since the wrong site answers it with no issues.
@@ -372,13 +373,14 @@ load_rules() {
 }
 PRIORITY_KEY="${PRIORITY_FIELD:-priority}"
 
-# rule_errors <create|edit> <issue type> <fields json> <approved text>: one refusal per line, none
-# when the write may go. An option is read by name only: a bare name, or an object whose one key is
-# "value" or "name". Any other object (an id, both keys, anything extra) is refused, because Jira
-# may write a key the rules did not read: an id over a name, or a name over a value.
+# rule_errors <create|edit> <issue type> <fields json> <approved text> [<allowed json>]: one refusal per
+# line, none when the write may go; a missing field's refusal names the values <allowed> gives it. An
+# option is read by name only: a bare name, or an object whose one key is "value" or "name". Any other
+# object (an id, both keys, anything extra) is refused, because Jira may write a key the rules did
+# not read: an id over a name, or a name over a value.
 rule_errors() {
   load_rules
-  jq -rn --arg mode "$1" --arg type "$2" --argjson f "$3" --arg approved "$4" \
+  jq -rn --arg mode "$1" --arg type "$2" --argjson f "$3" --arg approved "$4" --argjson allowed "${5:-"{}"}" \
     --argjson req "$(cfg_required "$2")" --argjson top "$RULES_TOP" --arg size "$RULES_SIZE" \
     --arg pf "$PRIORITY_KEY" --arg headless "${DESK_AUTOPILOT_WORKER:-}" '
     '"$JQ_BLANK"'
@@ -390,7 +392,8 @@ rule_errors() {
       ($need[] as $k
         | if $mode == "create" then
             (if ($f | has($k) | not) or ($f[$k] | blank)
-             then "desk-jira: a \($type) needs \($k) (config §4 Required fields): add \($k)=<value>" else empty end)
+             then "desk-jira: a \($type) needs \($k) (config §4 Required fields): add \($k)=<value>"
+               + (if ($allowed[$k] | type) == "array" then ", one of \($allowed[$k] | join(", "))" else "" end) else empty end)
           elif ($f | has($k)) and ($f[$k] | blank)
             then "desk-jira: refusing to clear \($k): a \($type) needs it (config §4 Required fields)"
           else empty end),
@@ -1096,6 +1099,59 @@ size_pairs() {  # pairs...
 # jq: the size field's value from a fields object, by option name; null with no size field.
 JQ_SIZE='def size_of($sf): if $sf == "" then null else (.[$sf] | if type == "object" then (.value // .name) else . end) end;'
 
+# Jira's createmeta for one issue type of §4 Jira project, as {<field id>: {name, select, allowed}} for
+# each field it lists allowed values for (select: an option, a list of options or the priority). Sets
+# CREATE_META, {} where it cannot be read: a refusal then names no values, and Jira checks them.
+CREATE_META='{}' CREATE_META_TYPE=''
+load_meta() {  # type
+  [[ "$CREATE_META_TYPE" != "$1" ]] || return 0
+  local res
+  res=$(api GET "api/2/issue/createmeta?projectKeys=$PROJECT&issuetypeNames=$(jq -rn --arg t "$1" '$t | @uri')&expand=projects.issuetypes.fields" 2>/dev/null) || res='{}'
+  CREATE_META=$(printf '%s' "$res" | jq -c --arg t "$1" '[.projects[0].issuetypes[]? | select((.name | ascii_downcase) == ($t | ascii_downcase))][0].fields // {}
+    | with_entries(select(.value.allowedValues | type == "array") | .value |= {name, allowed: [.allowedValues[] | .value // .name],
+        select: ((.schema.type // "") as $s | $s == "option" or $s == "priority" or ($s == "array" and .schema.items == "option"))})' 2>/dev/null) || CREATE_META='{}'
+  CREATE_META_TYPE="$1"
+}
+allowed_map() { jq -c 'with_entries(select(.value.select)) | map_values(.allowed)' <<<"$CREATE_META"; }
+# A refusal per select field in <fields json> given a value createmeta does not list for the type.
+meta_errors() {  # type fields-json
+  jq -rn --arg type "$1" --argjson f "$2" --argjson m "$CREATE_META" '
+    def names: if type == "array" then map(names) | add // [] elif type == "string" then [.]
+      elif type == "object" then [.value // .name] | map(select(. != null)) else [] end;
+    ($f | with_entries(select(.value != "(from the parent)"))) as $f
+    | $m | to_entries[] | select(.value.select and ($f | has(.key))) | .key as $k | .value as $v
+    | (($f[$k] | names) - $v.allowed) as $bad | select($bad | length > 0)
+    | "desk-jira: \($k) (\($v.name)) does not allow \($bad | map("\"\(.)\"") | join(", ")) on a \($type): use one of \($v.allowed | join(", "))"'
+}
+
+# A ticket in §4 Jira project with this summary, created in the last 15 minutes: "<KEY> <minutes ago>",
+# or nothing. A create that went through but printed nothing is retried, and that makes a duplicate.
+recent_twin() {  # summary
+  local res
+  ensure_auth
+  res=$(json POST 'api/3/search/jql' -d "$(jq -n --arg jql "project = \"$PROJECT\" AND created >= -15m ORDER BY created DESC" \
+    '{jql:$jql, maxResults:100, fields:["summary","created"]}')") || return 1
+  printf '%s' "$res" | jq -r --arg s "$1" '
+    def trim: gsub("^\\s+|\\s+$"; "");
+    def epoch: capture("^(?<d>[0-9-]+T[0-9:]{8})(\\.[0-9]+)?(?<z>Z|[+-][0-9:]{4,5})$")
+      | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else (.z | gsub(":"; "")) as $z
+          | ($z[0:1] | if . == "-" then -1 else 1 end) * (($z[1:3] | tonumber) * 3600 + ($z[3:5] | tonumber) * 60) end);
+    [.issues[]? | select((.fields.summary // "" | trim) == ($s | trim) and (.fields.created | type) == "string")
+     | {key, age: (now - (.fields.created | epoch))} | select(.age <= 900)] | first // empty
+    | "\(.key) \([(.age / 60) | floor, 0] | max)"'
+}
+
+# create's last line, on any exit: `created <KEY>  <url>` once Jira gave a key, else `not created: <why>`.
+# --check passing ends on its ok line instead, as nothing was meant to be created.
+CREATE_KEY='' CREATE_WHY='' CREATE_CHECKED=0
+create_end() {
+  if [[ -n "$CREATE_KEY" ]]; then printf 'created %s  %s/browse/%s\n' "$CREATE_KEY" "$BASE" "$CREATE_KEY"; return 0; fi
+  (( $1 == 0 && CREATE_CHECKED )) && return 0
+  local why="${CREATE_WHY:-${DIE_WHY%%$'\n'*}}"
+  why="${why#desk-jira: }"
+  printf 'not created: %s\n' "${why:-it stopped on the error above}" >&2
+}
+
 # The parent's children as [{key, summary}], or [] with no parent.
 siblings_of() {  # parent key or empty
   [[ -n "$1" ]] || { printf '[]'; return 0; }
@@ -1116,9 +1172,10 @@ lint_issue() {  # <issue json from get with expand=names> [--json]
   sf=$(size_field "$(printf '%s' "$1" | jq -c '.names // {}')") || return 2
   parent=$(printf '%s' "$1" | jq -r '.fields.parent.key // empty')
   sib=$(siblings_of "$parent") || return 2
-  t=$(printf '%s\n%s' "$1" "$sib" | jq -cs --arg sf "$sf" "$JQ_SIZE"'.[0] as $i | $i.fields as $f | {
+  [[ -z "$sf" ]] || load_meta "$(printf '%s' "$1" | jq -r '.fields.issuetype.name // ""')"
+  t=$(printf '%s\n%s' "$1" "$sib" | jq -cs --arg sf "$sf" --argjson m "$CREATE_META" "$JQ_SIZE"'.[0] as $i | $i.fields as $f | {
     key: $i.key, type: ($f.issuetype.name // ""), text: ($f.description // ""), wiki: true,
-    size: ($f | size_of($sf)),
+    size: ($f | size_of($sf)), size_field: $sf, size_values: ($m[$sf].allowed // []),
     blocks: [($f.issuelinks // [])[] | select(.type.name == "Blocks") | (.inwardIssue // .outwardIssue).key],
     blocked_by: [($f.issuelinks // [])[] | select(.inwardIssue != null and (.type.inward // "" | test("blocked by"; "i"))) | .inwardIssue.key],
     parent: $f.parent, siblings: .[1]}') || return 2
@@ -1137,9 +1194,10 @@ lint_draft() {  # <type> <description as sent> <fields json> [--json]
     if [[ -n "$parent" ]]; then ptype=$(api GET "api/2/issue/$parent?fields=issuetype,summary") || return 2; fi
     sib=$(siblings_of "$parent") || return 2
   fi
-  t=$(printf '%s\n%s\n%s' "$3" "$ptype" "$sib" | jq -cs --arg type "$1" --arg text "$2" --arg sf "$sf" "$JQ_SIZE"'.[0] as $f | {
+  [[ -z "$sf" ]] || load_meta "$1"
+  t=$(printf '%s\n%s\n%s' "$3" "$ptype" "$sib" | jq -cs --arg type "$1" --arg text "$2" --arg sf "$sf" --argjson m "$CREATE_META" "$JQ_SIZE"'.[0] as $f | {
     key: "the new ticket", type: $type, text: $text, wiki: true,
-    size: ($f | size_of($sf)),
+    size: ($f | size_of($sf)), size_field: $sf, size_values: ($m[$sf].allowed // []),
     blocks: [], parent: .[1], siblings: .[2]}') || return 2
   lint_run "$t" "$2" ${4:+"$4"}
 }
@@ -1159,6 +1217,10 @@ desk-jira <command> [args]
   children <KEY> [--json]         an epic's children or a story's subtasks, in rank order (paged)
   fields [filter]                 field ids and names (find custom fields)
   meta [issuetype]                createmeta: required fields + allowed values
+  new <type> [<body file>]        writes a body with every section ticket-template.md gives the
+                                  type (None. and No UI. filled in; a temp file unless named) and
+                                  prints the field=value pairs config §4 needs for it, from §4
+                                  Field defaults where it gives one, else the values Jira allows
 
   lint <KEY | body-file> [<type>] [field=value ...] [--json]
                                   checks a ticket, or a draft as create would send it (type Story
@@ -1169,7 +1231,11 @@ desk-jira <command> [args]
                                   assigned to you when §3 jira-assign-self is yes and no assignee
                                   is given; anyone else needs --route; the assignee and every field
                                   given are read back, and one that came back empty is named;
-                                  --check runs every check and sends nothing
+                                  --check runs every check and sends nothing. A select value
+                                  Jira does not allow for the type is refused naming the ones it
+                                  does, and so is a summary the project got in the last 15
+                                  minutes, naming that ticket. The last line is `created <KEY>`
+                                  or `not created: <why>` (--check passing: its ok line)
   create-batch <file.tsv> [--route]
                                   files a set of tickets: a line per ticket, tab-separated,
                                   <type> <summary> <body file> then field=value pairs and create's
@@ -1475,6 +1541,8 @@ case "$cmd" in
     ;;
 
   create)
+    trap 'create_end $?' EXIT
+    trap 'exit 130' INT TERM HUP
     [[ -n "$PROJECT" ]] || die "no Jira project for $SLUG: set §4 Jira project in $REPO_DIR/config.md, or JIRA_PROJECT"
     [[ $# -ge 3 ]] || die 'usage: desk-jira create <type> <summary> <desc-file|text> [field=value ...] [--route] [--no-lint] [--check]'
     type="$1"; summary="$2"; desc=$(text_of "$3" && printf x) || exit 2; desc="${desc%x}"; shift 3
@@ -1507,10 +1575,12 @@ case "$cmd" in
     fill_defaults "$rtype" "$parent_key" ${pairs[@]+"${pairs[@]}"}
     # A create the defaults leave a required field short of is refused here, before any call: the rules
     # read the pairs as written (a value as JSON where it parses, else as text), which needs no lookup.
+    # Its one call reads the values the type's select fields allow, so the refusal names them.
     if [[ -n "$DEFAULT_HINTS" ]]; then
       raw=$(printf '%s\n' ${pairs[@]+"${pairs[@]}"} ${DEFAULT_PAIRS[@]+"${DEFAULT_PAIRS[@]}"} | jq -Rsc '[split("\n")[] | select(length > 0)
         | capture("^(?<k>[^=]*)=(?<v>.*)$") | {(.k): (.v as $v | try ($v | fromjson) catch $v)}] | add // {}')
-      errs=$(rule_errors create "$rtype" "$raw" "$APPROVED") || die "desk-jira: could not check the field rules"
+      load_meta "$rtype"
+      errs=$(rule_errors create "$rtype" "$raw" "$APPROVED" "$(allowed_map)") || die "desk-jira: could not check the field rules"
       die "${errs:+$errs$'\n'}${DEFAULT_HINTS%$'\n'}"
     fi
     extra=$(fields_from_args ${pairs[@]+"${pairs[@]}"} ${DEFAULT_PAIRS[@]+"${DEFAULT_PAIRS[@]}"}) || exit 2
@@ -1533,7 +1603,10 @@ case "$cmd" in
     type=$(printf '%s' "$extra" | jq -r --arg t "$type" 'if has("issuetype") then
       (.issuetype | if type == "object" and keys == ["name"] and (.name | type) == "string" then .name else empty end) else $t end')
     [[ -n "$type" ]] || die "desk-jira: pass issuetype by its name, so the field rules know the type"
-    errs=$(rule_errors create "$type" "$extra" "$APPROVED") || die "desk-jira: could not check the field rules"
+    load_meta "$type"
+    errs=$(rule_errors create "$type" "$extra" "$APPROVED" "$(allowed_map)") || die "desk-jira: could not check the field rules"
+    [[ -z "$errs" ]] || die "$errs"
+    errs=$(meta_errors "$type" "$extra") || die "desk-jira: could not check the values the fields allow"
     [[ -z "$errs" ]] || die "$errs"
     # A description= pair replaces the positional one in the payload, so it is checked the same way.
     if printf '%s' "$extra" | jq -e '.description | type == "string"' >/dev/null; then
@@ -1546,7 +1619,8 @@ case "$cmd" in
       findings=$(lint_draft "$type" "$desc" "$extra") && lrc=0 || lrc=$?
       case "$lrc" in
         0) [[ "$findings" == 'ok: no findings' ]] || printf '%s\n' "$findings" >&2 ;;
-        1) die "$(printf 'desk-jira: not created: the ticket has blocking findings (ticket-template.md):\n%s\nFix the body, or pass --no-lint to file it as it is' "$findings")" ;;
+        1) CREATE_WHY='the ticket has blocking findings (ticket-template.md), above'
+           die "$(printf '%s\nFix the body, or pass --no-lint to file it as it is' "$findings")" ;;
         *) die "desk-jira: could not lint the ticket${findings:+: $findings}" ;;
       esac
     fi
@@ -1566,17 +1640,26 @@ case "$cmd" in
         die "desk-jira: assignee $want is not you, which routes the ticket to someone else: add --route if that is meant (§3 jira-route)"
       fi
     fi
+    twin=$(recent_twin "$summary") || die "desk-jira: could not check $PROJECT for a ticket created with this summary in the last 15 minutes"
+    if [[ -n "$twin" ]]; then
+      die "desk-jira: ${twin%% *} has this summary and was created ${twin#* } minutes ago, so this looks like a retry of a create that went through: read it with desk-jira get ${twin%% *}, and give a second ticket another summary"
+    fi
     if (( check )); then
       # create-batch reads the fields a row will carry, so a later row taking one from it is checked against them.
       # Only a field with a value: one sent empty (JQ_BLANK) gives a later row nothing.
       [[ -z "${DESK_JIRA_CHECK_CARRIES:-}" ]] || jq -c "$JQ_BLANK"' [to_entries[] | select(.value | blank | not) | .key]' <<<"$extra" > "$DESK_JIRA_CHECK_CARRIES"
+      CREATE_CHECKED=1
       echo "ok: $type \"$summary\" passes every check (nothing sent)"; exit 0
     fi
     payload=$(jq -n \
       --arg p "$PROJECT" --arg t "$type" --arg s "$summary" --arg d "$desc" --argjson e "$extra" \
       '{fields: ({project:{key:$p}, issuetype:{name:$t}, summary:$s, description:$d} + $e)}')
-    key=$(json POST 'api/2/issue' -d "$payload" | jq -r '.key')
-    echo "created $key  $BASE/browse/$key"
+    # Stopped while the create is out, it may have gone through: the duplicate check names it on a retry.
+    CREATE_WHY="stopped while Jira had the create, so it may exist: search $PROJECT for the summary before trying again"
+    res=$(json POST 'api/2/issue' -d "$payload") || { CREATE_WHY='Jira refused it or could not be reached (above)'; exit 1; }
+    key=$(printf '%s' "$res" | jq -r '.key // empty' 2>/dev/null || true)
+    [[ "$key" =~ ^[A-Z][A-Z0-9_]*-[0-9]+$ ]] || { CREATE_WHY="Jira's answer named no key, so it may exist: search $PROJECT for the summary before trying again (answer: ${res:0:200})"; exit 1; }
+    CREATE_KEY="$key" CREATE_WHY=''
     # A 201 is not proof a field landed (a project can drop one), so read back the assignee and
     # every field given but the description.
     names=$(printf '%s' "$extra" | jq -r '[keys[] | select(. != "description" and . != "assignee")] + ["assignee"] | join(",")')
@@ -1708,6 +1791,53 @@ case "$cmd" in
       f=$(fields_from_args ${pairs[@]+"${pairs[@]}"}) || exit 2
       lint_draft "$type" "$desc" "$f" ${as:+"$as"}
     fi
+    ;;
+
+  new)
+    # The body file a create takes: every section ticket-template.md gives the type, under its ##
+    # heading in order, with None. and No UI. where they are answers; then the field=value pairs the
+    # type needs, from §4 Field defaults where it gives one, else naming the values Jira allows.
+    [[ $# -ge 1 && $# -le 2 ]] || die 'usage: desk-jira new <type> [<body file>]'
+    type="$1"; file="${2:-}"
+    crit='1. AC1: Given <state>, when <one action>, then <observable result>.'
+    case "$(lower "$type")" in
+      epic) secs=('Outcome' 'Definition of done' 'Verification' 'Design' 'Out of scope' 'Decisions' 'Children') ;;
+      bug)  secs=('Problem' 'Where seen' 'Steps to reproduce' 'Diagnosis' 'Acceptance criteria' 'Verification' 'Design' 'Out of scope' 'Decisions' 'Build on') ;;
+      *)    secs=('Outcome' 'Acceptance criteria' 'Verification' 'Design' 'Out of scope' 'Decisions' 'Build on') ;;
+    esac
+    body=''
+    for s in "${secs[@]}"; do
+      case "$s" in
+        Outcome) t='<who this is for and what changes for them, in two or three sentences>' ;;
+        Problem) t='<what is wrong and who it affects, in two or three sentences>' ;;
+        'Where seen') t='<the URL, or "local"> · seen <yyyy-mm-dd>' ;;
+        'Steps to reproduce') t=$'1. <step>\n\n**Expected:** <what should happen>\n**Actual:** <what happens>' ;;
+        Diagnosis) t='Not diagnosed.' ;;
+        'Acceptance criteria') t="$crit" ;;
+        'Definition of done') t="${crit/AC1/DoD1}" ;;
+        Verification) t='* Unit: <the specs or suite that prove it>' ;;
+        Design) t='No UI.' ;;
+        Children) t='1. <KEY or planned summary> (<size>): <one line>' ;;
+        *) t='None.' ;;
+      esac
+      body+="${body:+$'\n'}## $s"$'\n'"$t"$'\n'
+    done
+    if [[ -z "$file" ]]; then file="$(mktemp -d "${TMPDIR:-/tmp}/desk-jira-new.XXXXXX")/$(lower "$type").md"
+    elif [[ -e "$file" ]]; then die "desk-jira: $file exists: name a new file, or leave it out for one in a temp dir"; fi
+    printf '%s' "$body" > "$file"
+    load_rules
+    load_meta "$type"
+    sf=''; [[ "$(lower "$type")" =~ ^sub-?task$ ]] || sf=$(size_field 2>/dev/null || true)
+    need=$(cfg_required "$type" | jq -c --arg sf "$sf" '.need + (if $sf == "" then [] else [$sf] end) | unique')
+    echo "wrote $file: the $type sections of ticket-template.md"
+    echo "fields:"
+    jq -r --argjson def "$RULES_DEF" --argjson m "$CREATE_META" '.[] as $k
+      | if $def[$k].parent then "  parent=<KEY>  (\($k) is taken from the parent, §4 Field defaults)"
+        elif $def[$k] then "  " + ("\($k)=\($def[$k].value)" | ([39] | implode) as $q | if test("\\s") then $q + . + $q else . end)
+        elif $m[$k].allowed then "  \($k)=<one of \($m[$k].allowed | join(", "))>"
+        else "  \($k)=<value>" end' <<<"$need"
+    [[ "$need" != '[]' ]] || echo "  none: config §4 names none for a $type"
+    echo "then: desk-jira create $type \"<summary>\" $file <the fields above> --check, and again without --check"
     ;;
 
   edit)
