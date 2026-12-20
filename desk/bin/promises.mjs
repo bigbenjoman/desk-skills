@@ -56,7 +56,11 @@
 // on purpose kept every call still owed from starting, each in the batch whose log holds it (spawnHeld,
 // `ctx.spawnHeld`): the call's ticket is held in that batch's queue, or that batch's last pass was held
 // by a usage limit or the maintenance window, or by a machine worker cap set by hand
-// that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused). A
+// that names the call's ticket among those it refused a local slot (hand-cap.mjs handCapRefused), or
+// by no usable worker login, set so on purpose (a login set off, a subscription waiting at its usage
+// limit), that names the call's ticket among those it refused a new session (loginHeldOn; a login
+// signed out or failing its checks is no such hold, and the row reads as it did). Each such hold is
+// said once, naming the flows it excuses (heldNotices), not once per row or per hourly check. A
 // call that cap does not name (one sent to its live cloud session, one waiting for a cloud session, one
 // another batch owes) leaves the row broken. A call is held too where the passes its log holds from the
 // call on held its ticket (a timed spawn hold, a worker cap, the memory budget, a usage limit, no login)
@@ -589,14 +593,24 @@ const BATCH_LOG = new RegExp(`[/\\\\]${BATCHES_DIR}[/\\\\]([^/\\\\]+)[/\\\\][^/\
 // The words for a hold set on purpose that keeps ticket `key`'s owed spawn from starting in batch queue
 // `q`, else null: the ticket is held there (batch-state.mjs isHeld), or the batch's last pass was held by
 // an EVERY_SPAWN hold, or by a machine worker cap set by hand that refused the ticket a local slot
-// (hand-cap.mjs handCapRefused; `cap` as it takes). The pass's report names each, and a later pass
-// starts the spawn once it lifts.
+// (hand-cap.mjs handCapRefused; `cap` as it takes), or by no usable worker login, set so on purpose, that
+// refused the ticket a new session (loginHeldOn). The pass's report names each, and a later pass starts
+// the spawn once it lifts.
 export function spawnHeld(q, key, cap) {
   if (key == null) return null;
   const t = q?.tickets?.[key], hold = q?.pass?.hold;
   if (isHeld(t)) return `${key} is ${t.park?.question || 'held'}`;
   if (EVERY_SPAWN[hold?.cause]?.test(String(hold.detail ?? ''))) return String(hold.detail);
-  return handCapRefused(hold, key, cap);
+  return handCapRefused(hold, key, cap) ?? loginHeldOn(q?.pass?.login_held, key);
+}
+
+// The words for a pass's login hold set on purpose (its `login_held`, { why, tickets }: a login set off
+// with desk-env logins set, or a subscription waiting at its usage limit; pass/start-login.mjs) where it
+// refused ticket `key` a new session, else null. A login signed out, signed in to another account, failing
+// its health check or missing its key or model records no such hold, so a flow it stops reads as today.
+export function loginHeldOn(held, key) {
+  if (!held?.why || !Array.isArray(held.tickets) || !held.tickets.includes(key)) return null;
+  return `no worker login is usable, held on purpose: ${held.why}`;
 }
 
 // The words for the hold that kept call `c` ({ p, key }) from starting, else null: spawnHeld for the
@@ -759,7 +773,8 @@ function rowsOf(flows, ctx, now) {
         called = live.at;
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
-      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}` };
+      // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
+      if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns ? { held: hold } : {}) };
       const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
     }
@@ -792,17 +807,30 @@ const plainWords = (f) => f.evidence.words ?? evidenceWords(f);
 
 const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
 
-// The report: one line per flow, its last evidence and whether it is inside its window, then a count.
+// The holds set on purpose that excuse flows needing a spawn (a row's `held`), each once with the flows
+// it excuses, in the rows' order: [{ hold, flows: [ids] }].
+export function heldNotices(rows) {
+  const by = new Map();
+  for (const r of rows) if (r.state === 'n/a' && r.held) by.set(r.held, [...(by.get(r.held) ?? []), r.id]);
+  return [...by].map(([hold, flows]) => ({ hold, flows }));
+}
+const noticeLine = (n) => `held on purpose: ${n.hold}; this excuses ${n.flows.join(', ')}, which start once it lifts`;
+
+// The report: one line per flow, its last evidence and whether it is inside its window, then a count. A
+// flow a hold set on purpose excuses points at that hold's one notice, under the count, rather than
+// repeating the hold's words.
 export function reportLines(rows) {
   const w = Math.max(...rows.map((r) => r.id.length), 4);
   const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
   for (const r of rows) {
     const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
     const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : broken(r) && r.ticket_done ? ` (${r.ticket_done} is done)` : '';
-    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
+    const why = r.state === 'n/a' && r.held && r.why?.startsWith(r.held) ? `held on purpose (named once below)${r.why.slice(r.held.length)}` : r.why;
+    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${why ? `: ${why}` : ''}`);
   }
   const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
   out.push(`${n('ok')} working, ${n('broken')} broken (${rows.filter((r) => broken(r) && r.ticket).length} with an open ticket), ${n('n/a')} not owed here, ${n('unread')} unread`);
+  out.push(...heldNotices(rows).map(noticeLine));
   return out;
 }
 
@@ -874,7 +902,7 @@ export function readWatch(dir) {
   let w = {};
   try { w = JSON.parse(readFileSync(watchPath(dir), 'utf8')) ?? {}; } catch { /* none yet, or torn: start empty */ }
   const list = (v) => (Array.isArray(v) ? v : []);
-  return { checked_at: w.checked_at ?? null, open: w.open && typeof w.open === 'object' ? w.open : {}, recovered: list(w.recovered), unclear: list(w.unclear) };
+  return { checked_at: w.checked_at ?? null, open: w.open && typeof w.open === 'object' ? w.open : {}, recovered: list(w.recovered), unclear: list(w.unclear), held: list(w.held) };
 }
 
 // What is missing, in words: the trigger's why, none found, or the last evidence and the window.
@@ -894,11 +922,15 @@ export const recoveryComment = (x) => (x.state === 'ok'
 
 // One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
 // `self`, in the machine's record, is the state folder of the repo checking; `asOf` the time ages were taken at.
-// -> {open, raise: [{flow, text, finding, again}], findings: [{flow, entry, dir}], clear: [{flow, ask, state, since, dir}], recovered: [..]}
+// -> {open, raise: [{flow, text, finding, again}], findings: [{flow, entry, dir}], clear: [{flow, ask, state, since, dir}], recovered: [..],
+//     held: heldNotices(rows), told: those of them not already said by an earlier check (`prev.held`)}
 // An open flow is { since, finding, ask }, with `dir` in the machine's record, and `unlogged` until its
-// finding is in the findings log.
+// finding is in the findings log. A hold set on purpose raises no item or finding: it is said once.
 export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(at)) {
   const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
+  const held = heldNotices(rows);
+  const same = (a, b) => a.hold === b.hold && a.flows.join(' ') === b.flows.join(' ');
+  const told = held.filter((n) => !(prev.held ?? []).some((p) => same(p, n)));
   for (const r of rows.filter(owing)) {
     const f = flows.find((x) => x.id === r.id);
     const was = open[r.id];
@@ -935,7 +967,7 @@ export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(
     delete open[id];
     if (was.finding) recovered.push({ flow: id, finding: was.finding, state: r.state, why: r.why ?? null, at, recovered_at: r.state === 'ok' ? r.last ?? at : at, ...dir });
   }
-  return { open, raise, findings, clear, recovered };
+  return { open, raise, findings, clear, recovered, held, told };
 }
 
 // The hourly check in state folder `dir`, due once WATCH_EVERY_MS has passed since the last.
@@ -1002,7 +1034,7 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
   }
   let unclear = [...prev.unclear, ...plan.clear.map((x) => x.item).filter((x) => x != null)];
   let recovered = [...prev.recovered, ...plan.recovered].map((x) => ({ ...x }));
-  const save = () => writeJsonAtomic(watchPath(dir), { checked_at: at, open: { ...keep, ...plan.open }, recovered, unclear });
+  const save = () => writeJsonAtomic(watchPath(dir), { checked_at: at, open: { ...keep, ...plan.open }, recovered, unclear, held: plan.held });
   const unask = (x, flow) => {
     const id = x?.ask ?? x;
     try { deps.unask(id, x?.dir); } catch (e) { lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
@@ -1040,6 +1072,7 @@ function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, f
       const gone = x.item == null || unask(x.item, x.flow);
       lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
     }
+    for (const n of plan.told) lines.push(`promises: ${noticeLine(n)}`);
   };
   // Each recovery waiting on its finding's issue: commented once it is filed, kept till then. One that
   // fails goes last, so several that hang never keep the others from their turn.

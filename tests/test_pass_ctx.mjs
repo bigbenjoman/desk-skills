@@ -96,5 +96,16 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   t('AC3 and the notes in the context\'s notes', j(ctx.notes), j(['ABC-1: a note', 'ABC-2: a note']));
 }
 
+// DS-1751: the pass record's `login_held` is a login hold set on purpose and the tickets the spawn loop
+// stopped at the login step, each once; with no hold set on purpose (none, or signed out) it is null.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.loginRefused.push('ABC-1');
+  t('DS-1751 AC3 a pass with no login hold set on purpose records none', ctx.loginHeldRec(), null);
+  ctx.loginRefused.push('ABC-2', 'ABC-1');
+  ctx.loginHeld = 'o/r: work is off';
+  t('DS-1751 AC1 one set on purpose records its words and each ticket it refused, once', j(ctx.loginHeldRec()), j({ why: 'o/r: work is off', tickets: ['ABC-1', 'ABC-2'] }));
+}
+
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');
 process.exit(fails ? 1 : 0);

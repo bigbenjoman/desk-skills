@@ -69,7 +69,11 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
   let Q, fresh;
   // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
-  // pass by pass/start-login.mjs. `cloudAttempts` is the cloud slots the spawn loop has taken and
+  // pass by pass/start-login.mjs, and `loginHeld` that stall again where the person set it on purpose (a
+  // login set off, a subscription waiting at its usage limit), else null. `loginRefused` is the tickets the
+  // spawn loop stopped at the login step this pass, and `loginHeldRec()` the pass record's `login_held`: that
+  // hold and the tickets it refused a new session, else null, which the promised-flow checks read as the
+  // cause of a spawn not started (promises.mjs spawnHeld). `cloudAttempts` is the cloud slots the spawn loop has taken and
   // `cloudSpawned` the cloud sessions started this pass, and `cloudModeRefused` why a start the CLI
   // refused the Auto permission mode on failed this pass (pass/start-cloud.mjs), or null. `uploadedThisPass` is
   // the tickets whose screenshots this pass has put to the upload queue or recorded, `pumpedThisPass` the
@@ -79,9 +83,10 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    repoCheck: null, noLoginWhy: null, loginHeld: null, loginRefused: [], cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
+    loginHeldRec() { return this.loginHeld ? { why: this.loginHeld, tickets: [...new Set(this.loginRefused)] } : null; },
   };
 }
