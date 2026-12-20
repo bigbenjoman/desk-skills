@@ -1,6 +1,9 @@
 // suite: pass phase: PR status (each done ticket's PR read, merges recorded, the lists the steps after it use)
 // layer: L1
-import { decidePrStatus, followState } from '../desk/bin/pass/pr-status.mjs';
+import {
+  decidePrStatus,
+  followState,
+} from '../desk/bin/pass/pr-status.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -220,6 +223,12 @@ const lists = (acts) => acts.at(-1);
     j({ type: 'fix-finished', key: 'N', at: PASS_AT, fixTries: [{ kind: 'conflict', at: 'T1', finished: PASS_AT }, tries[1], tries[2]] }));
   t('any other try is marked finished alone', j(ofType(acts, 'fix-finished')[1]), j({ type: 'fix-finished', key: 'O', at: PASS_AT, fixTries: null }));
   t('a try already finished is left', ofType(run(snap([{ key: 'P', state: 'done', fix: { finished: 'x' } }])), 'fix-finished').length, 0);
+  // Read between needs-you's write of the person's try and its requeue, the ticket is still done.
+  const sent = (f) => ofType(run(snap([{ key: 'Q', state: 'done', fix: { kind: 'feedback', at: '2026-11-19T09:59:00.000Z', ...f } }])), 'fix-finished').length;
+  t('DS-1781 AC1 a try the person sent that has not started is not finished', sent({ person: true }), 0);
+  t('DS-1781 AC1 nor is their instruction or gaps call', sent({ kind: 'instruction' }) + sent({ kind: 'gaps' }), 0);
+  t('DS-1781 AC1 once started, the person\'s try finishes as any other', sent({ person: true, started: 'T4' }), 1);
+  t('DS-1781 left done past the send window, its requeue never came: it finishes', sent({ person: true, at: '2026-11-19T09:50:00.000Z' }), 1);
 }
 
 // ---- a dry run
