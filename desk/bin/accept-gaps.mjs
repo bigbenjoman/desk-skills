@@ -6,7 +6,10 @@
 // records the acceptance in the review's verdict (fix-tries.mjs gapsFix).
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The tag a review puts on a gap only the person can settle.

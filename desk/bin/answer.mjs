@@ -8,25 +8,81 @@
 // unattended at all, and un-parking here once sent exactly such a ticket to a headless worker.
 // Exits 0 once the answer is recorded, or 11 (show the person) on any refusal or error: EXIT in
 // batch-state.mjs.
-import { writeFileSync, existsSync, mkdirSync, readFileSync, utimesSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
-import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, permission, SAFE_ID } from './desk-env.mjs';
-import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { NOT_NOW, DEFAULT_DAYS, putOffEntry, putOffFor, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
+import {
+  ANSWER_VIA_ENV,
+  acceptsByLabel,
+  gapsRoute,
+} from './accept-gaps.mjs';
+import {
+  ASK_BY_ENV,
+  answerLedgerOn,
+  askAnswered,
+} from './ask-ledger.mjs';
+import {
+  EXIT,
+  approvesStep,
+  bareHold,
+  bareHoldText,
+  crashShowsPerson,
+  grantFor,
+  isHeld,
+  neverStep,
+  openUnknowns,
+  readQueue,
+  readTriage,
+  refusedStep,
+  unknownsOf,
+  workerRefusedStep,
+} from './batch-state.mjs';
 import { useTicketBatch } from './batches.mjs';
-import { readRegistry } from './claude-logins.mjs';
-import { parseDecision } from './decisions.mjs';
-import { criteriaNamed, settlesScope } from './decisions-change.mjs';
-import { recordRuling, trackerRow } from './ruling-decisions.mjs';
-import { recommendedAnswer } from './recoveries.mjs';
-import { gapsOnOpenPr } from './fix-tries.mjs';
-import { ANSWER_VIA_ENV, gapsRoute, acceptsByLabel } from './accept-gaps.mjs';
 import { saveAnswer } from './briefing.mjs';
+import { readRegistry } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { askAnswered, answerLedgerOn, ASK_BY_ENV } from './ask-ledger.mjs';
-import { matchRecorded, markApplied, recordAnswer } from './recorded-answers.mjs';
+import {
+  criteriaNamed,
+  settlesScope,
+} from './decisions-change.mjs';
+import { parseDecision } from './decisions.mjs';
+import {
+  SAFE_ID,
+  configValue,
+  ghRepo,
+  permission,
+  queueFile,
+  runBin,
+  stateDir,
+  ticketKind,
+} from './desk-env.mjs';
+import { gapsOnOpenPr } from './fix-tries.mjs';
+import {
+  DEFAULT_DAYS,
+  NOT_NOW,
+  addPutOff,
+  clearPutOff,
+  notNowPath,
+  putOffEntry,
+  putOffFor,
+} from './not-now.mjs';
+import { blockersOf } from './queue-states.mjs';
+import {
+  markApplied,
+  matchRecorded,
+  recordAnswer,
+} from './recorded-answers.mjs';
+import { recommendedAnswer } from './recoveries.mjs';
+import {
+  recordRuling,
+  trackerRow,
+} from './ruling-decisions.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 crashShowsPerson();
 const QUEUE = join(runBin(), 'queue.mjs');

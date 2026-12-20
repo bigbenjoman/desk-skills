@@ -4,11 +4,20 @@
 // covers: desk/bin/ask-ledger.mjs desk/bin/ticket-ledger.mjs desk/bin/queue-ledger.mjs desk/bin/answer.mjs
 // The writers in process against fixture queues whose ledgers sit beside them, with the ledger lever on
 // and off; queue.mjs rebuild and answer.mjs as processes in the same scratch state.
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const B = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('desk-askledger-');

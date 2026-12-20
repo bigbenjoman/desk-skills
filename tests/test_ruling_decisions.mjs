@@ -3,11 +3,21 @@
 // covers: desk/bin/ruling-decisions.mjs desk/bin/decisions-change.mjs desk/bin/answer.mjs desk/bin/accept-gaps.mjs
 // The module with a stub runner standing in for gh and desk-jira, then answer.mjs as a process against a
 // scratch queue, with a stub gh on PATH holding one issue's body in a file.
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const B = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('desk-ruling-');
