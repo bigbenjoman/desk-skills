@@ -148,7 +148,7 @@ acts = runPass(decideTrackerSteps, passSnap({ key: 'SV-4458', tracker_steps: 'du
 t('cloud tracker steps at jira-transition no read no status and leave the move to the person', [w.calls.filter((c) => c.includes(' get ')), acts.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line)],
   [[], ['SV-4458: cloud PR #4063\'s tracker step is yours: config §3 jira-transition is "no": move it to Review/QA with desk-jira transition SV-4458 <the transition to Review/QA> (desk-jira transitions SV-4458 lists them)']]);
 {
-  // DS-1783 AC2: a ticket the PR status step recorded done on its green PR, clean at its head, before its Stage 8.
+  // A ticket the PR status step recorded done on its green PR, clean at its head, before its Stage 8.
   w = world({ status: 'In Progress', category: 'indeterminate' });
   acts = runPass(decideTrackerSteps, passSnap({ key: 'SV-4458', tracker_steps: 'due', tracker_by: 'pass', result: { pr: 4063 } }), w);
   const post = acts.find((a) => a.type === 'post-once');

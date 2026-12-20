@@ -139,8 +139,8 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   t('DS-1515 a dry run records nothing and says it would', [dry.of('adopt').length, /would record it done on #747/.test(dry.of('out')[0]?.line ?? '')], [0, true]);
 }
 {
-  // DS-1783: DS-1640's record at 09:53Z on 19 Dec: triaged to resume at Stage 4b, its draft PR green with a
-  // clean verdict at its head, both slots taken. The PR status step runs before any spawn, so no slot is asked.
+  // A ticket triaged to resume at Stage 4b, its draft PR green with a clean verdict at its head. The PR
+  // status step reads no worker slot, so a full set of slots does not hold it.
   const DS1640 = { state: 'triaged', stage: '4/9', handoff: 'pending', handoff_stage: '4b' };
   const cleanAt = (n, head) => n === 2810 && head === HEAD;
   const r = run([tk('DS-1640', DS1640)], { 2810: status(2810, { isDraft: true }) }, [listed(2810, 'fix/DS-1640-x')], { cleanAt });
@@ -162,13 +162,15 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   // The pass's read of the reviews (pass.mjs readPrStatus): the latest verdict, clean at the head itself.
   const review = (sha, p1 = 0, login = 'me') => ({ author: { login }, state: 'COMMENTED', commit: { oid: sha }, submittedAt: '2026-12-19T09:40:00Z',
     body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=4 -->\n**desk-review, round 4**` });
-  const OLD = 'b'.repeat(40);
-  t('DS-1783 a clean verdict at its head is clean at head; an unset row reads as desk-review\'s counts', [cleanAtHead([review(HEAD)], 'me', HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'), cleanAtHead([review(HEAD)], 'me', HEAD, 'none')], [true, true]);
-  statusOfView({ state: 'OPEN', headRefOid: HEAD, reviews: [review(HEAD)] }, 2811, { handle: 'me', cleanRow: () => 'none' });
-  noteCleanAt({ headRefOid: HEAD, reviews: [review(OLD)] }, 2812, 'me', () => 'none');
+  const OLD = 'b'.repeat(40), ROW = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
+  t('DS-1783 a clean verdict at its head is clean at head; with the row unset, none or a TODO, as undraft reads it, none is',
+    [cleanAtHead([review(HEAD)], 'me', HEAD, ROW), ...[undefined, '', 'none', 'TODO', 'TODO: set it'].map((row) => cleanAtHead([review(HEAD)], 'me', HEAD, row))], [true, false, false, false, false, false]);
+  statusOfView({ state: 'OPEN', headRefOid: HEAD, reviews: [review(HEAD)] }, 2811, { handle: 'me', cleanRow: () => ROW });
+  noteCleanAt({ headRefOid: HEAD, reviews: [review(OLD)] }, 2812, 'me', () => ROW);
+  noteCleanAt({ headRefOid: HEAD, reviews: [review(HEAD)] }, 2813, 'me', () => 'none');
   const noted = (n) => run([tk(`N-${n}`, DS1640)], { [n]: status(n) }, [listed(n, `fix/N-${n}-x`)]).of('adopt').length;
-  t('DS-1783 with no cleanAt given, the pass\'s own read of the PR\'s reviews decides', [noted(2811), noted(2812)], [1, 0]);
-  t('DS-1783 AC3 one at an older head, one not clean, or another account\'s, is not', [cleanAtHead([review(OLD)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 1)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 0, 'alice')], 'me', HEAD, 'none')], [false, false, false]);
+  t('DS-1783 with no cleanAt given, the pass\'s own read of the PR\'s reviews decides', [noted(2811), noted(2812), noted(2813)], [1, 0, 0]);
+  t('DS-1783 AC3 one at an older head, one not clean, or another account\'s, is not', [cleanAtHead([review(OLD)], 'me', HEAD, ROW), cleanAtHead([review(HEAD, 1)], 'me', HEAD, ROW), cleanAtHead([review(HEAD, 0, 'alice')], 'me', HEAD, ROW)], [false, false, false]);
 }
 
 // ---- needs-you: a P1 ticket's PR stuck for two hours ------------------------------------------------
