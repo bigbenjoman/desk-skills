@@ -1119,7 +1119,7 @@ meta_errors() {  # type fields-json
     def names: if type == "array" then map(names) | add // [] elif type == "string" then [.]
       elif type == "object" then [.value // .name] | map(select(. != null)) else [] end;
     ($f | with_entries(select(.value != "(from the parent)"))) as $f
-    | $m | to_entries[] | select(.value.select and ($f | has(.key))) | .key as $k | .value as $v
+    | $m | to_entries[] | .key as $k | .value as $v | select($v.select and ($f | has($k)))
     | (($f[$k] | names) - $v.allowed) as $bad | select($bad | length > 0)
     | "desk-jira: \($k) (\($v.name)) does not allow \($bad | map("\"\(.)\"") | join(", ")) on a \($type): use one of \($v.allowed | join(", "))"'
 }

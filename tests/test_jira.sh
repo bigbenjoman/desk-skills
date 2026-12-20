@@ -1148,7 +1148,7 @@ printf '| Required fields | `Task: customfield_10300` |\n| Size field | `customf
 printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_M/atlassian-token"; chmod 600 "$DESK_CONFIG_ROOT/repos/$SLUG_M/atlassian-token"
 cp "$CB" "$M/clean.md"
 mcreates() { jq -s '[.[] | select(.method == "POST" and .path == "/rest/api/2/issue")] | length' "$T/meta.log"; }
-mk() { out=$(cd "$M" && "$J" "$@" 2>&1); rc=$?; last=$(printf '%s\n' "$out" | tail -n1); printf '%s\n' "rc=$rc" "$out" | sed 's/^/    DEBUG| /'; }
+mk() { out=$(cd "$M" && "$J" "$@" 2>&1); rc=$?; last=$(printf '%s\n' "$out" | tail -n1); }
 n0=$(mcreates)
 mk create Task s clean.md customfield_10208=M --check
 check "DS-1648 AC1 create --check without a required select field names it and its allowed values, and creates nothing" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n0" ] &&
