@@ -9,7 +9,10 @@ import {
 } from '../desk/bin/pass/fix-tries-run.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };

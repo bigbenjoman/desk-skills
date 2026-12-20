@@ -71,14 +71,39 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
-import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
-import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen, laterMerge } from '../queue-store.mjs';
-import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
-import { latest, CLAIM_MS } from '../merge-log.mjs';
-import { invalid } from '../ticket-ledger.mjs';
 import { personSending } from '../fix-tries.mjs';
+import {
+  FAILED,
+  PREVIEW_CHECK,
+  ghTime,
+  statusChecks,
+} from '../gate.mjs';
+import {
+  FOLLOW_ON_MAX,
+  followOnPending,
+  postMergeOwed,
+} from '../harvest.mjs';
+import {
+  CLAIM_MS,
+  latest,
+} from '../merge-log.mjs';
+import {
+  laterMerge,
+  owesReopen,
+} from '../queue-store.mjs';
+import { invalid } from '../ticket-ledger.mjs';
+import {
+  STEP_TYPES,
+  fromReview,
+  latestReview,
+  postMergeSteps,
+  reviewStep,
+} from '../undraft.mjs';
+import {
+  deskStep,
+  foreignQuestion,
+  notOwnPr,
+} from './shared.mjs';
 import {
   adoptOwnPr,
   keptStatus,
