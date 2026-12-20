@@ -212,6 +212,17 @@ export function plainVerdictAt(reviews, handle, head, clean) {
   return { clean: true, why: null, verdict: stated, review: r };
 }
 
+// Whether a §4 row is set to something: not empty, a TODO or none.
+export const rowSet = (row) => { const s = String(row ?? '').trim(); return !!s && !/^(todo|none)\b/i.test(s); };
+
+// Whether the handle's latest review verdict on a PR (`reviews`, gh pr view's) is clean at `head` itself
+// under §4 Clean review verdict (`row`), as undraftCall reads it. No verdict is carried from an older head.
+export function cleanAtHead(reviews, handle, head, row) {
+  const clean = String(row ?? '').trim();
+  if (!handle || !head || !rowSet(clean)) return false;
+  return verdictAtHead(reviews ?? [], handle, head, clean).v.clean === true;
+}
+
 // The review verdict the handle has at this head, under a set §4 Clean review verdict row (`clean`), as
 // the undraft and the merge driver both read it: { plain, review, verdict, found, carried, range, v }, v
 // being what verdictAt or plainVerdictAt says. A verdict for an older head that still holds at this one
@@ -932,7 +943,7 @@ export function undraftCall(t, pr, cfg) {
     return person('§4 Local review command is none, so there is no review verdict to read', `review #${n}, then undraft it`);
   }
   const clean = String(cfg.clean ?? '').trim();
-  if (!clean || /^(todo|none)\b/i.test(clean)) {
+  if (!rowSet(clean)) {
     return person('§4 Clean review verdict is not set, so no review can be read as clean', 'set it with /desk-setup');
   }
   if (!cfg.handle) return person('§1 GitHub handle is not set, so no review verdict can be attested', 'set it with /desk-setup');
