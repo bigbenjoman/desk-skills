@@ -90,7 +90,10 @@ import {
 } from './findings-log.mjs';
 import { handCapRefused } from './hand-cap.mjs';
 import { tailText } from './harvest.mjs';
-import { EVERY_SPAWN, passesHeld } from './promise-holds.mjs';
+import {
+  EVERY_SPAWN,
+  passesHeld,
+} from './promise-holds.mjs';
 import {
   attachArchive,
   everyTicket,
