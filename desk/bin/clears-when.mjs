@@ -668,6 +668,9 @@ export function checkCond(c, read) {
         if (p?.unread) return { holds: false, note: `PR #${c.pr}'s checks are unread this pass: ${p.unread}; a fresh copy was asked of the GitHub mirror` };
         if (!p?.headRefOid) throw new Error(`gh pr view ${c.pr}: no head commit`);
         const head = p.headRefOid.slice(0, 9);
+        // A skipped check stays skipped at its head (CI that skips drafts): only an undraft or a push runs it.
+        const skipped = (c.checks ?? []).filter((name) => (p.checks ?? []).some((r) => sameCheck(r, name) && checkState(r) === 'skipped'));
+        if (skipped.length) return { holds: false, never: `${skipped.map((n) => `"${n}"`).join(', ')} skipped at ${head}, as CI does on a draft: it runs only once the PR is undrafted or pushed to` };
         const behind = (c.checks ?? []).flatMap((name) => {
           const runs = (p.checks ?? []).filter((r) => sameCheck(r, name));
           if (!runs.length) return [`"${name}" has not run`];
