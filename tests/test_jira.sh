@@ -335,17 +335,21 @@ printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_FD/atlassian-token"; chmod 60
 printf 'a body' > "$FD/body.md"
 filled() { jq -sc '[.[] | select(.method == "POST" and .path == "/rest/api/2/issue")] | last | .body | fromjson | .fields | {src: .customfield_10209, repo: .customfield_10211}' "$LOG"; }
 calls() { wc -l < "$LOG"; }
+# Since request <n>, nothing but the createmeta read that names a missing field's allowed values.
+only_meta_since() { tail -n +$(($1 + 1)) "$LOG" | jq -se 'all(.method == "GET" and (.path | startswith("/rest/api/2/issue/createmeta?")))' >/dev/null; }
 out=$(cd "$FD" && "$J" create Task "a follow-up" body.md parent=KAN-40 --no-lint 2>&1); rc=$?
 check "a follow-up gets the configured source and the parent's repository" '[ $rc -eq 0 ] && [ "$(filled)" = "{\"src\":{\"value\":\"Tech Debt\"},\"repo\":{\"value\":\"alpha\"}}" ]'
 out=$(cd "$FD" && "$J" create Task "its own source" body.md parent=KAN-40 customfield_10209=Operations --no-lint 2>&1); rc=$?
 check "a field the create gives is not replaced by its default" '[ $rc -eq 0 ] && [ "$(filled)" = "{\"src\":{\"value\":\"Operations\"},\"repo\":{\"value\":\"alpha\"}}" ]'
 n0=$(calls)
 err=$(cd "$FD" && "$J" create Bug s body.md --no-lint 2>&1); rc=$?
-check "a required field with no default is refused before any call, naming it" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Bug needs customfield_10212 (config §4 Required fields)" && printf "%s" "$err" | grep -q "customfield_10212: §4 Field defaults gives it none" && [ "$(calls)" -eq "$n0" ]'
+check "a required field with no default is refused before any call but createmeta, naming it" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Bug needs customfield_10212 (config §4 Required fields)" && printf "%s" "$err" | grep -q "customfield_10212: §4 Field defaults gives it none" && only_meta_since "$n0"'
+n0=$(calls)
 err=$(cd "$FD" && "$J" create Bug s body.md customfield_10209=Operations assignee=me --no-lint 2>&1); rc=$?
-check "and so is one that names a user and an option, which would otherwise be looked up first" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Bug needs customfield_10212" && [ "$(calls)" -eq "$n0" ]'
+check "and so is one that names a user and an option, which would otherwise be looked up first" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Bug needs customfield_10212" && only_meta_since "$n0"'
+n0=$(calls)
 err=$(cd "$FD" && "$J" create Task s body.md --no-lint 2>&1); rc=$?
-check "a field taken from the parent, on a create with none, is refused before any call" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Task needs customfield_10211" && printf "%s" "$err" | grep -q "customfield_10211: §4 Field defaults takes it from the parent, and this create names none" && [ "$(calls)" -eq "$n0" ]'
+check "a field taken from the parent, on a create with none, is refused before any call but createmeta" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "a Task needs customfield_10211" && printf "%s" "$err" | grep -q "customfield_10211: §4 Field defaults takes it from the parent, and this create names none" && only_meta_since "$n0"'
 n0=$(creates)
 err=$(cd "$FD" && "$J" create Task s body.md parent=KAN-41 --no-lint 2>&1); rc=$?
 check "a parent with the field empty is refused, and nothing is created" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "KAN-41 has no customfield_10211 to give the new ticket" && [ "$(creates)" -eq "$n0" ]'
@@ -804,6 +808,13 @@ for n in 1436 1423 1447; do
   lint "$LD/gh-$n-v1.md" customfield_10208=M
   check "DS-1014 lint: the first version of GitHub #$n has no blocking finding" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^blocking"'
 done
+# DS-1647's first draft, its AC1 rebuilt from the filed one with the override clause as the outcome
+# records it: "set by hand" in a Given clause carried on by ", and" is setup a worker can build.
+cp "$S/fixtures/ticket-lint/ds-1647-v1.md" "$LD/ds-1647-v1.md"
+lint "$LD/ds-1647-v1.md" Task customfield_10208=S
+check "DS-1648 AC7 lint: DS-1647's first-draft AC1 is a criterion a worker can do" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "^blocking" && grep -q "and the cap row.s override note says it was set by hand with desk-env machine set, when" "$LD/ds-1647-v1.md"'
+acline "Given the worker cap, and the cap row's note, when the check runs, then the operator sets it by hand."
+check "DS-1648 AC7 lint: a person step after a Given carried on by , and still blocks" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "an operator or human step"'
 openline(){ clean | awk -v o="$1" '{ print } /^Reviewers see/ { print o }' > "$LD/open2.md"; lint "$LD/open2.md" customfield_10208=M; }
 for o in 'A "Decide whether…" Task is left out.' 'A “TBD” label is left out.' 'A `decide` task is left out.' 'It skips work (rotate a key, promote rules, decide a policy).' 'It skips work (for example tickets marked TBD).' 'It reports one ("decide") per line.' 'Neither leaves anything for anyone to decide.' \
   'It reports "leaves a decision open ("decide")" per line.' "The label is 'TBD'." "The label is ‘TBD’." 'Skip unfinished labels (e.g. the TBD label).' 'Nothing is left to decide.' 'The filter omits placeholder statuses (draft, TBD, and archived).'; do
@@ -1116,6 +1127,85 @@ check "and so is one whose parent row sends it as an option with an empty value"
 # AC7: the skill tells Claude to file an epic's children with create-batch, and shows no helper.
 EPIC=$(awk '/^\*\*Writing an epic\*\*/{p=1} p&&/^## /{exit} p' "$SRC/skills/desk-jira/SKILL.md")
 check "create-batch AC7: Writing an epic files the children with create-batch, no shell helper" '[ -n "$EPIC" ] && printf "%s" "$EPIC" | grep -q "desk-jira create-batch" && ! printf "%s" "$EPIC" | grep -qE "mk\(\)|\(\) *\{"'
+
+# DS-1648: create refuses a missing or disallowed select value naming the values createmeta allows, and
+# a summary the project got in the last 15 minutes; its last line always says what happened; new
+# scaffolds a body and the field pairs. Its own stub answers createmeta for a Task and dates creates.
+OPT() { printf '%s\n' "${@:3}" | jq -Rsc --arg n "$1" --arg t "$2" '{name: $n, schema: {type: $t}, allowedValues: (split("\n") | map(select(. != "") | {value: .}))}'; }
+FIVE=$(jq -n 'now - 300 + 3600 | floor | gmtime | strftime("%Y-%m-%dT%H:%M:%S.000+0100")')
+jq -n --argjson size "$(OPT Size option XS S M L XL)" --argjson impact "$(OPT Impact option Security Performance)" \
+  --argjson areas "$(OPT Areas array api web | jq -c '.schema.items = "option"')" --argjson five "$FIVE" '{
+  issues: {"KAN-60": {summary: "filed long ago", created: "2020-01-01T00:00:00.000+0000"}, "KAN-61": {summary: "filed five minutes ago", created: $five},
+    "KAN-62": {summary: "write the tests", created: $five, parent: {key: "KAN-60"}}},
+  children: {}, create_seq: 600, create_fail: ["jira says no"], stamp_created: true,
+  fields: [{id: "customfield_10208", name: "Size", custom: true, schema: {type: "option"}}, {id: "customfield_10300", name: "Impact", custom: true, schema: {type: "option"}}],
+  createmeta: {Task: {customfield_10208: $size, customfield_10300: $impact, customfield_10301: $areas,
+    priority: {name: "Priority", schema: {type: "priority"}, allowedValues: [{name: "High"}, {name: "Low"}]},
+    fixVersions: {name: "Fix versions", schema: {type: "array", items: "version"}, allowedValues: []}}}}' > "$T/meta.json"
+: > "$T/meta.log"; stub_jira $((PORT + 9)) "$T/meta.log" "" "$T/meta.json"; MSTUB=$STUB_PID; MPORT=$STUB_PORT
+trap 'kill $STUB $SLOW $KEEP $LSTUB $CSTUB $BTSTUB $MSTUB 2>/dev/null; rm -rf "$T"' EXIT
+SLUG_M=$(mkrepo m "https://github.com/acme/meta" jira "http://127.0.0.1:$MPORT"); M="$T/repos/m"
+printf '| Required fields | `Task: customfield_10300` |\n| Size field | `customfield_10208` |\n' >> "$DESK_CONFIG_ROOT/repos/$SLUG_M/config.md"
+printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_M/atlassian-token"; chmod 600 "$DESK_CONFIG_ROOT/repos/$SLUG_M/atlassian-token"
+cp "$CB" "$M/clean.md"
+mcreates() { jq -s '[.[] | select(.method == "POST" and .path == "/rest/api/2/issue")] | length' "$T/meta.log"; }
+mk() { out=$(cd "$M" && "$J" "$@" 2>&1); rc=$?; last=$(printf '%s\n' "$out" | tail -n1); }
+n0=$(mcreates)
+mk create Task s clean.md customfield_10208=M --check
+check "DS-1648 AC1 create --check without a required select field names it and its allowed values, and creates nothing" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n0" ] &&
+  printf "%s\n" "$out" | grep -qxF "desk-jira: a Task needs customfield_10300 (config §4 Required fields): add customfield_10300=<value>, one of Security, Performance"'
+mk create Task s clean.md customfield_10300=Privacy customfield_10208=M
+check "DS-1648 AC2 a select value Jira does not allow is refused before the create, listing the allowed ones" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n0" ] &&
+  printf "%s\n" "$out" | grep -qxF "desk-jira: customfield_10300 (Impact) does not allow \"Privacy\" on a Task: use one of Security, Performance"'
+mk create Task s clean.md customfield_10300=Security customfield_10208=M priority=Urgent 'customfield_10301=["api","mobile"]' --check
+check "DS-1648 AC2 so is a priority or one value of a list of options, each named" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n0" ] &&
+  printf "%s\n" "$out" | grep -qxF "desk-jira: priority (Priority) does not allow \"Urgent\" on a Task: use one of High, Low" &&
+  printf "%s\n" "$out" | grep -qxF "desk-jira: customfield_10301 (Areas) does not allow \"mobile\" on a Task: use one of api, web"'
+mk create Task s clean.md customfield_10300=Security customfield_10208=M priority=Low 'customfield_10301=["web"]' fixVersions=null --check
+check "DS-1648 AC2 values Jira allows pass, and a field with no select values is not checked" '[ $rc -eq 0 ] && [ "$last" = "ok: Task \"s\" passes every check (nothing sent)" ]'
+mk create Task s clean.md customfield_10300=Security --check
+check "DS-1648 AC3 a create with no Size names the Size field id and its values on the refusal line" '[ $rc -ne 0 ] &&
+  printf "%s\n" "$out" | grep -qxF "blocking: Size is unset: add customfield_10208=<value>, one of XS, S, M, L, XL"'
+mk create Task "a fresh one" clean.md customfield_10300=Security customfield_10208=M
+check "DS-1648 AC4 a create that goes ends on its created line, after the read-back" '[ $rc -eq 0 ] && [ "$last" = "created KAN-600  http://127.0.0.1:$MPORT/browse/KAN-600" ] &&
+  printf "%s\n" "$out" | grep -qx "  customfield_10300: Security"'
+mk create Task s clean.md customfield_10208=M --check
+check "DS-1648 AC4 a refused create ends on not created and why" '[ "$last" = "not created: a Task needs customfield_10300 (config §4 Required fields): add customfield_10300=<value>, one of Security, Performance" ]'
+mk create Task s lint/nope.md
+check "DS-1648 AC4 so does one stopped by a missing body, with the cause above it" '[ $rc -ne 0 ] && [ "$last" = "not created: it stopped on the error above" ] && printf "%s\n" "$out" | grep -q "file not found: lint/nope.md"'
+mk create Task "jira says no" clean.md customfield_10300=Security customfield_10208=M
+check "DS-1648 AC4 and one Jira refuses" '[ $rc -ne 0 ] && [ "$last" = "not created: Jira refused it or could not be reached (above)" ] && printf "%s\n" "$out" | grep -q "HTTP 400"'
+mk create Task
+check "DS-1648 AC4 and a create with too few arguments" '[ $rc -ne 0 ] && [[ "$last" == "not created: usage: desk-jira create <type> <summary>"* ]]'
+mk create Task "a fresh one" clean.md customfield_10300=Security customfield_10208=M
+check "DS-1648 AC5 the same summary again within 15 minutes is refused, naming the ticket it made" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq $((n0 + 2)) ] &&
+  printf "%s\n" "$out" | grep -q "^desk-jira: KAN-600 has this summary and was created 0 minutes ago" && [[ "$last" == "not created: KAN-600 has this summary"* ]]'
+mk create Task "filed five minutes ago" clean.md customfield_10300=Security customfield_10208=M --check
+check "DS-1648 AC5 a creation time in another zone is read as the moment it is" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "KAN-61 has this summary and was created [45] minutes ago"'
+mk create Task "filed long ago" clean.md customfield_10300=Security customfield_10208=M --check
+check "DS-1648 AC5 a summary last used more than 15 minutes ago passes" '[ $rc -eq 0 ]'
+mk create Task "write the tests" clean.md customfield_10300=Security customfield_10208=M --check
+check "DS-1648 AC5 the same summary is refused whatever the parent, naming the ticket" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "^desk-jira: KAN-62 has this summary and was created [45] minutes ago"'
+printf 'Task\tone summary\tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\nTask\t one summary \tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\n' > "$M/twins.tsv"
+n1=$(mcreates); mk create-batch twins.tsv
+check "DS-1648 AC5 create-batch refuses two rows with one summary before it sends any" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n1" ] &&
+  printf "%s\n" "$out" | grep -qF "row 1 has this summary too"'
+mk new Task
+f=$(printf '%s\n' "$out" | sed -n 's/^wrote \(.*\): the Task sections of ticket-template.md$/\1/p')
+heads() { awk -v s="$1" '$0 == s { f = 1; next } f && /^```markdown/ { b = 1; next } b && /^```$/ { exit } b && /^## / { print }' "$SRC/skills/desk-jira/references/ticket-template.md"; }
+check "DS-1648 AC6 new Task writes every section the template gives a Task, in order" '[ $rc -eq 0 ] && [ -f "$f" ] && [ "$(grep "^## " "$f")" = "$(heads "## Story and Task")" ]'
+check "DS-1648 AC6 with No UI. and None. where they are answers" '[ "$(awk "/^## Design\$/ { getline; print }" "$f")" = "No UI." ] &&
+  [ "$(awk "/^## (Out of scope|Decisions|Build on)\$/ { getline; print }" "$f" | grep -cx "None.")" -eq 3 ]'
+check "DS-1648 AC6 and prints each required field, and the Size field, with the values Jira allows" 'printf "%s\n" "$out" | grep -qxF "  customfield_10300=<one of Security, Performance>" && printf "%s\n" "$out" | grep -qxF "  customfield_10208=<one of XS, S, M, L, XL>"'
+for ty in Bug Epic; do
+  mk new "$ty" "$M/new-$ty.md"
+  check "DS-1648 AC6 new $ty writes the template's $ty sections" '[ $rc -eq 0 ] && [ "$(grep "^## " "$M/new-$ty.md")" = "$(heads "## $ty")" ]'
+done
+mk new Bug "$M/new-Bug.md"
+check "DS-1648 AC6 new refuses to write over a file" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "new-Bug.md exists"'
+out=$(cd "$FD" && "$J" new Task "$FD/new.md" 2>&1); rc=$?
+check "DS-1648 AC6 a field §4 Field defaults gives is filled from it, and one it takes from the parent asks for the parent" '[ $rc -eq 0 ] &&
+  printf "%s\n" "$out" | grep -qxF "  '"'"'customfield_10209=Tech Debt'"'"'" && printf "%s\n" "$out" | grep -q "^  parent=<KEY>  (customfield_10211 is taken from the parent"'
 
 # #1591: assign sets the assignee and reads it back; anyone but you is routing and needs --route; an
 # assignment that does not stick fails.

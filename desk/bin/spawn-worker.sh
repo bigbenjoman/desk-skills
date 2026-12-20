@@ -663,7 +663,8 @@ $CHECKS" ;;
 
   # Each §3b Codex review model, proved on the reviews subscription (desk-codex probe), where reviews
   # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
-  # refuses (exit 78) is a configuration fault naming the setting and the role, and the worker is not
+  # refuses runs at its fallback, and one with no fallback served (exit 78) is a configuration fault
+  # naming the setting and the role, and the worker is not
   # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
   # (a limit, a wait, signed out) is the review's own to meet, as it was.
   if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then

@@ -78,12 +78,18 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
   its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
   it in.
-- **Exit 78 is a configuration fault**: config §3b Codex review names a model the Codex login's catalog
-  does not list (checked before any call, printing `config fault: … is not in this Codex login's
-  catalog …, which offers <its models>`, so the row needs one of those or `default`), or one the
-  subscription will not serve (codex answered model not found, not accessible, or not in its catalog). The probe tries the finder's model and
-  the refuter's; each refused one prints `desk-codex: config fault: … <role> model <model> is not
-  servable on …`, and `desk-codex settings` adds ` unservable=<role>:<model>` while the row names it.
+- **A `desk-codex: model fallback:` line is a configuration fault the run survived**: config §3b Codex
+  review names a model the Codex login's catalog does not list (checked before any call: `… is not in
+  this Codex login's catalog …, which offers <its models>`), or one the subscription will not serve
+  (codex answered model not found, not accessible, or not in its catalog: `… is not servable on …`).
+  That role runs at another model the login serves, the other role's where the catalog lists it, else
+  the catalog's first, and the line ends `so the <role> runs at <model>`. The run is still
+  cross-vendor: record the models `desk-codex settings` prints (the fallback; it adds
+  ` unservable=<role>:<model>` while the row names a refused one), and tell the user to fix the row
+  (a worker names it in `AUTOPILOT_DONE`).
+- **Exit 78 is a configuration fault with no fallback left**: every model the catalog lists was
+  refused, or the catalog is unreadable and the login's own default was refused. Each refused one
+  prints `desk-codex: config fault: … <role> model <model> is not servable on …`.
   Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the
   fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}` (beside the
   `codex` keys SKILL.md's results file lists), so the verdict says why it ran same-vendor, and tell the
