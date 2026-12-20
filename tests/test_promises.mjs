@@ -1160,7 +1160,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   log('a', quiet);
   // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
   log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
-  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  // Without its `settled` (DS-1675): a pattern settling a call by its ticket is a spawning flow's only.
+  const { settled: _s, settledWords: _w, ...noSettle } = flow('handoff-spawn').trigger;
+  const noSpawn = { ...flow('handoff-spawn'), trigger: noSettle, spawns: false };
   t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
   log(null, quiet);
 
