@@ -83,8 +83,19 @@ it refuses:
   that clears one (`null`, empty, or an empty option). §4 Field defaults (`desk-env list
   jira-field-defaults`) fills one the `create` leaves out: its value, or the parent's own when it
   says `from parent`. A field with no default, or taken from a parent the `create` names none of,
-  is refused before any call.
+  is refused before the create, naming the values Jira's createmeta allows it.
+- A select field (an option, a list of options, the priority) given a value createmeta does not
+  list for the type is refused, naming the values it does.
 - §4 Size field: an XL is refused on every type but Epic. Split the ticket into ones of L or smaller.
+  No Size is the lint's refusal, which names the field id and its values.
+- A summary §4 Jira project got in the last 15 minutes is refused, naming that ticket: it is most
+  likely a retry of a create that went through. `create-batch` refuses two rows with one summary
+  before it sends any.
+
+`create`'s last line says what happened: `created <KEY>  <url>`, or `not created: <why>` (with
+`--check` passing, its `ok:` line). `desk-jira new <type> [<body file>]` starts a ticket: it writes
+a body with every section the template gives the type, `No UI.` and `None.` filled in, and prints the
+`field=value` pairs §4 asks of it, from §4 Field defaults where it gives one.
 - §4 Priorities only you set: these values need the user. Ask, then pass
   `--approved "<their decision, in a sentence>"`; the CLI writes the field and posts that decision
   to the ticket as a comment. A headless autopilot worker is refused even with the flag: it sets a
