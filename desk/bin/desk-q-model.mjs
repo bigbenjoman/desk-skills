@@ -301,6 +301,10 @@ import {
 } from './go-usage.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
+  checkName,
+  seenRecord as healthRecord,
+} from './health.mjs';
+import {
   STAGE_TAIL,
   logStage,
   tailText,
@@ -4370,6 +4374,19 @@ const tildeOf = (s) => { const h = process.env.HOME || homedir(); return String(
 // batches, one repo's held for the same reason, and a fix to run names each of them.
 //   -> { what, grey, then }
 const NOTHING = 'Nothing to do: new workers start as running ones finish.';
+// A health hold in words: the checks holding (from the hold's own words, else the batch's health
+// record) and, from that record, since when the oldest has held, e.g. "the local database health check
+// has held new workers since 14:02 (2h 10m)". With no record, only that one is failing.
+export function healthHeld(h, r, now) {
+  const named = /a failing health check \(([^)]+)\)/.exec(h?.detail ?? '')?.[1]?.split(/,\s*/).filter(Boolean);
+  let rec = null;
+  try { rec = r?.stateDir ? healthRecord(r.stateDir) : null; } catch { /* unread: no age */ }
+  const ids = named?.length ? named : Array.isArray(rec?.holding) ? rec.holding : [];
+  if (!ids.length) return 'a health check is failing';
+  const at = Math.min(...ids.map((id) => timeOf(rec?.since?.[id]) ?? Infinity));
+  const what = `the ${andList(ids.map(checkName))} health check${ids.length > 1 ? 's have' : ' has'}`;
+  return Number.isFinite(at) ? `${what} held new workers since ${clock(at)} (${since(Math.max(0, now - at))})` : `${what} failed, holding new workers`;
+}
 function holdCopy(h, g, now = Date.now()) {
   const r = g[0], each = (f) => g.map(f).join(', then ');
   const gb = (v) => (Number.isFinite(v) ? `${Math.round(v * 10) / 10} GB` : null);
@@ -4407,7 +4424,7 @@ function holdCopy(h, g, now = Date.now()) {
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
       then: `Run /desk-autopilot in ${r.repo} to raise ${g.length > 1 ? 'them' : `${batchName(r)}'s budget`}.` };
-    case 'health': return { what: 'a health check is failing.', grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    case 'health': return { what: `${healthHeld(h, r, now)}.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
     case 'config': return /"ask"$/.test(h.detail ?? '')
       ? { what: 'a config row asks for your approval before passes run.', grey: false, then: `Run /desk-autopilot in ${r.repo} to approve them.` }
       : { what: 'a config row stops new work.', grey: false, then: `Run /desk-setup in ${r.repo}.` };

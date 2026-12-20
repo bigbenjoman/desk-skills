@@ -93,6 +93,17 @@ mkdirSync(stateDir, { recursive: true });
 writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date().toISOString(), results: {}, failing: ['jira', 'gh'] }));
 t('home names each check the batch\'s last health run found failing', run(MODEL, '(() => { const now = Date.now(); return m.homeJson(m.loadRepos(now), { now }).health; })()').out, { failing: ['gh', 'jira'] });
 
+// ---- DS-1800 AC4: a health hold's line names the check holding and how long it has held ----------
+const NOW1800 = Date.parse('2026-12-09T12:00:00Z');
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: ['database'], holding: ['database'],
+  since: { database: new Date(NOW1800 - (2 * 60 + 10) * 60000).toISOString() } }));
+const clock1800 = new Date(NOW1800 - (2 * 60 + 10) * 60000).toTimeString().slice(0, 5);
+const held1800 = (detail) => run(MODEL, `m.healthHeld({ cause: 'health', scope: 'repo', detail: ${JSON.stringify(detail)} }, m.loadRepos(${NOW1800})[0], ${NOW1800})`).out;
+t('DS-1800 AC4 the hold names its check, since when and its age', held1800('a failing health check (database) holds every spawn'), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+t('DS-1800 AC4 with no check in its words, the record names it', held1800(''), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: [] }));
+t('DS-1800 with no record of it, only that a check is failing', held1800(''), 'a health check is failing');
+
 // ---- The live session read crosses the wire, so a listing read from desk-ui never reads it again ----
 // The batch's read is stubbed (S-1 live); the listing goes through JSON as desk-ui serves it.
 const wired = run(MODEL, `(() => {

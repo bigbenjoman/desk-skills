@@ -752,6 +752,35 @@ mode docker down; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1462 AC1 a dry-run pass starts no §4 Local services" '[ -s "$T/calls.docker" ] && ! grep -q "^compose" "$T/calls.docker"'
 mode docker ok; pj
 rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
+
+# ---- DS-1800: a §4 Health fixes command runs once per failure streak, then the check again ---------
+check "DS-1800 the row takes exactly health's check ids" 'node --input-type=module -e "const [{ CHECKS }, { HEALTH_FIX_CHECKS }] = await Promise.all([import(process.argv[1]), import(process.argv[2])]); process.exit(CHECKS.map((c) => c.id).join() === HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
+: > "$T/calls.docker"
+EXTRA='| Health fixes | `database: docker start acme-pg` |' DBROW="postgres container acme-pg" config yes yes
+q add H-60; q set H-60 state=triaged branch=fix/H-60
+mode docker down; pj
+check "DS-1800 AC1 the first failing run runs the configured fix once, then the check again" '[ "$(starts)" = 1 ] && [ "$(grep -c "^exec acme-pg pg_isready$" "$T/calls.docker")" = 2 ]'
+check "DS-1800 AC2 it passes: the ticket spawns that pass, nothing is pushed, and the line logs the fix" '[ "$(field H-60 state)" = running ] && [ -z "$(pushes)" ] && grep -qF "health: all checks pass (checked now; fixed: local database, by its §4 Health fixes command (docker start acme-pg), so it holds no spawn)" <<< "$out"'
+q set H-60 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"; : > "$T/calls.fix"
+EXTRA="| Health fixes | \`database: echo ran >> $T/calls.fix\` |" DBROW="postgres container acme-pg" config yes yes
+q add H-61; q set H-61 state=triaged branch=fix/H-61
+mode docker stuck; pj
+check "DS-1800 AC3 a fix that does not clear it: still held, and the stall and push name what desk ran" '[ "$(calls fix)" = 1 ] && [ "$(field H-61 state)" = triaged ] && grep -qF "Desk tried: desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed (" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Desk tried: desk ran its §4 Health fixes command"* ]]'
+check "DS-1800 AC1 the run is kept against the streak in health.json" 'node -e "const h = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const f = h.fix_runs?.database; process.exit(f && f.since === h.since.database && f.ok === true && f.passed === false ? 0 : 1)" "$T/state/health.json"'
+pj
+check "DS-1800 AC1 a later run of the same failure runs it no more, and still names it" '[ "$(calls fix)" = 1 ] && [ "$(field H-61 state)" = triaged ] && grep -qF "desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed" <<< "$out"'
+mode docker ok; pj
+check "DS-1800 the check passing ends the streak: the ticket spawns, and the run is dropped" '[ "$(field H-61 state)" = running ] && ! grep -q fix_runs "$T/state/health.json"'
+q set H-61 state=done
+q add H-62; q set H-62 state=triaged branch=fix/H-62
+mode docker stuck; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1800 a dry-run pass runs no fix" '[ "$(calls fix)" = 1 ]'
+pj
+check "DS-1800 AC1 a new failure runs it again" '[ "$(calls fix)" = 2 ]'
+mode docker ok; pj
+q set H-62 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 DBROW="postgres container acme-pg" config yes yes
 
 # AC3/AC4: health passes, then setup itself fails.

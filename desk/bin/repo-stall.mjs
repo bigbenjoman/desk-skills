@@ -11,7 +11,10 @@
 //   health    a health check holding every new spawn (health.mjs `holding`) has failed for HEALTH_HOLD_MS
 //             (10 minutes) since its first failing pass (`since`), in a health record written in the last
 //             HEALTH_FRESH_MS: keyed as the health check's own push, `health:<slug>:<id>`, so a person
-//             told by the repo's own pass is not told again
+//             told by the repo's own pass is not told again. Once it has held HEALTH_RETELL_MS (2 h),
+//             the key gains the latest §3b check-in slot at or after that mark,
+//             `health:<slug>:<id>:held:<slot id>`, so it is told again, with its age and fix, at the
+//             first check-in past 2 h and at each check-in after while it holds
 //   silent    a batch handed to the supervisor whose timer is loaded has not been ticked for SILENT_MS
 //             (15 minutes): its heartbeat is that old and no longer reads live (borrow.mjs stoppedAt: a
 //             pass given a hard limit, or a next tick it recorded, keeps it live longer), and the
@@ -42,6 +45,10 @@ import {
   stoppedAt,
 } from './borrow.mjs';
 import { heldFile } from './build-memo.mjs';
+import {
+  latestSlot,
+  repoCheckinTimes,
+} from './checkin-slot.mjs';
 import * as E from './desk-env.mjs';
 import {
   holds,
@@ -75,6 +82,8 @@ import {
 } from 'node:path';
 
 export const HEALTH_HOLD_MS = 10 * 60 * 1000;
+// A health hold this old is told again at each check-in while it lasts.
+export const HEALTH_RETELL_MS = 2 * 60 * 60 * 1000;
 // A health record older than this was left by passes that stopped: it says nothing of the check now.
 export const HEALTH_FRESH_MS = 2 * HEALTH_TTL_MS;
 export const SILENT_MS = 15 * 60 * 1000;
@@ -82,6 +91,11 @@ export const NO_START_MS = 60 * 60 * 1000;
 
 const utc = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 const mins = (ms) => `${Math.round(ms / 60000)} min`;
+// A hold's age in hours and minutes once it is an hour or more.
+const span = (ms) => {
+  const m = Math.round(ms / 60000);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+};
 
 // The supervisor's record of the last tick it finished for a batch, <batch state>/supervisor.ticked:
 // { at, began, driver, next, held }, written by every tick that reaches the batch and does not crash
@@ -215,7 +229,7 @@ export function noStartRun(lines) {
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
   health = heldFile(['health record', state], () => seenRecord(state)), beat = heldFile(['last beat', state, queue], () => beatSeen(state, queue)),
   tick = heldFile(['last tick', state], () => lastTick(state)), lines = heldFile(['pass lines', state], () => recentLines(state)),
-  hold = readHold(), cap = undefined, lock = batch ? null : heldFile(['tick lock', state], () => readTickLock(state)) } = {}) {
+  hold = readHold(), cap = undefined, lock = batch ? null : heldFile(['tick lock', state], () => readTickLock(state)), times = undefined } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
   // tick-lock: the lock every woken tick waits on, still held by its holder while the standing batch goes
@@ -237,9 +251,14 @@ export function stallOf({ slug, batch = null, state, queue, q = null, loaded = f
   if (held) {
     const r = health.results?.[held.id] ?? {};
     const fix = health.fixes?.[held.id] ?? 'see the health line in desk-q';
+    const heldMs = now - held.since;
+    // Past HEALTH_RETELL_MS the key names the latest check-in slot at or after that mark, so the first
+    // check-in past it, and each one after while it holds, is a key nobody was told (DS-1800).
+    const slot = heldMs >= HEALTH_RETELL_MS ? latestSlot(times ?? repoCheckinTimes(slug), new Date(now)) : null;
+    const retell = slot && slot.at.getTime() >= held.since + HEALTH_RETELL_MS ? slot.id : null;
     return {
-      key: `health:${slug}:${held.id}`, cause: 'health', since: held.since, fix,
-      need: `${where}: the ${checkName(held.id)} health check has failed since ${utc(held.since)} (${r.why ?? 'failing'}), so no new worker starts there. ${triedOf(r) || 'Desk tried nothing: it has no remedy for this check.'} Fix: ${fix}`,
+      key: `health:${slug}:${held.id}${retell ? `:held:${retell}` : ''}`, cause: 'health', since: held.since, fix,
+      need: `${where}: the ${checkName(held.id)} health check has failed since ${utc(held.since)} (${r.why ?? 'failing'}), so no new worker has started there for ${span(heldMs)}. ${triedOf(r) || 'Desk tried nothing: it has no remedy for this check.'} Fix: ${fix}`,
     };
   }
   // A handed-over batch under a loaded timer whose heartbeat has stopped. Only a pass and an idle tick
