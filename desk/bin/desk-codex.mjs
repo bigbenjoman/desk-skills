@@ -9,9 +9,12 @@
 // Every call is `codex exec --sandbox read-only --skip-git-repo-check` with the model and effort config
 // §3b "Codex review" names for its role, passed on the command line so ~/.codex/config.toml's own
 // never apply; a model of `default` is passed as none, so codex runs at the login's own default. Before
-// any call the role's model is checked against the Codex login's catalog (codex-catalog.mjs; the
-// probe checks both roles'): one it does not list is a config fault, said on stderr naming the row, the
-// role, the model and the models the login offers, exit 78. With the catalog unreadable it says so and
+// any call each role's model is checked against the Codex login's catalog (codex-catalog.mjs): a role
+// whose model it does not list runs at its fallback (codex-catalog.mjs fallbackModel: the other role's
+// model where the catalog lists it, else the catalog's first), said on stderr as `desk-codex: model
+// fallback: <the row, the role, the model and the models the login offers>, so the <role> runs at
+// <model>`; settings prints the model it falls back to. With no model left to fall back to it is a
+// config fault, exit 78. With the catalog unreadable it says so and
 // every role runs at the login's own default model. Where §3b "Codex risky paths" names globs, the finder runs at the row's
 // `risky` effort when the diff from --base's merge base to HEAD in --cd touches one; settings then adds
 // `risky=<the file that chose it>` or `risky=no`, and the finder says which on stderr. Without --base
@@ -50,17 +53,21 @@
 // start there (claude not found, the endpoint refusing the subscription, the account answering 429)
 // is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.
 //
-// A configured model the reviews subscription will not serve is a configuration fault (DS-1474): the
-// probe tries each §3b Codex review model, the finder's and the refuter's, and a call codex answers
-// with a model not found, not accessible or not in its catalog (codex-catalog.mjs modelRefusal) says `desk-codex: config fault: config §3b Codex review
-// <role> model <model> is not servable on <the subscription> …` on stderr, prints no answer, records
-// the model in the probe record, and exits 78. Settings then adds ` unservable=<role>:<model>` while
-// that row still names it. The review does not run codex on it: it records the fault line as the
-// results file's `codex.fault`, so a verdict that ran same-vendor for it says why.
+// A configured model the reviews subscription will not serve: the probe tries each §3b Codex review
+// model, the finder's and the refuter's, and a call codex answers with a model not found, not
+// accessible or not in its catalog (codex-catalog.mjs modelRefusal) records the model in the probe
+// record and runs again at the role's fallback, saying `desk-codex: model fallback: …`. Later
+// calls on that login run the role at its fallback from the start, and settings adds
+// ` unservable=<role>:<model>` while the row still names it. Only where no fallback is left (every
+// model the catalog lists refused, the catalog unreadable, or the row's `default` refused) is it a configuration fault
+// (DS-1474): `desk-codex: config fault: config §3b Codex review <role> model <model> is not servable
+// on <the subscription> …` on stderr for each refused model, no answer, exit 78. The review does not
+// run codex then: it records the fault line as the results file's `codex.fault`, so a verdict that ran
+// same-vendor for it says why.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
-// 76 the review waits for its subscription · 77 codex ran another model than the row names · 78 a
-// configured model the login's catalog does not list, or one codex will not serve · 2 usage · 3 lever
+// 76 the review waits for its subscription · 77 codex ran another model than the role runs at · 78 a
+// configured model the login cannot serve, with no fallback it serves · 2 usage · 3 lever
 // off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -75,7 +82,7 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { modelRefusal, readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
+import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 
@@ -87,11 +94,13 @@ const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
 const usage = () => { say('usage: desk-codex probe [--cd <dir>] | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
 
-let cfg, riskyGlobs;
+// `conf` is the row as configured; `cfg` the same with each role's model the login cannot serve
+// replaced by its fallback (fallBack below).
+let cfg, conf, riskyGlobs;
 try {
   if (!E.leverOn('codex')) { say('the codex lever is off (config §3b Phase 0 levers): run codex as the review skill says for the lever off'); process.exit(3); }
   if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no: nothing is sent to codex'); process.exit(3); }
-  cfg = E.codexReview();
+  conf = cfg = E.codexReview();
   riskyGlobs = E.codexRiskyPaths();
 } catch (e) { say(e.message); process.exit(3); }
 
@@ -162,13 +171,31 @@ const runAt = (at) => (pick.runner !== 'claude' ? (catalogGone ? { ...at, model:
 const shown = (model) => model ?? 'default';
 // Set where the Codex login's catalog is unreadable: every role then runs at the login's own default.
 let catalogGone = false;
-// The models `roles` run at, checked against the Codex login's catalog before any call: one it does
-// not list is a config fault, exit 78; an unreadable catalog is said, and sets catalogGone.
-function vetModels(roles) {
+// Each role whose configured model the catalog `cat` does not list, or codex refused (one of
+// `refused`), runs at its fallback in `cfg`; for each of `roles` that is said on stderr.
+// -> the fault line for each of `roles` left with no fallback
+function fallBack(cat, refused, roles) {
+  const gone = (m) => !cat.models.includes(m) || refused.includes(m);
+  const faults = [];
+  for (const role of ['finder', 'refuter']) {
+    const m = conf[role].model;
+    if (!m || !gone(m)) continue;
+    const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
+    const to = fallbackModel(cat, conf, role, gone);
+    if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
+    if (!roles.includes(role)) continue;
+    if (to) say(`model fallback: ${why}, so the ${role} runs at ${to}; set a model this login offers, or default`);
+    else faults.push(why);
+  }
+  return faults;
+}
+// The models `roles` run at, checked against the Codex login's catalog and `refused` before any call:
+// one with no fallback is a config fault, exit 78; an unreadable catalog is said, and sets catalogGone.
+function vetModels(roles, refused = []) {
   if (pick.runner === 'claude') return;
   const cat = readCatalog(pick.env);
   if (cat.unreadable) { catalogGone = true; say(`${unreadableLine(cat)}, so codex runs at the login's own default model`); return; }
-  const faults = reviewFaults(cat, cfg, roles);
+  const faults = fallBack(cat, refused.map((x) => x.model), roles);
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
 }
@@ -204,40 +231,74 @@ function withDiff(prompt, cd, base) {
 // a seat that ran out of usage is not reused, and a pass on one login says nothing about another.
 const recordPath = () => { try { return join(E.stateDir(), 'codex-probe.json'); } catch { return null; } };
 const readRecord = () => { try { return JSON.parse(readFileSync(recordPath(), 'utf8')); } catch { return null; } };
-// `models` is the pair a probe proved, so a pass stands only for the row it ran on; `refused` lists
-// each { role, model } codex would not serve, for settings to show. A finder or refuter call proves
-// its own model alone: it keeps the pair only where a probe of this row recorded it, and keeps every
-// refusal of another role, so one role's answer never clears the other's fault.
+// `models` is the pair a probe proved, the fallbacks included, so a pass stands only for the row it
+// ran on; `refused` lists each { role, model } codex would not serve on that login, which later calls
+// there fall back from and settings shows; `fault` marks a refusal with no fallback served. A finder or
+// refuter call proves its own model alone: it keeps the pair only where a probe of this row recorded
+// it, and keeps every refusal and fault, so one role's answer never clears the other's.
 const modelsKey = () => `finder=${runAt(cfg.finder).model} refuter=${runAt(cfg.refuter).model}`;
 let callRole = null;
-const writeRecord = (ok, refused = []) => {
+// The refusals this run inherited from the record (known) and met itself (refusedNow).
+let known = [];
+const refusedNow = [];
+const sameRefusal = (x, y) => x?.role === y?.role && x?.model === y?.model;
+const mergeRefused = (a, b) => [...a.filter((x) => !b.some((y) => sameRefusal(x, y))), ...b];
+const sameLogin = (rec) => !!rec && (rec.login ?? null) === (onLogin() ?? null);
+const writeRecord = (ok, refused = [], fault = false) => {
   const p = recordPath();
   if (!p) return;
   const login = onLogin();
   let models = modelsKey();
+  refused = mergeRefused(known, refused);
   if (callRole !== 'probe') {
     const prev = readRecord();
-    const same = prev && (prev.login ?? null) === (login ?? null) && prev.models === models;
-    if (!same) models = undefined;
-    else refused = [...(prev.refused ?? []).filter((x) => x?.role !== callRole && !refused.some((y) => y.role === x?.role)), ...refused];
-    if (refused.length) ok = false;
+    if (!sameLogin(prev) || prev.models !== models) models = undefined;
+    if (sameLogin(prev)) {
+      refused = mergeRefused(prev.refused ?? [], refused);
+      fault ||= !!prev.fault;
+    }
   }
-  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}), ...(models ? { models } : {}), ...(refused.length ? { refused } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
+  if (fault) ok = false;
+  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}), ...(models ? { models } : {}), ...(refused.length ? { refused } : {}), ...(fault ? { fault } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
 };
 
 // A codex call that answered that its model is not servable on this subscription.
 const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
 const where = () => (pick.label ? `subscription ${pick.label}` : onLogin() ? `Codex login ${onLogin()}` : 'this Codex login');
-// The roles a model is configured for: a probe call stands for every role on its model.
-const rolesOn = (model) => ['finder', 'refuter'].filter((role) => cfg[role].model === model);
+const unservableLine = (role, model) => `${REVIEW_ROW} ${role} model ${shown(model)} is not servable on ${where()}`;
+// The roles running at a model (runAt: the login's default where the catalog is unreadable): a probe
+// call stands for every role on its model.
+const rolesOn = (model) => ['finder', 'refuter'].filter((role) => runAt(cfg[role]).model === model);
 // Says each refused model as a configuration fault, records them, and exits 78 with no answer printed.
 function faultExit(refused) {
-  for (const { role, model } of refused) say(`config fault: config §3b Codex review (codex-models) ${role} model ${model} is not servable on ${where()}: codex answered that the model is not found or not in its catalog, so no review runs on it; set a model this subscription serves, or none for desk's default`);
-  writeRecord(false, refused);
+  for (const { role, model } of refused) say(`config fault: ${unservableLine(role, model)}: codex answered that the model is not found or not in its catalog, and no fallback it serves is left, so no review runs on it; set a model this subscription serves, or none for desk's default`);
+  writeRecord(false, refused, true);
   process.exitCode = EXIT_FAULT;
 }
+// After codex refused `model` for `roles`, each moves to its next fallback: false where one has none
+// left (the catalog unreadable, the row's `default` refused, or every model the catalog lists
+// refused). Each refusal rules a model out, so the retries end within the catalog.
+function refusedFallback(roles, model) {
+  refusedNow.push(...roles.map((role) => ({ role, model })));
+  if (catalogGone || !model) return false;
+  const cat = readCatalog(pick.env);
+  return !cat.unreadable && !fallBack(cat, mergeRefused(known, refusedNow).map((x) => x.model), roles).length;
+}
 
-function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], base = null, refusedBefore = []) {
+// The probe proves the finder's model too, where it differs, before the refuter's call that answers
+// it: only its refusal counts there, as any other failure shows on the refuter's call as well. runAt,
+// so an unreadable catalog proves the login's default rather than the row's model.
+function probe() {
+  const finder = runAt(cfg.finder);
+  if (pick.runner === 'claude' || finder.model === runAt(cfg.refuter).model) return run('probe', PROBE_PROMPT);
+  readOnlyCall({ prompt: PROBE_PROMPT, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout }).then((f) => {
+    if (!refusedModel(f)) run('probe', PROBE_PROMPT);
+    else if (refusedFallback(['finder'], finder.model)) probe();
+    else faultExit(refusedNow);
+  });
+}
+
+function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], base = null) {
   callRole = role;
   const { model, effort } = runAt(at);
   if (onLogin() && pick.runner === 'codex') say(`on Codex login ${onLogin()}`);
@@ -254,12 +315,14 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
       writeRecord(false);
       waitExit(r.error ? `could not start claude (${r.error})` : r.refused ? `could not start: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)');
     }
-    const refused = [...refusedBefore, ...(refusedModel(r) ? (role === 'probe' ? rolesOn(model) : [role]).map((x) => ({ role: x, model })) : [])];
-    if (refused.length) return faultExit(refused);
+    if (refusedModel(r)) {
+      if (!refusedFallback(role === 'probe' ? rolesOn(model) : [role], model)) return faultExit(refusedNow);
+      return role === 'probe' ? probe() : run(role, prompt, cd, { ...at, model: cfg[role].model }, base);
+    }
     const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
     // A role at `default` (model null) names no model, so whatever the login's default is cannot mismatch.
     const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, prompt, answered);
-    writeRecord(ok);
+    writeRecord(ok, refusedNow);
     if (ok && role === 'probe') say(describe());
   });
 }
@@ -286,45 +349,52 @@ if (role === 'settings') {
   const slug = repo();
   let codexEnv = process.env;
   try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; else codexEnv = p.env ?? codexEnv; } catch { /* Codex's settings */ }
-  if (pick.runner !== 'claude' && readCatalog(codexEnv).unreadable) catalogGone = true;
+  const refused = pick.runner === 'claude' ? [] : readRecord()?.refused ?? [];
+  if (pick.runner !== 'claude') {
+    const cat = readCatalog(codexEnv);
+    if (cat.unreadable) catalogGone = true;
+    else fallBack(cat, refused.map((x) => x?.model), ['finder', 'refuter']);
+  }
   const at = runAt(finderFor(cd, base));
   const ref = runAt(cfg.refuter);
   // A model the last probe found not servable, while the row still names it for that role.
-  const unservable = pick.runner === 'claude' ? [] : (readRecord()?.refused ?? []).filter((x) => cfg[x?.role]?.model === x.model);
-  for (const { role: r, model } of unservable) say(`config fault: config §3b Codex review (codex-models) ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
+  const unservable = refused.filter((x) => conf[x?.role]?.model === x.model);
+  for (const { role: r, model } of unservable) if (cfg[r].model === model) say(`config fault: ${REVIEW_ROW} ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
   const unservableNote = unservable.length ? ` unservable=${unservable.map((x) => `${x.role}:${x.model}`).join(',')}` : '';
   console.log(`finder=${shown(at.model)}:${at.effort} refuter=${shown(ref.model)}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
 } else if (role === 'probe') {
   cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
   choose(role);
-  vetModels(['finder', 'refuter']);
+  // Refusals under an hour old on this login stand, so a fallback's pass stays fresh; an older probe,
+  // or one after a fault, tries the row's own models again.
   const r = readRecord();
-  const age = r?.ok === true && (r.login ?? null) === onLogin() && r.models === modelsKey() ? Date.now() - Date.parse(r.at) : NaN;
-  if (age >= 0 && age < PROBE_FRESH_MS) {
+  const age = sameLogin(r) ? Date.now() - Date.parse(r.at) : NaN;
+  if (age >= 0 && age < PROBE_FRESH_MS && !r.fault) known = r.refused ?? [];
+  vetModels(['finder', 'refuter'], known);
+  if (r?.ok === true && r.models === modelsKey() && age >= 0 && age < PROBE_FRESH_MS) {
     console.log('CODEX_OK');
     say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() && pick.runner === 'codex' ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
     if (pick.label) say(`on subscription ${pick.label}`);
     if (pick.runner === 'claude') say(`vendor ${vendor()}`);
-  } else if (pick.runner !== 'claude' && runAt(cfg.finder).model !== runAt(cfg.refuter).model) {
-    // The finder's model is proved too, before the refuter's call that answers the probe: only its
-    // refusal counts here, as any other failure shows on the refuter's call as well. runAt, so an
-    // unreadable catalog proves the login's default rather than the row's model.
-    const finder = runAt(cfg.finder);
-    readOnlyCall({ prompt: PROBE_PROMPT, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout })
-      .then((f) => run('probe', PROBE_PROMPT, null, cfg.refuter, null, refusedModel(f) ? [{ role: 'finder', model: finder.model }] : []));
-  } else run('probe', PROBE_PROMPT);
+  } else probe();
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
   cdDir = cd;
+  choose(role);
+  // Every refusal recorded on this login stands for a finder or refuter call, so it starts on the
+  // fallback its review's probe proved.
+  const r = readRecord();
+  known = sameLogin(r) ? r.refused ?? [] : [];
+  vetModels([role], known);
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
-  choose(role);
-  vetModels([role]);
   run(role, prompt, cd, at, base);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
   cdDir = cd;
   choose(role);
-  vetModels([role]);
+  const r = readRecord();
+  known = sameLogin(r) ? r.refused ?? [] : [];
+  vetModels([role], known);
   run(role, prompt, cd);
 } else usage();
