@@ -451,6 +451,7 @@ import {
   fixStartStage,
   fixTask,
   frozenLine,
+  gapsAccepted,
   gapsFix,
   gapsOnOpenPr,
   grantedPost,
@@ -10018,7 +10019,7 @@ const epicNow = (() => {
     epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
     bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
-    readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
+    readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY, at: PASS_AT,
   };
 })();
 // The review try the step starts, awaited once it has run.
@@ -10042,6 +10043,7 @@ runSteps({
     'start-try': (a) => { epicTry = startBaseTry(a.fix); },
     merger: () => spineMerger(queue()),
     'driver-running': () => E.mergeDriverHolder(STATE) != null,
+    acceptance: ({ fb }) => gapsAccepted(fb.payload, conflictHandle),
   },
   report,
 });

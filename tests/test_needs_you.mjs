@@ -4049,6 +4049,54 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1151 AC6 negative: a PR with a promotion item gets no second one', keys(), 'promotion:1151');
 }
 
+// DS-1796: a draft epic PR out of review tries (pass/promotion-pr.mjs, promotion.review_stuck) is one pr
+// item naming the tickets held behind its epic key, in its own batch and the repo's others, or that it
+// holds none; desk-q counts it; it goes once the pass records the person's acceptance. Synthetic shape of
+// the case that found it: an epic PR holding a chain of 31 tickets, one of them in another batch.
+{
+  const head = '7'.repeat(40);
+  const stuck = { pr: 7001, head, why: `no clean review at ${head.slice(0, 12)} after 2 review tries; the last try finished: pr=7001 jira=none`, tried: 2, since: minsAgo(45) };
+  const held = (by) => ({ state: 'parked', lane: 'A', held_by: by, park: { kind: 'hold', question: `held behind ${by}`, since: minsAgo(300) } });
+  const chain = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`ABC-${10 + i}`, held(i ? `ABC-${9 + i}` : 'ABC-1')]));
+  const batch = (promotion) => ({ batch: { base: 'feat/ABC-1', epic: 'ABC-1', promotion } });
+  const kids = { 'ABC-2': { state: 'done', lane: 'A', result: { pr: 7002 }, merged_at: minsAgo(600) } };
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: { ...kids, ...chain }, ...batch({ pr: 7001, review_stuck: stuck }) });
+  // A ticket in a named batch of the same repo held behind the epic key is held by it too.
+  const sq = join(env.DESK_HOME, 'repos', 'acme__epic1796', 'batches', 'S-1', 'queue.json');
+  const ss = join(env.HOME, '.desk-autopilot', 'acme__epic1796', 'batches', 'S-1');
+  mkdirSync(dirname(sq), { recursive: true });
+  mkdirSync(join(ss, 'orchestrators'), { recursive: true });
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 's1-batch', concurrency: 1, supervised: true, tickets: { 'ABC-90': { key: 'ABC-90', added_at: minsAgo(600), ...held('ABC-1') } } }));
+  writeFileSync(join(ss, 'orchestrators', 'q.json'), JSON.stringify({ queue: sq, batch: 's1-batch', pid: 1, at: minsAgo(1) }));
+  const items = () => N.collect({ word: 'epic1796' }).items;
+  const it = items().find((i) => i.t.key === 'epic-review:7001');
+  t('DS-1796 AC1 an epic PR out of review tries is listed as a pr item', it?.kind, 'pr');
+  t('DS-1796 AC1 it names the PR, why, and how many tickets it holds',
+    /^epic PR #7001 \(feat\/ABC-1 into the default branch\) stays in draft: no clean review after 2 review tries; the last try finished: pr=7001 jira=none, so desk sends it no more review tries\. It holds 31 tickets behind ABC-1: /.test(it?.need ?? ''), true);
+  const named = (it?.need ?? '').match(/ABC-\d+/g)?.filter((k) => k !== 'ABC-1') ?? [];
+  t('DS-1796 AC1 it names every ticket in the chain, the other batch\'s included', `${new Set(named).size} ${named.includes('ABC-39')} ${named.includes('ABC-90')} ${named.includes('ABC-2')}`, '31 true true false');
+  t('DS-1796 AC1 list --json gives it its PR', N.listItems({ word: 'epic1796', reads: null }).items.find((i) => i.key === 'epic-review:7001')?.pr, 7001);
+  const count = () => N.needsCount(loadRepos().find((r) => r.slug === 'acme__epic1796'));
+  t('DS-1796 AC2 desk-q\'s Needs you count includes it', count().items.some((s) => s.t.key === 'epic-review:7001'), true);
+  const done = N.record({ word: 'epic1796', ticket: 'epic-review:7001', action: 'done' });
+  t('DS-1796 done records nothing: the next pass reads the PR again', `${done.ok} ${queueOf('epic1796').promotion.review_stuck.pr} ${items().some((i) => i.t.key === 'epic-review:7001')}`, 'true 7001 true');
+  // AC3: the pass records the person's acceptance on the record, and the item goes.
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: { ...kids, ...chain }, ...batch({ pr: 7001, review_stuck: { ...stuck, accepted: { by: 'bigben', at: minsAgo(5), url: null, gaps: ['AC2'] } } }) });
+  t('DS-1796 AC3 once the acceptance is recorded it leaves Needs you', `${items().some((i) => i.t.key === 'epic-review:7001')} ${count().items.some((s) => s.t.key === 'epic-review:7001')}`, 'false false');
+  // AC4: one holding nothing is still listed, saying so.
+  writeFileSync(sq, JSON.stringify({ version: 1, batch: 's1-batch', concurrency: 1, supervised: true, tickets: {} }));
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: kids, ...batch({ pr: 7001, review_stuck: stuck }) });
+  const none = items().find((i) => i.t.key === 'epic-review:7001');
+  t('DS-1796 AC4 an epic PR out of review tries that holds no tickets is still listed, saying it holds none', / It holds no tickets behind ABC-1\. /.test(none?.need ?? ''), true);
+  t('DS-1796 AC4 and desk-q counts it', count().items.some((s) => s.t.key === 'epic-review:7001'), true);
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: kids, ...batch({ pr: 7001, review_stuck: stuck, merged_at: minsAgo(1) }) });
+  t('DS-1796 negative: a merged epic PR is not listed', items().some((i) => i.t.key.startsWith('epic-review:')), false);
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: kids, ...batch({ pr: 7003, review_stuck: stuck }) });
+  t('DS-1796 negative: a record for an earlier epic PR is not listed', items().some((i) => i.t.key.startsWith('epic-review:')), false);
+  put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: kids, batch: { base: 'feat/ABC-1', epic: 'ABC-1', feature: true, promotion: { pr: 7001, review_stuck: stuck } } });
+  t('DS-1796 negative: a feature batch has no epic PR review item', items().some((i) => i.t.key.startsWith('epic-review:')), false);
+}
+
 // DS-1152: a green promotion PR waiting on the person's approval is one item from the start, keyed by its
 // head, naming the approve command; a void approval is named; no stale-owner item beside it.
 {
@@ -6735,6 +6783,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     // Named by key, as their kind is pr: a promotion PR's checks, its owner's merge, and the person's own
     // production approval, which desk leaves to their command by design.
     'promotion:': 'fixing a promotion PR\'s checks',
+    'epic-review:': 'reviewing an epic PR out of desk\'s review tries, or accepting its gaps in a PR comment',
     'promotion-owner:': 'the promotion PR\'s owner merging it',
     'promotion-approve:': 'the person approving a production promotion with their own command',
     'link:': 'fixing a Jira link, which desk never edits',
