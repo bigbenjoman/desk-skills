@@ -23,6 +23,7 @@
 //             the ledger has in this batch, or null when the ledger was unread or has not named the batch
 //   gate      §4 Required and Advisory checks, which a PR read is judged red by (stuck-prs.mjs)
 //   base      the batch's base; openPrs() the pass's open-PR list, or null unread (stuck-prs.mjs adoptOwnPr)
+//   cleanAt   (n, head) -> whether PR #n's read this pass has a clean review verdict at that head
 //
 // Actions ("->" is what the handler returns):
 //   fix-finished {key, at, fixTries}   the ticket's fix try is over: fix.finished=at, and, for a
@@ -252,7 +253,8 @@ export function* decidePrStatus(s) {
         : null;
       yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries };
     }
-    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is recorded first.
+    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is
+    // recorded first, and so is one green and clean at its head behind a handoff at Stage 4b or later.
     yield* adoptOwnPr(t, s, readPr);
     const n = t.state === 'done' ? t.result?.pr : null;
     if (n == null) continue;

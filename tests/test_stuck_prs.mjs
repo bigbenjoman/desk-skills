@@ -5,6 +5,7 @@ import {
   stuckPrItems,
   withRedSince,
 } from '../desk/bin/pass/stuck-prs.mjs';
+import { cleanAtHead } from '../desk/bin/undraft.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got), w = JSON.stringify(want), ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 const drive = (steps, answer) => { const acts = []; for (let r = steps.next(); !r.done; r = steps.next(answer(r.value))) acts.push(r.value); return acts; };
@@ -132,6 +133,34 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in confl
   t('DS-1515 with the open-PR list unread nothing is recorded', unread.of('adopt').length, 0);
   const dry = run([tk('E-6', { state: 'done' })], { 747: dirty(747) }, [listed(747, 'fix/E-6-x')], { dry: true });
   t('DS-1515 a dry run records nothing and says it would', [dry.of('adopt').length, /would record it done on #747/.test(dry.of('out')[0]?.line ?? '')], [0, true]);
+}
+{
+  // DS-1783: DS-1640's record at 09:53Z on 19 Dec: triaged to resume at Stage 4b, its draft PR green with a
+  // clean verdict at its head, both slots taken. The PR status step runs before any spawn, so no slot is asked.
+  const DS1640 = { state: 'triaged', stage: '4/9', handoff: 'pending', handoff_stage: '4b' };
+  const cleanAt = (n, head) => n === 2810 && head === HEAD;
+  const r = run([tk('DS-1640', DS1640)], { 2810: status(2810, { isDraft: true }) }, [listed(2810, 'fix/DS-1640-x')], { cleanAt });
+  const adopt = r.of('adopt')[0];
+  t('DS-1783 AC1 its PR is recorded done on it, a draft the undraft step takes this pass', [adopt?.pr, adopt?.fields.slice(0, 4), r.lists.drafts.map((x) => x.t.key)],
+    [2810, ['state=done', 'park=null', 'handoff_stage=null', 'result.pr=2810'], ['DS-1640']]);
+  t('DS-1783 AC2 its handoff is cleared, and its tracker steps are due for the pass to make', [adopt?.fields.slice(-3), adopt?.record.tracker_steps, adopt?.record.handoff],
+    [['handoff=null', 'tracker_steps=due', 'tracker_by=pass'], 'due', null]);
+  t('DS-1783 AC1 the report says why', r.of('out')[0]?.line,
+    `PR status: DS-1640's own PR #2810 is green with a clean review verdict at its head ${HEAD.slice(0, 9)}, and the ticket was triaged to resume at Stage 4b: recorded it done on #2810, so it goes to the merge without waiting for a worker slot, and the pass makes its tracker steps`);
+  const ready = (fields, st, at = cleanAt) => run([tk('R-1', fields)], { 2810: st }, [listed(2810, 'fix/R-1-x')], { cleanAt: at }).of('adopt').length === 1;
+  t('DS-1783 so is one handed off at Stage 5 or at Stage 7', [ready(resumes('5'), status(2810)), ready(resumes('7'), status(2810))], [true, true]);
+  t('DS-1783 AC3 a verdict clean but not at its head, or none read, leaves it for its worker', [ready(DS1640, status(2810), () => false), ready(DS1640, status(2810), null)], [false, false]);
+  const pending = status(2810, { checks: [{ name: 'tests', status: 'in_progress', conclusion: null }] });
+  t('DS-1783 AC3 nor while a required check is red or still running', [ready(DS1640, red(2810)), ready(DS1640, pending)], [false, false]);
+  t('DS-1783 nor one handed off before Stage 4b, with no handoff, or sent back after a stop short', [ready(resumes('4'), status(2810)), ready({ state: 'triaged', stage: '4/9' }, status(2810)),
+    ready({ ...DS1640, prev_park: { question: SHORT_Q } }, status(2810))], [false, false, false]);
+  t('DS-1783 nor a parked or queued one', [ready({ state: 'parked', stage: '5/9', park: { question: 'which copy?' } }, status(2810)), ready({ state: 'queued' }, status(2810))], [false, false]);
+  // The pass's read of the reviews (pass.mjs readPrStatus): the latest verdict, clean at the head itself.
+  const review = (sha, p1 = 0, login = 'me') => ({ author: { login }, state: 'COMMENTED', commit: { oid: sha }, submittedAt: '2026-12-19T09:40:00Z',
+    body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=${p1} p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=4 -->\n**desk-review, round 4**` });
+  const OLD = 'b'.repeat(40);
+  t('DS-1783 a clean verdict at its head is clean at head; an unset row reads as desk-review\'s counts', [cleanAtHead([review(HEAD)], 'me', HEAD, 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'), cleanAtHead([review(HEAD)], 'me', HEAD, 'none')], [true, true]);
+  t('DS-1783 AC3 one at an older head, one not clean, or another account\'s, is not', [cleanAtHead([review(OLD)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 1)], 'me', HEAD, 'none'), cleanAtHead([review(HEAD, 0, 'alice')], 'me', HEAD, 'none')], [false, false, false]);
 }
 
 // ---- needs-you: a P1 ticket's PR stuck for two hours ------------------------------------------------

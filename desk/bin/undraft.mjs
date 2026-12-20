@@ -212,6 +212,15 @@ export function plainVerdictAt(reviews, handle, head, clean) {
   return { clean: true, why: null, verdict: stated, review: r };
 }
 
+// Whether the handle's latest review verdict on a PR (`reviews`, gh pr view's) is clean at `head` itself
+// under §4 Clean review verdict (`row`; unset, none or a TODO reads as DESK_REVIEW_CLEAN). No verdict is
+// carried from an older head.
+export function cleanAtHead(reviews, handle, head, row) {
+  if (!handle || !head) return false;
+  const clean = /^(todo.*|none)?$/i.test(String(row ?? '').trim()) ? DESK_REVIEW_CLEAN : String(row).trim();
+  return verdictAtHead(reviews ?? [], handle, head, clean).v.clean === true;
+}
+
 // The review verdict the handle has at this head, under a set §4 Clean review verdict row (`clean`), as
 // the undraft and the merge driver both read it: { plain, review, verdict, found, carried, range, v }, v
 // being what verdictAt or plainVerdictAt says. A verdict for an older head that still holds at this one

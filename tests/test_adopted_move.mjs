@@ -147,6 +147,15 @@ w = world();
 acts = runPass(decideTrackerSteps, passSnap({ key: 'SV-4458', tracker_steps: 'due', result: { pr: '4063' } }, { move: 'no' }), w);
 t('cloud tracker steps at jira-transition no read no status and leave the move to the person', [w.calls.filter((c) => c.includes(' get ')), acts.filter((a) => a.type === 'report' && a.list === 'waiting').map((a) => a.line)],
   [[], ['SV-4458: cloud PR #4063\'s tracker step is yours: config §3 jira-transition is "no": move it to Review/QA with desk-jira transition SV-4458 <the transition to Review/QA> (desk-jira transitions SV-4458 lists them)']]);
+{
+  // DS-1783 AC2: a ticket the PR status step recorded done on its green PR, clean at its head, before its Stage 8.
+  w = world({ status: 'In Progress', category: 'indeterminate' });
+  acts = runPass(decideTrackerSteps, passSnap({ key: 'SV-4458', tracker_steps: 'due', tracker_by: 'pass', result: { pr: 4063 } }), w);
+  const post = acts.find((a) => a.type === 'post-once');
+  t('DS-1783 AC2 the pass comments the PR link with Stage 8\'s marker, once per PR link, and moves it to Review/QA',
+    [post?.mark, post?.body, w.moved()],
+    ['https://github.com/acme/studia-web/pull/4063', 'PR #4063, green and clean-reviewed at its head, recorded done by the pass to merge without waiting for a worker: https://github.com/acme/studia-web/pull/4063 SV-4458/desk-ticket', ['desk-jira transition SV-4458 22']]);
+}
 
 console.log(fails ? `${fails} FAILED` : 'adopted move: all checks passed');
 process.exit(fails ? 1 : 0);

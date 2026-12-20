@@ -1362,6 +1362,7 @@ import {
 import {
   REDRAFT_JQ,
   buildPark,
+  cleanAtHead,
   doneVerdictLine,
   latestReview,
   mergePark,
@@ -2654,6 +2655,8 @@ function onBranchPr(t, fields, decide) {
 // §1 GitHub handle, with the §4 Review account desk posts verdicts from, whose desk-review verdicts
 // and reviews count as the user's own (E.verdictLogins), or null unread.
 const conflictHandle = E.verdictLogins();
+// The head each PR read this pass (readPrStatus) has a clean review verdict at, by PR number, or null.
+const PR_CLEAN_AT = new Map();
 // What a finished ticket's done line says of its review, read from its PR at its head (doneVerdictLine).
 // `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
 function prVerdict(pr, t = null) {
@@ -8450,6 +8453,9 @@ function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
+  let clean = false;
+  try { clean = cleanAtHead(v.reviews, conflictHandle, v.headRefOid, E.configValue('clean-verdict')); } catch { /* unread row: not clean */ }
+  PR_CLEAN_AT.set(Number(n), clean ? v.headRefOid : null);
   return statusOfView(v, n, { handle: conflictHandle });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
@@ -8663,7 +8669,8 @@ let unknownMergers = 0;
 runSteps({
   name: 'PR status',
   snapshot: () => ({ ...phaseSnapshot({ tickets: qNow.tickets, registry: REGISTRY, now: Date.now() }), dry: DRY, passAt: PASS_AT, archived: archivedOf(qNow), repo: GH_REPO, logins: conflictHandle, previews: !!PREVIEW_TEAM,
-    ledger: LEDGER_ON, ...(LEDGER_ON ? { mergeLog: mergeLogNow(), folded: foldedNow() } : {}), gate: gateLists(), base: DEFAULT_BRANCH, openPrs: () => { try { return openPrList().prs; } catch { return null; } } }),
+    ledger: LEDGER_ON, ...(LEDGER_ON ? { mergeLog: mergeLogNow(), folded: foldedNow() } : {}), gate: gateLists(), base: DEFAULT_BRANCH, openPrs: () => { try { return openPrList().prs; } catch { return null; } },
+    cleanAt: (n, head) => !!head && PR_CLEAN_AT.get(Number(n)) === head }),
   decide: decidePrStatus,
   handlers: {
     ...OUT_HANDLERS,
