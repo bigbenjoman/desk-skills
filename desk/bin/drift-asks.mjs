@@ -69,6 +69,8 @@ const staleCandidates = (root) => (root && existsSync(root) ? STALE_CANDIDATES.f
 // (no gh, no access). Classic protection needs admin rights, and GitHub answers 404 both for an
 // unprotected branch and for a token that cannot see it, so only its "Branch not protected" (or
 // "Required status checks not enabled") message reads as false, as desk-ci.mjs readClassic does.
+// Any other refusal falls back to the branch itself, which any reader may see: classic protection
+// disabled there, or its required status checks off, cannot require it either.
 export function liveUpToDate(ghRepo, api = ghCall, branch = null) {
   if (!ghRepo) return null;
   try {
@@ -79,7 +81,9 @@ export function liveUpToDate(ghRepo, api = ghCall, branch = null) {
     if (rules.some((r) => r.type === 'required_status_checks' && r.parameters?.strict_required_status_checks_policy === true)) return true;
     try { return api(`repos/${ghRepo}/branches/${b}/protection/required_status_checks`)?.strict === true; } catch (e) {
       const msg = String(e?.body?.message ?? e?.message ?? '');
-      return e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg) ? false : null;
+      if (e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg)) return false;
+      const p = api(`repos/${ghRepo}/branches/${b}`)?.protection;
+      return p?.enabled === false || p?.required_status_checks?.enforcement_level === 'off' ? false : null;
     }
   } catch { return null; }
 }

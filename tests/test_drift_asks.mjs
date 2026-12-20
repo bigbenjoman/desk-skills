@@ -118,10 +118,11 @@ t('#1714 not up to date, candidates exist: none, naming them', `${nol?.value} ${
 t('#1714 protection unreadable reads as not up to date: candidates named', /pnpm-lock\.yaml/.test(D.considered(stale, { root: locked })?.why), true);
 
 // Where up to date is read: a ruleset's strict policy, classic protection's strict, else neither.
-const fake = ({ rules = [], classic }) => (path) => {
+const fake = ({ rules = [], classic, branch }) => (path) => {
   if (path === 'repos/o/r') return { default_branch: 'main' };
   if (path.startsWith('repos/o/r/rules/branches/main')) return rules;
   if (path === 'repos/o/r/branches/main/protection/required_status_checks') { if (classic instanceof Error) throw classic; return classic; }
+  if (path === 'repos/o/r/branches/main' && branch) return branch;
   throw new Error(`unexpected ${path}`);
 };
 const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -135,6 +136,11 @@ t('#1714 classic protection unreadable (403) is unknown', D.liveUpToDate('o/r', 
 t('#1714 a ruleset with it false and no classic protection ("Branch not protected") is not up to date', D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: notFound('Branch not protected') })), false);
 t('#1714 a 404 saying "Required status checks not enabled" is not up to date', D.liveUpToDate('o/r', fake({ classic: notFound('Required status checks not enabled') })), false);
 t('#1714 a bare 404 (a token without admin rights on a protected branch) is unknown, not false', D.liveUpToDate('o/r', fake({ classic: notFound('Not Found') })), null);
+const onBranch = (enabled, level) => ({ protected: true, protection: { enabled, required_status_checks: { enforcement_level: level, contexts: [], checks: [] } } });
+t('DS-1790 a bare 404 on a branch a ruleset protects without strict, classic protection disabled, is not up to date',
+  D.liveUpToDate('o/r', fake({ rules: [rsc(false)], classic: notFound('Not Found'), branch: onBranch(false, 'off') })), false);
+t('DS-1790 a 403 where the branch shows classic required checks off is not up to date', D.liveUpToDate('o/r', fake({ classic: httpErr(403), branch: onBranch(true, 'off') })), false);
+t('DS-1790 a bare 404 where the branch shows classic required checks enforced stays unknown', D.liveUpToDate('o/r', fake({ classic: notFound('Not Found'), branch: onBranch(true, 'everyone') })), null);
 t('#1714 the config row, as /desk-setup writes it', ['1 approval; up to date required', 'none', '1 approval; need not be up to date', '1 approval', 'TODO'].map(D.rowUpToDate).join(','), 'true,false,false,,');
 t('#1714 free-text rows: a negation after "up to date", and one about approvals only',
   ['1 approval; up to date: no', 'no approvals required and up to date required', 'up to date not required', 'must be up to date', 'up-to-date: off', 'CHANGES_REQUESTED does not block, up to date required'].map(D.rowUpToDate).join(','), 'false,true,false,true,false,true');
