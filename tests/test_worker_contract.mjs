@@ -220,7 +220,9 @@ t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.inc
   const style = flat(readFileSync(join(root, 'skills/desk-ticket/references/desk-ticket-working-style.md'), 'utf8'));
   const ticket = flat(readFileSync(join(root, 'skills/desk-ticket/SKILL.md'), 'utf8'));
   t('DS-1756 AC1 and AC3 Stage 8 skips only a comment carrying both the marker and the PR link',
-    stage8.includes('skip only if one carries both the `(<TICKET>/desk-ticket)` marker and your PR\'s link'), true);
+    stage8.includes('skip only if one carries both the `<TICKET>/desk-ticket` marker and your PR\'s link'), true);
+  t('DS-1756 AC4 Stage 8 writes the marker as the working style does, with no parentheses a search would miss',
+    [stage8.includes('(<TICKET>/desk-ticket)'), style.includes('Then the `<TICKET>/desk-ticket` marker.')].join(' '), 'false true');
   t('DS-1756 AC2 and the marker alone is not the Stage 8 comment', stage8.includes('the marker alone is not this comment'), true);
   t('DS-1756 negative control: no Stage 8 check skips on the marker alone', stage8.includes('skip if the `(<TICKET>/desk-ticket)` marker is already there'), false);
   t('DS-1756 AC4 desk-jira, the working style and desk-ticket all match the PR link with the marker',
