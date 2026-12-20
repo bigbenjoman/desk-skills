@@ -1667,8 +1667,11 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
 
 // Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked
 // and restored as the index has it, so a merge, rebase or checkout that changes it goes ahead. The
-// ref's other files beside them, still byte for byte the ref's, go too, so the folder is the branch's
-// copy again and the next prepare shadows it afresh; any other file (a save) stays. -> the paths restored.
+// ref's other files beside them, still byte for byte as one of the ref's versions has them, go too, so
+// the folder is the branch's copy again and the next prepare shadows it afresh; any other file (a save)
+// stays. Every version counts, not just the newest: the design refs are shared by every worktree of the
+// clone, so the ref may have been republished since prepare unpacked the version on disk.
+// -> the paths restored.
 export function unshadowDesigns(root, dir) {
   const relGit = dir.split(sep).join('/').replace(/\/+$/, '');
   const marked = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${dir}/`]).split('\0')
@@ -1676,13 +1679,22 @@ export function unshadowDesigns(root, dir) {
   if (!marked.length) return [];
   const mine = new Set(marked);
   for (const name of new Set(marked.map((p) => p.slice(relGit.length + 1).split('/')[0]))) {
-    let blobs;
-    try { blobs = gitRaw(root, ['ls-tree', '-r', '-z', `${DESIGN_REFS}${name}`]).split('\0').filter(Boolean); } catch { continue; }
-    for (const l of blobs) {
-      const [head, path] = l.split('\t');
+    // Each path any version of the ref holds, with every blob it has held.
+    const blobs = new Map();
+    try {
+      for (const c of gitOut(root, ['log', '--format=%H', `${DESIGN_REFS}${name}`]).split('\n').filter(Boolean)) {
+        for (const l of gitRaw(root, ['ls-tree', '-r', '-z', c]).split('\0').filter(Boolean)) {
+          const [head, path] = l.split('\t'); const [, type, sha] = head.split(' ');
+          if (type !== 'blob') continue;
+          if (!blobs.has(path)) blobs.set(path, new Set());
+          blobs.get(path).add(sha);
+        }
+      }
+    } catch { continue; }
+    for (const [path, shas] of blobs) {
       const rel = `${relGit}/${name}/${path}`;
       const abs = join(root, rel);
-      if (!mine.has(rel) && existsSync(abs) && gitOut(root, ['hash-object', '--no-filters', abs]) === head.split(' ')[2]) rmSync(abs);
+      if (!mine.has(rel) && existsSync(abs) && shas.has(gitOut(root, ['hash-object', '--no-filters', abs]))) rmSync(abs);
     }
   }
   const input = `${marked.join('\0')}\0`;

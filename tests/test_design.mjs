@@ -810,6 +810,27 @@ t('DS-1291 AC6 prepare: screens already of its version are not rendered again', 
   t('DS-1804 unshadow: restores the tracked files, unmarked, and takes the ref\'s own files away', unshadowed(), '2 <h1>stale copy</h1> HH project/index.html,source.json ');
   const again = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
   t('DS-1804 unshadow then prepare: the copy is shadowed afresh', `${again.state} ${again.shadowed === headTree} ${json(join(sDir, 'source.json')).version === refVersion}`, 'fetched true true');
+  // The design is republished (the refs are shared by every worktree) between prepare and unshadow, to a
+  // version holding none of the files on disk but source.json: the older version's files still go.
+  {
+    const refName = 'refs/desk/designs/DS-1300';
+    const old = git(sRoot, 'rev-parse', refName).trim();
+    const env = { ...process.env, GIT_INDEX_FILE: join(T, 'design-shadow-republish.index') };
+    const g = (args, input) => execFileSync('git', ['-C', sRoot, ...args], { env, input, encoding: 'utf8' }).trim();
+    g(['read-tree', '--empty']);
+    const src = g(['hash-object', '-w', '--stdin'], JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '99' }));
+    const page = g(['hash-object', '-w', '--stdin'], '<h1>republished</h1>');
+    g(['update-index', '--add', '--cacheinfo', `100644,${src},source.json`, '--cacheinfo', `100644,${page},project/new.html`]);
+    const next = g(['commit-tree', g(['write-tree']), '-p', old, '-m', 'design: DS-1300, version 99']);
+    git(sRoot, 'update-ref', refName, next);
+    const before = files(sDir).filter((f) => !f.startsWith('screens') && f !== 'project/index.html' && f !== 'source.json').length > 0;
+    t('DS-1804 unshadow after a republish: the older version\'s files go too', `${before} ${unshadowed()}`, 'true 2 <h1>stale copy</h1> HH project/index.html,source.json ');
+    const re = unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+    t('DS-1804 unshadow after a republish: so the next prepare shadows the copy with the new version', `${re.state} ${re.shadowed === headTree} ${json(join(sDir, 'source.json')).version}`, 'fetched true 99');
+    unshadowDesigns(sRoot, DIR);
+    git(sRoot, 'update-ref', refName, old);
+    unpackDesign(sRoot, DIR, 'DS-1300', { shadow: true });
+  }
   put(join(sDir, 'mine.md'), 'a note of mine\n');
   t('DS-1804 unshadow: a file that is not the ref\'s stays', `${unshadowDesigns(sRoot, DIR).length} ${read(join(sDir, 'mine.md')).trim()}`, '2 a note of mine');
   git(sRoot, 'clean', '-q', '-f', '-x', '--', `${DIR}/DS-1300/mine.md`);
