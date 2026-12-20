@@ -248,7 +248,7 @@ function slots(s) {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slots(slotsSnap(e, { machineCap: 4, machineProfiled: true, otherRepos: [{ slug: 'o__r', batch: null, error: 'bad JSON' }], repoCaps: { o__r: 3 } }));
   t('AC5 an unreadable queue counts at its repo\'s cap', s.machineLine,
-    'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1');
+    'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1; the next free machine slot is held for this batch');
   t('AC5 and the slots are what is left of the machine', s.slots, 1);
 }
 // issue-1938: another repo's blind audits and shadow reviews (repoSides) count against the machine's cap.
@@ -274,7 +274,7 @@ function slots(s) {
   const shared = slots(slotsSnap(e, { repoBatches: [sibling] }));
   t('under the lock, the repo\'s cap is shared with its sibling', j([shared.slots, shared.repo.room]), j([2, 2]));
   const base = slots(slotsSnap(eligibility(snap({})), { machineCap: 1, machineProfiled: true, baseWanted: true, otherRepos: [{ slug: 'x', batch: null, q: { tickets: { Z: { state: 'running' } } } }] }));
-  t('a base worker with no ticket still wants its one slot', base.machineLine.endsWith(': the machine is at its cap, so nothing starts this pass'), true);
+  t('a base worker with no ticket still wants its one slot', base.machineLine.endsWith(': the machine is at its cap, so nothing starts this pass; the next free machine slot is held for this batch'), true);
   // DS-1034 AC1: a conflict the sync meets later in the pass wants its slot under the shared repo cap,
   // though no ticket is spawnable and the gate has not failed.
   const idle = slots(slotsSnap(eligibility(snap({})), { repoBatches: [sibling] }));
@@ -286,7 +286,7 @@ function slots(s) {
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slotsSnap(e, { concurrency: 1, borrowOn: true, machineCap: 4 });
-  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0, plain: 0 }));
+  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null, next: 'the next free machine slot is held for this batch' }, slots: 0, plain: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
 }

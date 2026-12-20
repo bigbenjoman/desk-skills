@@ -114,8 +114,11 @@ and why), a full machine, the cap, the gate.
 **Config §3b "Batch priority"** (`normal` unless it is `high`) breaks ties between batches that each
 want the same free slots within their own numbers: a `high` repo's first claim comes before a
 `normal` batch's own number, borrowing on or off, and that batch's line (`batch priority:`, or
-`borrowing:` with borrowing on) names the batch the slots go to. Between equals each starts its own
-number as slots free, as before. Where the slots cannot be counted (another repo's queue unreadable, no machine
+`borrowing:` with borrowing on) names the batch the slots go to. Between equals, a freed slot goes
+to the repo whose last worker start is oldest (one that never started first), whichever repo's pass
+runs first: its start then makes it the newest, so the slots rotate. Its line is `machine slots:`
+(or `borrowing:`), and a pass that waits on the machine names the batch the next free slot is held
+for, its own included. A repo's own batches share its §3b cap by the same rule. Where the slots cannot be counted (another repo's queue unreadable, no machine
 profile, the lock held past two minutes), the batch starts up to its own number as with borrowing
 off, and the line says why. Borrowed workers are not a reason to lower the count: the ladder leaves
 the batch's own number as it is.
