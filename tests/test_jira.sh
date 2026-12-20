@@ -1185,11 +1185,11 @@ check "DS-1648 AC5 a creation time in another zone is read as the moment it is" 
 mk create Task "filed long ago" clean.md customfield_10300=Security customfield_10208=M --check
 check "DS-1648 AC5 a summary last used more than 15 minutes ago passes" '[ $rc -eq 0 ]'
 mk create Task "write the tests" clean.md customfield_10300=Security customfield_10208=M --check
-check "DS-1648 AC5 a summary used under another parent is not a retry, and passes" '[ $rc -eq 0 ]'
+check "DS-1648 AC5 the same summary is refused whatever the parent, naming the ticket" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "^desk-jira: KAN-62 has this summary and was created [45] minutes ago"'
 printf 'Task\tone summary\tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\nTask\t one summary \tclean.md\tcustomfield_10300=Security\tcustomfield_10208=M\n' > "$M/twins.tsv"
 n1=$(mcreates); mk create-batch twins.tsv
-check "DS-1648 AC5 create-batch refuses two rows with one summary under one parent before it sends any" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n1" ] &&
-  printf "%s\n" "$out" | grep -qF "row 1 has this summary under the same parent"'
+check "DS-1648 AC5 create-batch refuses two rows with one summary before it sends any" '[ $rc -ne 0 ] && [ "$(mcreates)" -eq "$n1" ] &&
+  printf "%s\n" "$out" | grep -qF "row 1 has this summary too"'
 mk new Task
 f=$(printf '%s\n' "$out" | sed -n 's/^wrote \(.*\): the Task sections of ticket-template.md$/\1/p')
 heads() { awk -v s="$1" '$0 == s { f = 1; next } f && /^```markdown/ { b = 1; next } b && /^```$/ { exit } b && /^## / { print }' "$SRC/skills/desk-jira/references/ticket-template.md"; }
