@@ -2313,6 +2313,26 @@ export function personFeedbackFix(t, { pr, head, threads, external = null }) {
     threads: left.map(({ id, text, body, whole, open_only }) => ({ id: id ?? null, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}) })),
     ...(external?.login ? { external } : {}) };
 }
+// A try the person sent (byPerson) that no worker has started: needs-you writes it before its requeue, so
+// nothing but its own worker ends it, whatever the ticket's own tries left.
+export const personUnstarted = (f) => !!f && !f.finished && !f.started && byPerson(f);
+// The unfinished fix try ticket `live` (the queue as it is now) holds that `t`, the read a pass decided
+// on, did not, or a person's not yet started: that try's to carry out, so nothing decided from `t` is
+// written over it. null otherwise.
+export function queuedSince(t, live) {
+  const f = live?.fix;
+  return f && !f.finished && (f.at !== t?.fix?.at || personUnstarted(f)) ? f : null;
+}
+// Why the person's try `fix`, written and requeued (needs-you.mjs sendFix), does not start as sent, read
+// from `back`, its ticket's queue record after the requeue; null where it is triaged with that try on it,
+// unfinished, which the next pass's spawn starts whatever the ticket's own tries left.
+export function notQueued(back, fix) {
+  if (!back) return 'the queue could not be read back after the requeue, so whether a worker takes it is not known';
+  const f = back.fix;
+  if (!f || f.finished || f.kind !== fix?.kind) return `the queue shows ${f ? `a ${f.finished ? 'finished ' : ''}${f.kind} try` : 'no fix try'} on it after the requeue, so no worker takes the one sent`;
+  if (back.state === 'parked') return `the queue shows it parked after the requeue (${String(back.park?.question ?? 'no question').split('\n')[0]}), so its worker starts only once that clears`;
+  return back.state === 'triaged' ? null : `the queue shows it ${back.state} after the requeue, so no worker takes the try sent`;
+}
 // A whole review body item's text (bodyItems) as a stuck reason quotes it: its words without the label,
 // cut to BODY_QUOTE_MAX, in quotes; '' for a body with no words.
 const BODY_QUOTE_MAX = 240;

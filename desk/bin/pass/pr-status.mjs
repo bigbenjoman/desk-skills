@@ -78,6 +78,7 @@ import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
+import { personUnstarted } from '../fix-tries.mjs';
 import {
   adoptOwnPr,
   keptStatus,
@@ -253,8 +254,9 @@ export function* decidePrStatus(s) {
     }
   }
   for (const t of Object.values(s.tickets)) {
-    // A fix try is over once its worker has finished: later spawns are no longer that try's.
-    if (t.state === 'done' && t.fix && !t.fix.finished && !s.dry) {
+    // A fix try is over once its worker has finished: later spawns are no longer that try's. One the
+    // person sent that has not started (read between its write and its requeue) has had no worker.
+    if (t.state === 'done' && t.fix && !t.fix.finished && !personUnstarted(t.fix) && !s.dry) {
       // The merge driver holds PRs sharing a file behind a repair, timed from when its worker finished.
       const fixTries = t.fix.kind === 'conflict'
         ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: s.passAt } : x))
