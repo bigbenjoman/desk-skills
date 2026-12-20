@@ -5342,7 +5342,7 @@ export const slotPlan = (r) => {
   const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug, last: r.q?.last_start ?? null });
   const yielded = ('yielded' in plan ? plan.yielded : 0) ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
-  return { n: Math.min(n, capNow(r) ?? Infinity), yielded, ...(yielded > 0 && plan.firstBy ? { firstBy: plan.firstBy } : {}) };
+  return { n: Math.min(n, capNow(r) ?? Infinity), yielded, ...(yielded > 0 && 'firstBy' in plan && plan.firstBy ? { firstBy: plan.firstBy } : {}) };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
