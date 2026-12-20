@@ -5426,7 +5426,7 @@ function prSegs(r, t, now) {
 // rather than reading as moving for days with nothing merging it. Only where desk merges for the
 // batch (holdContext `merges`): a batch a session merges for already says it waits on whoever does
 // (batchMergesText), and one with no grant is merged by nobody desk starts.
-const NO_DRIVER ='no merge driver is running';
+const NO_DRIVER = 'no merge driver is running';
 const noDriver = (r, m) => (groupOf(m.k) === 'merging' && r.ctx?.merges && r.ctx.driverLive === false ? [[` · ${NO_DRIVER}`, WARN]] : []);
 
 // A ticket on a fix try: its PR, what is wrong with it, and that a worker repairs it, running or next.

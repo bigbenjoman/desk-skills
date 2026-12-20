@@ -32,7 +32,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, leftPark, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
@@ -238,10 +238,10 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     // lifts it: a read that failed (an unread PR, git) keeps it, so a flaky read never lifts a stop the
     // next tick tells again, stopping the repo's driver each time. A running ticket is work whatever the
     // promotion reads; anything else counts only once the promotion read for certain, and a ticket the
-    // archive parked (LEFT_PREFIX) never waits to run here.
+    // archive parked (leftPark) never waits to run here.
     const promotionRead = p == null || (ps != null && (ps !== 'MERGED' || pAt() != null));
     lines.push(...liftStop(b, () => {
-      const at = (s) => rows.filter((t) => t.state === s && !String(t.park?.question ?? '').startsWith(LEFT_PREFIX)).map((t) => t.key);
+      const at = (s) => rows.filter((t) => t.state === s && !leftPark(t)).map((t) => t.key);
       if (at('running').length) return `${at('running').join(', ')} runs in it`;
       if (!promotionRead) return null;
       const waiting = WAITING.filter((s) => s !== 'running').flatMap(at);
