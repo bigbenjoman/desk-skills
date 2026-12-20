@@ -515,9 +515,9 @@ esac
   r = probed('ok');
   t('DS-1474 AC1 the preflight probes each configured codex review model, and passes', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out)], [0, true, ['m-find', 'm-ref'], true]);
   r = probed('notfound');
-  t('DS-1474 AC1 AC2 a model not found refuses the spawn, naming the setting and the finder role', [r.status, /CODEXM FAIL +\(config fault: config §3b Codex review \(codex-models\) finder model m-find is not servable/.test(r.out), /refuter model/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, false, true]);
+  t('DS-1664 AC2 a finder model not found falls back to the refuter\'s, so the probe passes and the spawn goes ahead', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out), /config fault/.test(r.out)], [0, true, ['m-find', 'm-ref'], true, false]);
   r = probed('catalog');
-  t('DS-1474 AC1 AC2 a model not in catalog names each role refused', [r.status, /finder model m-find is not servable/.test(r.out), /refuter model m-ref is not servable/.test(r.out)], [1, true, true]);
+  t('DS-1474 AC1 AC2 every model refused refuses the spawn, naming each role refused', [r.status, /CODEXM FAIL +\(config fault: config §3b Codex review \(codex-models\) finder model m-find is not servable/.test(r.out), /refuter model m-ref is not servable/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true, true]);
   r = probed('limit');
   t('DS-1474 a probe failing for any other reason is the review\'s to meet: the spawn goes ahead, saying so', [r.status, r.passed, /CODEXM skipped +\(desk-codex probe exited 1/.test(r.out)], [0, true, true]);
   // With the preflight lever on, a pass stands only for the Codex review row it probed.

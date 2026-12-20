@@ -160,6 +160,31 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1784 the two waiting on a sync try asked of the pass read as stalls with no ask recorded on the ticket', j(asked.map((c) => stalls(...c.slice(0, 6)))), j([1, 1]));
   t('DS-1784 with the ask the driver recorded on the ticket (base_sync), neither is', j(asked.map((c) => stalls(...c.slice(0, 6), { base_sync: { head: `${c[2]}${'0'.repeat(31)}`, at: new Date(day(c[6])).toISOString() } }))), j([0, 0]));
 }
+// ---- DS-1791, DS-1792: eight more stalls of 11 Dec, each held behind the PR first in order ---------------
+// Each PR's head, what main changed, the base its checks ran at, the PR first in order, when it went ready and
+// when the stall was reported, from the findings; each read from the driver's record and, with none, its log.
+{
+  const cases = [
+    [2552, 'DS-1573', '85ada3f21', 'desk/bin/desk-env-cli.mjs, desk/bin/promises.mjs, desk/bin/supervisor.mjs and 7 more', '61e50da04', 2540, '12:53:29.271', '13:44:44.141'],
+    [2558, 'DS-1575', 'ed06c6e42', 'desk/bin/desk-env-cli.mjs, desk/bin/promises.mjs, desk/bin/supervisor.mjs and 4 more', '7d2bff080', 2540, '13:57:12.917', '14:14:26.955'],
+    [2564, 'DS-1587', '99ff343bc', 'tests/test_needs_you.mjs', 'a6a42c5d0', 2540, '14:02:54.676', '14:18:31.806'],
+    [2560, 'DS-1581', '46214f89e', 'docs/guide/development.md, tests/compare_pass.sh, tests/lib/automount_path.sh and 3 more', 'a6a42c5d0', 2542, '14:18:31.789', '14:35:55.574'],
+    [2562, 'DS-1578', 'd1d75e094', 'docs/guide/development.md, tests/compare_pass.sh, tests/lib/automount_path.sh and 2 more', '847e9ba5c', 2542, '14:26:53.388', '14:45:06.571'],
+    [2566, 'DS-1588', 'e9ab039d2', 'bin/desk-jira, desk/bin/merge-driver.sh, desk/bin/rerun.sh and 6 more', 'd204f5463', 2542, '15:33:40.320', '15:50:04.201'],
+    [2559, 'DS-1580', 'f67040365', 'bin/desk-jira, desk/bin/aws-fallback.mjs, desk/bin/merge-driver.sh and 9 more', 'fe5cf81de', 2539, '15:19:36.348', '15:35:41.376'],
+    [2565, 'DS-1584', 'de8955e1a', 'bin/desk-jira, desk/bin/aws-fallback.mjs, desk/bin/merge-driver.sh and 14 more', '847e9ba5c', 2539, '15:19:36.348', '15:35:41.376'],
+  ];
+  const day = (hms) => Date.parse(`2026-12-11T${hms}Z`);
+  const reads = ([pr, key, h, files, ran, first, since, at], tail) => {
+    const head = `${h}${'0'.repeat(31)}`;
+    const now = day(at);
+    const line = `#${pr} green at ${h}, but main changed ${files} since its checks ran at ${ran}, and it is not next in order (#${first} is first) — ${tail}`;
+    const args = { tickets: [ready(key, pr, { head })], seen: { [pr]: { head, since: day(since) } }, now, green };
+    return [mergeStalls({ ...args, said: { [pr]: { at: now - 30_000, lines: [line] } } }), mergeStalls({ ...args, log: [`${hhmm(now - 30_000)} ${line}`] })].map((r) => r.stalls.length);
+  };
+  t('DS-1791 DS-1792 the eight, as the driver said it then, read as stalls from its record and its log', j(cases.map((c) => reads(c, 'not updated this loop'))), j(cases.map(() => [1, 1])));
+  t('DS-1791 DS-1792 as the driver says it now, HELD, none is', j(cases.map((c) => reads(c, 'HELD, not updated this loop'))), j(cases.map(() => [0, 0])));
+}
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
 {
   const view = (number, fields = {}) => ({ number, title: 'a change', headRefName: 'claude/x', baseRefName: 'main', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields });
