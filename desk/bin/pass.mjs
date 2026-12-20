@@ -862,7 +862,6 @@ import {
   statusOfView,
   tookPostMerge,
 } from './pass/pr-status.mjs';
-import { noteCleanAt } from './pass/stuck-prs.mjs';
 import {
   decideEpicPr,
   decideEpicReads,
@@ -1043,6 +1042,7 @@ import {
   reviewOf,
   startPick,
 } from './pass/start-login.mjs';
+import { noteCleanAt } from './pass/stuck-prs.mjs';
 import {
   claimCause,
   conversationHold,
