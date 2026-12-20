@@ -147,8 +147,8 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   const spent = [{ kind: 'review', pr: 7, head: 'h1' }, { kind: 'review', pr: 7, head: 'h2' }];
   t('spent review tries wait on a live conflict fix worker', j(lines(unclean({ baseFixLive: true, bf: { running: 's1', tries: [...spent, { try: 1 }] } }))), j(['epic PR #7: its review try waits on the base conflict fix worker on feat/x']));
   t('spent review tries are the person\'s', j(lines(unclean({ bf: { running: null, tries: spent } }))),
-    j(['EPIC PR: #7 stays draft: no clean review at abc after 2 review tries. Review it yourself, fix it on feat/x, or post a clean review at its head; it leaves draft once one stands there. A comment from you accepting the gaps its review lists is read at the next pass. https://x/7']));
-  // DS-1796: spent tries are recorded on the batch, so needs-you lists the PR; the record goes once they no longer apply.
+    j(['EPIC PR: #7 stays draft: no clean review at abc after 2 review tries. Review it yourself, fix it on feat/x, or post a clean review at its head; it leaves draft once one stands there. A comment from you accepting the gaps its review lists starts one more review try at the next pass. https://x/7']));
+  // Spent tries are recorded on the batch, so needs-you lists the PR; the record goes once they no longer apply.
   const AT = '2026-11-18T12:00:00.000Z';
   const rec = { pr: 7, head: 'abc', why: 'no clean review at abc after 2 review tries', tried: 2, since: AT };
   const stuckRun = (fields = {}, answers = {}) => drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent }, ...fields }), { feedback: fb, verdict: { clean: false }, acceptance: null, ...answers }).actions;
@@ -161,7 +161,17 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   const accepted = stuckRun({}, { acceptance: acc });
   t('DS-1796 AC3 the person\'s acceptance is recorded with the spent tries', j(sets(accepted)), j([`promotion.review_stuck=${j({ ...rec, accepted: acc })}`]));
   t('DS-1796 AC3 and it is no longer a wait on the person', j([accepted.some((a) => a.list === 'waiting'), lines(accepted)]),
-    j([false, ['epic PR #7: stays draft, no clean review at abc after 2 review tries; bigben\'s comment at 2026-11-18T11:00:00Z accepts AC2, recorded on the batch, so it is no longer put to the person: a review at its head records the acceptance in its verdict']]));
+    j([false, ['epic PR #7: no clean review at abc after 2 review tries; bigben\'s comment at 2026-11-18T11:00:00Z accepts AC2, recorded on the batch, so one more review try reviews its head with those gaps accepted']]));
+  t('DS-1796 AC3 the acceptance starts one more review try, carrying it', j(accepted.at(-1)), j({ type: 'start-try', fix: { kind: 'review', try: 3, of: 3, head: 'abc', pr: 7, accepted: acc } }));
+  t('DS-1796 AC3 the try waits for room as any review try does', j(lines(stuckRun({ baseWt: null }, { acceptance: acc })).at(-1)), j('epic PR #7: review try 3 of 3 waits on the base worktree'));
+  t('DS-1796 AC3 the unclean verdict it follows at its head does not hold it back',
+    drive(decideEpicPr, epicSnap({ at: AT, bf: { running: null, tries: spent } }), { feedback: (a) => (a.fresh ? { ...fb, verdict: { clean: false } } : fb), verdict: { clean: false }, acceptance: acc }).actions.at(-1).type, 'start-try');
+  // Once a try has carried that acceptance, the PR is the person's again, and listed.
+  const carried = stuckRun({ bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: acc });
+  const after = { ...rec, why: 'no clean review at abc after the review try that carried your acceptance of AC2', tried: 3 };
+  t('DS-1796 AC3 after the try that carried it, the record drops the acceptance and says why', j(sets(carried)), j([`promotion.review_stuck=${j(after)}`]));
+  t('DS-1796 AC3 and it is a wait on the person again', carried.some((a) => a.list === 'waiting'), true);
+  t('DS-1796 AC3 a newer acceptance starts a try again', j(stuckRun({ bf: { running: null, tries: [...spent, { kind: 'review', pr: 7, head: 'abc', accepted: acc.at }] } }, { acceptance: { ...acc, at: '2026-11-19T10:00:00Z' } }).at(-1).fix?.try), '4');
   t('DS-1796 AC3 the acceptance is read from the PR\'s review payload', j(stuckRun({}, { acceptance: (a) => { t('the acceptance read gets the review read', a.fb, fb); return null; } }).filter((a) => a.type === 'acceptance').length), '1');
   const was = { promotion: { pr: 7, url: 'https://x/7', review_stuck: rec } };
   t('DS-1796 a clean review at its head clears the record', sets(drive(decideEpicPr, epicSnap(was), { feedback: fb, verdict: { clean: true }, merger: { driver: true }, ready: { ok: true, out: '' } }).actions).includes('promotion.review_stuck=null'), true);

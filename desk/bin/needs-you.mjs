@@ -1016,14 +1016,16 @@ function stuckPlain(r, n, s, t, reads = null) {
   const toAccept = accepts.length && t?.result?.pr ? `${accepts.length === 1 ? 'a requirement gap' : 'requirement gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}` : '';
   const settleYours = personGaps ? `requirement gaps only you can settle: ${personGaps}. Say how to settle them; a worker on the PR carries out your call.` : '';
   const yours = [settleYours, toAccept && (settleYours ? `It also left ${toAccept}` : toAccept)].filter(Boolean).join(' ');
-  if (yours && !/^review not clean/.test(why)) return `${n}'s code review left ${yours}`;
+  // Out of review tries, it says which tickets it holds, or that it holds none.
+  const holds = t?.key && r.q ? ` ${holdsLine([...heldBehindOf(r.q, t.key)].sort(), t.key)}` : '';
+  if (yours && !/^review not clean/.test(why)) return `${n}'s code review left ${yours}${holds}`;
   // Before the conflict test: a review reason names the conflict tries it was made after.
   if (/^review not clean/.test(why)) {
     const left = stuckFindings(why);
     const named = left.length ? `: ${left.map((f) => `${f.sev} ${one(f.text)}`).join('; ')}` : '';
     // After the diagnosis try (DS-1133) it says so, never the head it ran at.
     const diagnosed = DIAGNOSED.test(why) ? ' and its diagnosis try' : '';
-    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}`;
+    return `${n}'s code review still has findings ${repairsMade(why) ?? REPAIRED}${diagnosed}${named}. ${left.length ? 'Send it back to a worker for one more try, or fix' : 'Fix'} them on its branch and post a fresh review; ${thenMerge(r)}.${yours ? ` It also left ${yours}` : ''}${holds}`;
   }
   const fb = /^review feedback still open[^:]*: (.+)$/.exec(why);
   if (fb) return approvalOnly(t, why) ? `${n}'s review approved its latest commit with nothing left to fix, yet a check still holds it. Re-run a check that ran before that approval; ${thenMerge(r)}.` : `${n} still has review feedback open ${REPAIRED}: ${one(fb[1])}. Answer and resolve it, or fix it on its branch; ${thenMerge(r)}.`;
@@ -1035,7 +1037,7 @@ function stuckPlain(r, n, s, t, reads = null) {
     // The verdict step the check failed at, as gateTry quotes it.
     const step = /: its ("[^"]+") check says: (.+?)(?:; the last try said: .+)?$/.exec(why);
     const failed = step ? ` Its ${step[1]} check failed its verdict step: "${one(step[2])}".` : '';
-    return `${n} has no code review desk can read for its latest commit${ran}.${failed} Post one (run /desk-review on it); the next pass then takes it on.`;
+    return `${n} has no code review desk can read for its latest commit${ran}.${failed} Post one (run /desk-review on it); the next pass then takes it on.${holds}`;
   }
   if (/conflict/.test(why)) return conflictPlain(r, t, n, r.ctx?.base, why);
   const red = /^still red[^:]*:\s*(.+)$/.exec(why);
@@ -1888,15 +1890,16 @@ function promotionItems(r) {
 // the person's comment accepting the gaps its review lists (`accepted`), the PR leaves draft or merges,
 // or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
 const EPIC_REVIEW = 'epic-review:';
+// What a PR out of review tries holds, by key: the held tickets waiting behind `key`, or none.
+const holdsLine = (keys, key) => (keys.length ? `It holds ${keys.length} ticket${keys.length === 1 ? '' : 's'} behind ${key}: ${andList(keys)}.` : `It holds no tickets behind ${key}.`);
 export function epicReviewItems(r, all = [r]) {
   const p = r.q?.promotion, st = p?.review_stuck;
   if (!epicBatch(r.q) || !st || st.pr == null || st.pr !== p.pr || p.merged_at || st.accepted) return [];
   const holds = [...new Set(all.filter((b) => b.q).flatMap((b) => [...heldBehindOf(b.q, r.q.epic)]))].sort();
   const base = r.q.base ?? 'the base';
-  const held = holds.length ? `It holds ${holds.length} ticket${holds.length === 1 ? '' : 's'} behind ${r.q.epic}: ${andList(holds)}` : `It holds no tickets behind ${r.q.epic}`;
   return [{ r, t: { key: `${EPIC_REVIEW}${st.pr}` }, behind: holds.length,
     item: { kind: 'pr', epicReview: st.pr, head: st.head ?? '', holds,
-      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${held}. Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists is read at the next pass. Then say done`,
+      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
       actions: [['done', 'once a clean review stands at its head, or you have accepted its gaps on the PR, the next pass reads it again and this item goes'], ['not-now']],
       since: timeOf(st.since) } }];
 }
@@ -3269,8 +3272,10 @@ function judged(r, x, register, reads = null) {
   const item = itemOf(r, x, reads);
   const l = lookupItem(register, putOffKey(r, x.t, item));
   const behind = heldBehind(r, x.t.key);
-  // A listed item says how many held tickets wait behind it, and ranks by that (collect).
-  const counted = behind > 0 ? { ...item, need: `${item.need} (${behindWords(behind)})`, behind } : item;
+  // A listed item says how many held tickets wait behind it, and ranks by that (collect). One out of
+  // review tries names them already (stuckPlain), so it only ranks.
+  const named = behind > 0 && String(item.need ?? '').includes(holdsLine([...heldBehindOf(r.q, x.t.key)].sort(), x.t.key));
+  const counted = behind > 0 ? { ...item, need: named ? item.need : `${item.need} (${behindWords(behind)})`, behind } : item;
   if (l.status !== 'put_off') return { item: counted, l };
   const shown = behind >= HOLDS_BACK ? { ...item, need: `${item.need} (${holdingWords(behind)})`, behind } : item;
   const was = Array.isArray(l.entry.actions) ? l.entry.actions : null, now = verbsOf(item);

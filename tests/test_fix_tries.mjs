@@ -612,7 +612,7 @@ t('#1434 AC3 negative: a comment before the review is not read as accepting it',
 t('#1434 AC3 negative: one naming another criterion', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'I accept AC4 as it is')]), accOpts), null);
 t('#1434 AC3 negative: one naming it without accepting', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'AC3: let me think about it')]), accOpts), null);
 t('#1434 AC3 the criterion\'s quoted text names it as well as its label', acceptedFix(accT(), accPr([said('me', '2026-11-20T11:00:00Z', 'Accepting "the pass requeues it" as built.')]), accOpts)?.fix.kind, 'gaps');
-// DS-1796 AC3: an epic PR has no ticket, so its acceptance is read from the pass's review payload alone.
+// An epic PR has no ticket, so its acceptance is read from the pass's review payload alone.
 {
   const payload = (comments, reviews = accPr([]).reviews) => ({ data: { repository: { pullRequest: { headRefOid: HEAD, comments: { nodes: comments }, reviews: { nodes: reviews } } } } });
   const got = gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), 'me,desk-bot');
@@ -625,6 +625,10 @@ t('#1434 AC3 the criterion\'s quoted text names it as well as its label', accept
   t('DS-1796 AC3 two acceptances between them settle both', gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS), said('me', '2026-11-20T12:00:00Z', 'I accept AC4 as built')], two), 'me,desk-bot')?.gaps.join(), 'AC3,AC4');
   const p1 = [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: gapBody('p0=0 p1=1 p2=0', 1, ['### Requirement gaps', ACC_GAP]) }];
   t('DS-1796 AC3 negative: a review with a P1 open is not settled by accepting its gap', gapsAccepted(payload([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], p1), 'me,desk-bot'), null);
+  // The base sync moves the head after the last review try, and no review follows it there.
+  const moved = (comments, reviews) => { const p = payload(comments, reviews); p.data.repository.pullRequest.headRefOid = 'b'.repeat(40); return p; };
+  t('DS-1796 AC3 the acceptance still counts once the head has moved past the review', gapsAccepted(moved([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), 'me,desk-bot')?.gaps.join(), 'AC3');
+  t('DS-1796 AC3 negative: the latest review is the one read, so a later one with a P1 open is not settled', gapsAccepted(moved([said('me', '2026-11-20T11:00:00Z', ACCEPTS)], [...accPr([]).reviews, ...p1]), 'me,desk-bot'), null);
 }
 t('#1434 AC3 negative: an acceptance already sent to a worker is not sent again', acceptedFix(accT({ fix: { ...accepted.fix, finished: true } }), accPr([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), accOpts), null);
 t('#1434 AC3 negative: nor while another fix waits for its worker', acceptedFix(accT({ fix: { kind: 'review' } }), accPr([said('me', '2026-11-20T11:00:00Z', ACCEPTS)]), accOpts), null);
