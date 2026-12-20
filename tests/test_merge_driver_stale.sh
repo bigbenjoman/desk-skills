@@ -269,6 +269,21 @@ base_strict false
 S734=$(old_branch_edit fix/T-734 README.md); st_prs 734 T-734 "$S734"; main_change README.md
 stloop none T-734; stloop none T-734
 check "DS-1709 with the re-check row none, an overlapping PR still merges as it stands" '[ "$(merged)" = 734 ] && [ "$(updates 734)" = 0 ]'
+
+# DS-1790: main's ruleset does not require an up-to-date branch and its classic protection cannot be read
+# (a token without admin rights), but the branch shows classic protection off: not required, so a PR
+# needing no sync merges while the PR first in order waits on its update.
+jq -n '{ "repos/acme/widgets/rules/branches/main?per_page=100": [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false } }],
+  "repos/acme/widgets/branches/main/protection/required_status_checks": null,
+  "repos/acme/widgets/branches/main": { protected: true, protection: { enabled: false, required_status_checks: { enforcement_level: "off", contexts: [], checks: [] } } } }' > "$T/api-out.json"
+S741=$(old_branch_edit fix/T-741 README.md); S742=$(old_branch fix/T-742); st_prs 741 T-741 "$S741" 742 T-742 "$S742"; main_change README.md
+stloop any "T-741 T-742"; stloop any "T-741 T-742"
+check "DS-1790 AC1 AC3 while the PR first in order waits on its update, a ready PR main moved past on none of its files merges behind" \
+  '[ "$(merged)" = 742 ] && grep -q "^742 main $S742$" "$T/merges.log" && [ "$(updates 742)" = 0 ] && [ "$(updates 741)" = 1 ] && echo "$out" | grep -q "#742 green at ${S742:0:9}; main changed README.md since its checks ran at .*, none of them a file it changes, and main need not be up to date to merge — merging it behind, no sync try"'
+S743=$(old_branch_edit fix/T-743 README.md); S744=$(old_branch_edit fix/T-744 README.md); st_prs 743 T-743 "$S743" 744 T-744 "$S744"; main_change README.md
+stloop any "T-743 T-744"; stloop any "T-743 T-744"
+check "DS-1790 AC2 a ready PR whose files overlap main's change stays held behind the PR first in order, naming it" \
+  '[ -z "$(merged)" ] && [ "$(updates 743)" = 1 ] && [ "$(updates 744)" = 0 ] && echo "$out" | grep -q "#744 green at ${S744:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#743 is first) — HELD, not updated this loop"'
 rm -f "$T/api-out.json"
 
 finish stale

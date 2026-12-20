@@ -8,14 +8,34 @@
 //                                              the person, on its needs-you list as one ask
 // The ask carries the rows (`rows`, settles 'drift'), so the next install replaces it and a pass drops
 // it once the config has them all (pass.mjs, settleDrift).
-import { existsSync, readdirSync, readFileSync, statSync, realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { addAsk, settleDrift, readAsks } from './asks.mjs';
-import { ROWS, isNone, parseCommandItem } from './config-schema.mjs';
-import { decisionEntry, appendDecisions } from './decisions.mjs';
+import {
+  addAsk,
+  readAsks,
+  settleDrift,
+} from './asks.mjs';
+import {
+  ROWS,
+  isNone,
+  parseCommandItem,
+} from './config-schema.mjs';
+import {
+  appendDecisions,
+  decisionEntry,
+} from './decisions.mjs';
 import { ghCall } from './desk-ci.mjs';
+import * as E from './desk-env.mjs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import {
+  join,
+  relative,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DRIFT_PREFIX = 'config drift:';
 const SEED_EXT = /\.(ts|js|mjs|cjs|sql|json|ya?ml|rb|py|exs?)$/;
@@ -69,6 +89,8 @@ const staleCandidates = (root) => (root && existsSync(root) ? STALE_CANDIDATES.f
 // (no gh, no access). Classic protection needs admin rights, and GitHub answers 404 both for an
 // unprotected branch and for a token that cannot see it, so only its "Branch not protected" (or
 // "Required status checks not enabled") message reads as false, as desk-ci.mjs readClassic does.
+// Any other refusal falls back to the branch itself, which any reader may see: classic protection
+// disabled there, or its required status checks off, cannot require it either.
 export function liveUpToDate(ghRepo, api = ghCall, branch = null) {
   if (!ghRepo) return null;
   try {
@@ -79,7 +101,9 @@ export function liveUpToDate(ghRepo, api = ghCall, branch = null) {
     if (rules.some((r) => r.type === 'required_status_checks' && r.parameters?.strict_required_status_checks_policy === true)) return true;
     try { return api(`repos/${ghRepo}/branches/${b}/protection/required_status_checks`)?.strict === true; } catch (e) {
       const msg = String(e?.body?.message ?? e?.message ?? '');
-      return e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg) ? false : null;
+      if (e?.status === 404 && /branch not protected|required status checks not enabled/i.test(msg)) return false;
+      const p = api(`repos/${ghRepo}/branches/${b}`)?.protection;
+      return p?.enabled === false || p?.required_status_checks?.enforcement_level === 'off' ? false : null;
     }
   } catch { return null; }
 }
