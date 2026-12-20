@@ -242,6 +242,7 @@ import {
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
+import { noDriverSegs } from './desk-q-no-driver.mjs';
 import {
   couldNotOpen,
   systemOpener,
@@ -5407,27 +5408,18 @@ const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join('
 const heldSegs = (t) => { const held = holdText(t); return held ? [[` · ${held}`, YOU]] : []; };
 function prSegs(r, t, now) {
   const lead = [[`#${t.result.pr}`, PR_SGR], [' · ', null]];
-  const held = holdText(t);
-  // That only a person merges it leads, so a narrow cell still says it; a later change's new holds follow.
-  const own = personMerge(t), later = nowNeedsText(t);
+  // That only a person merges it leads, so a narrow cell still says it; a later change's new holds follow, after no driver (desk-q-no-driver.mjs).
+  const own = personMerge(t), later = nowNeedsText(t), m = prNeed(r.q, t, r.ctx, r.live ? now : null), none = noDriverSegs(r.ctx, groupOf(m.k), WARN);
   const front = own ? [[own, YOU], [' · ', null]] : [];
   const tail = later ? [[` · ${later}`, YOU]] : [];
   if (r.live) {
     // A Merging PR with no change for STALL_MS keeps its first reason and says so, which a 52-column
     // row has room for; the rest is moving nothing.
-    const m = prNeed(r.q, t, r.ctx, now), stall = groupOf(m.k) === 'merging' ? stalledFor(t, now) : null;
-    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...noDriver(r, m), ...tail];
+    const stall = groupOf(m.k) === 'merging' ? stalledFor(t, now) : null;
+    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...none, ...tail];
   }
-  const m = prNeed(r.q, t, r.ctx, null);
-  return [...lead, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(m.segs)}${held ? ` · ${held}` : ''}`, GREY], ...noDriver(r, m)];
+  return [...lead, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(m.segs)}${segText(heldSegs(t))}`, GREY], ...none];
 }
-// A PR shown as merging promises a merge driver that owns it: the repo's driver points the lock of each
-// batch it covers, so with none holding the batch's lock (holdContext `driverLive`), the row says so
-// rather than reading as moving for days with nothing merging it. Only where desk merges for the
-// batch (holdContext `merges`): a batch a session merges for already says it waits on whoever does
-// (batchMergesText), and one with no grant is merged by nobody desk starts.
-const NO_DRIVER = 'no merge driver is running';
-const noDriver = (r, m) => (groupOf(m.k) === 'merging' && r.ctx?.merges && r.ctx.driverLive === false ? [[` · ${NO_DRIVER}`, WARN]] : []);
 
 // A ticket on a fix try: its PR, what is wrong with it, and that a worker repairs it, running or next.
 // One not running that startWait holds back says what it waits for first, and one nothing holds the
