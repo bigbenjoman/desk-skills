@@ -3,11 +3,19 @@
 // The real pass.mjs in a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT holding a machine profile and
 // several repos' configs and queues, with stub claude, gh, setup-worktree and spawn-worker; one case
 // per DS-147 criterion. Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -89,7 +97,9 @@ function pass(W, slug, { conc = '2 / 3', ceiling = '56', running = 0, ready = 3,
   const now = Object.values(JSON.parse(readFileSync(q, 'utf8')).tickets).filter((x) => x.state === 'running').length;
   return { out, started: now - running };
 }
-const line = (out, prefix) => out.split('\n').find((l) => l.startsWith(prefix)) ?? null;
+// A line, with the scratch repo's name in the slot a waiting pass holds for it (DS-1774) as `<repo>`.
+const line = (out, prefix) => out.split('\n').find((l) => l.startsWith(prefix))?.replace(/held for this batch \(local\/repo-[^)]+\)/, 'held for this batch (<repo>)') ?? null;
+const HELD = '; the next free machine slot is held for this batch (<repo>)';
 
 // AC1: a machine ceiling of 32 and a repo row of 56: the pass uses 32 and names the machine's limit.
 let W = world({ ceiling: 32 });
@@ -112,7 +122,7 @@ other(W, 'acme__three', { running: 2 });
 r = pass(W, 'acme__four', { conc: '2 / 3', ready: 2 });
 t('AC2 a fourth repo starts nothing', r.started, 0);
 t('AC2 its report says the machine is at its cap', line(r.out, 'machine budget:'),
-  'machine budget: 10 of the machine\'s 10 worker(s) running across every repo, 30G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): the machine is at its cap, so nothing starts this pass');
+  `machine budget: 10 of the machine's 10 worker(s) running across every repo, 30G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): the machine is at its cap, so nothing starts this pass${HELD}`);
 
 // AC3: a machine cap of 10 with 8 running across the repos: a pass with 3 ready starts at most 2.
 W = world({ cap: 10 });
@@ -120,7 +130,7 @@ other(W, 'acme__one', { running: 5 });
 other(W, 'acme__two', { running: 3 });
 r = pass(W, 'acme__three', { conc: '3 / 4', ready: 3 });
 t('AC3 it starts 2 of its 3 ready', r.started, 2);
-t('AC3 its report says it starts at most 2', line(r.out, 'machine budget:'), 'machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): starting at most 2; 10 running after this pass started 2 workers');
+t('AC3 its report says it starts at most 2', line(r.out, 'machine budget:'), `machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share): starting at most 2${HELD}; 10 running after this pass started 2 workers`);
 
 // AC4: another repo's queue cannot be parsed: it counts at its own cap of 4, and the report names it.
 W = world({ cap: 10 });
@@ -130,7 +140,8 @@ r = pass(W, 'acme__two', { conc: '3 / 4', ready: 3 });
 t('AC4 the unreadable repo counts at its cap, so 2 start rather than 3', r.started, 2);
 const ac4 = line(r.out, 'machine budget:') ?? '';
 t('AC4 the report names the unreadable queue', ac4.startsWith('machine budget: 8 of the machine\'s 10 worker(s) running across every repo, 24G of the 32G memory ceiling by worker weight (this repo\'s 3G each, the flat share); acme/broken\'s queue cannot be read (')
-  && ac4.includes(queuePath(W, 'acme__broken')) && ac4.endsWith('so it counts at its cap of 4 workers: starting at most 2; 10 running after this pass started 2 workers'), true);
+  && ac4.includes(queuePath(W, 'acme__broken')) && ac4.includes('so it counts at its cap of 4 workers: starting at most 2; the next free machine slot is held for no repo in turn: another repo\'s queue cannot be read (')
+  && ac4.endsWith('so the waiting repos cannot be counted; 10 running after this pass started 2 workers'), true);
 
 // AC5: no machine profile: each repo uses its own rows, and the report says there is no budget.
 W = world({ profile: false });
@@ -154,27 +165,27 @@ other(W, 'acme__light', { running: 1, weight: 2 });
 r = pass(W, 'acme__lite', { conc: '3 / 4', ready: 3, weight: 2 });
 t('issue-1523 AC2 a light repo starts one worker into the 3 GB the weights leave', r.started, 1);
 t('issue-1523 AC1 the report sums the weights against the ceiling', line(r.out, 'machine budget:'),
-  'machine budget: 3 of the machine\'s 4 worker(s) running across every repo, 12G of the 15G memory ceiling by worker weight (this repo\'s 2G each): starting at most 1; 4 running after this pass started 1 worker');
+  `machine budget: 3 of the machine's 4 worker(s) running across every repo, 12G of the 15G memory ceiling by worker weight (this repo's 2G each): starting at most 1${HELD}; 4 running after this pass started 1 worker`);
 // AC2: three heavy running fill the 15 GB, so a light worker does not start though the cap has a slot.
 W = world({ cap: 4, ceiling: 15 });
 other(W, 'acme__heavy', { running: 3, weight: 5 });
 r = pass(W, 'acme__lite', { conc: '3 / 4', ready: 3, weight: 2 });
 t('issue-1523 AC2 three heavy and one light (17 GB) does not start', r.started, 0);
 t('issue-1523 AC2 the report says the memory ceiling, not the cap, holds it', line(r.out, 'machine budget:'),
-  'machine budget: 3 of the machine\'s 4 worker(s) running across every repo, 15G of the 15G memory ceiling by worker weight (this repo\'s 2G each): the memory ceiling has no room for another 2G worker, so nothing starts this pass');
+  `machine budget: 3 of the machine's 4 worker(s) running across every repo, 15G of the 15G memory ceiling by worker weight (this repo's 2G each): the memory ceiling has no room for another 2G worker, so nothing starts this pass${HELD}`);
 // AC3: no weight set anywhere: each worker weighs the flat share, 15 / 3 = 5, and the cap decides as before.
 W = world({ cap: 3, ceiling: 15 });
 other(W, 'acme__one', { running: 2 });
 r = pass(W, 'acme__two', { conc: '2 / 3', ready: 3 });
 t('issue-1523 AC3 unweighted repos start as the worker count allows', r.started, 1);
 t('issue-1523 AC3 they weigh the flat share', line(r.out, 'machine budget:'),
-  'machine budget: 2 of the machine\'s 3 worker(s) running across every repo, 10G of the 15G memory ceiling by worker weight (this repo\'s 5G each, the flat share): starting at most 1; 3 running after this pass started 1 worker');
+  `machine budget: 2 of the machine's 3 worker(s) running across every repo, 10G of the 15G memory ceiling by worker weight (this repo's 5G each, the flat share): starting at most 1${HELD}; 3 running after this pass started 1 worker`);
 // AC4: light weights leave memory room, but the worker cap still holds as a backstop.
 W = world({ cap: 2, ceiling: 32 });
 other(W, 'acme__one', { running: 2, weight: 2 });
 r = pass(W, 'acme__two', { conc: '2 / 3', ready: 3, weight: 2 });
 t('issue-1523 AC4 the worker cap holds though the weights leave room', r.started, 0);
-t('issue-1523 AC4 the report names the cap', (line(r.out, 'machine budget:') ?? '').endsWith(': the machine is at its cap, so nothing starts this pass'), true);
+t('issue-1523 AC4 the report names the cap', (line(r.out, 'machine budget:') ?? '').endsWith(`: the machine is at its cap, so nothing starts this pass${HELD}`), true);
 
 console.log(fails ? `${fails} check(s) did not pass` : 'machine budget: all checks passed');
 process.exit(fails ? 1 : 0);
