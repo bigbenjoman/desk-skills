@@ -8,25 +8,81 @@
 // unattended at all, and un-parking here once sent exactly such a ticket to a headless worker.
 // Exits 0 once the answer is recorded, or 11 (show the person) on any refusal or error: EXIT in
 // batch-state.mjs.
-import { writeFileSync, existsSync, mkdirSync, readFileSync, utimesSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
-import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, permission, SAFE_ID } from './desk-env.mjs';
-import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { NOT_NOW, DEFAULT_DAYS, putOffEntry, putOffFor, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
+import {
+  ANSWER_VIA_ENV,
+  acceptsByLabel,
+  gapsRoute,
+} from './accept-gaps.mjs';
+import {
+  ASK_BY_ENV,
+  answerLedgerOn,
+  askAnswered,
+} from './ask-ledger.mjs';
+import {
+  EXIT,
+  approvesStep,
+  bareHold,
+  bareHoldText,
+  crashShowsPerson,
+  grantFor,
+  isHeld,
+  neverStep,
+  openUnknowns,
+  readQueue,
+  readTriage,
+  refusedStep,
+  unknownsOf,
+  workerRefusedStep,
+} from './batch-state.mjs';
 import { useTicketBatch } from './batches.mjs';
-import { readRegistry } from './claude-logins.mjs';
-import { parseDecision } from './decisions.mjs';
-import { criteriaNamed, settlesScope } from './decisions-change.mjs';
-import { recordRuling, trackerRow } from './ruling-decisions.mjs';
-import { recommendedAnswer } from './recoveries.mjs';
-import { gapsOnOpenPr } from './fix-tries.mjs';
-import { ANSWER_VIA_ENV, gapsRoute } from './accept-gaps.mjs';
 import { saveAnswer } from './briefing.mjs';
+import { readRegistry } from './claude-logins.mjs';
 import { cutText } from './cut-text.mjs';
-import { askAnswered, answerLedgerOn, ASK_BY_ENV } from './ask-ledger.mjs';
-import { matchRecorded, markApplied, recordAnswer } from './recorded-answers.mjs';
+import {
+  criteriaNamed,
+  settlesScope,
+} from './decisions-change.mjs';
+import { parseDecision } from './decisions.mjs';
+import {
+  SAFE_ID,
+  configValue,
+  ghRepo,
+  permission,
+  queueFile,
+  runBin,
+  stateDir,
+  ticketKind,
+} from './desk-env.mjs';
+import { gapsOnOpenPr } from './fix-tries.mjs';
+import {
+  DEFAULT_DAYS,
+  NOT_NOW,
+  addPutOff,
+  clearPutOff,
+  notNowPath,
+  putOffEntry,
+  putOffFor,
+} from './not-now.mjs';
+import { blockersOf } from './queue-states.mjs';
+import {
+  markApplied,
+  matchRecorded,
+  recordAnswer,
+} from './recorded-answers.mjs';
+import { recommendedAnswer } from './recoveries.mjs';
+import {
+  recordRuling,
+  trackerRow,
+} from './ruling-decisions.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 crashShowsPerson();
 const QUEUE = join(runBin(), 'queue.mjs');
@@ -367,7 +423,10 @@ function parkedQuestion(t) {
 // decided, where desk-review reads it as settling that criterion (phase-5-requirements.md) and the pass
 // restarts the worker for it (decisions-change.mjs). Only a ruling is written: an answer to a parked or
 // triage question, or a note sent with --decision. Any other note, such as a fix or conflict try's hint,
-// stays in the briefing, whatever criteria it names. It goes into the ticket file desk keeps
+// stays in the briefing, whatever criteria it names, unless it accepts a gap by its criterion's label
+// (accept-gaps.mjs acceptsByLabel): that is the person's ruling on the criterion however it came, and the
+// next review reads the gap as settled only from the Decisions, so no fix try is spent on it (DS-1689).
+// It goes into the ticket file desk keeps
 // ($DESK_STATE/tickets/<KEY>.md), and into the tracker's copy where config §3 lets desk edit it (a GitHub
 // issue under gh-issue-edit, a Jira ticket under jira-edit), read back after (ruling-decisions.mjs), so a
 // worker never parks to ask for it (DS-1238). A "not now" settles nothing, and nor does the decider's or
@@ -382,8 +441,8 @@ function recordDecision(ticket, STATE, { text, by, stamp, ruling }) {
     console.log(`${ticket}: ${what}, but it is the ${by}'s take, not the person's ruling, so it is not written into its Decisions.`);
     return;
   }
-  if (!ruling) {
-    console.log(`${ticket}: ${what}, but it answers no parked or triage question and was not sent with --decision, so it is in the briefing only, not its Decisions.`);
+  if (!ruling && !acceptsByLabel(text, criteriaNamed)) {
+    console.log(`${ticket}: ${what}, but it answers no parked or triage question, accepts no gap by its label and was not sent with --decision, so it is in the briefing only, not its Decisions.`);
     return;
   }
   let who = null;
