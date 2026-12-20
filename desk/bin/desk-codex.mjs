@@ -179,7 +179,7 @@ function fallBack(cat, refused, roles) {
   for (const role of ['finder', 'refuter']) {
     const m = conf[role].model;
     if (!m || !gone(m)) continue;
-    const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? `${REVIEW_ROW} ${role} model ${m} is not servable on ${where()}`;
+    const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
     const to = fallbackModel(cat, conf, role, gone);
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
     if (!roles.includes(role)) continue;
@@ -264,11 +264,13 @@ const writeRecord = (ok, refused = [], fault = false) => {
 // A codex call that answered that its model is not servable on this subscription.
 const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
 const where = () => (pick.label ? `subscription ${pick.label}` : onLogin() ? `Codex login ${onLogin()}` : 'this Codex login');
-// The roles a model is configured for: a probe call stands for every role on its model.
-const rolesOn = (model) => ['finder', 'refuter'].filter((role) => cfg[role].model === model);
+const unservableLine = (role, model) => `${REVIEW_ROW} ${role} model ${shown(model)} is not servable on ${where()}`;
+// The roles running at a model (runAt: the login's default where the catalog is unreadable): a probe
+// call stands for every role on its model.
+const rolesOn = (model) => ['finder', 'refuter'].filter((role) => runAt(cfg[role]).model === model);
 // Says each refused model as a configuration fault, records them, and exits 78 with no answer printed.
 function faultExit(refused) {
-  for (const { role, model } of refused) say(`config fault: config §3b Codex review (codex-models) ${role} model ${model} is not servable on ${where()}: codex answered that the model is not found or not in its catalog, and no fallback it serves is left, so no review runs on it; set a model this subscription serves, or none for desk's default`);
+  for (const { role, model } of refused) say(`config fault: ${unservableLine(role, model)}: codex answered that the model is not found or not in its catalog, and no fallback it serves is left, so no review runs on it; set a model this subscription serves, or none for desk's default`);
   writeRecord(false, refused, true);
   process.exitCode = EXIT_FAULT;
 }
@@ -356,7 +358,7 @@ if (role === 'settings') {
   const ref = runAt(cfg.refuter);
   // A model the last probe found not servable, while the row still names it for that role.
   const unservable = refused.filter((x) => conf[x?.role]?.model === x.model);
-  for (const { role: r, model } of unservable) if (cfg[r].model === model) say(`config fault: config §3b Codex review (codex-models) ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
+  for (const { role: r, model } of unservable) if (cfg[r].model === model) say(`config fault: ${REVIEW_ROW} ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
   const unservableNote = unservable.length ? ` unservable=${unservable.map((x) => `${x.role}:${x.model}`).join(',')}` : '';
   console.log(`finder=${shown(at.model)}:${at.effort} refuter=${shown(ref.model)}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
 } else if (role === 'probe') {

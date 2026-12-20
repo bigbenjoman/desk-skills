@@ -80,7 +80,6 @@ case "$(cat "${T}/mode")" in
   notfound) echo "ERROR: unexpected status 404 Not Found: model not found: $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)" >&2; exit 1 ;;
   catalog) echo "error: The model is not in catalog for this account" >&2; exit 1 ;;
   notaccessible) echo "ERROR: The model $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1) is not accessible" >&2; exit 1 ;;
-  findnotfound) if printf '%s\n' "$@" | grep -qx m-find; then echo "Error: model_not_found" >&2; exit 1; fi; echo CODEX_OK > "$out" ;;
   refuse) m="$(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)"; echo "$m" >> "${T}/models"
     if grep -qx -- "$m" "${T}/refuse"; then echo "ERROR: model not found: $m" >&2; exit 1; fi; echo CODEX_OK > "$out" ;;
 esac
@@ -384,6 +383,10 @@ t('DS-1481 AC3 and says the catalog is unreadable', /model catalog .*models_cach
 t('DS-1481 AC3 settings records the default it ran at', codex(['settings'], { cfg: TEMPLATE }).out, 'finder=default:medium refuter=default:low timeout=2\n');
 writeFileSync(CATALOG, '{"models": []}');
 t('DS-1481 AC3 a catalog listing no model is unreadable too', /unreadable \(it lists no models\)/.test(codex(['refuter', 'x'], { cfg: TEMPLATE }).err), true);
+mode('notfound');
+rmSync(record, { force: true });
+r = codex(['probe'], { cfg: TEMPLATE });
+t('DS-1664 with the catalog unreadable and the login\'s default refused, the probe exits 78 naming each role at default', [r.status, r.out, r.calls, fault('finder', 'default').test(r.err), fault('refuter', 'default').test(r.err)], [78, '', 1, true, true]);
 catalog('recorded');
 const CAT = join(root, 'desk', 'bin', 'codex-catalog.mjs');
 const catCli = (args, cfg = TEMPLATE) => spawnSync('node', [CAT, ...args], { env: env(cfg), encoding: 'utf8', timeout: 30000 });
