@@ -2668,7 +2668,9 @@ function bodyItems(text, login) {
 // its open threads and its review's text go to a fix worker as review feedback (`external` on the try:
 // the worker posts no desk review, and the PR waits for that reviewer's next review). undefined where
 // no such check is red. ctx: { required, advisory, stateChecks, external(login) (review-threads.mjs
-// externalReview), clean (§4 Clean review verdict), resolvedNow (thread ids the pass resolved this pass) }; gate: evaluateGate's read of s, where the caller has it.
+// externalReview), clean (§4 Clean review verdict), resolvedNow (thread ids the pass resolved this pass),
+// mergedOnly(from) (undraft.mjs mergedOnly: merges from the base alone moved the head since `from`) }; gate: evaluateGate's read of s, where the caller has it.
+// A review carried forward with findings a reply already answered goes to the person (carriedAnswered).
 export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] })) {
   const reds = stateFailing(gate.failing, ctx.stateChecks).filter((x) => x.kind === 'external');
   if (!reds.length) return undefined;
@@ -2687,6 +2689,8 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
+  const carried = body.length && !threads.length ? carriedAnswered(r, ctx) : null;
+  if (carried) return { call: 'stuck', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
   if (c) return c;
   // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
@@ -2694,6 +2698,20 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
   if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
   return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+}
+// Whether an outside reviewer's review at the head (externalReview's read, r) is its verdict carried
+// forward and already answered: its review just before (r.prior) lists the same open findings, merges
+// from the base alone moved the head since that review's commit (ctx.mergedOnly), and someone else
+// replied, by a comment or an edit of the PR's body, after that review and before the push (r.replies).
+// -> what answered it, as the stuck reason names it, else null. Its fix try would push nothing real.
+function carriedAnswered(r, ctx) {
+  if (!r.prior || !r.replies?.length) return null;
+  const now = openFindings(r.body, BODY_SEVS), was = openFindings(r.prior.body, BODY_SEVS);
+  if (!now.length || now.length !== was.length) return null;
+  const m = matchFindings(was, now);
+  if (m.fixed.length || m.fresh.length || !ctx.mergedOnly?.(r.prior.head)) return null;
+  const x = r.replies[0];
+  return `${x.by}'s ${x.what} at ${x.at}${r.replies.length > 1 ? ` (and ${r.replies.length - 1} more)` : ''}`;
 }
 
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,
