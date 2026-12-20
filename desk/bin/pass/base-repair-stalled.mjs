@@ -60,7 +60,7 @@ export function passesRed(p, names) {
 // What to do about `repair`, the red spell's repair (or an earlier spell's still open), with `second` the
 // spell's second repair where one was admitted:
 //   { live }                  the repair (or the second) is not stalled, or is parked on a run the red names
-//                             (base-red.mjs sameRun): nothing changes
+//                             (base-red.mjs sameRun) and no open PR fixes the red: nothing changes
 //   { exhausted }             the second has stalled (its state) or merged with the base still red: the person's
 //   { unread, why }           stalled, but the open PRs could not be read: tried again next pass
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
@@ -79,14 +79,14 @@ export function stalledRepair({ repair, second = null, red, now, openPrs, contai
     return again ? { exhausted: again } : { live: second };
   }
   // A parked repair of a run the red still fails on holds it: its question is the person's to answer, and a
-  // second repair would work the same failure beside it. Only a failed, dead or quiet one is replaced.
-  if (repair?.state === 'parked' && sameRun(repair, red)) return { live: repair };
+  // second repair would work the same failure beside it. An open PR that fixes the red is still followed.
+  const held = repair?.state === 'parked' && sameRun(repair, red);
   const why = repairStall(repair, now, unpushed, redOnFix);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];
   const own = [repair.result?.pr, repair.draft_pr].filter((n) => n != null).map(String);
   const prs = openPrs();
-  if (!Array.isArray(prs)) return { unread: 'the open PRs could not be read', why };
+  if (!Array.isArray(prs)) return held ? { live: repair } : { unread: 'the open PRs could not be read', why };
   let unread = null;
   for (const p of prs) {
     if (own.includes(String(p.number)) || !passesRed(p, names)) continue;
@@ -94,5 +94,6 @@ export function stalledRepair({ repair, second = null, red, now, openPrs, contai
     if (c === true) return { follow: p, why };
     if (c == null) unread ??= `whether PR #${p.number}'s head holds ${String(red.sha).slice(0, 12)} could not be read`;
   }
+  if (held) return { live: repair };
   return unread ? { unread, why } : { admit: why };
 }

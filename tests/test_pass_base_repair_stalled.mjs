@@ -101,11 +101,17 @@ t('a running repair quiet in its log and past its progress deadline is dead',
 {
   const url = (run, job) => `https://github.com/o/r/actions/runs/${run}/job/${job}`;
   const onRun = { ...red, checks: [{ name: 'test (1/6)', url: url(41, 1) }] };
-  const pick = (r) => { const x = reads([]); return { d: stalledRepair({ repair: r, red: onRun, now: NOW, ...x }), seen: x.seen }; };
+  const pick = (r, prs = []) => { const x = reads(prs); return { d: stalledRepair({ repair: r, red: onRun, now: NOW, ...x }), seen: x.seen }; };
+  const held = () => repair({ state: 'parked', park: { question: 'handoff' }, red_runs: ['41'] });
   {
-    const { d, seen } = pick(repair({ state: 'parked', park: { question: 'handoff' }, red_runs: ['41'] }));
-    t('DS-1778 a repair parked on the run the red fails on holds it: no second repair, no PR read', `${d.live?.key} ${d.admit ?? null} ${seen.prs}`, `${key} null 0`);
+    const { d, seen } = pick(held());
+    t('DS-1778 a repair parked on the run the red fails on holds it: no second repair', `${d.live?.key} ${d.admit ?? null} ${seen.prs}`, `${key} null 1`);
   }
+  {
+    const { d } = pick(held(), [{ number: 9, head: 'h9', key: 'DS-9', checks: [run('test (1/6)', 'SUCCESS')] }]);
+    t('DS-1778 an open PR that fixes the red is still followed while it holds', `${d.follow?.number} ${d.live ?? null} ${d.admit ?? null}`, '9 null null');
+  }
+  t('DS-1778 with the open PRs unread it still holds, not marked unread', (() => { const d = stalledRepair({ repair: held(), red: onRun, now: NOW, openPrs: () => null, contains: () => true }); return `${d.live?.key} ${d.unread ?? null}`; })(), `${key} null`);
   t('DS-1778 so does one told of that run since (red_again), its failed jobs re-run under the same run id',
     pick(repair({ state: 'parked', red_runs: ['7'], red_again: { checks: [{ name: 'test (1/6)', url: url(41, 9) }] } })).d.live?.key, key);
   t('DS-1778 a repair parked on another run is replaced as before', pick(repair({ state: 'parked', red_runs: ['40'] })).d.admit, 'parked');
