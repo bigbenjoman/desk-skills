@@ -836,7 +836,7 @@ export function healthFixes() {
 }
 const fixCwd = () => { try { const root = E.repoRoot(); return root && existsSync(root) ? root : undefined; } catch { return undefined; } };
 
-const REFUSED_ELSE ="if the call is still refused once signed in, the API is turning away this machine's connection (a Cloudflare page says so), which no sign-in fixes";
+const REFUSED_ELSE = "if the call is still refused once signed in, the API is turning away this machine's connection (a Cloudflare page says so), which no sign-in fixes";
 const dbCmd = (env = process.env) => ['docker', 'exec', perTicketDb(env).container, 'pg_isready'];
 const DOCKER_PROBE = ['docker', 'ps', '-q'];
 // A stopped container is started on the database check's second failing run in a row, the streak a

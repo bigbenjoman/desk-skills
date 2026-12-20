@@ -45,16 +45,16 @@ import {
 } from './batches.mjs';
 import { takeBorrowLock } from './borrow.mjs';
 import {
-  clearsWhenMaxMs,
-  planFirstWaitMs,
-} from './claims.mjs';
-import { describeCond } from './clears-when.mjs';
-import {
   DEFAULT_TIMES,
   checkinTimes,
   latestSlot,
   repoCheckinTimes,
 } from './checkin-slot.mjs';
+import {
+  clearsWhenMaxMs,
+  planFirstWaitMs,
+} from './claims.mjs';
+import { describeCond } from './clears-when.mjs';
 import {
   readDeciderLog,
   readHanded,

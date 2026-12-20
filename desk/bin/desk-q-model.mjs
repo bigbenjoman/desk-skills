@@ -301,15 +301,15 @@ import {
 } from './go-usage.mjs';
 import { requeueStage } from './handoff.mjs';
 import {
-  checkName,
-  seenRecord as healthRecord,
-} from './health.mjs';
-import {
   STAGE_TAIL,
   logStage,
   tailText,
   workerSaidDone,
 } from './harvest.mjs';
+import {
+  checkName,
+  seenRecord as healthRecord,
+} from './health.mjs';
 import {
   agentVersion,
   lockVersion,
