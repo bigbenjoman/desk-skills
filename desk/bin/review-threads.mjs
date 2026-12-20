@@ -37,7 +37,7 @@ import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openCache } from './read-cache.mjs';
-import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean } from './undraft.mjs';
+import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean, rowSet } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
@@ -91,8 +91,6 @@ const threadOf = (t) => {
   const l = t.latest?.nodes?.[0];
   return { ...th, text: threadLine(th), ...(l ? { last: { login: l.author?.login ?? null, at: l.createdAt ?? null, first: firstLine(l.body) } } : {}) };
 };
-// Whether a §4 row is set to something: not empty, a TODO or none.
-const rowSet = (row) => { const s = String(row ?? '').trim(); return !!s && !/^(todo|none)\b/i.test(s); };
 const firstLine = (s) => String(s ?? '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
 
 // payload: the GraphQL response. handle: §1 GitHub handle, or desk-env's verdictLogins list. clean: the §4 Clean review verdict row; a
