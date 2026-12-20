@@ -71,13 +71,39 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
-import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
-import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen, laterMerge } from '../queue-store.mjs';
-import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
-import { latest, CLAIM_MS } from '../merge-log.mjs';
+import { personSending } from '../fix-tries.mjs';
+import {
+  FAILED,
+  PREVIEW_CHECK,
+  ghTime,
+  statusChecks,
+} from '../gate.mjs';
+import {
+  FOLLOW_ON_MAX,
+  followOnPending,
+  postMergeOwed,
+} from '../harvest.mjs';
+import {
+  CLAIM_MS,
+  latest,
+} from '../merge-log.mjs';
+import {
+  laterMerge,
+  owesReopen,
+} from '../queue-store.mjs';
 import { invalid } from '../ticket-ledger.mjs';
+import {
+  STEP_TYPES,
+  fromReview,
+  latestReview,
+  postMergeSteps,
+  reviewStep,
+} from '../undraft.mjs';
+import {
+  deskStep,
+  foreignQuestion,
+  notOwnPr,
+} from './shared.mjs';
 import {
   adoptOwnPr,
   keptStatus,
@@ -253,8 +279,9 @@ export function* decidePrStatus(s) {
     }
   }
   for (const t of Object.values(s.tickets)) {
-    // A fix try is over once its worker has finished: later spawns are no longer that try's.
-    if (t.state === 'done' && t.fix && !t.fix.finished && !s.dry) {
+    // A fix try is over once its worker has finished: later spawns are no longer that try's. One the
+    // person sent that has not started, read between its write and its requeue, has had no worker.
+    if (t.state === 'done' && t.fix && !t.fix.finished && !personSending(t.fix, s.passAt) && !s.dry) {
       // The merge driver holds PRs sharing a file behind a repair, timed from when its worker finished.
       const fixTries = t.fix.kind === 'conflict'
         ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: s.passAt } : x))
