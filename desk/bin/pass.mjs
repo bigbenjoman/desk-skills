@@ -771,6 +771,7 @@ import {
   decideEligibility,
   decideSlots,
   expediteLine,
+  machineWait,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -6409,17 +6410,16 @@ if (PERSON.on) {
   sayWait('slot', `${PERSON_LINE} — ${PERSON.next.why}; ${PERSON.cap.why ? `${PERSON.cap.why}; ${PERSON_BUSY} local worker(s) on it, ` : ''}this batch's ${PERSON_USED} local worker(s) hold it`);
 }
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && PRIORITY_ROOM > 0 && CAP_ROOM > 0 && !repoUnlocked;
-// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
-// floor too, a higher Batch priority claim and the room the §3b cap leaves, against the starts this pass
-// has made by the time it asks; null from the reason: it may.
+// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the floor
+// too, a higher Batch priority claim and the §3b cap's room, against this pass's starts so far; null: it may.
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM;
 const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
-// Why no base worker may start this pass, the first of the holds baseFixRoom tests.
+// Why no base worker may start this pass, the first of the holds baseFixRoom tests (machineWait: whose next slot).
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
   : LOCK_QUEUE?.holds ? LOCK_QUEUE.line
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
-  : MACHINE.room <= 0 ? MACHINE.line
+  : MACHINE.room <= 0 ? machineWait(SLOTS)
   : repoUnlocked ? repoLine
   : PRIORITY_ROOM <= 0 ? PRIORITY_LINE : CAP_ROOM <= 0 ? `no room left under the §3b cap of ${LIMITS.cap}`
   : BASE_REPO.line);
@@ -7550,7 +7550,7 @@ const loopFrom = { attempts, running: localKeys().length };
 // or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
 const cloudFull = [];
 const slotFull = [];
-const loginRefused = [];
+const loginRefused = CTX.loginRefused;
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -7743,7 +7743,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10668,7 +10668,7 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an

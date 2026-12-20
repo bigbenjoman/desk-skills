@@ -5271,9 +5271,9 @@ export function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
-  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
-  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
+  const busy = workersRunning(r), { n: slots, yielded, firstBy } = slotPlan(r), turn = firstBy === 'turn';
+  // A batch of higher Batch priority, or another repo that has waited longer, taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (${turn ? 'another repo that has waited longer for one takes the next first' : 'a batch of higher Batch priority takes the free ones first'}${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -5317,17 +5317,17 @@ const othersOf = (r) => {
   const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
   return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
-// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
-// takes the free machine slots first, as the pass's plan yields them (`yielded`).
-//   -> { n, yielded }
+// With borrowing off too, a live batch below its own number with ready tickets, of higher Batch priority or
+// another repo's with an older last start, takes the free machine slots first, as the pass's plan yields
+// them (`yielded`; `firstBy` says which). -> { n, yielded, firstBy }
 export const slotPlan = (r) => {
   const on = borrows(r) && r.cap != null;
   const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug, last: r.q?.last_start ?? null });
   const yielded = ('yielded' in plan ? plan.yielded : 0) ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
-  return { n: Math.min(n, capNow(r) ?? Infinity), yielded };
+  return { n: Math.min(n, capNow(r) ?? Infinity), yielded, ...(yielded > 0 && 'firstBy' in plan && plan.firstBy ? { firstBy: plan.firstBy } : {}) };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);

@@ -258,6 +258,34 @@ const spawnCtx = (state, extra = {}) => {
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
+// DS-1751: a Go session whose endpoint refuses its resume waits; where its subscription is at its own limit
+// that wait is a hold set on purpose, recorded with the ticket. A ticket an accidental no-login stopped
+// is not among them, and a refusal that is not the subscription's limit records no hold.
+{
+  const { passCtx } = await import('../desk/bin/pass/ctx.mjs');
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: EP, label: '#1 Go Plus' };
+  const run = async (full, before = (c) => c) => {
+    const { state, wt } = dirs();
+    const loginDir = join(T, `login-ds1751-${n}`);
+    mkdirSync(loginDir, { recursive: true });
+    const p = passCtx({ env: {}, state, writer: () => ({}), run: () => null, flushLines: () => [] });
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+      goFullWhy: () => full, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+    before(ctx);
+    await resumeKilled(ctx, { key: 'DS-20', worktree: wt, branch: 'feat/DS-20-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+      login: { name: 'own', config_dir: loginDir, email: null, go } });
+    return { ctx, rec };
+  };
+  const held = await run('#1 Go Plus is at its monthly limit');
+  t('DS-1751 the resume waits and starts nothing', j([held.rec.waits.length, held.rec.spawns.length]), j([1, 0]));
+  t('DS-1751 AC1 a Go resume at its limit is among the tickets the hold refused', j(held.ctx.loginHeldRec()?.tickets), j(['DS-20']));
+  const accident = await run('#1 Go Plus is at its monthly limit', (c) => { c.noLoginWhy = 'o/r: signed out of work'; c.loginRefused.push('ABC-9'); });
+  t('DS-1751 AC3 a ticket an accidental no-login stopped is left out', j(accident.ctx.loginHeldRec()?.tickets), j(['DS-20']));
+  const refused = await run(null);
+  t('DS-1751 AC3 a refusal that is not the subscription\'s limit records no hold', j([refused.rec.waits.length, refused.ctx.loginHeldRec()]), j([1, null]));
+}
+
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
 {
   const { state } = dirs();
