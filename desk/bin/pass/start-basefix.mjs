@@ -41,7 +41,10 @@ import {
 } from '../handoff.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
-import { decideSlots, machineWait } from './eligibility.mjs';
+import {
+  decideSlots,
+  machineWait,
+} from './eligibility.mjs';
 import {
   sameLogin,
   tryNo,
