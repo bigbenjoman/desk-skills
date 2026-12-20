@@ -276,7 +276,7 @@ it: does the branch still exist, is the ticket still in §4 In-progress state (`
 comments, has the PR merged?
 
 Jira writes must be idempotent across a resume. Put a stable `<TICKET>/desk-ticket` marker in
-comments and search for it before posting, or a resumed run double-posts.
+comments and search for it with the PR link before posting, or a resumed run double-posts.
 
 ## Common mistakes
 
