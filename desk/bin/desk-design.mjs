@@ -73,6 +73,9 @@
 //       shadow), printed as a `shadowed:` line and logged once in the repo state's design-refs.jsonl.
 //       Exit 5, with a `park:` line, when a linked design has no copy anywhere or a copy does not render
 //       (no browser, among others)
+//   node desk-design.mjs unshadow
+//       undoes prepare's shadow in this worktree (unshadowDesigns), before a merge, rebase or checkout
+//       that git would otherwise refuse; a no-op where nothing is shadowed
 //   node desk-design.mjs render <saved dir> [--widths <w,w>]
 //       renders each board once, at the width it was drawn for, and at each --widths width (labelled
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
@@ -1611,8 +1614,10 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
 // version is shadowing it: its tracked files are marked skip-worktree in this worktree's index alone,
 // so neither git status nor a commit sees them change, and the ref is unpacked over them as over an
 // untracked copy. The result then carries `shadowed`, the tracked copy's tree on HEAD, which names the
-// mismatch. A tracked copy the same as the ref's newest version, or one with a change in this worktree,
-// is left as it is.
+// mismatch. A tracked copy the same as the ref's newest version, one with a change in this worktree, or
+// one beside a file the branch does not track (a save not yet published), is left as it is. git still
+// compares a marked file on disk with the index when a merge, rebase or checkout changes it, and refuses
+// the change, so unshadowDesigns comes first.
 export function unpackDesign(root, dir, name, { shadow = false } = {}) {
   if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
   const refName = `${DESIGN_REFS}${name}`;
@@ -1633,6 +1638,8 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
     // Marked by an earlier setup of this worktree: read as an untracked copy, below.
     if (!listed.some((e) => e.flag === 'S')) {
       if (gitOut(root, ['status', '--porcelain', '--untracked-files=no', '--', `${rel}/`])) return left;
+      const mine = new Set(tracked);
+      if (keptFiles(dest).files.some((f) => !mine.has(f.split(sep).join('/')))) return left;
       if (treeOf(root, dest).tree === gitOut(root, ['rev-parse', `${refName}^{tree}`])) return left;
       gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${listed.map((e) => e.path).join('\0')}\0` });
       exclude();
@@ -1656,6 +1663,20 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
   exclude();
   const files = unpackTree(root, refName, dest, keep);
   return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept, version: sourceAt(root, refName)?.version ?? null };
+}
+
+// Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked
+// and restored as the index has it, so a merge, rebase or checkout that changes it goes ahead. The
+// ref's files beside them stay, untracked and excluded. -> the paths restored.
+export function unshadowDesigns(root, dir) {
+  const relGit = dir.split(sep).join('/').replace(/\/+$/, '');
+  const marked = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${dir}/`]).split('\0')
+    .filter((l) => l.startsWith('S ')).map((l) => l.slice(2)).filter((p) => p.startsWith(`${relGit}/`));
+  if (!marked.length) return [];
+  const input = `${marked.join('\0')}\0`;
+  gitRaw(root, ['update-index', '-z', '--no-skip-worktree', '--stdin'], { input });
+  gitRaw(root, ['checkout', '--pathspec-from-file=-', '--pathspec-file-nul'], { input });
+  return marked;
 }
 
 // Whether the Design section says ticket <key> uses no board from the artifact at <url>: "no board for
@@ -2145,6 +2166,11 @@ if (isMain) {
       for (const w of r.warnings) console.log(`warning: ${w}`);
       if (r.park) { console.log(`park: ${r.park}`); process.exit(5); }
       if (!r.fetched.length && !r.rendered.length) console.log('ready: nothing to fetch or render');
+    } else if (cmd === 'unshadow') {
+      const root = toplevel(); let dir = null;
+      try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
+      const paths = dir ? unshadowDesigns(root, dir) : [];
+      console.log(paths.length ? `unshadowed: ${paths.length} tracked design file(s) restored as the branch has them` : 'none: no design file is shadowed here');
     } else if (cmd === 'copies') {
       if (!target) fail('usage: desk-design copies <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));

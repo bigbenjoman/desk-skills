@@ -230,6 +230,8 @@ t('a pass sweep that cannot start: the scan is recorded, so the next is a day of
 
 // DS-1804 AC2: a tracked copy shadowing a design ref is logged once per mismatch, naming the repo, path and ref.
 const STATE4 = join(T, 'state4');
+mkdirSync(STATE4, { recursive: true });
+writeFileSync(join(STATE4, FILE), `${JSON.stringify({ kind: 'scan', at: new Date(NOW).toISOString() })}\n`);
 const shadow = { path: 'docs/design/ABC-1/', ref: 'refs/desk/designs/ABC-1', sha: 'b'.repeat(40), tree: 'c'.repeat(40) };
 const shadows = () => readFileSync(join(STATE4, FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'shadow');
 const first = recordShadows(STATE4, { repo: 'acme/widgets', base: 'origin/main', shadows: [shadow, shadow], now: NOW });
@@ -240,7 +242,7 @@ t('DS-1804 AC2 a second worker meeting the same mismatch logs nothing', `${recor
 recordShadows(STATE4, { repo: 'acme/widgets', base: 'origin/main', shadows: [{ ...shadow, tree: 'e'.repeat(40) }, { ...shadow, path: 'docs/design/ABC-2/', ref: 'refs/desk/designs/ABC-2' }], now: NOW });
 recordShadows(STATE4, { repo: 'acme/gadgets', base: 'origin/main', shadows: [shadow], now: NOW });
 t('DS-1804 AC2 another tracked copy, folder or repo is a mismatch of its own', shadows().length, 4);
-t('DS-1804 the sweep still reads its scan line beside them', sweepDue(STATE4, NOW), true);
+t('DS-1804 the sweep still reads its scan line beside them', `${sweepDue(STATE4, NOW + 1)} ${sweepDue(STATE4, NOW + 2 * 86_400_000)}`, 'false true');
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

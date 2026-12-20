@@ -671,6 +671,8 @@ to_origin_tip(){ # to_origin_tip <worktree>
   desk_timeout "$FETCH_LIMIT" git -C "$MAIN" fetch origin --quiet || rc=$?
   [ "$rc" -eq 0 ] || fail "git fetch origin failed ($rc), so $BRANCH could not be brought to origin's tip"
   git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$BRANCH" || return 0
+  # A design an earlier prepare shadowed here would make git refuse the move; prepare shadows it again.
+  ( cd "$1" && node "$DESK_ENV_DIR/desk-design.mjs" unshadow >/dev/null 2>&1 ) || say "WARNING: desk-design unshadow failed in $1"
   git -C "$1" merge --ff-only --quiet "origin/$BRANCH" 2>/dev/null \
     || fail "$BRANCH in $1 cannot fast-forward to origin/$BRANCH (it has commits origin does not) — refusing to hand out a copy behind the PR"
   say "brought $BRANCH to origin's tip $(git -C "$1" rev-parse --short=12 HEAD)"

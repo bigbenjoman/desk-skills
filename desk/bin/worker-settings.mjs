@@ -480,7 +480,7 @@ if (mode === 'triage') {
     // desk-design copies the orchestrator's Claude Design snapshot into this checkout's Design
     // canvases directory, so the worker commits it on its branch, and `copies` names where each linked
     // claude.ai artifact's copy is. Not `write`, which takes any folder.
-    ...BIN_FORMS.flatMap((b) => [' save', ' status', ' check', ' copies'].flatMap((s) => [`Bash(${b}/desk-design.mjs${s}:*)`, `Bash(node ${b}/desk-design.mjs${s}:*)`])),
+    ...BIN_FORMS.flatMap((b) => [' save', ' status', ' check', ' copies', ' unshadow'].flatMap((s) => [`Bash(${b}/desk-design.mjs${s}:*)`, `Bash(node ${b}/desk-design.mjs${s}:*)`])),
     // A review try's saved finding checks (fix-tries.mjs --verify), settled in this worktree before any
     // model review: it reads each text assertion's file and runs no command, listing each test or command
     // check for the worker to run in a form these rules allow.
