@@ -21,6 +21,7 @@ import {
   ciReviewOwed,
   feedbackReply,
   personGapsIn,
+  queuedSince,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
@@ -245,6 +246,10 @@ export function refreshBranch(ctx, t, n, head, c) {
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
 export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
   const { E, q, PASS_AT } = ctx;
+  // A fix try queued since this pass read the ticket, or one the person sent that has not started, is
+  // that try's: no stuck record or other try goes over it, and the spawn starts it.
+  const queued = queuedSince(t, ctx.queue().tickets?.[t.key], PASS_AT);
+  if (queued) { ctx.out.push(`fix tries: PR #${n} (${t.key}) is left to the fix try queued for it (${queued.what ?? queued.kind}), which the spawn starts`); return; }
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
   const rec = keptHold(t.base_red, c, PASS_AT);
