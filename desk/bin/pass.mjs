@@ -78,8 +78,8 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  redSigField,
   repairAfter,
+  repairFields,
   repairTicket,
   repairTriage,
   setupOnly,
@@ -5138,8 +5138,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
-  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
-  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
+  // The failure it repairs, for the cap (repairAfter), and its failed runs, which it holds while parked (sameRun).
+  if (r.ok) qTry(['set', key, ...repairFields(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
@@ -5148,7 +5148,7 @@ function admitRepairAs(key, note, after = null) {
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
   const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
-    prClosed: closedForGood });
+    prClosed: closedForGood, state: STATE });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
