@@ -16,6 +16,7 @@ import { WEDGE_PASSES } from './shared.mjs';
 import { progressMs } from './deadlines.mjs';
 import { cutText } from '../cut-text.mjs';
 import { normaliseRollup, latestPerCheck } from '../gate.mjs';
+import { sameRun } from '../base-red.mjs';
 
 const MIN = 60 * 1000;
 
@@ -58,7 +59,8 @@ export function passesRed(p, names) {
 
 // What to do about `repair`, the red spell's repair (or an earlier spell's still open), with `second` the
 // spell's second repair where one was admitted:
-//   { live }                  the repair (or the second) is not stalled: nothing changes
+//   { live }                  the repair (or the second) is not stalled, or is parked on a run the red names
+//                             (base-red.mjs sameRun): nothing changes
 //   { exhausted }             the second has stalled (its state) or merged with the base still red: the person's
 //   { unread, why }           stalled, but the open PRs could not be read: tried again next pass
 //   { follow: pr, why }       stalled, and open PR `pr` fixes the red: followed, no second repair
@@ -76,6 +78,9 @@ export function stalledRepair({ repair, second = null, red, now, openPrs, contai
     const again = repairStall(second, now, unpushed, redOnFix);
     return again ? { exhausted: again } : { live: second };
   }
+  // A parked repair of a run the red still fails on holds it: its question is the person's to answer, and a
+  // second repair would work the same failure beside it. Only a failed, dead or quiet one is replaced.
+  if (repair?.state === 'parked' && sameRun(repair, red)) return { live: repair };
   const why = repairStall(repair, now, unpushed, redOnFix);
   if (!why) return { live: repair };
   const names = [...new Set((red.checks ?? []).map((c) => c.name).filter(Boolean))];

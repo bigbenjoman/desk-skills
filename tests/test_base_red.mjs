@@ -66,6 +66,29 @@ test('AC6 a newest completed run that passed is green, whatever ran before it', 
   assert.deepEqual(s, { state: 'green' });
 });
 
+// DS-1778: a commit with two completed runs of a check (two push runs of its workflow) reads by the newest.
+const at = (r, completed) => ({ ...r, completed });
+test('DS-1778 a failure a later run on the same commit passed is not red: the newest completed run decides', () => {
+  const s = baseState({ required: ['CI gate'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [at(run('CI gate', 'failure', 'u/1'), '2026-12-18T12:20:00Z'), at(run('CI gate', 'success', 'u/2'), '2026-12-18T12:40:00Z')] },
+    [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/0')] },
+  }) });
+  assert.deepEqual(s, { state: 'green' });
+});
+test('DS-1778 a newer failure on the same commit is red, from that run', () => {
+  const s = baseState({ required: ['CI gate'], branch: 'main', read: reader({ [sha('a')]: { parent: null,
+    runs: [at(run('CI gate', 'success', 'u/1'), '2026-12-18T12:20:00Z'), at(run('CI gate', 'failure', 'u/2'), '2026-12-18T12:40:00Z')] } }) });
+  assert.deepEqual(s, { state: 'red', sha: sha('a'), checks: [{ name: 'CI gate', sha: sha('a'), url: 'u/2' }] });
+});
+test('DS-1778 a newer cancelled run leaves the failure deciding; a run with no completion time keeps any failure red', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null,
+    runs: [at(run('tests', 'failure', 'u/1'), '2026-12-18T12:20:00Z'), at(run('tests', 'cancelled', 'u/2'), '2026-12-18T12:40:00Z')] } }) });
+  assert.equal(s.state, 'red');
+  const old = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null,
+    runs: [run('tests', 'failure', 'u/1'), at(run('tests', 'success', 'u/2'), '2026-12-18T12:40:00Z')] } }) });
+  assert.equal(old.state, 'red');
+});
+
 test('green read below a tip whose check is still going says so, so the green mark stays before its merge', () => {
   const s = baseState({ required: ['tests'], branch: 'main', read: reader({
     [sha('b')]: { parent: sha('a'), runs: [{ name: 'tests', status: 'in_progress', conclusion: null }] },
@@ -1413,6 +1436,17 @@ else process.exit(1);
     assert.deepEqual(redSignature(st(null, [])), [`tests||${UNREAD}`]);
     assert.deepEqual(redSignature(st([], null)), [`tests|${UNREAD}|`]);
     assert.deepEqual(redSignature(st([], [])), ['tests||']);
+  });
+  test('DS-1778 the failed runs the pass writes on a repair row come back as sameRun reads them', () => {
+    const { redRunsField, sameRun } = mod;
+    const red = { ...rec, checks: [{ name: 'CI gate', sha: sha('b'), url: 'https://github.com/o/r/actions/runs/41/job/1' }, { name: 'deploy', sha: sha('b'), url: 'https://ci.example.com/build/9' }] };
+    const t = { key: 'k', state: 'parked' };
+    applySet(t, [redRunsField(red)]);
+    assert.deepEqual(t.red_runs, ['41', 'https://ci.example.com/build/9']);
+    // The same run read again, its failed job re-run (a new job id under the run's id), is the same run.
+    assert.equal(sameRun(t, { checks: [{ name: 'CI gate', url: 'https://github.com/o/r/actions/runs/41/job/7' }] }), true);
+    assert.equal(sameRun(t, { checks: [{ name: 'CI gate', url: 'https://github.com/o/r/actions/runs/42/job/1' }] }), false);
+    assert.equal(sameRun({ key: 'k' }, red), false);
   });
   test('DS-1518 redSignature is the same for the same failure read twice, and differs by suite, job or check', () => {
     const { redSignature } = mod;

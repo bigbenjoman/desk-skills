@@ -97,6 +97,21 @@ t('a running repair quiet in its log and past its progress deadline is dead',
   const { d, seen } = decide(repair({ state: 'parked' }), []);
   t('AC1 a parked repair with no open PR: a second repair is admitted', `${d.admit} ${seen.prs}`, 'parked 1');
 }
+// ---- DS-1778: a parked repair of the same failed run holds it -----------------------------------------------
+{
+  const url = (run, job) => `https://github.com/o/r/actions/runs/${run}/job/${job}`;
+  const onRun = { ...red, checks: [{ name: 'test (1/6)', url: url(41, 1) }] };
+  const pick = (r) => { const x = reads([]); return { d: stalledRepair({ repair: r, red: onRun, now: NOW, ...x }), seen: x.seen }; };
+  {
+    const { d, seen } = pick(repair({ state: 'parked', park: { question: 'handoff' }, red_runs: ['41'] }));
+    t('DS-1778 a repair parked on the run the red fails on holds it: no second repair, no PR read', `${d.live?.key} ${d.admit ?? null} ${seen.prs}`, `${key} null 0`);
+  }
+  t('DS-1778 so does one told of that run since (red_again), its failed jobs re-run under the same run id',
+    pick(repair({ state: 'parked', red_runs: ['7'], red_again: { checks: [{ name: 'test (1/6)', url: url(41, 9) }] } })).d.live?.key, key);
+  t('DS-1778 a repair parked on another run is replaced as before', pick(repair({ state: 'parked', red_runs: ['40'] })).d.admit, 'parked');
+  t('DS-1778 a parked row that names no run (admitted before rows kept one) is replaced as before', pick(repair({ state: 'parked' })).d.admit, 'parked');
+  t('DS-1778 a failed repair of the same run is still replaced', pick(repair({ state: 'failed', red_runs: ['41'] })).d.admit, 'failed');
+}
 {
   const prs = [{ number: 7, head: 'h7', key: 'DS-7', checks: [run('test (1/6)', 'FAILURE'), run('lint', 'SUCCESS')] },
     { number: 8, head: 'h8', key: 'DS-8', checks: [run('lint', 'SUCCESS')] }];
