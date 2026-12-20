@@ -781,7 +781,7 @@ const merging = blockersFirst(admitted.slice().sort((a, b) => radius(a) - radius
 // What a ticket that needs a database will actually get.
 const noDb = perTicketDb().none;
 const DB_NOTE = noDb
-  ? `${noDb}, so no per-ticket database is made and its database variables are blanked — a database-backed check will park`
+  ? `${noDb}, so no per-ticket database is made and its database variables are blanked — a database-backed check is left to CI's integration run, and the worker parks after its draft PR`
   : 'its own per-ticket database will be created in the local Postgres, or the worktree is not set up';
 
 const collidesWith = (t) => collisions.flatMap((c) => (c.a === t ? [c.b] : c.b === t ? [c.a] : []));
