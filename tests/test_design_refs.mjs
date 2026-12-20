@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep, FILE } from '../desk/bin/design-refs.mjs';
+import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep, recordShadows, FILE } from '../desk/bin/design-refs.mjs';
 import { keySearch } from '../desk/bin/jira-search.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -227,6 +227,20 @@ const notSwept = passSweep({ root: R, state: STATE3, branch: 'main', now: NOW })
 delete process.env.DESK_DESIGN_DIR;
 t('a pass sweep that cannot start: said', notSwept[0]?.startsWith('design refs: not swept ('), true);
 t('a pass sweep that cannot start: the scan is recorded, so the next is a day off', sweepDue(STATE3, NOW + 3_600_000), false);
+
+// DS-1804 AC2: a tracked copy shadowing a design ref is logged once per mismatch, naming the repo, path and ref.
+const STATE4 = join(T, 'state4');
+const shadow = { path: 'docs/design/ABC-1/', ref: 'refs/desk/designs/ABC-1', sha: 'b'.repeat(40), tree: 'c'.repeat(40) };
+const shadows = () => readFileSync(join(STATE4, FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'shadow');
+const first = recordShadows(STATE4, { repo: 'acme/widgets', base: 'origin/main', shadows: [shadow, shadow], now: NOW });
+t('DS-1804 AC2 a shadowing copy is one finding naming the repo, the path and the ref',
+  shadows().map((r) => `${r.repo} ${r.path} ${r.ref} ${r.base} ${r.at}`).join('|'), `acme/widgets docs/design/ABC-1/ refs/desk/designs/ABC-1 origin/main ${new Date(NOW).toISOString()}`);
+t('DS-1804 AC2 and it is returned as written', first.length, 1);
+t('DS-1804 AC2 a second worker meeting the same mismatch logs nothing', `${recordShadows(STATE4, { repo: 'acme/widgets', base: 'origin/main', shadows: [{ ...shadow, sha: 'd'.repeat(40) }], now: NOW + 1 }).length} ${shadows().length}`, '0 1');
+recordShadows(STATE4, { repo: 'acme/widgets', base: 'origin/main', shadows: [{ ...shadow, tree: 'e'.repeat(40) }, { ...shadow, path: 'docs/design/ABC-2/', ref: 'refs/desk/designs/ABC-2' }], now: NOW });
+recordShadows(STATE4, { repo: 'acme/gadgets', base: 'origin/main', shadows: [shadow], now: NOW });
+t('DS-1804 AC2 another tracked copy, folder or repo is a mismatch of its own', shadows().length, 4);
+t('DS-1804 the sweep still reads its scan line beside them', sweepDue(STATE4, NOW), true);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

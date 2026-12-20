@@ -775,6 +775,46 @@ t('DS-1291 AC6 prepare: screens already of its version are not rendered again', 
   put(join(kRoot, DIR, 'DS-1300/extra.html'), '<p>not published</p>');
   t('DS-1291 C13 unpack: a save beside the tracked file that no version has is left alone', unpackDesign(kRoot, DIR, 'DS-1300').state, 'local');
 }
+// DS-1804: a copy the base tracks at the ref's folder, differing from the ref, no longer shadows it in a worker's worktree.
+{
+  const sRoot = clone('design-shadow');
+  const sDir = join(sRoot, DIR, 'DS-1300');
+  put(join(sDir, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+  put(join(sDir, 'project/index.html'), '<h1>stale copy</h1>');
+  git(sRoot, 'add', '-A'); git(sRoot, 'commit', '-q', '-m', 'an old tracked copy');
+  const headTree = git(sRoot, 'rev-parse', `HEAD:${DIR}/DS-1300`).trim();
+  const sRenders = [];
+  const s1 = prepare(hIssue, { root: sRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, sRoot, DIR), renderDir: (abs) => { sRenders.push(abs); return okRender(abs); } });
+  const refVersion = sourceOf(sRoot, 'refs/desk/designs/DS-1300').version;
+  t('DS-1804 AC1 prepare: the worker renders the ref, not the tracked copy',
+    `${s1.park} ${json(join(sDir, 'source.json')).version === refVersion} ${existsSync(join(sDir, 'project/index.html')) && read(join(sDir, 'project/index.html')).includes('stale copy')} ${sRenders.join()}`, `null true false ${join(sRoot, DIR, 'DS-1300/')}`);
+  t('DS-1804 AC1 prepare: the folder is byte for byte the ref\'s', (() => { const ref = join(T, 'design-shadow-ref'); unpackTree(sRoot, 'refs/desk/designs/DS-1300', ref); return files(ref).every((f) => readFileSync(join(ref, f)).equals(readFileSync(join(sDir, f)))) && files(sDir).filter((f) => !f.startsWith('screens')).join() === files(ref).join(); })(), true);
+  t('DS-1804 AC2 prepare: the mismatch is named, with the tracked copy\'s tree on HEAD',
+    s1.shadowed.map((s) => `${s.path} ${s.ref} ${s.tree === headTree} ${s.sha === git(sRoot, 'rev-parse', 'refs/desk/designs/DS-1300').trim()}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300 true true');
+  t('DS-1804 prepare: the tracked files are skip-worktree in this worktree, so git status shows nothing',
+    `${git(sRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').map((l) => l[0]).join('')} ${git(sRoot, 'status', '--porcelain', '--untracked-files=all').trim()}`, 'SS ');
+  git(sRoot, 'add', '-A');
+  t('DS-1804 prepare: and the worker\'s commit carries no design file', git(sRoot, 'diff', '--cached', '--name-only').trim(), '');
+  const s2 = prepare(hIssue, { root: sRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, sRoot, DIR), renderDir: (abs) => { sRenders.push(abs); return okRender(abs); } });
+  t('DS-1804 prepare again: still named, and its render is not redone', `${s2.shadowed.map((s) => s.tree === headTree).join()} ${sRenders.length}`, 'true 1');
+  t('DS-1804 fetch: an interactive checkout still reads the tracked copy', unpackDesign(sRoot, DIR, 'DS-1300').state, 'tracked');
+  // AC3: a tracked copy that is the ref's newest version is read as before: nothing marked, nothing named.
+  const eRoot = clone('design-shadow-equal');
+  fetchDesignRefs(eRoot);
+  unpackTree(eRoot, 'refs/desk/designs/DS-1300', join(eRoot, DIR, 'DS-1300'));
+  git(eRoot, 'add', '-f', '-A'); git(eRoot, 'commit', '-q', '-m', 'the ref\'s copy, tracked');
+  const e1 = prepare(hIssue, { root: eRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, eRoot, DIR), renderDir: okRender });
+  t('DS-1804 AC3 prepare: a tracked copy the same as the ref is read as before, nothing named',
+    `${e1.park} ${e1.shadowed.length} ${git(eRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').every((l) => l[0] === 'H')}`, 'null 0 true');
+  // A tracked copy changed in this worktree is never overwritten.
+  const dRoot = clone('design-shadow-dirty');
+  put(join(dRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+  git(dRoot, 'add', '-A'); git(dRoot, 'commit', '-q', '-m', 'an old tracked copy');
+  put(join(dRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1', note: 'edited here' }));
+  fetchDesignRefs(dRoot);
+  t('DS-1804 unpack: a tracked copy with a change in this worktree is left as it is',
+    `${unpackDesign(dRoot, DIR, 'DS-1300', { shadow: true }).state} ${json(join(dRoot, DIR, 'DS-1300/source.json')).note}`, 'tracked edited here');
+}
 // The command line's renderDir: render with no --widths (each board once, at its drawn width), under the browser lock.
 const lockStub = join(T, 'lock-stub.sh');
 put(lockStub, `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(T, 'lock-stub.args')}'\necho 'desk-design: rendered'\n`);

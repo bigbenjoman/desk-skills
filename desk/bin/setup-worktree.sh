@@ -571,7 +571,8 @@ lfs_files() {
 }
 
 # A worker's design, before it starts (desk-design prepare): each published design its ticket links
-# unpacked into the Design canvases directory, and each board rendered once at its drawn width. A design
+# unpacked into the Design canvases directory (over a copy the branch tracks that differs from the ref,
+# in this worktree alone, logged once as a shadowing copy), and each board rendered once at its drawn width. A design
 # found nowhere, or one that does not render (no browser among the reasons), is printed as
 # `design-park=<question>`, and pass.mjs parks the ticket rather than start a worker that would build
 # from a guess. prepare itself failing is a warning: the worker reads its design with desk-design
@@ -583,7 +584,7 @@ prepare_design() {
   while IFS= read -r line; do
     case "$line" in
       park:\ *) [ "$rc" -eq 5 ] && DESIGN_PARK="${line#park: }" ;;
-      fetched:\ *|rendered:\ *|warning:\ *) say "design $line" ;;
+      fetched:\ *|rendered:\ *|shadowed:\ *|warning:\ *) say "design $line" ;;
     esac
   done <<< "$out"
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then
