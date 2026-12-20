@@ -7550,7 +7550,7 @@ const loopFrom = { attempts, running: localKeys().length };
 // or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
 const cloudFull = [];
 const slotFull = [];
-const loginRefused = [];
+const loginRefused = CTX.loginRefused;
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -7743,7 +7743,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10668,7 +10668,7 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an
