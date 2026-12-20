@@ -789,7 +789,8 @@ function rowsOf(flows, ctx, now) {
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
         if (live.at == null) return { ...base, ...seen, state: 'n/a', why: 'no open PR names the ticket of any screenshot not yet uploaded (its PRs merged or closed, or it has none yet), so no PR is there to take it' };
         if (e.at != null && e.at >= live.at) return { ...base, ...seen, state: 'ok', why: null };
-        if (now - live.at <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(Math.max(0, now - live.at))} ago, due within ${f.window}` };
+        const liveWait = dueYet(live.at);
+        if (liveWait) return { ...base, ...seen, state: 'ok', why: liveWait };
         called = live.at;
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
