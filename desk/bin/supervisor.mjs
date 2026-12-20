@@ -962,6 +962,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { steps[step] = Date.now() - t; } };
   let firstPass = null;
   driverWanted = false;
+  idleThisRound.clear();
   const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
@@ -1771,6 +1772,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   try { qAfter = readQueue(qf); } catch { /* the pass reported it */ }
   out.push(...reaped, ...decide(state, s, v, qAfter));
   s.idle = null;
+  if (v.status === 'idle') idleThisRound.add(state);
   const driver = driverHolder(state);
   // A batch idle on its tickets still wants the driver for a desk PR no ticket owns.
   const ticketless = ticketlessToMerge(qAfter);
@@ -1854,6 +1856,9 @@ const driverLog = (state) => join(state, 'merge-driver.log');
 let driverWanted = false;
 // The repo's driver this tick started, by pid and start time, until it takes the repo's lock (hasWork).
 let driverStarted = null;
+// The state folders of the batches whose pass this round reported idle (owedBatches), recorded idle or
+// not: a pass's verdict read each of their PRs merged or closed.
+const idleThisRound = new Set();
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;
@@ -1905,14 +1910,14 @@ function watchOrStart(state, batches) {
   return lines;
 }
 // The batches whose unmerged PRs wait on the repo's driver as their queues record them (batches.mjs
-// driverOwed), each { name, prs }. A batch its last pass found idle is left out: that pass read each
+// driverOwed), each { name, prs }. A batch its last pass found idle (this round, or recorded) is left out: that pass read each
 // of its PRs merged or closed on GitHub, which its queue may not record yet. An unreadable queue is
 // left to its own tick.
 function owedBatches(batches) {
   return batches.flatMap((b) => {
     try {
       const q = readQueue(b.queue);
-      if (restOf(q, readState(b.state)).idle) return [];
+      if (idleThisRound.has(b.state) || restOf(q, readState(b.state)).idle) return [];
       const prs = driverOwed(b, q, E.mergeGrant(q));
       return prs.length ? [{ name: b.name ?? null, prs }] : [];
     } catch { return []; }
