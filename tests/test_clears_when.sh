@@ -238,6 +238,7 @@ console.log([
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(2, '2026-11-01T11:00:00Z', 'SUCCESS'), run(3, '2026-11-01T12:00:00Z', 'FAILURE')]))),
   JSON.stringify(checkCond({ ...c, checks: ['Flows image'] }, roll([run(46494184344, '2026-11-30T09:00:00Z', 'FAILURE', 11), run(46498092772, '2026-11-30T10:00:00Z', 'SUCCESS', 22), run(46494184344, '2026-11-30T11:00:00Z', 'FAILURE', 33)], { 11: 1, 22: 1, 33: 2 }))),
   p('gh pr view 991 --repo github.com/o/r --json state reports MERGED'), p('gh pr view 991 -R github.com/O/R reports MERGED', 'o/r'),
+  JSON.stringify(checkCond(c, roll([ok, { name: 'Grader image', status: 'COMPLETED', conclusion: 'SKIPPED' }]))),
 ].join('|'));
 ")
 check "DS-563 AC1 a gh pr view command reporting MERGED reads as that PR merged, in the repo it names" \
@@ -262,6 +263,8 @@ check "issue-1966 AC1-3 a re-run attempt of an older run that fails after a newe
   '[ "$(cut -d"|" -f20 <<< "$r")" = "{\"holds\":true,\"note\":\"at abcdef123, by \\\"Flows image\\\" run 46498092772 attempt 1\"}" ]'
 check "DS-563 AC1 a --repo with its host is the last two parts, and this repo's stores none" \
   '[ "$(cut -d"|" -f21,22 <<< "$r")" = "{\"kind\":\"pr-merged\",\"pr\":991,\"repo\":\"o/r\"}|{\"kind\":\"pr-merged\",\"pr\":991}" ]'
+check "DS-1651 a named check skipped at the head, as CI does on a draft, can never hold, so the park goes to the person" \
+  '[ "$(cut -d"|" -f23 <<< "$r")" = "{\"holds\":false,\"never\":\"\\\"Grader image\\\" skipped at abcdef123, as CI does on a draft: it runs only once the PR is undrafted or pushed to\"}" ]'
 # DS-1171: a checks-pass on a check the PR does not have, or on a §4 Pre-merge step, and a commit-on or
 # checks-pass waiting on the ticket's own commit not yet on origin.
 r=$(node --input-type=module -e "

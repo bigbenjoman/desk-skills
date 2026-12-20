@@ -15,7 +15,8 @@ are account-level, shared with the user's own sessions. Worker ports start **one
 "Preferred dev-server port" (`AUTOPILOT_PORT_FLOOR` overrides), skipping any port another ticket
 holds, a peer session claimed (`port-claims.mjs`, from its handshake), with the port lease kind on another session leases (`port-lease.mjs`), or anything bound. Where §4 Local database is set and §3 `db-per-ticket` allows, each ticket
 gets its own database; otherwise every §4 Database URL variable in its worktree is blanked, and a
-ticket that needs a database parks. Shared local services (§4 Local services: a search index, a cache) cannot be
+ticket that needs a database opens its draft PR and parks after it, waiting on CI's integration run
+(the Stage 4 worker contract file). Shared local services (§4 Local services: a search index, a cache) cannot be
 isolated, so workers park rather than rebuild them.
 
 Count a worker at ~0.5GB idle and ~3GB in its heavy stages (typecheck, lint and specs in its own

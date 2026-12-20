@@ -10,8 +10,9 @@ GitHub issue.
 
 **Granted (`jira-comment` is `yes`):** at Stage 8, write the comment and call `desk-jira comment`
 yourself, then print it under `JIRA COMMENT — posted`. Do not print `JIRA COMMENT — awaiting approval`
-and do not park for it. **Check idempotency first**: read existing comments and skip if the
-`(<TICKET>/desk-ticket)` marker is already there, so a re-run does not double-post. Transitioning to
+and do not park for it. **Check idempotency first**: read existing comments and skip only if one
+carries both the `<TICKET>/desk-ticket` marker and your PR's link, so a re-run does not double-post.
+Other desk comments (a priority note) carry the same marker, so the marker alone is not this comment. Transitioning to
 §4 Review state (`desk-env get review-state`; skip if it is `none`) works the same way under `jira-transition`, and field edits
 under `jira-edit`. `desk-jira link` and `unlink` are never yours, whatever `jira-edit` says: issue links are set
 interactively when an epic is written.

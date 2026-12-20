@@ -5,11 +5,8 @@
 // goto, close and cookies. Scratch HOME and config only.
 import {
   mkdirSync,
-  mkdtempSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import {
   dirname,
   join,
@@ -18,14 +15,14 @@ import {
   fileURLToPath,
   pathToFileURL,
 } from 'node:url';
+import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const throws = async (fn) => { try { await fn(); return null; } catch (e) { return e.message; } };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const T = mkdtempSync(join(tmpdir(), 'test-preview-bypass.'));
-process.on('exit', () => rmSync(T, { recursive: true, force: true }));
+const T = scratch('test-preview-bypass.');
 for (const k of ['DESK_CONFIG', 'DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_CONFIG_FILE']) delete process.env[k];
 process.env.HOME = join(T, 'home');
 mkdirSync(join(T, 'home', 'tokens'), { recursive: true });

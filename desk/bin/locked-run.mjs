@@ -180,9 +180,9 @@ async function cli(argv) {
   let out = r.words;
   if (r.env && lock === 'test' && !process.env.JEST_WORKER_CAP) {
     out = ['env', `JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}`, ...out];
-    const drops = capReach(ws);
+    const drops = capReach(ws, { cap: r.env.JEST_WORKER_CAP });
     console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; ${drops.length
-      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ}`}`);
+      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ} or sets maxWorkers at or under it`}`);
   }
   process.stdout.write(out.map((w) => `${w}\0`).join(''));
   return 0;
