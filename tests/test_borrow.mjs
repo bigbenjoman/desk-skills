@@ -840,7 +840,7 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('DS-1747 AC2 a red check a worker can fix still gets one', red(['tests', 'protected-path approval']), 'tests');
 }
 
-// DS-1774: two repos with ready work on a machine cap of 2. A freed slot goes to the repo whose last
+// Two repos with ready work on a machine cap of 2. A freed slot goes to the repo whose last
 // worker start is oldest, whichever repo's pass runs first, and every waiting pass names who it is held for.
 {
   const T0 = Date.parse('2026-12-19T00:00:00Z');

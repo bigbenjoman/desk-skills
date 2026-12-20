@@ -386,9 +386,8 @@ export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}
 // oldest last start (none first), then a named batch before the standing one, then this batch. Adds to
 // each claim's `got`.
 function dealSlots(free, claims) {
-  const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
   const urgentLeft = (c) => ((c.urgent ?? 0) > c.got ? 1 : 0);
-  const before = (a, b) => urgentLeft(b) - urgentLeft(a) || (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
+  const before = (a, b) => urgentLeft(b) - urgentLeft(a) || (a.running + a.got) - (b.running + b.got) || startedAt(a.last) - startedAt(b.last)
     || (a.batch == null) - (b.batch == null) || (b.self ? 1 : 0) - (a.self ? 1 : 0);
   for (let n = 0; n < free; n++) {
     const open = claims.filter((c) => c.got < c.want);
@@ -513,7 +512,7 @@ const machineCount = (machine, running, claimed) => `machine ${machine}: ${runni
 // priority comes before this batch's own number too, and so does one of equal priority from another
 // repo whose last worker start is older than this batch's (none oldest): whichever repo's pass runs
 // first after a worker exits, the slot is held for the repo that has waited longest, and once it
-// starts, its start is the newest and the next slot goes to the other (DS-1774). A sibling batch of
+// starts, its start is the newest and the next slot goes to the other. A sibling batch of
 // this repo is left to repoBudget, which deals the repo's §3b cap the same way.
 export function borrowPlan({ on, share, cap, running, wanted, others = [], machine, memory = null, held = null, lock = null, priority = 'normal', elsewhere = 0, slug = null, last = null }) {
   const base = Math.max(0, share - running);
