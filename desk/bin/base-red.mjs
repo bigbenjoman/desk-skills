@@ -179,6 +179,18 @@ export function readBaseNow({ repo, branch, checks = configChecks(branch).checks
 // cancelled is below the walk.
 const doneAs = (r, conclusion) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === conclusion;
 const skippedRun = (r) => doneAs(r, 'skipped');
+// A check's runs on one commit with only the newest completed pass or failure of them kept: a commit can
+// hold more than one (a second push run of its workflow, a second workflow with the same job), and a
+// failure a later run passed has not failed the check. Kept as they are where fewer than two are such
+// runs, or any of them has no completion time to order them by.
+const decisive = (r) => doneAs(r, 'success') || [...FAILED].some((c) => doneAs(r, c));
+export function newestDecided(mine) {
+  const d = mine.filter(decisive);
+  const at = d.map((r) => Date.parse(r?.completed ?? ''));
+  if (d.length < 2 || !at.every(Number.isFinite)) return mine;
+  const newest = d[at.indexOf(Math.max(...at))];
+  return mine.filter((r) => !decisive(r) || r === newest);
+}
 export function baseState({ required, branch, read, was = null }) {
   if (!required.length) return { state: 'none' };
   const unread = (why) => ({ state: 'unread', why });
@@ -193,7 +205,7 @@ export function baseState({ required, branch, read, was = null }) {
     // A read that fails after a check was found red leaves the base red: that failure stands.
     if (runs == null) { if (red.length) break; return unread(`the check runs on ${branch} at ${short(c.sha)} could not be read`); }
     for (const name of [...left]) {
-      const mine = runs.filter((r) => r?.name === name);
+      const mine = newestDecided(runs.filter((r) => r?.name === name));
       if (mine.length) seen.add(name);
       const st = runsState(mine);
       if (!st) {
@@ -518,6 +530,26 @@ const listOf = (v) => (Array.isArray(v) ? [...v].sort().join(',') : UNREAD);
 export const redSignature = (r) => (r?.checks ?? []).filter(Boolean).map((c) => [c.name, listOf(c.jobs), listOf(c.files)].join('|')).sort();
 // The `queue.mjs set` pair that stores red `r`'s signature on its repair's row.
 export const redSigField = (r) => `red_sig=${JSON.stringify(redSignature(r))}`;
+// The failed runs red `r` names, each by its Actions run id where its URL names one (a rerun of its
+// failed jobs keeps the id), else by the URL. The repair admitted for a red keeps them on its row (`red_runs`).
+const runKey = (url) => (url ? runIdFrom(url) ?? String(url) : null);
+export const redRuns = (r) => [...new Set((r?.checks ?? []).map((c) => runKey(c?.url)).filter(Boolean))];
+export const redRunsField = (r) => `red_runs=${JSON.stringify(redRuns(r))}`;
+// Both pairs the pass sets on a repair it admits for red `r`: its failure, for the cap, and its failed runs,
+// so a later red on the same run is held by it while it is parked (pass/base-repair-stalled.mjs).
+export const repairFields = (r) => [redSigField(r), redRunsField(r)];
+// The failed runs a repair's ticket file names: repairTicket's `run <url>` lines, and the `(run <url>)` of
+// each later red the pass appended to it. A row admitted before rows kept `red_runs` names its run only there.
+export const ticketRuns = (text) => [...new Set([...String(text ?? '').matchAll(/\brun (https?:\/\/[^\s,)]+)/g)].map((m) => runKey(m[1])))];
+// Repair `key`'s ticket file under state directory `state` ($DESK_STATE/tickets/<key>.md), null unread.
+export const repairTicketText = (state, key) => { try { return readFileSync(join(state, 'tickets', `${key}.md`), 'utf8'); } catch { return null; } };
+// Whether repair row `t` is of a failed run red `r` names: one it was admitted for (`red_runs`), told of
+// since (`red_again`, the pass's note of a later red), or named in its ticket file's text `text`
+// (ticketRuns). A row with none of them names no run, so it is of none.
+export function sameRun(t, r, text = null) {
+  const had = new Set([...(Array.isArray(t?.red_runs) ? t.red_runs.map(String) : []), ...redRuns(t?.red_again), ...ticketRuns(text)]);
+  return redRuns(r).some((k) => had.has(k));
+}
 // Whether merged repair `m` was of the failure red `r` fails on: the same checks, each with the same jobs
 // and files, where a part either side did not read (UNREAD) matches any.
 const parts = (e) => { const [name, ...rest] = String(e).split('|'); return { name, rest }; };
@@ -668,7 +700,7 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     },
     runs: (sha) => {
       const checks = condGet(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
-        (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null })) : null),
+        (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null, completed: r?.completed_at ?? null })) : null),
         cache, run, RUNS_JQ);
       if (!checks?.some((r) => runIdFrom(r.url))) return checks;
       // Read after the check runs, so every run a check run names already exists.
