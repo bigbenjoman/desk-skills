@@ -7,6 +7,7 @@
 //   text      the description: Jira wiki markup when wiki is true (render checks run), else markdown
 //   size      the Size field's value, '' or null when unset (a first line `Size: M` also counts);
 //             leave it out where a ticket has no size at all
+//   size_field, size_values  the Size field's id and the values Jira allows it, named in its refusal
 //   blocks    the keys this ticket has a Blocks link with, either direction
 //   blocked_by  the keys of those it is "blocked by"
 //   parent    the parent as desk-jira get --json gives it, or null
@@ -179,10 +180,10 @@ const OPERATOR = /\boperator\b|\bby hand\b|\bmanually\b|\bsigns? off\b|\bsign-of
 // so only what follows it is read for a person step. The clause, and each And/But line continuing it,
 // ends at its first stop or its first when/then ("then-current" is not one): whatever comes after,
 // a When/Then or an imperative, is the action. A stop that ends the line ends no clause, as nothing
-// follows it on that line.
+// follows it on that line, and a comma before "and" or "but" carries the setup on.
 const GIVEN_LINE = /^\W*(?:\d+\W+)?(?:AC\d+\W*)?given\b/i;
 const SETUP_LINE = /^\W*(?:and|but)\b/i;
-const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)(?:given|and|but)\b.*?(?=[,;:.](?!\W*$)|\b(?:when|then)\b(?!-))/i;
+const SETUP_CLAUSE = /^(\W*(?:\d+\W+)?(?:AC\d+\W*)?)(?:given|and|but)\b.*?(?=[;:.](?!\W*$)|,(?!\s*(?:and|but)\b)(?!\W*$)|\b(?:when|then)\b(?!-))/i;
 // A setup line whose clause does not end on it is all setup when its criterion's lines follow it,
 // and is read whole when it stands alone. Only such a line carries the Given onto an And/But line.
 const action = (s, next, setup) => {
@@ -255,7 +256,9 @@ export function lintTicket(t, { root, dir, ref, keyPattern = keyRegex() } = {}) 
 
   if ('size' in t && !/sub-?task/i.test(t.type ?? '')) {
     const first = lines.find((l) => l.trim()) ?? '';
-    if (!String(t.size ?? '').trim() && !SIZE_LINE.test(first)) add('blocking', 'size', 'Size is unset: set the Size field (XS, S, M, L or XL)');
+    const values = (t.size_values?.length ? t.size_values : ['XS', 'S', 'M', 'L', 'XL']).join(', ');
+    const fix = t.size_field ? `add ${t.size_field}=<value>, one of ${values}` : `set the Size field (${values.replace(/, (?=[^,]*$)/, ' or ')})`;
+    if (!String(t.size ?? '').trim() && !SIZE_LINE.test(first)) add('blocking', 'size', `Size is unset: ${fix}`);
   }
 
   const key = keyPattern ? `(?:${keyPattern})` : null;
