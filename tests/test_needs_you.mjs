@@ -1248,6 +1248,47 @@ const part = N.record({ word: 'fb1521', ticket: 'F-5', action: 'accept', reads: 
 t('DS-1521 AC2 accept on findings of which GitHub shows only some open names the one it did not post on', `${part.ok} ${ghCalls.length} ${/Not posted on src\/c\.ts:3 "P1 one; and two": GitHub shows no open thread matching it now/.test(part.line)}`, 'true 1 true');
 t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521 F-3: sent its 2 findings to a worker on PR #100 for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.');
 
+// ---- DS-1781 AC3: F-3 was at its fix-try limit (its own feedback route is stuck there); the person's
+// `fix` above requeued it, and the next pass spawns that try rather than recording it stuck again.
+{
+  const FT = await import('../desk/bin/fix-tries.mjs');
+  const { decidePrStatus } = await import('../desk/bin/pass/pr-status.mjs');
+  const { decideSpawn } = await import('../desk/bin/pass/spawn-loop.mjs');
+  const { readyToStart } = await import('../desk/bin/pass/shared.mjs');
+  const { applyFix } = await import('../desk/bin/pass/fix-tries-run.mjs');
+  const before = greenPr(100, { key: 'F-3', fix_tries: spentTries });
+  const threads = [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }];
+  t('DS-1781 AC3 before the fix, its own tries are spent: its feedback route is stuck', FT.feedbackFix(before, { pr: 100, head: 'h100', threads }).call, 'stuck');
+  // Each decision driven with `answer` giving back what its handler would.
+  const drive = (steps, answer) => { const acts = []; for (let r = steps.next(); !r.done; r = steps.next(answer(r.value))) acts.push(r.value); return acts; };
+  const prActs = drive(decidePrStatus({ tickets: { 'F-3': f3 }, dry: false, passAt: minsAgo(0), base: 'main', gate: { required: [], advisory: [] },
+    openPrs: () => [{ number: 100, headRefName: f3.branch ?? 'fix/F-3', baseRefName: 'main', title: 'F-3: fix' }] }), (a) => (a.type === 'read-pr' ? { ...f3.pr_status, pr: 100 } : undefined));
+  t('DS-1781 AC3 the next pass\'s PR status step neither finishes its try, adopts it nor lists its PR for the fix tries',
+    JSON.stringify([prActs.filter((a) => ['fix-finished', 'adopt'].includes(a.type)).length, prActs.at(-1).undrafted.length]), '[0,0]');
+  t('DS-1781 AC3 it is ready to start, with the person\'s try on it', `${readyToStart(f3)} ${FT.personUnstarted(f3.fix)}`, 'true true');
+  const reads = { 'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: false, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
+    'claim-upload': { ok: true, up: null }, 'read-repos': [], login: { login: { name: 'a' }, vars: {}, row: 'login=null', line: '' },
+    setup: { wt: '/wt/F-3', kept: true, renamed: '', ok: true, exitOk: true, out: '', retried: '' } };
+  const spawnActs = drive(decideSpawn({ t: f3, at: minsAgo(0), dry: false, stop: false, attempts: 0, slots: 2, cloudAttempts: 0, cloudSlots: 0, cloudRunning: 0, cloudLimit: 0, cloudHeld: false,
+    rerun: false, resume: false, handoff: false, dbDown: false, dbUp: false, fetchLimit: '60' }), (a) => (Object.hasOwn(reads, a.type) ? reads[a.type] : undefined));
+  t('DS-1781 AC3 and the spawn starts its worker', `${spawnActs.at(-1).type} ${spawnActs.at(-1).how}`, 'start local');
+  // A pass that read F-3 before the record, and reaches its fix tries after it, writes no stuck over it.
+  const log = [];
+  const ctx = { PASS_AT: minsAgo(0), out: [], queue: () => queueOf('fb1521'), q: (...a) => log.push(a), sayWait: (...a) => log.push(a) };
+  applyFix(ctx, before, 100, 'h100', FT.feedbackFix(before, { pr: 100, head: 'h100', threads }));
+  t('DS-1781 AC1 a pass that read it before the fix leaves it to the try, recording no stuck', `${log.length} ${/left to the fix try queued for it/.test(ctx.out[0])}`, '0 true');
+}
+// DS-1781 AC2: a person's try the queue does not read back as sent is said so, with why.
+{
+  const { notQueued } = await import('../desk/bin/fix-tries.mjs');
+  const sent = { kind: 'feedback', person: true };
+  t('DS-1781 AC2 triaged with the try on it, it is sent', notQueued({ state: 'triaged', fix: sent }, sent), null);
+  t('DS-1781 AC2 parked behind a blocker, it says what holds it', notQueued({ state: 'parked', park: { question: 'held by orchestrator: blocked by F-9' }, fix: sent }, sent),
+    'the queue shows it parked after the requeue (held by orchestrator: blocked by F-9), so its worker starts only once that clears');
+  t('DS-1781 AC2 with the try finished, it is not sent', notQueued({ state: 'triaged', fix: { ...sent, finished: 'x' } }, sent), 'the queue shows a finished feedback try on it after the requeue, so no worker takes the one sent');
+  t('DS-1781 AC2 an unread queue is not taken as sent', /could not be read back/.test(notQueued(null, sent)), true);
+}
+
 // ---- DS-351 AC2: an epic admitted with no session waits on its drafted plan as one item, and its
 // children held behind it are not items of their own.
 const planQ = 'feature plan awaiting your answer: the spine and owner table for P-1 are drafted, with 2 children held behind it: read /s/plan.md, then start, edit or discard it';
