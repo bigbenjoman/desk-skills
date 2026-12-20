@@ -1884,7 +1884,7 @@ function watchOrStart(state, batches) {
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
   // Read every tick, whatever this round's passes asked: a driver that died, or one stopped for a batch's
-  // archive, would otherwise wait on a pass that asks again, which an unchanged batch may not run (DS-1797).
+  // archive, would otherwise wait on a pass that asks again, which an unchanged batch may not run.
   const owed = holder || driverWanted ? [] : owedBatches(batches);
   if (!holder && (driverWanted || standingWantsDriver(batches) || owed.length)) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its

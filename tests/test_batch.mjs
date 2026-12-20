@@ -722,6 +722,19 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   q5({ 'X-53': { key: 'X-53', state: 'queued' } }, { promotion: undefined }); told();
   a = ask({});
   t('DS-1797 AC1 a ticket waiting to run in a batch with no promotion lifts it too', `${existsSync(stopFile)} ${lifted(a, 'X-53 waits to run in it')}`, 'false true');
+  // A shut batch keeps the tickets its archive parked; a promotion read that fails must not read them as
+  // work, or the stop is lifted and the next clean read stops the repo's driver again.
+  q5({ 'X-54': { key: 'X-54', state: 'parked', park: { question: 'left in batch X-5 after its promotion PR #9 closed' } } }); told();
+  a = ask({});
+  t('DS-1797 AC1 an unread promotion keeps the stop on a batch whose tickets the archive parked', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
+  q5({ 'X-55': { key: 'X-55', state: 'queued' } }); told();
+  a = ask({});
+  t('DS-1797 AC1 an unread promotion keeps the stop on a ticket waiting to run too', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
+  a = ask({ 9: 'OPEN' });
+  t('DS-1797 AC1 and the same batch read for certain lifts it', `${existsSync(stopFile)} ${a.woke} ${lifted(a, 'X-55 waits to run in it')}`, 'false 1 true');
+  q5({ 'X-54': { key: 'X-54', state: 'parked', park: { question: 'left in batch X-5 after its promotion PR #9 closed' } } }); told();
+  a = ask({ 9: 'CLOSED' });
+  t('DS-1797 AC1 a ticket the archive parked is never work that lifts the stop', `${existsSync(stopFile)} ${a.woke}`, 'true 0');
   rmSync(dirname(namedQ('X-5')), { recursive: true, force: true });
   rmSync(S, { recursive: true, force: true });
 }

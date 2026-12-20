@@ -324,7 +324,7 @@ const finishedBy = (q, open) => {
 export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
 // The PRs of queue `q`'s done tickets still open as far as its record says, asking GitHub nothing: no
 // merge or close recorded on the ticket (recordedState) or in the pass's last read of the PR. -> ['#12', …]
-export const unmergedOnRecord = (q) => ownRows(q)
+const unmergedOnRecord =(q) => ownRows(q)
   .filter((t) => t.state === 'done' && t.result?.pr != null && !recordedState(t) && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state))
   .map((t) => `#${t.result.pr}`);
 // The PRs of batch `b` (queue `q`, merge grant `grant`) that wait on the repo's merge driver: the unmerged

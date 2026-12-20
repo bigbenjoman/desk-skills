@@ -236,10 +236,14 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     if (p == null || ps != null) markReady(b.state, false, now);
     // A batch with work again keeps no stop told for its archive (liftStop). Only work read for certain
     // lifts it: a read that failed (an unread PR, git) keeps it, so a flaky read never lifts a stop the
-    // next tick tells again, stopping the repo's driver each time.
+    // next tick tells again, stopping the repo's driver each time. A running ticket is work whatever the
+    // promotion reads; anything else counts only once the promotion read for certain, and a ticket the
+    // archive parked (LEFT_PREFIX) never waits to run here.
+    const promotionRead = p == null || (ps != null && (ps !== 'MERGED' || pAt() != null));
     lines.push(...liftStop(b, () => {
-      const at = (s) => rows.filter((t) => t.state === s).map((t) => t.key);
+      const at = (s) => rows.filter((t) => t.state === s && !String(t.park?.question ?? '').startsWith(LEFT_PREFIX)).map((t) => t.key);
       if (at('running').length) return `${at('running').join(', ')} runs in it`;
+      if (!promotionRead) return null;
       const waiting = WAITING.filter((s) => s !== 'running').flatMap(at);
       if (waiting.length) return `${waiting.join(', ')} waits to run in it`;
       if (ps === 'OPEN') return `its promotion PR #${p} is open`;
@@ -396,8 +400,8 @@ function readStopped(state) {
   try { const v = JSON.parse(readFileSync(join(state, STOPPED), 'utf8')); return Number.isInteger(v?.pid) ? v : null; } catch { return null; }
 }
 // The repo's driver skips a batch while that stop stands (batches.mjs sweepSkip), so a batch that has work
-// again after it (a ticket admitted or run, a PR opened into its base) would wait on no driver for good
-// (DS-1797). The stop goes, and the repo's driver is woken through the standing batch's wake, which its
+// again after it (a ticket admitted or run, a PR opened into its base) would wait on no driver for good.
+// The stop goes, and the repo's driver is woken through the standing batch's wake, which its
 // pause watches, so it covers the batch from its next sweep. `workAgain()`: what the batch has to do
 // again, or null when nothing is read for certain; read only where a stop stands. -> report lines.
 function liftStop(b, workAgain, wake) {

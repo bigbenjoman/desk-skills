@@ -163,8 +163,9 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
-  // The row above is owed only while a driver is recorded running, so a driver that died or was stopped
-  // for an archive left it n/a while children waited (DS-1797): this one reads each batch now.
+  // The row above is owed only while a driver is recorded running, so it misses one that died or was
+  // stopped for an archive: this one reads each batch. Only PRs the repo's driver is meant to merge count
+  // (driverOwed), and the window leaves the tick that restarts a driver time to do so.
   { id: 'merge-driver-live', what: 'a batch with ticket PRs still to merge has a live merge driver', source: 'docs/guide/autopilot.md "A batch with ticket PRs still to merge always has a live merge driver"',
     window: '15m', evidence: { kind: 'live', check: 'unownedBatches', words: 'a live merge driver for each batch with ticket PRs still to merge' }, when: SUPERVISED },
   // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
