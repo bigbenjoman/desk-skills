@@ -29,6 +29,9 @@ export AUTOPILOT_PERSON_USE=off
 # And its worker-cap reading (worker-cap.mjs), which reads this machine's real memory and rewrites the
 # machine profile: test_worker_cap.mjs tests it on fixtures.
 export AUTOPILOT_WORKER_CAP=off
+# And the supervisor's machine load record (machine-load.mjs), which reads this machine and writes to its
+# shared machine folder: test_machine_load.mjs tests it on fixtures.
+export AUTOPILOT_MACHINE_LOAD=off
 # And a base that is only behind main syncs on every pass, as the suites' passes move main between
 # them: tests/test_pass_batch_base.mjs tests the sync interval on its decision.
 export AUTOPILOT_BASE_SYNC_HOURS=0

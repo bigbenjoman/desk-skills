@@ -2224,16 +2224,19 @@ function linuxMeminfo() {
     return m.MemTotal ? m : null;
   } catch { return null; }
 }
+// vm_stat's text as bytes: { free, inactive, speculative, purgeable }.
+export function parseVmStat(out) {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1] ?? 4096);
+  const pages = (label) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0) * pageSize;
+  return {
+    free: pages('Pages free'), inactive: pages('Pages inactive'),
+    speculative: pages('Pages speculative'), purgeable: pages('Pages purgeable'),
+  };
+}
 function macVmStat() {
   try {
     const out = outOrNull(runOnce('vm_stat'));
-    if (out == null) return null;
-    const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1] ?? 4096);
-    const pages = (label) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0) * pageSize;
-    return {
-      free: pages('Pages free'), inactive: pages('Pages inactive'),
-      speculative: pages('Pages speculative'), purgeable: pages('Pages purgeable'),
-    };
+    return out == null ? null : parseVmStat(out);
   } catch { return null; }
 }
 export function availableGiB() {

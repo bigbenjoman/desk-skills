@@ -1,0 +1,135 @@
+// The machine's load record: each supervisor tick, at most every SAMPLE_EVERY_MS, appends one sample of
+// this computer to load.jsonl in the machine folder (leases.mjs leaseDir, shared by every repo's
+// supervisor): load (1 minute), cores, memory available, compressed memory, swap used, free disk and the
+// workers running here across every repo's batches. Each reading that cannot be taken (a command that
+// fails, times out or is missing) is null, and the rest are kept. The same tick rolls each finished UTC
+// hour up into load-hourly.jsonl, the median and maximum of every measure, then drops raw samples older
+// than RAW_KEEP_DAYS, never one in an hour not yet rolled up; hourly rows are kept HOURLY_KEEP_DAYS.
+// It only records: nothing reads these files to change the worker cap or admission.
+import { otherQueues, runningIn } from './borrow.mjs';
+import { parseVmStat } from './desk-env.mjs';
+import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { leaseDir, sampleLoad } from './leases.mjs';
+import { parseMeminfo } from './machine.mjs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { availableParallelism, homedir } from 'node:os';
+import { join } from 'node:path';
+
+export const SAMPLE_EVERY_MS = 5 * 60 * 1000;
+export const RAW_KEEP_DAYS = 7;
+export const HOURLY_KEEP_DAYS = 400;
+// The longest one command may take: a reading that does not answer in time is null.
+const RUN_TIMEOUT_MS = 2000;
+const GIB = 2 ** 30;
+const DAY_MS = 86_400_000;
+export const MEASURES = ['load_1m', 'cores', 'mem_avail_gb', 'compressed_gb', 'swap_used_gb', 'disk_free_gb', 'workers'];
+
+export const sampleFile = (dir = leaseDir()) => join(dir, 'load.jsonl');
+export const hourlyFile = (dir = leaseDir()) => join(dir, 'load-hourly.jsonl');
+const lockFile = (dir) => join(dir, 'load.lock');
+
+const runQuiet = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+const round2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
+
+// Free space, in GiB, from `df -Pk <path>`'s text: its last line's Available column (1024-byte blocks).
+export function parseDf(text) {
+  const m = /\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s/.exec(String(text ?? '').trim().split('\n').at(-1) ?? '');
+  return m ? round2(Number(m[3]) * 1024 / GIB) : null;
+}
+
+// The workers running on this computer across every repo's batches (borrow.mjs runningIn: not those in a
+// cloud session); a queue that cannot be read counts none.
+export const machineWorkers = (queues = otherQueues({ seen: true })) => queues.filter((o) => !o.error)
+  .reduce((n, o) => n + runningIn(o.q), 0);
+
+// One sample of this computer now. `run`, `read`, `cores` and `workers` are tests'; each reading that
+// throws or cannot be parsed is null.
+export function takeSample({ now = Date.now(), platform = process.platform, run = runQuiet, read = (p) => readFileSync(p, 'utf8'),
+  proc = '/proc', disk = homedir(), cores = availableParallelism, workers = machineWorkers } = {}) {
+  const tryOr = (fn) => { try { return fn(); } catch { return null; } };
+  const load = sampleLoad({ platform, proc, run, read });
+  const avail = platform === 'linux'
+    ? tryOr(() => { const m = parseMeminfo(read(join(proc, 'meminfo'))); return m.MemAvailable == null ? null : m.MemAvailable / GIB; })
+    : platform === 'darwin'
+      ? tryOr(() => {
+        const out = run('vm_stat', []);
+        if (!/Pages free:/.test(String(out))) return null;
+        const v = parseVmStat(out);
+        return (v.free + v.inactive + v.speculative + v.purgeable) / GIB;
+      })
+      : null;
+  return {
+    at: new Date(now).toISOString(),
+    load_1m: load.load_1m,
+    cores: tryOr(() => { const n = Number(cores()); return Number.isInteger(n) && n > 0 ? n : null; }),
+    mem_avail_gb: round2(avail),
+    compressed_gb: load.compressed_gb,
+    swap_used_gb: load.swap_used_gb,
+    disk_free_gb: tryOr(() => parseDf(run('df', ['-Pk', disk]))),
+    workers: tryOr(() => { const n = Number(workers()); return Number.isInteger(n) && n >= 0 ? n : null; }),
+  };
+}
+
+const readLines = (file) => {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+};
+const hourOf = (at) => String(at).slice(0, 13);
+
+const median = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return round2(s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2);
+};
+
+// Each UTC hour of `samples` before `beforeHour` and after `afterHour` (hours as `YYYY-MM-DDTHH`, either
+// may be null), in order: { hour, samples, <measure>: { median, max } }, nulls left out of each figure.
+export function rollup(samples, { afterHour = null, beforeHour = null } = {}) {
+  const byHour = new Map();
+  for (const s of samples) {
+    const h = hourOf(s?.at ?? '');
+    if (h.length !== 13 || (afterHour && h <= afterHour) || (beforeHour && h >= beforeHour)) continue;
+    if (!byHour.has(h)) byHour.set(h, []);
+    byHour.get(h).push(s);
+  }
+  return [...byHour.keys()].sort().map((hour) => {
+    const rows = byHour.get(hour);
+    const row = { hour, samples: rows.length };
+    for (const k of MEASURES) {
+      const xs = rows.map((r) => r[k]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+      row[k] = { median: median(xs), max: xs.length ? round2(Math.max(...xs)) : null };
+    }
+    return row;
+  });
+}
+
+// The tick's step, in machine folder `dir`: a sample when SAMPLE_EVERY_MS has passed since the last
+// (the sample file's mtime), then every finished hour not yet rolled up, then the raw file trimmed.
+// Another process holding the lock skips it. -> { sampled, rolled } (rolled: hours rolled up), or null
+// when it did nothing.
+export function loadTick({ dir = leaseDir(), now = Date.now(), sample = takeSample } = {}) {
+  let last = 0;
+  try { last = statSync(sampleFile(dir)).mtimeMs; } catch { /* no sample yet */ }
+  if (now - last < SAMPLE_EVERY_MS) return null;
+  mkdirSync(dir, { recursive: true });
+  if (tryLockFile(lockFile(dir)) !== true) return null;
+  try {
+    try { last = statSync(sampleFile(dir)).mtimeMs; } catch { last = 0; }
+    if (now - last < SAMPLE_EVERY_MS) return null;
+    appendFileSync(sampleFile(dir), `${JSON.stringify(sample({ now }))}\n`);
+    const samples = readLines(sampleFile(dir));
+    const hourly = readLines(hourlyFile(dir));
+    const rolledTo = hourly.at(-1)?.hour ?? null;
+    const fresh = rollup(samples, { afterHour: rolledTo, beforeHour: hourOf(new Date(now).toISOString()) });
+    const kept = hourly.filter((h) => Date.parse(`${h.hour}:00:00Z`) >= now - HOURLY_KEEP_DAYS * DAY_MS);
+    if (fresh.length || kept.length < hourly.length) writeTextAtomic(hourlyFile(dir), [...kept, ...fresh].map((h) => `${JSON.stringify(h)}\n`).join(''));
+    // A raw sample goes only once its hour is rolled up and it is past RAW_KEEP_DAYS.
+    const upTo = fresh.at(-1)?.hour ?? rolledTo;
+    const raw = samples.filter((s) => !(upTo && hourOf(s.at) <= upTo && Date.parse(s.at) < now - RAW_KEEP_DAYS * DAY_MS));
+    if (raw.length < samples.length) writeTextAtomic(sampleFile(dir), raw.map((s) => `${JSON.stringify(s)}\n`).join(''));
+    return { sampled: true, rolled: fresh.length };
+  } finally { unlockFile(lockFile(dir)); }
+}

@@ -1,0 +1,138 @@
+// suite: machine load record (a sample every 5 minutes, the hourly rollup, a reading that cannot be taken, rotation)
+// layer: L1
+// covers: desk/bin/machine-load.mjs
+// machine-load.mjs on stubbed sysctl, vm_stat and df output (darwin) and /proc text (linux), with a
+// fixed clock and a scratch machine folder.
+import {
+  RAW_KEEP_DAYS,
+  hourlyFile,
+  loadTick,
+  parseDf,
+  rollup,
+  sampleFile,
+  takeSample,
+} from '../desk/bin/machine-load.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'NOT OK'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const lines = (file) => readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const MIN = 60_000;
+const T0 = Date.parse('2026-12-21T09:00:00Z');
+
+const sysctl = ['vm.loadavg: { 9.50 8.00 7.00 }', 'kern.memorystatus_level: 40', 'kern.memorystatus_vm_pressure_level: 1',
+  `vm.compressor_bytes_used: ${3 * 2 ** 30}`, 'hw.memsize: 25769803776', 'vm.swapusage: total = 4096.00M  used = 2048.00M  free = 2048.00M  (encrypted)'].join('\n');
+const vmStat = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', 'Pages free:                               65536.',
+  'Pages active:                            100000.', 'Pages inactive:                           131072.', 'Pages speculative:                         32768.',
+  'Pages purgeable:                           32768.'].join('\n');
+const df = 'Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    971350180 600000000 104857600    86%    /System/Volumes/Data\n';
+const mac = { sysctl, vm_stat: vmStat, df };
+const macRun = (outs) => (cmd) => { if (!(cmd in outs)) throw Object.assign(new Error(`spawnSync ${cmd} ENOENT`), { code: 'ENOENT' }); return outs[cmd]; };
+const fixed = { cores: () => 12, workers: () => 3 };
+
+// AC1: one sample carries each measure.
+t('AC1 on darwin the sample has load, cores, memory available, compressed, swap, free disk and workers',
+  takeSample({ now: T0, platform: 'darwin', run: macRun(mac), disk: '/Users/x', ...fixed }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: 4, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: 100, workers: 3 });
+const calls = [];
+takeSample({ now: T0, platform: 'darwin', run: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return macRun(mac)(cmd); }, disk: '/Users/x', ...fixed });
+t('AC1 on darwin free disk is read with df -Pk on the disk given', calls.filter((c) => c.startsWith('df')), ['df -Pk /Users/x']);
+const proc = {
+  '/p/loadavg': '3.25 2.00 1.00 2/1234 5678\n',
+  '/p/meminfo': 'MemTotal:       16777216 kB\nMemFree:         1048576 kB\nMemAvailable:    6291456 kB\nSwapTotal:       2097152 kB\nSwapFree:        1572864 kB\nZswap:            262144 kB\n',
+};
+const read = (p) => { if (!(p in proc)) throw new Error(`ENOENT ${p}`); return proc[p]; };
+t('AC1 on linux the sample reads /proc and df',
+  takeSample({ now: T0, platform: 'linux', proc: '/p', read, run: macRun({ df }), ...fixed }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 3.25, cores: 12, mem_avail_gb: 6, compressed_gb: 0.25, swap_used_gb: 0.5, disk_free_gb: 100, workers: 3 });
+t('AC1 df: the Available column of its last line, in GiB', [parseDf(df), parseDf('Filesystem 1024-blocks Used Available Capacity Mounted on\nmap auto_home 0 0 0 100% /System/Volumes/Data/home'), parseDf('')], [100, 0, null]);
+
+// AC3: a reading that cannot be taken is null, and the rest are kept.
+t('AC3 on darwin with vm_stat and df missing those two are null',
+  takeSample({ now: T0, platform: 'darwin', run: macRun({ sysctl }), disk: '/d', ...fixed }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: 9.5, cores: 12, mem_avail_gb: null, compressed_gb: 3, swap_used_gb: 2, disk_free_gb: null, workers: 3 });
+t('AC3 on darwin with every command failing and the worker count unreadable every reading but cores is null',
+  takeSample({ now: T0, platform: 'darwin', run: macRun({}), disk: '/d', cores: () => 8, workers: () => { throw new Error('queue unreadable'); } }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 8, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: null, workers: null });
+t('AC3 on darwin a vm_stat that prints nothing useful is null, not 0',
+  takeSample({ now: T0, platform: 'darwin', run: macRun({ ...mac, vm_stat: 'vm_stat: error\n' }), disk: '/d', ...fixed }).mem_avail_gb, null);
+t('AC3 on linux an unreadable /proc leaves load and memory null',
+  takeSample({ now: T0, platform: 'linux', proc: '/none', read, run: macRun({ df }), ...fixed }),
+  { at: '2026-12-21T09:00:00.000Z', load_1m: null, cores: 12, mem_avail_gb: null, compressed_gb: null, swap_used_gb: null, disk_free_gb: 100, workers: 3 });
+
+// AC1: the tick samples at most every 5 minutes.
+{
+  const dir = scratch('machine-load-');
+  let n = 0;
+  const sample = ({ now }) => ({ at: new Date(now).toISOString(), load_1m: ++n });
+  const first = loadTick({ dir, now: T0, sample });
+  // The file's mtime is when it was last written, which the clock below is read against.
+  utimesSync(sampleFile(dir), T0 / 1000, T0 / 1000);
+  const soon = loadTick({ dir, now: T0 + 4 * MIN, sample });
+  const later = loadTick({ dir, now: T0 + 5 * MIN, sample });
+  t('AC1 a tick appends one sample, one within 5 minutes appends none, one at 5 minutes appends another',
+    [first, soon, later, lines(sampleFile(dir)).map((s) => s.load_1m)], [{ sampled: true, rolled: 0 }, null, { sampled: true, rolled: 0 }, [1, 2]]);
+  writeFileSync(join(dir, 'load.lock'), JSON.stringify({ pid: process.ppid, since: new Date(Date.now() - 1000).toISOString() }));
+  utimesSync(sampleFile(dir), 0, 0);
+  t('AC1 a tick while another process holds the lock samples nothing', [loadTick({ dir, now: T0 + 20 * MIN, sample }), lines(sampleFile(dir)).length], [null, 2]);
+}
+
+// AC2: the hourly rollup.
+{
+  const at = (min) => new Date(T0 + min * MIN).toISOString();
+  const samples = [
+    { at: at(0), load_1m: 2, cores: 12, mem_avail_gb: 8, compressed_gb: 1, swap_used_gb: 0, disk_free_gb: 100, workers: 1 },
+    { at: at(5), load_1m: 10, cores: 12, mem_avail_gb: 4, compressed_gb: 3, swap_used_gb: null, disk_free_gb: 99, workers: 3 },
+    { at: at(10), load_1m: 4, cores: 12, mem_avail_gb: 6, compressed_gb: 2, swap_used_gb: 1, disk_free_gb: 98, workers: 2 },
+    { at: at(15), load_1m: 6, cores: 12, mem_avail_gb: null, compressed_gb: 2, swap_used_gb: 3, disk_free_gb: 97, workers: 4 },
+    { at: at(60), load_1m: 1, cores: 12, mem_avail_gb: 9, compressed_gb: 0, swap_used_gb: 0, disk_free_gb: 96, workers: 0 },
+  ];
+  const [h9, h10] = rollup(samples);
+  t('AC2 an hour has the median and maximum of each measure and of running workers, nulls left out', h9, {
+    hour: '2026-12-21T09', samples: 4, load_1m: { median: 5, max: 10 }, cores: { median: 12, max: 12 }, mem_avail_gb: { median: 6, max: 8 },
+    compressed_gb: { median: 2, max: 3 }, swap_used_gb: { median: 1, max: 3 }, disk_free_gb: { median: 98.5, max: 100 }, workers: { median: 2.5, max: 4 } });
+  t('AC2 each hour is its own row', h10.hour, '2026-12-21T10');
+  t('AC2 a measure with no reading in the hour is null', rollup([{ at: at(0), load_1m: null }])[0].load_1m, { median: null, max: null });
+  t('AC2 only hours after the last rolled and before the current one', rollup(samples, { afterHour: '2026-12-21T08', beforeHour: '2026-12-21T10' }).map((h) => h.hour), ['2026-12-21T09']);
+
+  const dir = scratch('machine-load-');
+  writeFileSync(sampleFile(dir), samples.slice(0, 4).map((s) => `${JSON.stringify(s)}\n`).join(''));
+  utimesSync(sampleFile(dir), 0, 0);
+  const sample = ({ now }) => ({ at: new Date(now).toISOString(), load_1m: 7 });
+  const tick = loadTick({ dir, now: T0 + 61 * MIN, sample });
+  t('AC2 the first tick in a new hour rolls up the finished hour, not the current one', [tick, lines(hourlyFile(dir)).map((h) => [h.hour, h.samples])], [{ sampled: true, rolled: 1 }, [['2026-12-21T09', 4]]]);
+  utimesSync(sampleFile(dir), 0, 0);
+  loadTick({ dir, now: T0 + 70 * MIN, sample });
+  t('AC2 a later tick in the same hour rolls nothing up again', lines(hourlyFile(dir)).length, 1);
+}
+
+// AC4: 30 days of samples, rotated, keep every hour's rollup.
+{
+  const dir = scratch('machine-load-');
+  const start = Date.parse('2026-11-21T00:00:00Z');
+  const days = 30;
+  const raw = [];
+  for (let m = 0; m < days * 24 * 60; m += 5) raw.push({ at: new Date(start + m * MIN).toISOString(), load_1m: (m / 5) % 7, workers: 1 });
+  writeFileSync(sampleFile(dir), raw.map((s) => `${JSON.stringify(s)}\n`).join(''));
+  utimesSync(sampleFile(dir), 0, 0);
+  const now = start + days * 24 * 60 * MIN;
+  const tick = loadTick({ dir, now, sample: ({ now: n }) => ({ at: new Date(n).toISOString(), load_1m: 1 }) });
+  const hourly = lines(hourlyFile(dir));
+  const kept = lines(sampleFile(dir));
+  t('AC4 every one of the 30 days\' 720 hours is rolled up', [tick.rolled, hourly.length, hourly[0].hour, hourly.at(-1).hour], [720, 720, '2026-11-21T00', '2026-12-20T23']);
+  t('AC4 each hour holds all 12 of its samples', hourly.every((h) => h.samples === 12), true);
+  t(`AC4 raw samples older than ${RAW_KEEP_DAYS} days are dropped once rolled up`,
+    [kept[0].at, kept.at(-1).at, kept.length], [new Date(now - RAW_KEEP_DAYS * 24 * 60 * MIN).toISOString(), new Date(now).toISOString(), RAW_KEEP_DAYS * 24 * 12 + 1]);
+  utimesSync(sampleFile(dir), 0, 0);
+  loadTick({ dir, now: now + 60 * MIN, sample: ({ now: n }) => ({ at: new Date(n).toISOString(), load_1m: 1 }) });
+  t('AC4 a later rotation keeps the 30 days already rolled up and adds the next hour', [lines(hourlyFile(dir)).length, lines(hourlyFile(dir))[0].hour], [721, '2026-11-21T00']);
+}
+
+if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
+console.log('all checks passed');
