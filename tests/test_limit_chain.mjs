@@ -6,6 +6,7 @@ import {
   writeFallbackState,
 } from '../desk/bin/fallback-state.mjs';
 import { GO } from '../desk/bin/logins.mjs';
+import { parseConfigFile } from '../desk/bin/desk-env.mjs';
 import {
   chainAfter,
   chainBefore,
@@ -44,7 +45,12 @@ const on = (order) => ({ on: true, order, problem: null });
 const gate = (g) => async () => g;
 const free = { why: null, kind: null, resetsAt: null };
 const codexOk = () => ({ unusable: null, until: null });
-const walk = (order, { go = free, codex = codexOk, s = subs } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, now: NOW });
+const walk = (order, { go = free, codex = codexOk, s = subs, goConfig = null } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, goConfig, now: NOW });
+const config = (cell) => {
+  const file = join(scratch('limit-chain-config-'), 'config.md');
+  writeFileSync(file, cell == null ? '# no §3\n' : `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`);
+  return parseConfigFile(file);
+};
 const claude = { type: 'five_hour', resetsAt: secs(2) };
 const EMPTY_PREV = { active: null, since: null, claude_back_at: null, hold: null, skipped: [] };
 
@@ -77,6 +83,14 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a Go row without a Go model is skipped', /not an OpenCode Go model/.test(f.skipped[0].why), true);
   const g = await walk(['go'], { go: { why: 'key refused (401)', kind: 'key', resetsAt: null } });
   t('a refused Go key is skipped with no time back', j([g.pick, g.skipped[0].at, /has key refused/.test(g.skipped[0].why)]), j([null, null, true]));
+  const denied = await walk(['go', 'codex'], { goConfig: config('`no`') });
+  t('DS-1819 AC1/AC4 opencode-go no skips usable Go, names the row, and takes Codex', j([denied.pick?.vendor, /config §3 opencode-go/.test(denied.skipped[0]?.why)]), j(['codex', true]));
+  for (const [name, goConfig] of [['unset', config(null)], ['not naming the model', config('`other eu zero-retention`')]]) {
+    const w = await walk(['go', 'codex'], { goConfig });
+    t(`DS-1819 AC1 opencode-go ${name} skips Go and takes Codex`, j([w.pick?.vendor, /config §3 opencode-go/.test(w.skipped[0]?.why)]), j(['codex', true]));
+  }
+  const allowed = await walk(['go', 'codex'], { goConfig: config('`kimi-k2 eu zero-retention`') });
+  t('DS-1819 AC1 a row naming the subscription model keeps Go eligible', allowed.pick?.vendor, 'go');
 }
 
 // The decision.

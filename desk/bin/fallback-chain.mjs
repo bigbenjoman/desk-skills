@@ -67,14 +67,16 @@ function pick(subs, vendor) {
   return { sub, subscription: sub ? { n: sub.n, name: sub.name } : null };
 }
 
-export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings } = {}) {
+export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings, config = undefined } = {}) {
+  const parsed = config === undefined ? E.parseConfig() : config;
+  const goConfig = parsed?.exists ? parsed : null;
   const s = subs ?? E.readSubs(L);
   const st = state ?? (() => { try { return readFallbackState(); } catch { return { ...EMPTY, skipped: [] }; } })();
   const vendors = profile.order.map((vendor) => {
     const { sub, subscription } = pick(s, vendor);
     const skipped = (st.skipped ?? []).find((x) => x?.vendor === vendor);
     const r = { ...readings, ...read };
-    const before = vendorSkip(vendor, sub, { now });
+    const before = vendorSkip(vendor, sub, { goConfig, now });
     if (vendor === 'codex' && !before) {
       const walked = recent(st, now) && (!!skipped || st.active === 'codex');
       if (walked && skipped) return { vendor, label: VENDOR_LABEL[vendor], usable: false, why: String(skipped.why ?? ''), checked: true, subscription };
@@ -82,7 +84,7 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
       if (walked) return { vendor, label: VENDOR_LABEL[vendor], usable: !own, why: own?.why ?? null, checked: true, subscription };
       return { vendor, label: VENDOR_LABEL[vendor], usable: !own, why: own?.why ?? NOT_CHECKED, checked: false, subscription };
     }
-    const own = before ?? (vendor === 'go' ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), now }) : null);
+    const own = before ?? (vendor === 'go' ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), goConfig, now }) : null);
     const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, checked: true, subscription };
   });
