@@ -710,8 +710,10 @@ function everyCallRefused(calls, held) {
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
+// The buffer is raised past Node's 1 MiB default: the open-PR list carries each PR's body (liveShot),
+// and a list cut off there would read as GitHub not answering, leaving the pr-images row unread.
 function ghJson(args) {
-  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 << 20 });
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
