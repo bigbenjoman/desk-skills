@@ -463,6 +463,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
+  if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return undefined; }
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.

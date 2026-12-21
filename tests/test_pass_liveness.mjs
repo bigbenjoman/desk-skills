@@ -96,6 +96,18 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
 }
 
+// DS-1853: a rebuild try's hand-off whose landing waits (a busy preview slot) is queued as handed off,
+// not parked, and the wait is said: its spawn lands it first.
+{
+  const state = stateDir();
+  brief(state);
+  const { ctx, rec } = liveCtx(state, { git: () => 'abc123' });
+  ctx.handoffRefusal = () => ({ wait: 'its worktree is on rebuild-2872-4, …, which was not landed on task/K-1-x (its preview slot is busy)', cause: 'slot' });
+  handedOff(ctx, { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x' }, '4b', { log: LOG, h: H, imgs: null, stopped: '' });
+  t('DS-1853 a landing that waits does not park the hand-off', `${ctx.report.parked.length} ${rec.q[0]?.[0]} ${rec.q[0]?.includes('handoff=pending')}`, '0 set true');
+  t('DS-1853 and says the wait', j(rec.waits), j([['slot', 'K-1: its worktree is on rebuild-2872-4, …, which was not landed on task/K-1-x (its preview slot is busy); its Stage 4b session waits until it lands']]));
+}
+
 // AC3: a handoff to a stage no session starts at parks, naming it.
 {
   const state = stateDir();

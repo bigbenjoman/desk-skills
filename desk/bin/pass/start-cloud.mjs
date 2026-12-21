@@ -270,6 +270,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   let handedOn = null;
   if (handoff) {
     const { stage, refused } = handoffStart(t);
+    if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return; }
     if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
       commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });

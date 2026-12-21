@@ -752,6 +752,35 @@ export function landingRefusal(f, { perm, tip, behind }) {
   if (tip === f.head || behind) return `${REBUILD_REF(f)} holds nothing past the head the try was made at (${String(f.head).slice(0, 12)}), so pushing it would only rewind the PR`;
   return null;
 }
+// The ticket's fix_tries with its running conflict try marked finished at `at`, as the merge driver times
+// the hold behind a repair from it; null for a try of another kind (pass/pr-status.mjs fix-finished).
+export const finishedTries = (t, at) => (t.fix.kind === 'conflict'
+  ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: at } : x))
+  : null);
+// A rebuild try's worker that hands off (AUTOPILOT_HANDOFF) before its try has finished leaves its
+// worktree on REBUILD_REF (DS-1853). Its hand-off (pass.mjs handoffRefusal, through handoffTarget's
+// `land`) lands the rebuild as a finished try's is landed (`land`: pass.mjs landRebuild, given where its
+// lines go), and the try is then finished (`set`: the queue fields, at `at`), so the next session starts
+// on the PR's branch. -> undefined where `on` is not this ticket's unfinished rebuild try's branch, or
+// nothing was tried (a dry run); null once landed; { wait, cause } for a landing left to retry
+// (landingRetries); else why it was not landed.
+export function landAtHandoff(t, on, { land, set, say, at }) {
+  const f = t?.fix;
+  if (!f || f.finished || on !== REBUILD_REF(f) || !rebuildPush(t)) return undefined;
+  let landed = null, refused = null;
+  const retry = land({ said: (cause, line) => { refused = { cause, line }; }, done: (line) => { landed = line; } });
+  if (landed) {
+    const tries = finishedTries(t, at);
+    set([`fix.finished=${at}`, ...(tries ? [`fix_tries=${JSON.stringify(tries)}`] : [])]);
+    f.finished = at;
+    if (tries) t.fix_tries = tries;
+    say(`${landed}, as its worker handed off from ${on}: the try is finished, and the hand-off goes on from ${t.branch}`);
+    return null;
+  }
+  if (!refused) return undefined;
+  const why = `its worktree is on ${on}, the rebuild branch of its unfinished fix try on PR #${f.pr}, which was not landed on ${t.branch} (${refused.line.replace(`${t.key}: `, '')})`;
+  return retry ? { wait: why, cause: refused.cause } : why;
+}
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
 // Once a review fix try ran, the one diagnosis try goes before it, as on the fixed cap (diagnoseRed).
