@@ -131,12 +131,13 @@ describe('screen history', () => {
     function Cold() {
       const [ready, setReady] = useState(false);
       useEffect(() => { const timer = setTimeout(() => setReady(true), 0); return () => clearTimeout(timer); }, []);
-      return ready ? <div data-row="DS-1">Row</div> : <p>Loading</p>;
+      return ready ? <div data-row="DS-1" tabIndex={0}>Row</div> : <p>Loading</p>;
     }
     const entry = { values: {}, scroll: [[0, 420, 0]], focus: ['data-row', 'DS-1'] };
     const { container } = render(<div><HistoryScreen entry={entry}><Cold /></HistoryScreen></div>);
-    await waitFor(() => expect(container.firstChild.scrollTop).toBe(420));
-    expect(document.activeElement).toBe(screen.getByText('Row'));
+    const row = await screen.findByText('Row');
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(container.firstChild.scrollTop).toBe(420);
   });
 
   it('App opens kept data synchronously on back and forward, then refreshes without changing the selected id', async () => {

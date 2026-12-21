@@ -234,12 +234,14 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
       await store.put(rows);
       for (const r of rows) { written.set(r.hash, r.at); latest.delete(r.hash); }
       const drop = overCap(await store.meta(), cap);
-      if (drop.length) { await store.del(drop); for (const h of drop) { written.delete(h); latest.delete(h); } }
+      if (drop.length) await store.del(drop);
     } catch { /* a full or refused database only loses the copy */ }
   };
   return {
     persistClient(c) {
       for (const q of c.clientState.queries) {
+        // Evicting a disk record must not make an unchanged, older memory answer a new write.
+        if ((written.get(q.queryHash) ?? -1) >= q.state.dataUpdatedAt) continue;
         const held = latest.get(q.queryHash);
         if (!held || q.state.dataUpdatedAt >= held.state.dataUpdatedAt) latest.set(q.queryHash, q);
       }

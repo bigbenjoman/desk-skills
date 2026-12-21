@@ -107,17 +107,21 @@ describe('the saved copy', () => {
 
   it('an evicted pending answer cannot overwrite another window’s newer answer', async () => {
     const base = memoryStore(), hash = keyOf('/api/repos/a');
+    const put = vi.spyOn(base, 'put');
     let evict = true;
-    const store = { ...base, meta: async () => evict ? (evict = false, [{ hash, at: 1, size: 2 }]) : base.meta() };
-    const first = newClient(), p = await restoreSaved({ c: first, store, writeMs: 0, cap: 1 });
+    const store = { ...base, meta: async () => evict ? (evict = false, [{ hash, at: 1, size: CAP_BYTES + 1 }]) : base.meta() };
+    const first = newClient(), p = await restoreSaved({ c: first, store, writeMs: 0 });
     const now = Date.now();
     first.setQueryData(['/api/repos/a'], answer({ rows: ['old'] }), { updatedAt: now - 1000 });
     await p.flush();
     const second = newClient(), q = await restoreSaved({ c: second, store, writeMs: 0 });
     second.setQueryData(['/api/repos/a'], answer({ rows: ['new'] }), { updatedAt: now });
     await q.flush();
+    put.mockClear();
     first.setQueryData(['/api/repos/b'], answer({ rows: ['unrelated'] }), { updatedAt: now });
     await p.flush();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].map((row) => row.hash)).toEqual([keyOf('/api/repos/b')]);
     p.stop(); q.stop();
     const next = newClient();
     const r = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
