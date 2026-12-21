@@ -194,6 +194,20 @@ export const doneOnPr = (pr, { draft = false, summary }) => ['state=done', 'park
 // The PR a parked ticket recorded: the one it opened, else its draft. A PR that merged before the
 // ticket was requeued for more work (merged_at) belongs to that earlier work, not to this park.
 export const ownPr = (t) => { const earlier = t.merged_at ? Number(t.result?.pr) : NaN; return [t.result?.pr, t.draft_pr].find((n) => n != null && Number(n) !== earlier) ?? null; };
+// The PRs of the queues' tickets not recorded merged or closed: each ticket's own PR, unless its kept
+// status already has that PR merged or closed.
+export function openTicketPrs(queues) {
+  const out = new Set();
+  for (const q of queues) {
+    for (const t of Object.values(q?.tickets ?? {})) {
+      const n = t ? Number(ownPr(t)) : NaN;
+      if (!Number.isInteger(n) || n <= 0) continue;
+      if (Number(t.pr_status?.pr) === n && ['MERGED', 'CLOSED'].includes(t.pr_status?.state)) continue;
+      out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
 // A parked ticket's own PR, when one merging leaves only its after-merge steps: none once a worker was
 // sent back on it already (merged_tail), so a park of that worker's stays the person's.
 export function mergedTailPr(t) {

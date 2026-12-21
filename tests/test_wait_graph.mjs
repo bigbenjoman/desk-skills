@@ -425,6 +425,14 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1805 AC3 so the dead driver is the root holding both tickets', `${dead.edgeRoots[0].id} ${dead.edgeRoots[0].count}`, 'driver:acme__app:b1 2');
   t('DS-1805 AC3 an archived batch\'s PRs wait on its driver too', drv({ state: 'archived', source: '/s/d/archive-driver-stopped.json', since: AT }).nodes.get('pr:acme__app#21').edges[0].state, 'archived');
   t('DS-1805 AC3 negative control: a live driver gives no driver edge', drv(null).nodes.get('pr:acme__app#21').edges.length, 0);
+  // Whatever the ticket's state, and with no ticket at all: every PR the queue does not record merged.
+  const waiting = buildGraph([{ ...batch('acme__app', '/s/u', {
+    'U-1': { state: 'parked', draft_pr: 31, park: { question: 'copy?' } }, 'U-2': { state: 'done', result: { pr: 32 } },
+    'U-3': { ...openPr(33), merged_at: '2026-12-01T09:00:00.000Z' }, 'U-4': { state: 'done', result: { pr: 34 }, pr_status: { pr: 34, state: 'MERGED' } },
+    'U-5': { state: 'done', result: { pr: 35 }, pr_status: { pr: 35, state: 'CLOSED' } },
+  }), driver: { state: 'dead', source: '/s/u/merge-driver.log', since: AT } }].map((b) => ({ ...b, q: { ...b.q, ticketless_prs: [{ pr: 36 }] } })));
+  t('DS-1805 AC3 a parked ticket\'s draft, a PR with no status read yet, a reworked ticket\'s new PR and one no ticket owns all wait on the dead driver, a merged or closed one does not',
+    j(waiting.edges.filter((e) => e.kind === 'driver').map((e) => e.from)), j([31, 32, 33, 36].map((n) => `pr:acme__app#${n}`)));
   // Read from disk: an archive marker, a handed-over batch with no driver holding its lock, and the
   // batches the driver's sweep runs no loop for on purpose (driver-sweep.mjs batchSkip).
   const sd = join(T, 'drv');

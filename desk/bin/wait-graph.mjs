@@ -22,6 +22,7 @@ import {
   epicBatch,
   epicHolders,
   holdsKept,
+  openTicketPrs,
   ownPr,
   parkKind,
   promotedAt,
@@ -214,8 +215,8 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   epic-merge  an epic node waits on its open epic PR, or, before one is open, on each child holding it
 //   pr-state    a done ticket waits on its open PR; `states` names what stops it merging: draft, red,
 //               conflict, behind (its base), review-tries or fix-tries (spent), none while it is mergeable
-//   driver      a ticket PR, or the batch's own epic or promotion PR, waits on its batch's merge driver
-//               while that driver is dead or archived
+//   driver      an unmerged PR of a batch (a ticket's, one no ticket owns, or the batch's own epic or
+//               promotion PR) waits on the batch's merge driver while that driver is dead or archived
 // Typed nodes: `pr:<repo>#<n>`, `epic:<repo>:<batch>` and `driver:<repo>:<batch>` (`standing` for the
 // standing batch), with `kind` pr, epic or driver; a ticket node's kind is ticket, or outside.
 // A batch may carry `queue` (its queue.json, each edge's source) and `queueAt` (that file's last write),
@@ -304,9 +305,11 @@ function typedEdges(nodes, batches) {
   for (const b of batches) {
     const d = b.driver;
     if (!['dead', 'archived'].includes(d?.state)) continue;
-    // The batch's own epic or promotion PR is its driver's to see through, as each ticket's is.
-    const own = openPromotion(b.q);
-    const prs = [...(prsOf.get(b) ?? []), ...(own ? [prNode(b, own.pr)] : [])];
+    // Every PR its driver sees through that the queue does not record merged: each ticket's, whatever the
+    // ticket's state (openTicketPrs reads no new PR of one that merged before, which its pr-state edge
+    // has), those no ticket owns, and the batch's own epic or promotion PR.
+    const listed = [...openTicketPrs([b.q]), ...(b.q?.ticketless_prs ?? []).map((p) => p?.pr), openPromotion(b.q)?.pr].filter((n) => n != null);
+    const prs = [...(prsOf.get(b) ?? []), ...listed.map((n) => prNode(b, n))];
     if (!prs.length) continue;
     const driver = typed(`driver:${b.repo ?? ''}:${b.batch ?? 'standing'}`, { kind: 'driver', key: `driver ${b.batch ?? 'standing'}`, repo: b.repo ?? null, batch: b.batch ?? null, state: d.state });
     for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });

@@ -14,7 +14,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { writeTextAtomic } from './dir-lock.mjs';
-import { ownPr } from './batch-state.mjs';
 import { prsQuery } from './mirror/mirror.mjs';
 import {
   COMMENT_NODE,
@@ -117,21 +116,6 @@ export function readStatuses({ repo, numbers, run = ghRun }) {
     queries.push(errors.length ? { ...q, error: errors.join('; ') } : q);
   }
   return { views, queries };
-}
-
-// The PRs of the queues' tickets a pass reads the status of: each ticket's own PR, unless its kept
-// status already has that PR merged or closed.
-export function openTicketPrs(queues) {
-  const out = new Set();
-  for (const q of queues) {
-    for (const t of Object.values(q?.tickets ?? {})) {
-      const n = t ? Number(ownPr(t)) : NaN;
-      if (!Number.isInteger(n) || n <= 0) continue;
-      if (Number(t.pr_status?.pr) === n && ['MERGED', 'CLOSED'].includes(t.pr_status?.state)) continue;
-      out.add(n);
-    }
-  }
-  return [...out].sort((a, b) => a - b);
 }
 
 export const writeTick = (file, tick) => writeTextAtomic(file, `${JSON.stringify(tick)}\n`);
