@@ -99,8 +99,8 @@ const log = [
   'not json',
 ].join('\n');
 const u = seatUsage(log);
-t('seat-usage sums a seat\'s calls, re-runs included, by its review and role', JSON.stringify(Object.fromEntries(u.get('abc1234-run111'))),
-  JSON.stringify({ security: { input: 15, output: 10 }, codex: { input: 900, output: 80 } }));
+t('seat-usage sums a seat\'s calls, re-runs included, by its review and role', JSON.stringify([...u.get('abc1234-run111')].sort(([a], [b]) => a.localeCompare(b))),
+  JSON.stringify([['codex', { input: 900, output: 80 }], ['security', { input: 15, output: 10 }]]));
 t('seat-usage credits no call outside a desk-review seat, nor a codex refuter', u.size, 1);
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
