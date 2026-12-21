@@ -41,14 +41,15 @@ export async function walkChain({ fallback, subs, goGate, codexState, goConfig =
 // read of it, or null: the walk's one rule, which desk-q and the Desk app's chain (fallback-chain.mjs)
 // read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
 // { unusable, until }) nor the repo's parsed `goConfig` it judges only what needs no reading.
-// A machine-wide reader passes no goConfig and surfaces the pass's recorded skip instead. -> { why, at } | null
+// A machine-wide reader passes no goConfig and surfaces the pass's recorded skip instead, which a
+// row's skip marks `kind: 'config'`. -> { why, at, kind? } | null
 export function vendorSkip(vendor, sub, { gate = null, codex = null, goConfig = null, now = Date.now() } = {}) {
   if (!sub) return { why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null };
   const label = subTitle(sub);
   if (vendor === 'go') {
     if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null };
     const row = goConfig ? goModelWhy(sub.model, goConfig) : null;
-    if (row) return { why: row, at: null };
+    if (row) return { why: row, at: null, kind: 'config' };
     if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
     return null;
   }
@@ -70,7 +71,7 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
   const at = new Date(now).toISOString();
   const claudeBack = claude ? iso(claude.resetsAt ?? null) : null;
   const engaged = applies && !!fallback?.on && !!claude && (fallback.order?.length ?? 0) > 0 && !!walk;
-  const skipped = engaged ? walk.skipped.map(({ vendor, why }) => ({ vendor, why })) : [];
+  const skipped = engaged ? walk.skipped.map(({ vendor, why, kind }) => (kind === 'config' ? { vendor, why, kind } : { vendor, why })) : [];
   const pick = engaged ? walk.pick : null;
   const active = pick?.vendor ?? null;
   // Every vendor in the order full: the existing usage hold stands, and lifts at the first reset among

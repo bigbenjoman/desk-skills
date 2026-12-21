@@ -91,6 +91,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   }
   const allowed = await walk(['go', 'codex'], { goConfig: config('`kimi-k2 eu zero-retention`') });
   t('DS-1819 AC1 a row naming the subscription model keeps Go eligible', allowed.pick?.vendor, 'go');
+  const recorded = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: denied, prev: EMPTY_PREV, now: NOW });
+  t('DS-1819 AC3 the recorded skip marks the row\'s, for the machine-wide view', j(recorded.state.skipped.map((s) => [s.vendor, s.kind ?? null])), j([['go', 'config']]));
 }
 
 // The decision.

@@ -75,8 +75,11 @@ const parsedDenied = E.parseConfigFile(deniedConfig);
 const rowWhy = E.goModelWhy('opencode-go/kimi-k3.1-pro', parsedDenied);
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet, config: parsedDenied });
 t('DS-1819 AC3 a repo-local chain view names the opencode-go row', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
-c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: rowWhy }] }, now: NOW, read: quiet, config: null });
-t('DS-1819 AC3 a machine-wide chain view shows the pass\'s same skip reason', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
+const atLimit = { ...quiet, go: () => ({ five_hour: { used: 100, resetsAt: until, limited: true } }) };
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: rowWhy, kind: 'config' }] }, now: NOW, read: atLimit });
+t('DS-1819 AC3 a machine-wide chain view shows the pass\'s row skip over its own Go reading', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: 'OpenCode refused its key' }] }, now: NOW, read: atLimit });
+t('a skip the row did not make still gives way to the Go reading', /until 2026-12-17 13:00 UTC$/.test(brief(c)[0][3]), true);
 
 SUBS(null);
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
