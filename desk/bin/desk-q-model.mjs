@@ -615,6 +615,8 @@ export function titler(titles) {
 // `ctx` is the repo's holdContext;
 // without one, nothing merges or lets a held ticket start by itself.
 export const shownState = (q, t, ctx = NOBODY) => stateOf(q, t, ctx, new Set());
+// The state on the first line of a ticket's log screen: its label, then that no driver runs where it is merging with none.
+export const logStateSegs = (r, key, k = shownState(r.q, r.q.tickets[key], r.ctx)) => [[LABEL[k], STATE_SGR[k] ?? null], ...(noDriver(r.ctx, groupOf(k)) ? [[' · ', null], [NO_DRIVER, WARN]] : [])];
 function stateOf(q, t, ctx, seen) {
   if (prRow(t)) return prNeed(q, t, ctx, null).k;
   if (t.state === 'running' && (ctx.finished?.(t.key) || ctx.gone?.(t))) return 'finishing';

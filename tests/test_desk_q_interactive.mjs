@@ -1125,6 +1125,20 @@ t('DS-194 AC3 (DS-279 AC8) its state reads ▸ merging, and WHAT IT NEEDS its PR
   const gone = landRepo([ubuntu, macos]);
   t('DS-1797 AC3 with no driver, the merging row says none is running', need(gone), '#164 · no merge driver is running · macOS: no runner, 14m · 1 of 2 done');
   t('DS-1797 AC3 so does the row with passes stopped', need({ ...gone, live: false }).startsWith('#164 · no merge driver is running · as of '), true);
+  // The ticket's log screen (l on its page) names its state on its first line, so it says none is running too.
+  mkdirSync(join(I.env.HOME, '.desk-autopilot', 'acme__land', 'logs'), { recursive: true });
+  writeFileSync(Q.logPath(gone, 'LD-1'), 'line 1\n');
+  const logHead = async () => {
+    const s = screen({ kind: 'ticket', slug: 'acme__land', key: 'LD-1' }, 140, () => NOW);
+    await sleep(20); await s.press('l');
+    const head = s.frame().find((l) => l.startsWith('LD-1  '));
+    s.ui.finish(0);
+    return head;
+  };
+  t('DS-1797 AC3 with no driver, the merging ticket\'s log screen says none is running', await logHead(), 'LD-1  ▸ merging · no merge driver is running');
+  driverUp('land');
+  t('DS-1797 AC3 with a live driver, its log screen says nothing of one', await logHead(), 'LD-1  ▸ merging');
+  driverDown('land');
   driverUp('land', 999999);
   t('DS-1797 AC3 a lock a dead driver left owns nothing', need(Q.loadRepos(NOW).find((x) => x.name === 'land')).startsWith('#164 · no merge driver is running · '), true);
   driverUp('land');
