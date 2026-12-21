@@ -19,9 +19,13 @@ import * as E from './desk-env.mjs';
 import {
   blockerThrough,
   childDone,
+  designHold,
+  designParkUrls,
   epicBatch,
   epicHolders,
   holdsKept,
+  isHeld,
+  needsSession,
   openTicketPrs,
   ownPr,
   parkKind,
@@ -37,7 +41,8 @@ import { archiveMarker, listBatches, recordedPromotion } from './batches.mjs';
 import { batchSkip } from './driver-sweep.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { lookup, readRegister } from './not-now.mjs';
+import { lookup, notNowPath, readRegister } from './not-now.mjs';
+import { ownerOf as roleOwner, peopleRows, stepRole } from './route-step.mjs';
 import { strongGroups } from './spawn-order.mjs';
 import { DESK_STEP_KINDS } from './step-label.mjs';
 import { prWhy } from './desk-q-model.mjs';
@@ -56,7 +61,8 @@ const idOf = (batch, key) => `${batch}\t${key}`;
 // `person`: the person's name as the tracker shows it, so an outside root assigned to them is theirs.
 // `prWhy(r, t)`: why a done ticket's open PR needs the person, or null (desk-q-model.mjs prWhy).
 // -> { nodes: Map(id -> node), edges: [typed edge] (typedEdges), roots: [root], edgeRoots: [root of the
-// typed edges] (edgeRootsOf), cycles: [cycle] (cyclesOf), rootsFrom(q, keys), reaches(q, from, key) }
+// typed edges] (edgeRootsOf), unexplained: [row with no typed edge] (unexplainedOf), cycles: [cycle]
+// (cyclesOf), rootsFrom(q, keys), reaches(q, from, key) }
 // A root: { id, key, repo, batch, outside, owner, dead, behind: Set of held node ids, count }. `roots`
 // and the walks read `waits` alone; the typed edges stand beside them.
 export function buildGraph(batches, { person = null, prWhy = null } = {}) {
@@ -112,7 +118,7 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
     }
     n.conds = [...new Set(to)].filter((id) => id !== n.id && !blockerThrough(nodes.get(id).t));
   }
-  const edges = typedEdges(nodes, batches);
+  const edges = typedEdges(nodes, batches, { person, prWhy });
 
   const memo = new Map();
   // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
@@ -154,12 +160,13 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
   // Who moves next on node `n`: { owner, outside } (ownerOf).
   const ownerAt = (n) => ({ owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside });
 
-  let cycles = null, edgeRoots = null;
+  let cycles = null, edgeRoots = null, unexplained = null;
   return {
     nodes,
     edges,
     get roots() { return (roots ??= allRoots()); },
     get edgeRoots() { return (edgeRoots ??= edgeRootsOf(nodes)); },
+    get unexplained() { return (unexplained ??= unexplainedOf(nodes, batches)); },
     get cycles() { return (cycles ??= cyclesOf(nodes)); },
     // The keys a chain of waits from `keys` in queue `q`'s batch ends at, never `self`.
     rootsFrom: (q, keys, self = null) => {
@@ -217,11 +224,32 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //               conflict, behind (its base), review-tries or fix-tries (spent), none while it is mergeable
 //   driver      an unmerged PR of a batch (a ticket's, one no ticket owns, or the batch's own epic or
 //               promotion PR) waits on the batch's merge driver while that driver is dead or archived
+//   condition   a parked ticket waits on the ticket its condition names done, or owns the PR it names
+//   design      a ticket parked on a design no worker can read (designHold) waits on its repo's design
+//               node, which a session with the artifact clears (`urls`: the designs it names)
+//   person      a ticket parked on someone, failed, or holding an approval only relayed, with nothing else
+//               to wait on, waits on the person who acts: the §4 People row its step's role names
+//               (route-step.mjs stepRole), else the person (`role`, `why`); a done ticket's PR that
+//               needs the person (prWhy) waits on them too
+//   session     such a ticket whose step only an interactive session takes (needsSession)
+//   put-off     a parked ticket whose question is put off waits on the owner the put-off names
+//               (`by`), else the person; its source is the not-now register
+//   relay       a ticket approved (`approved`) where the approval only came relayed from another session
+//               (`approved_relayed_from`) waits on that session, and on the person for their own
+//   health      each ready ticket (queued or triaged) of a repo waits on each check holding new spawns
+//               in any of its batches' health.json (`holding`), since that check began failing
+//   backlog     a repo's free slot (no ticket of its batches queued, triaged or running) waits on its
+//               backlog where its last intake run admitted none of its candidates (`reasons`: each
+//               one's key, outcome and why), or found none
 // Typed nodes: `pr:<repo>#<n>`, `epic:<repo>:<batch>` and `driver:<repo>:<batch>` (`standing` for the
-// standing batch), with `kind` pr, epic or driver; a ticket node's kind is ticket, or outside.
+// standing batch), `design:<repo>`, `person:<name>`, `session:<repo>`, `relay:<session>`,
+// `health:<repo>:<check>`, `slot:<repo>` and `backlog:<repo>`, each with its `kind`; a ticket node's kind
+// is ticket, or outside.
 // A batch may carry `queue` (its queue.json, each edge's source) and `queueAt` (that file's last write),
-// `driver` ({ state: dead | archived, source, since }, driverState) and `gate` ({ required, advisory,
-// levers }: §4 Required and Advisory checks and §3b levers, as desk-q-model.mjs prNeed reads them).
+// `driver` ({ state: dead | archived, source, since }, driverState), `gate` ({ required, advisory,
+// levers }: §4 Required and Advisory checks and §3b levers, as desk-q-model.mjs prNeed reads them),
+// `people` (§4 People rows by role, route-step.mjs peopleRows) and `me` (the person's name),
+// `health` (its health.json) and `healthFile`, `intake` (its intake.json) and `intakeFile`.
 const EPIC_ID = (b) => `epic:${b.repo ?? ''}:${b.batch ?? 'standing'}`;
 const qSource = (b) => b?.queue ?? null;
 // When ticket `t` of batch `b` began to wait: its park's start, else its last change, else when it was added.
@@ -245,7 +273,7 @@ export function prStates(t, ps, gate = {}) {
 }
 
 // Adds the typed nodes to `nodes` and every node's `edges`; returns every edge, in a stable order.
-function typedEdges(nodes, batches) {
+function typedEdges(nodes, batches, { person = null, prWhy = null } = {}) {
   const tickets = [...nodes.values()];
   for (const n of tickets) { n.kind = n.outside ? 'outside' : 'ticket'; n.edges = []; }
   const all = [], seen = new Set();
@@ -314,12 +342,112 @@ function typedEdges(nodes, batches) {
     const driver = typed(`driver:${b.repo ?? ''}:${b.batch ?? 'standing'}`, { kind: 'driver', key: `driver ${b.batch ?? 'standing'}`, repo: b.repo ?? null, batch: b.batch ?? null, state: d.state });
     for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
   }
+  holdEdges(tickets, batches, { add, typed, prNode, person, prWhy });
   return all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to));
 }
 
+// States a ticket waits for a worker in, and those that keep a repo's slot busy.
+const READY = ['queued', 'triaged'];
+const BUSY = [...READY, 'running'];
+
+// The edges to whoever or whatever holds a ticket other than another ticket or PR: design, condition,
+// person, session, put-off, relay, health and backlog (typedEdges lists each).
+function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy }) {
+  const meOf = (b) => b?.me ?? person ?? 'you';
+  const personNode = (name) => typed(`person:${name}`, { kind: 'person', key: name, repo: null, batch: null });
+  // Who takes ticket `n`'s parked step: the §4 People row of the role it needs, else the person.
+  const actor = (n) => {
+    const people = n.b?.people ?? {}, me = n.b?.me ?? person;
+    const role = stepRole({ needsRole: n.t.park?.needs_role ?? null, text: n.t.park?.question ?? '', people, me });
+    const o = role ? roleOwner(role, people, { me }) : null;
+    return o ? { name: o.name, role: o.role } : { name: meOf(n.b), role: 'you' };
+  };
+  for (const n of tickets) {
+    if (n.outside || !n.t) continue;
+    const t = n.t, b = n.b, src = qSource(b), since = startOf(t, b);
+    const q = String(t.park?.question ?? '');
+    if (t.state === 'parked' && designHold(q)) {
+      const urls = designParkUrls(q) ?? [];
+      const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, actor: 'session', urls: [] });
+      for (const u of urls) if (!d.urls.includes(u)) d.urls.push(u);
+      add(n, { to: d.id, kind: 'design', source: src, since, urls });
+      continue;
+    }
+    for (const c of n.conds ?? []) add(n, { to: c, kind: 'condition', source: src, since, condition: t.park?.clears_when?.kind ?? null });
+    const from = t.approved === true && typeof t.approved_relayed_from === 'string' ? t.approved_relayed_from.trim() : '';
+    if (from) {
+      n.approval = 'relayed';
+      const at = t.approved_at ?? since;
+      add(n, { to: typed(`relay:${from}`, { kind: 'session', key: from, repo: null, batch: null, relay: true }).id, kind: 'relay', source: src, since: at });
+      add(n, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'approval' });
+    }
+    const ps = prStatusOf(t);
+    if (t.state === 'done' && ps?.state === 'OPEN' && prWhy?.({ q: b?.q }, t)) {
+      add(prNode(b, t.result.pr), { to: personNode(meOf(b)).id, kind: 'person', source: src, since: ps.head_at ?? ps.at ?? b?.queueAt ?? null, role: 'you', why: 'pr' });
+    }
+    // A held ticket with nothing left to wait on is the pass's to release; one with waits is explained by them.
+    if (!['parked', 'failed'].includes(t.state) || n.edges.length || n.waits.length || isHeld(t)) continue;
+    const off = putOffOf(n);
+    if (off) {
+      add(n, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? since, by: off.by });
+      continue;
+    }
+    if (ownerOf(n, batches, person, prWhy) !== 'person') continue;
+    if (t.state === 'parked' && needsSession(t)) {
+      add(n, { to: typed(`session:${n.repo ?? ''}`, { kind: 'session', key: 'an interactive session', repo: n.repo ?? null, batch: null }).id, kind: 'session', source: src, since });
+      continue;
+    }
+    const a = actor(n);
+    add(n, { to: personNode(a.name).id, kind: 'person', source: src, since, role: a.role, why: t.state });
+  }
+
+  const byRepo = new Map();
+  for (const b of batches) byRepo.set(b.repo ?? '', [...(byRepo.get(b.repo ?? '') ?? []), b]);
+  for (const [repo, bs] of byRepo) {
+    const mine = tickets.filter((n) => !n.outside && n.t && (n.repo ?? '') === repo);
+    const checks = new Map();
+    for (const b of bs) {
+      for (const id of Array.isArray(b.health?.holding) ? b.health.holding : []) {
+        if (typeof id === 'string' && !checks.has(id)) checks.set(id, { source: b.healthFile ?? null, since: b.health.since?.[id] ?? b.health.at ?? null, fix: b.health.fixes?.[id] ?? null });
+      }
+    }
+    for (const [id, c] of checks) {
+      const h = typed(`health:${repo}:${id}`, { kind: 'health', key: `health ${id}`, repo: repo || null, batch: null, check: id, fix: c.fix });
+      for (const n of mine) if (READY.includes(n.t.state)) add(n, { to: h.id, kind: 'health', source: c.source, since: c.since, check: id });
+    }
+    if (mine.some((n) => BUSY.includes(n.t.state))) continue;
+    // The last intake run's candidates are the entries it wrote at its own start time.
+    const b = bs.find((x) => x.intake?.last_run);
+    if (!b) continue;
+    const last = b.intake.last_run;
+    const cands = Object.entries(b.intake.tickets ?? {}).filter(([, e]) => e?.at === last);
+    if (cands.some(([, e]) => e.outcome === 'admitted')) continue;
+    const reasons = cands.map(([key, e]) => ({ key, outcome: e.outcome ?? null, why: e.text ?? null }));
+    const slot = typed(`slot:${repo}`, { kind: 'slot', key: `free slot${repo ? ` ${repo}` : ''}`, repo: repo || null, batch: null });
+    const backlog = typed(`backlog:${repo}`, { kind: 'backlog', key: `backlog${repo ? ` ${repo}` : ''}`, repo: repo || null, batch: null, reasons });
+    add(slot, { to: backlog.id, kind: 'backlog', source: b.intakeFile ?? null, since: last, reasons });
+  }
+}
+
+// Every Waiting, Needs-you or Put-off row with no typed edge: a ticket parked or failed that waits on
+// nothing the graph reads. -> [{ id, key, repo, batch, row }], `row` the list desk-q shows it in.
+function unexplainedOf(nodes, batches) {
+  const rowOf = (n) => {
+    if (n.t.state === 'failed') return 'Needs you';
+    if (putOffOf(n)) return 'Put off';
+    return !isHeld(n.t) && ownerOf(n, batches, null, null) === 'person' ? 'Needs you' : 'Waiting';
+  };
+  return [...nodes.values()].filter((n) => n.kind === 'ticket' && ['parked', 'failed'].includes(n.t?.state) && !n.edges.length)
+    .map((n) => ({ id: n.id, key: n.key, repo: n.repo ?? null, batch: n.batch ?? null, row: rowOf(n) }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+// What a root of each kind names beside its key.
+const ROOT_DETAIL = ['actor', 'urls', 'check', 'fix', 'reasons', 'relay'];
+
 // The roots of the typed edges: each node a chain of edges ends at, with every node behind it and the
 // count of tickets among them, most held first. A cycle with no way out has none.
-// -> [{ id, kind, key, repo, batch, behind: Set of node ids, count }]
+// -> [{ id, kind, key, repo, batch, ...ROOT_DETAIL the node has, behind: Set of node ids, count }]
 function edgeRootsOf(nodes) {
   const ends = (start) => {
     const roots = new Set(), seen = new Set();
@@ -340,7 +468,10 @@ function edgeRootsOf(nodes) {
     if (!n.edges?.length) continue;
     for (const r of ends(n.edges.map((e) => e.to))) {
       const x = nodes.get(r);
-      if (!rootMap.has(r)) rootMap.set(r, { id: r, kind: x.kind, key: x.key, repo: x.repo ?? null, batch: x.batch ?? null, behind: new Set() });
+      if (!rootMap.has(r)) {
+        const detail = Object.fromEntries(ROOT_DETAIL.filter((k) => x[k] != null).map((k) => [k, x[k]]));
+        rootMap.set(r, { id: r, kind: x.kind, key: x.key, repo: x.repo ?? null, batch: x.batch ?? null, ...detail, behind: new Set() });
+      }
       rootMap.get(r).behind.add(n.id);
     }
   }
@@ -498,12 +629,15 @@ function deadOf(n, batches, extra = []) {
   if (prio != null && POST_LAUNCH.test(String(prio))) return { why: 'post-launch', from: `priority ${prio}` };
   const label = labels.find((l) => POST_LAUNCH.test(l));
   if (label) return { why: 'post-launch', from: `label ${label}` };
+  return putOffOf(n);
+}
+
+// { why: 'put off', by, at } where node `n`'s park question is put off with the inputs it has now, else null.
+function putOffOf(n) {
   const t = n.t;
-  if (t?.state === 'parked' && t.park?.question && n.b?.register) {
-    const r = lookup({ ok: true, entries: n.b.register }, { ticket: n.key, question: t.park.question, inputs: t.park.inputs ?? {} });
-    if (r.status === 'put_off') return { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null };
-  }
-  return null;
+  if (t?.state !== 'parked' || !t.park?.question || !n.b?.register) return null;
+  const r = lookup({ ok: true, entries: n.b.register }, { ticket: n.key, question: t.park.question, inputs: t.park.inputs ?? {} });
+  return r.status === 'put_off' ? { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null } : null;
 }
 
 // Config §3b "Wait graph: dead roots": off, shadow or on, unset off. At on, needs-you lists each dead root
@@ -598,8 +732,14 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
     }
     return recs.get(key);
   };
+  const json = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+  const healthFile = join(stateDir, 'health.json'), intakeFile = join(stateDir, 'intake.json');
+  let me = null;
+  if (repo) try { me = E.repoConfigValue(repo, 'jira-display-name') ?? E.repoConfigValue(repo, 'name') ?? null; } catch { /* no config: the person stays unnamed */ }
   return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: repoGate(repo),
-    register: reg.ok ? reg.entries : new Map(), triage };
+    register: reg.ok ? reg.entries : new Map(), registerFile: notNowPath(stateDir), triage,
+    people: repo ? peopleRows((id) => E.repoConfigValue(repo, id)) : {}, me,
+    health: json(healthFile), healthFile, intake: json(intakeFile), intakeFile };
 }
 
 // The graph of one queue alone, built once per queue object: desk-q's walks within a batch.
