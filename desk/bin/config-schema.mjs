@@ -629,6 +629,31 @@ export function parseOperatorChecks(items) {
   return { checks, errors };
 }
 
+// §4 Health fixes items: `<check id>: <command>`, split on the first `: `, the check one of health.mjs
+// CHECKS by id that can hold a spawn (HEALTH_FIX_CHECKS, which the health suite holds equal to CHECKS
+// less HOLDS_NO_SPAWN: a browser fix would never run) and each check once. A pass runs the command once per failure streak of that check, in the main checkout, then runs the
+// check again (health.mjs). A command that raises its privileges (sudo, doas, su, pkexec, anywhere in
+// it) is refused: a pass runs unattended and nothing may wait on a password or act as root.
+// -> { fixes: [{ check, command }], errors: [why] }, the refused items left out of fixes.
+export const HEALTH_FIX_CHECKS = Object.freeze(['gh', 'jira', 'claude', 'codex', 'disk', 'database']);
+export const HEALTH_FIX_FORM = `\`<check id>: <command>\`, the check one of ${HEALTH_FIX_CHECKS.join(', ')}, each check once`;
+const ELEVATES = /(?:^|[\s;&|(`'"])(?:[^\s'"]*\/)?(?:sudo|doas|su|pkexec)(?=\s|$|[;&|)`'"])/;
+export function parseHealthFixes(items) {
+  const fixes = [];
+  const errors = [];
+  for (const x of items || []) {
+    if (!x || isNone(x)) continue;
+    const i = x.indexOf(': ');
+    const check = i < 0 ? '' : x.slice(0, i).trim();
+    const command = i < 0 ? '' : x.slice(i + 2).trim();
+    if (!HEALTH_FIX_CHECKS.includes(check) || !command) errors.push(`\`${x}\` is not ${HEALTH_FIX_FORM}`);
+    else if (fixes.some((f) => f.check === check)) errors.push(`\`${x}\` names the ${check} check a second time: one fix a check`);
+    else if (ELEVATES.test(command)) errors.push(`\`${x}\` is refused: it raises privileges (sudo, doas, su or pkexec), and a pass runs it unattended`);
+    else fixes.push({ check, command });
+  }
+  return { fixes, errors };
+}
+
 // §4 Checks a format or codegen run fixes: `<check>: format` or `<check>: codegen`, the check named
 // exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
 // of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
@@ -803,6 +828,8 @@ export const TYPES = Object.freeze({
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'tz-command': matching(`${TZ_ITEM_FORM}, e.g. \`America/New_York: pnpm jest\``, (s) => parseTzItem(s) != null, parseTzItem),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
+  // The whole cell, so a check named twice is refused; a refused item is never run (health.mjs).
+  'health-fix': cell({ parse(items) { const r = parseHealthFixes(items); return r.errors.length ? fail(r.errors.join('; ')) : ok(isNone(items) ? ['none'] : r.fixes); } }),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -1135,6 +1162,7 @@ export const ROWS = Object.freeze([
     'migrate: pnpm db:migrate:preview {db}', 'override: ./scripts/preview-env.sh set {branch} {db}', 'rebuild: ./scripts/preview-env.sh redeploy {branch}',
     'delete: ./scripts/preview-env.sh unset {branch}', 'delete: neonctl branches delete {db}'], dflt(['none'])),
   l('local-services', '4', 'Local services', 'service-port', ['typesense :8108', 'mailpit :8025']),
+  l('health-fixes', '4', 'Health fixes', 'health-fix', ['database: docker start widgets-postgres-1'], dflt(['none'])),
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),

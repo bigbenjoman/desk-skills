@@ -2801,6 +2801,57 @@ t('DS-1049 AC2 two batches of one repo at 0 workers: one note naming both, its f
 put1048('actf', 5980, hold1049('config', 'repo', { detail: 'config §3 autopilot-merge is "ask"', action: { text: 'confirm', cmd: 'AUTOPILOT_USER_APPROVED=1 node /b/pass.mjs' } }));
 t('DS-1049 AC2 a config row set to ask: amber, ending with where to approve the passes',
   notesIn(lines(ov1049(['actf'])), 'actf').join(' / '), 'nothing started or merged for 3h 5m: a config row asks for your approval before passes run. Run /desk-autopilot in actf to approve them.');
+// DS-1800 AC4: a check holding spawns is named with its age in a head line, above the table, on Home,
+// the repo's screen and the ships views, from its first pass and whatever still merges. `at` is the
+// record's, `since` the hold's, in minutes.
+const health1800 = (name, holding, since, { batch = null, at = 1 } = {}) => {
+  const dir = join(I.env.HOME, '.desk-autopilot', `acme__${name}`, ...(batch ? ['batches', batch] : []));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'health.json'), JSON.stringify({ at: minsAgo(at), results: {}, failing: holding, holding, since: Object.fromEntries(holding.map((id) => [id, minsAgo(since)])) }));
+};
+const hhmm1800 = (m) => new Date(NOW - m * 60000).toTimeString().slice(0, 5);
+const home1800 = (name, opts = {}) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === name), { now: NOW, avail: 30, ...opts }));
+const said1800 = (name, opts = {}) => notesIn(home1800(name, opts), name).join(' / ');
+// The health lines above a screen's table (its heading row, `table`), and how many are anywhere in it.
+const heads1800 = (ls, table) => { const at = ls.findIndex((l) => table.test(l)), is = (l) => / health checks? ha(s|ve) held new workers/.test(l);
+  return `${ls.slice(0, Math.max(0, at)).filter(is).map((l) => l.trimEnd()).join(' / ')} | ${ls.filter(is).length}`; };
+const homeHead1800 = (name, opts) => heads1800(home1800(name, opts), /^ {2}REPO /);
+const repoLines1800 = (name, opts = {}) => lines(Q.repoScreen(Q.repoPlace(Q.loadRepos(NOW), `acme__${name}`), { now: NOW, ...opts }));
+const repoHead1800 = (name, opts) => heads1800(repoLines1800(name, opts), /^ +# .*TICKET/);
+const db1800 = (m, age) => `he local database health check has held new workers since ${hhmm1800(m)} (${age}). Run /desk-needs-you in a Claude session.`;
+const STALLED1800 = 'nothing started or merged for 3h 5m: a failing health check holds new workers. Run /desk-needs-you in a Claude session.';
+const hold1800 = hold1049('health', 'repo', { detail: 'a failing health check (database) holds every spawn' });
+put454('hca', 6100, null, hold1800.detail, 5, hold1800);
+health1800('hca', ['database'], 10);
+t('DS-1800 AC4 ten minutes into a hold, with a merge 5 minutes ago, Home\'s head names the check and its age above the table, once, and no note does',
+  `${homeHead1800('hca')} | ${said1800('hca')}`, ` ▲ hca: t${db1800(10, '10m')} | 1 | `);
+t('DS-1800 AC4 the repo\'s screen names it in its head too, above its table', repoHead1800('hca'), ` ▲ T${db1800(10, '10m')} | 1`);
+for (const slug of [null, 'acme__hca']) {
+  const ls = lines(Q.daysScreen(Q.loadRepos(NOW).filter((r) => r.repo === 'hca'), slug, { now: NOW }));
+  t(`DS-1800 AC4 the By day view of ${slug ?? 'every repo'} names it once`, ls.filter((l) => l.includes(db1800(10, '10m'))).length, 1);
+}
+const narrow1800 = [home1800('hca', { width: 60 }), repoLines1800('hca', { width: 60 })];
+t('DS-1800 AC4 at 60 columns the head line wraps, so its age and fix are whole on both screens',
+  narrow1800.map((ls) => { const at = ls.findIndex((l) => l.startsWith(' ▲ ')); return `${ls.slice(at, at + 3).map((l) => l.trim()).join(' ').includes(db1800(10, '10m'))} ${ls.slice(at, at + 3).every((l) => l.length <= 60)}`; }).join(' | '), 'true true | true true');
+put454('hca', 6100, null, hold1800.detail, 185, hold1800);
+health1800('hca', ['database'], 190);
+t('DS-1800 AC4 past an hour with nothing merged, the head line stays and the no-progress note does not repeat its age', `${homeHead1800('hca')} | ${said1800('hca')}`, ` ▲ hca: t${db1800(190, '3h 10m')} | 1 | ${STALLED1800}`);
+t('DS-1800 AC4 hiding that note with h leaves the head line', homeHead1800('hca', { hidden: new Map([['▲ hca hold health repo', NOW]]) }), ` ▲ hca: t${db1800(190, '3h 10m')} | 1`);
+health1800('hca', [], 0);
+put454('hca', 6100, null, null, 5);
+t('DS-1800 the check passing again: no line on either screen', `${homeHead1800('hca')} / ${repoHead1800('hca')}`, ' | 0 /  | 0');
+health1800('hca', ['database'], 60, { at: 40 });
+t('DS-1800 a record from well before the last pass, as with the checks since turned off: no line', `${homeHead1800('hca')} / ${repoHead1800('hca')}`, ' | 0 /  | 0');
+put454('hcb', 6110, null, hold1800.detail, 5, hold1800);
+put454('hcb', 6110, 'B2', hold1800.detail, 5, hold1800);
+health1800('hcb', ['database'], 10);
+health1800('hcb', ['database'], 20, { batch: 'B2' });
+t('DS-1800 AC4 two batches of one repo held by one check: one head line, timed from the first held', `${homeHead1800('hcb')} / ${repoHead1800('hcb')}`,
+  ` ▲ hcb: t${db1800(20, '20m')} | 1 /  ▲ T${db1800(20, '20m')} | 1`);
+put454('hcc', 6120, null, 'concurrency 0', 185, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 } }));
+health1800('hcc', ['database'], 10);
+t('DS-1800 AC4 a batch stalled on something else too: the check in the head, the other hold in its note', `${homeHead1800('hcc')} | ${said1800('hcc')}`,
+  ` ▲ hcc: t${db1800(10, '10m')} | 1 | nothing started or merged for 3h 5m: the batch's worker count is 0. Run: desk-q hcc workers 1`);
 t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscription',
   /Press 6 to switch subscription and lift it sooner\.$/.test(notesIn(act1049, 'actd').join(' / ')), true);
 const cellActd = (rowOf(act1049.join('\n'), 'actd') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];

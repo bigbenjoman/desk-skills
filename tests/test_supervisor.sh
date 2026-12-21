@@ -1743,7 +1743,7 @@ printf '{"supervised":true,"tickets":{"O-1":{"state":"triaged","lane":"A"}}}\n' 
 node -e 'const ago = (m) => new Date(Date.now() - m * 60000).toISOString(); require("fs").writeFileSync(process.argv[1], JSON.stringify({ at: ago(0), failing: ["database"], holding: ["database"], since: { database: ago(20) }, results: { database: { ok: false, why: "docker not found" } }, fixes: { database: "start Docker" } }))' "$HOME/.desk-autopilot/acme__other/health.json"
 n0=$(grep -c "acme__other" "$T/notify-send.calls")
 out=$(PATH="$NOPATH" tick)
-check "DS-1462 AC5: another repo held on its health check is pushed by this tick" '[ "$(grep -c "acme__other: the local database health check has failed since .* (docker not found), so no new worker starts there.*Fix: start Docker" "$T/notify-send.calls")" = $((n0 + 1)) ] && grep -q "stalled repos: notification: sent for health:acme__other:database" "$LLOG"'
+check "DS-1462 AC5: another repo held on its health check is pushed by this tick" '[ "$(grep -c "acme__other: the local database health check has failed since .* (docker not found), so no new worker has started there for [0-9]*m.*Fix: start Docker" "$T/notify-send.calls")" = $((n0 + 1)) ] && grep -q "stalled repos: notification: sent for health:acme__other:database" "$LLOG"'
 out=$(PATH="$NOPATH" tick)
 check "DS-1462 AC5: and only once" '[ "$(grep -c "acme__other" "$T/notify-send.calls")" = $((n0 + 1)) ]'
 rm -rf "$DESK_HOME/repos/acme__other" "$HOME/.desk-autopilot/acme__other"
