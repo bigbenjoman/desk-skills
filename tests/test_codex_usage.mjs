@@ -181,15 +181,24 @@ t('DS-1451 a log of another checkout is not the call\'s', C.reviewCallEvidence({
 t('DS-1451 nor one written before the call began', C.reviewCallEvidence({ dir: W, wt: T, since: now + 60 * 1000, now }).ran.model, null);
 // Two calls at once in one checkout: the other's log was written last.
 const two = join(T, 'two-calls');
-const asked = (name, prompt, model, minsAgo) => log(two, name, [{ type: 'session_meta', payload: { cwd: T } }, { type: 'turn_context', payload: { model, effort: 'low' } },
-  { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } }].map((e) => JSON.stringify(e)).join('\n'), minsAgo);
-asked('11-30-00-mine', 'Refute one', 'm-mine', 2);
+const asked = (name, prompt, model, minsAgo, tail = '') => log(two, name, [{ type: 'session_meta', payload: { cwd: T } }, { type: 'turn_context', payload: { model, effort: 'low' } },
+  { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } }].map((e) => JSON.stringify(e)).join('\n') + tail, minsAgo);
+const tc = (input, output, cached = 0) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } } } });
+asked('11-30-00-mine', 'Refute one', 'm-mine', 2, `\n${tc(800, 70)}`);
 asked('11-30-00-other', 'Refute two', 'm-other', 1);
 const evidence = (prompt, dir = two) => { const e = C.reviewCallEvidence({ dir, wt: T, since: now - 10 * 60 * 1000, prompt, now }); return [e.log, e.ran.model]; };
 tj('DS-1627 a call\'s log is the one that holds its prompt, not the last written', evidence('Refute one'), ['rollout-2026-11-06T11-30-00-mine.jsonl', 'm-mine']);
 tj('DS-1627 with no log holding it none is named, and with no log at all it is null', [evidence('Refute three')[0] === undefined, evidence('x', join(T, 'no-codex'))[0]], [true, null]);
-asked('11-30-00-again', 'Refute one', 'm-mine', 1);
+// DS-1835: the call's own tokens, from its log's last token_count total.
+tj('DS-1835 a session\'s tokens by kind are its last token_count total', C.codexTokens([tc(10, 1), tc(5000, 320, 4000), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: null } })].join('\n')),
+  { uncached: 1000, cacheWrite: 0, cacheRead: 4000, output: 320, reasoning: 0 });
+t('DS-1835 a session with no token_count has none', C.codexTokens('{"type":"session_meta"}'), null);
+asked('11-30-00-counted', 'Find one', 'm-c', 1, `\n${tc(700, 60, 500)}`);
+tj('DS-1835 a call\'s evidence carries its own session\'s input, cached included, and output', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Find one', now }).tokens, { input: 700, output: 60 });
+tj('DS-1835 one log alone holding the prompt gives its tokens', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Refute one', now }).tokens, { input: 800, output: 70 });
+asked('11-30-00-again', 'Refute one', 'm-mine', 1, `\n${tc(900, 80)}`);
 t('DS-1627 nor is one named where two hold the same prompt', evidence('Refute one')[0], undefined);
+tj('DS-1835 nor are its tokens read, though both logs hold some', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Refute one', now }).tokens, null);
 writeFileSync(call, rollout([{ primary: win(10, 300, 2), plan: 'plus' }]));
 stamp(call);
 t('DS-1451 AC4 a plan with no weekly window says so', C.weeklyAllowance(W, now).why, 'its plan has no weekly window');
