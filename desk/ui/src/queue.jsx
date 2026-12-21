@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Field, Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
+import { focusMatch } from './history.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { place, readAgain, savedBody, useResource } from './resources.js';
 import { queueName, ticketPath } from './routes.js';
@@ -140,7 +141,7 @@ function List({ id, q, name, open, known, page, mover }) {
   const table = useRef(null);
   useLayoutEffect(() => {
     const k = LEFT.get(id)?.focus;
-    if (k) [...(table.current?.querySelectorAll('[data-row]') ?? [])].find((el) => el.dataset.row === k && el.tabIndex >= 0)?.focus({ preventScroll: true });
+    if (k) focusMatch(table.current, 'data-row', k);
   }, [id]);
   const focused = (e) => { const k = e.target.closest?.('[data-row]')?.dataset.row; if (k) leave(id, { focus: k }); };
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.

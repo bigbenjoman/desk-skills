@@ -35,7 +35,9 @@ export class WarmVisits {
   }
 }
 
-export function useHistory(initial) {
+// `through`, where given, is a ref to the function Cmd-[ and Cmd-] move by (the app's `open`, which
+// refuses a page not loaded while the server is down); `peek(n)` is the path `n` steps away, or null.
+export function useHistory(initial, through) {
   const [history, setHistory] = useKept('history', startHistory(initial));
   const current = useRef(history);
   const mounted = useRef(false);
@@ -70,7 +72,7 @@ export function useHistory(initial) {
     const key = (e) => {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || (e.key !== '[' && e.key !== ']')) return;
       e.preventDefault();
-      move(e.key === '[' ? -1 : 1);
+      (through?.current ?? move)(e.key === '[' ? -1 : 1);
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -81,7 +83,13 @@ export function useHistory(initial) {
     window.addEventListener('pagehide', save);
     return () => window.removeEventListener('pagehide', save);
   }, []);
-  return { entry, go: move, index: history.index, restoreKey: restoreKey.current };
+  const peek = (n) => current.current.entries[current.current.index + n]?.path ?? null;
+  return { entry, go: move, peek, restoreKey: restoreKey.current };
+}
+
+// Focuses the focusable element in `root` whose `attr` is `value`, without scrolling to it.
+export function focusMatch(root, attr, value) {
+  [...(root?.querySelectorAll(`[${attr}]`) ?? [])].find((el) => el.getAttribute(attr) === value && el.tabIndex >= 0)?.focus({ preventScroll: true });
 }
 
 // Restore nested scrollers and focus before paint. Rows are found by identity, so a refresh that moves
@@ -90,32 +98,50 @@ export function HistoryScreen({ entry, children }) {
   const root = useRef(null);
   useLayoutEffect(() => {
     const box = root.current;
+    const frame = box.parentElement;
     let captured = false;
-    const nodes = () => [box.parentElement, ...box.querySelectorAll('*')];
+    // Nested scrollers are known by what they are (tag, class and data attributes), counted only among
+    // elements alike, so rows added or removed before a pane never hand its offset to another element.
+    // The key 0 is the frame's own scroller.
+    const scrollers = () => {
+      const seen = new Map();
+      const out = new Map([[0, frame]]);
+      for (const el of box.querySelectorAll('*')) {
+        const data = [...el.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name).sort().join(',');
+        const kind = `${el.tagName}#${el.id}.${el.getAttribute('class') ?? ''}[${data}]`;
+        const n = seen.get(kind) ?? 0;
+        seen.set(kind, n + 1);
+        out.set(`${kind}:${n}`, el);
+      }
+      return out;
+    };
     const save = () => {
-      entry.scroll = nodes().map((el, i) => [i, el.scrollTop, el.scrollLeft]).filter(([i, top, left]) => i === 0 || top || left);
+      entry.scroll = [...scrollers()].map(([key, el]) => [key, el.scrollTop, el.scrollLeft]).filter(([key, top, left]) => key === 0 || top || left);
       const el = document.activeElement?.closest?.('[data-row], [data-item], [id]');
       if (el && box.contains(el)) entry.focus = ['data-row', 'data-item', 'id'].map((attr) => [attr, el.getAttribute(attr)]).find(([, value]) => value != null);
     };
     const restore = () => {
-      const all = nodes();
-      if (all[0]) { all[0].scrollTop = 0; all[0].scrollLeft = 0; }
-      for (const [i, top, left] of entry.scroll ?? []) if (all[i]) { all[i].scrollTop = top; all[i].scrollLeft = left; }
-      if (entry.focus) {
-        const [attr, value] = entry.focus;
-        [...box.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === value)?.focus({ preventScroll: true });
-      }
+      const all = scrollers();
+      if (frame) { frame.scrollTop = 0; frame.scrollLeft = 0; }
+      for (const [key, top, left] of entry.scroll ?? []) { const el = all.get(key); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
+      if (entry.focus) focusMatch(box, ...entry.focus);
     };
     restore();
     // A cold visit can draw its loading pane before IndexedDB supplies its rows. Reapply once that
-    // content commits, but stop watching before the user can scroll or a refresh rearranges the rows.
-    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { observer.disconnect(); restore(); });
-    if (observer && (entry.scroll?.length || entry.focus)) observer.observe(box, { childList: true, subtree: true });
+    // content commits, and stop watching as soon as the user scrolls, clicks or types, so a later
+    // refresh never puts back a position or focus they have since moved from.
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { stop(); restore(); });
+    const acts = ['wheel', 'pointerdown', 'keydown', 'touchstart'];
+    const stop = () => { observer?.disconnect(); for (const a of acts) frame?.removeEventListener(a, stop, true); };
+    if (observer && (entry.scroll?.length || entry.focus)) {
+      observer.observe(box, { childList: true, subtree: true });
+      for (const a of acts) frame?.addEventListener(a, stop, true);
+    }
     const hide = () => { save(); saveKept(); };
     captures.set(entry, () => { save(); captured = true; });
     window.addEventListener('pagehide', hide);
     // Capture while the old DOM still exists, including when the frame changes to a system card.
-    return () => { observer?.disconnect(); if (!captured) save(); captures.delete(entry); window.removeEventListener('pagehide', hide); };
+    return () => { stop(); if (!captured) save(); captures.delete(entry); window.removeEventListener('pagehide', hide); };
   }, [entry]);
   return <VisitState.Provider value={entry.values}><div ref={root} className="contents">{children}</div></VisitState.Provider>;
 }

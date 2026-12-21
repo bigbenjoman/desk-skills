@@ -96,8 +96,8 @@ describe('screen history', () => {
         <button onClick={() => go('/ticket')}>Ticket</button></div>;
     }
     function Probe() {
-      const { entry, go, index } = useHistory('/queue');
-      return <><span>{entry.path}</span><HistoryScreen key={index} entry={entry}><Page go={go} /></HistoryScreen></>;
+      const { entry, go, restoreKey } = useHistory('/queue');
+      return <><span>{entry.path}</span><HistoryScreen key={`${entry.path}:${restoreKey}`} entry={entry}><Page go={go} /></HistoryScreen></>;
     }
     render(<Probe />);
     fireEvent.click(screen.getByText('b'));
@@ -138,6 +138,35 @@ describe('screen history', () => {
     const row = await screen.findByText('Row');
     await waitFor(() => expect(document.activeElement).toBe(row));
     expect(container.firstChild.scrollTop).toBe(420);
+  });
+
+  it('stops reapplying the saved place once the user scrolls, so a later refresh keeps where they moved to', async () => {
+    function Rows({ n }) { return <>{Array.from({ length: n }, (_, i) => <div key={i} data-row={`DS-${i}`} tabIndex={0}>{i}</div>)}</>; }
+    const entry = { values: {}, scroll: [[0, 420, 0]], focus: ['data-row', 'DS-1'] };
+    const { container, rerender } = render(<div><HistoryScreen entry={entry}><Rows n={2} /></HistoryScreen></div>);
+    const frame = container.firstChild;
+    expect(frame.scrollTop).toBe(420);
+    fireEvent.wheel(frame);
+    frame.scrollTop = 90;
+    act(() => document.querySelector('[data-row="DS-0"]').focus());
+    await act(async () => { rerender(<div><HistoryScreen entry={entry}><Rows n={3} /></HistoryScreen></div>); });
+    expect(document.querySelectorAll('[data-row]')).toHaveLength(3);
+    expect(frame.scrollTop).toBe(90);
+    expect(document.activeElement.getAttribute('data-row')).toBe('DS-0');
+  });
+
+  it('gives a nested pane its own offset back after rows were added before it', () => {
+    function Page({ n }) {
+      return <>{Array.from({ length: n }, (_, i) => <div key={i} data-row={`DS-${i}`}>{i}</div>)}<div data-detail="">detail</div></>;
+    }
+    const entry = { values: {} };
+    const first = render(<div><HistoryScreen entry={entry}><Page n={2} /></HistoryScreen></div>);
+    document.querySelector('[data-row="DS-1"]').scrollTop = 0;
+    document.querySelector('[data-detail]').scrollTop = 250;
+    first.unmount();
+    render(<div><HistoryScreen entry={entry}><Page n={4} /></HistoryScreen></div>);
+    expect(document.querySelector('[data-detail]').scrollTop).toBe(250);
+    expect([...document.querySelectorAll('[data-row]')].map((el) => el.scrollTop)).toEqual([0, 0, 0, 0]);
   });
 
   it('App opens kept data synchronously on back and forward, then refreshes without changing the selected id', async () => {

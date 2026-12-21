@@ -85,7 +85,9 @@ function useAppBanners(c, get, reload) {
 function Body({ c, get, routes, reload, desk, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
   const [lastPath, setLastPath] = useKept('path', '/');
-  const { entry, go, restoreKey } = useHistory(lastPath);
+  // Cmd-[ and Cmd-] go through `open` too, so a page not loaded stays shut while the server is down.
+  const opener = useRef(null);
+  const { entry, go, peek, restoreKey } = useHistory(lastPath, opener);
   const path = entry.path;
   useEffect(() => { setLastPath(path); }, [path]);
   useShell(desk, c.snapshot?.needs_you?.count);
@@ -97,7 +99,6 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
-  const opener = useRef(go);
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
@@ -110,7 +111,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const [outages, setOutages] = useState(0);
   useEffect(() => (down ? () => setOutages((n) => n + 1) : undefined), [down]);
   const read = useKeptReads(get, outages);
-  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
+  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go, peek);
   opener.current = open;
   const asOf = useAsOf(c);
   const card = systemView(c, get);
@@ -155,7 +156,7 @@ function useAsOf(c) {
 //   open      go, refusing a page not loaded while the server is down
 //   reach     whether the page at `path` can open, while down (null while the server answers)
 //   server    the server-down banner over a kept screen, or null
-function useServerDown(c, down, routes, path, go) {
+function useServerDown(c, down, routes, path, go, peek) {
   const loaded = useRef(new Set());
   const last = useRef(new Map());
   const [browsing, setBrowsing] = useState(false);
@@ -163,8 +164,15 @@ function useServerDown(c, down, routes, path, go) {
   const shown = screenAt(path, routes);
   if (!down && c.view === 'app' && shown) { loaded.current.add(path); last.current.set(shown.path, path); }
   const reach = down ? (to) => loaded.current.has(to) || last.current.has(to) : null;
+  // `to` may be a step through history (-1 back, 1 forward): that visit's own page must have loaded.
   const open = (to, options) => {
     if (!down) return go(to, options);
+    if (typeof to === 'number') {
+      const at = peek(to);
+      if (at == null || (screenAt(at, routes) && !loaded.current.has(at))) return undefined;
+      setBrowsing(true);
+      return go(to, options);
+    }
     if (screenAt(to, routes) && !reach(to)) return undefined;
     setBrowsing(true);
     return go(loaded.current.has(to) ? to : last.current.get(to) ?? to, options);
