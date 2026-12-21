@@ -761,7 +761,7 @@ mode docker ok; pj
 rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
 
 # ---- DS-1800: a §4 Health fixes command runs once per failure streak, then the check again ---------
-check "DS-1800 the row takes exactly health's check ids that can hold a spawn" 'node --input-type=module -e "const [{ CHECKS, HOLDS_NO_SPAWN }, { HEALTH_FIX_CHECKS }] = await Promise.all([import(process.argv[1]), import(process.argv[2])]); process.exit(CHECKS.map((c) => c.id).filter((id) => !HOLDS_NO_SPAWN.has(id)).join() === HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
+check "DS-1800 the row takes exactly health's check ids that can hold a spawn" 'node --input-type=module -e "const h = await import(process.argv[1]); const s = await import(process.argv[2]); process.exit(h.CHECKS.map((c) => c.id).filter((id) => !h.HOLDS_NO_SPAWN.has(id)).join() === s.HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
 : > "$T/calls.docker"
 EXTRA='| Health fixes | `database: docker start acme-pg` |' DBROW="postgres container acme-pg" config yes yes
 q add H-60; q set H-60 state=triaged branch=fix/H-60
