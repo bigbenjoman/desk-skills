@@ -25,7 +25,7 @@ const SONNET = 'claude/claude-sonnet-5-5@claude-code:medium';
 // ---- shadow records -----------------------------------------------------------------------------
 const row = ({ attempt, ticket = 'RS-1', tier = 'M', configured = 'default', drawn = 'default', effective = 'claude-opus-5-5', observation = 'observed',
   skip = null, assessment = { status: 'assessed' }, control = OPUS, jev = { status: 'recommended', route: SONNET, reason: 'rule' }, projection = { known: 5, of: 5 },
-  launch_fallback = null }) => ({
+  launch_fallback = 'none' }) => ({
   attempt, ticket, tier, routes: { configured, drawn, preflight: drawn, effective }, launch_fallback, projection, observation, skip,
   assessment: observation === 'observed' ? assessment : null,
   recommendations: observation === 'observed' ? { fallback: OPUS, control: { route: control, reason: 'order' }, jev, diverges: null } : null,
@@ -53,6 +53,8 @@ const row = ({ attempt, ticket = 'RS-1', tier = 'M', configured = 'default', dra
     shadowSummary([row({ attempt: 'unk', effective: 'unknown' })]).versus.control.effective, { match: 0, differ: 0, unknown: 1, unobserved: 0 });
   t('AC8 counts by workload tier: incomplete projections, reused, low confidence, policy and launch fallbacks',
     s.tiers.M, { starts: 3, observed: 2, projection_incomplete: 0, assessment: { assessed: 2 }, reused: 1, low_confidence: 1, policy_fallback: 1, launch_fallback: 1 });
+  t('AC8 ... a launch fallback is one that fell back, as { from, reason } or an older line\'s code, never none or unknown',
+    shadowSummary(['none', 'unknown', { from: 'claude', reason: 'usage_limit' }, 'model_rejected'].map((f, i) => row({ attempt: `f${i}`, launch_fallback: f }))).tiers.M.launch_fallback, 2);
   t('AC8 ... a skipped assessment and a missing projection in their own tiers', [s.tiers.unknown.assessment, s.tiers.unknown.projection_incomplete, s.tiers.S.projection_incomplete], [{ skipped: 1 }, 1, 1]);
   t('AC8 disagreement and selection by assessment status', s.by_assessment, { assessed: { observed: 3, disagree: 2, selected: 1 }, skipped: { observed: 1, disagree: 0, selected: 0 } });
   t('AC8 ... and by projection completeness', s.by_projection, { complete: { observed: 2, disagree: 1, selected: 1 }, partial: { observed: 1, disagree: 1, selected: 0 }, none: { observed: 1, disagree: 0, selected: 0 } });
