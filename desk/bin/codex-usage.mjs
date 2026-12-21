@@ -223,16 +223,27 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 //   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
 export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() }) {
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  let log = null;
+  let log = null, tokens = null;
   try {
     const logs = sessionLogs(dir, wt, since).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
     const own = logs.filter(({ text }) => userPrompts(eventsOf(text)).includes(String(prompt).trim()));
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
+      if (own.length === 1) tokens = codexTokens(own[0].text);
     }
   } catch { /* no session evidence */ }
-  return { ran, log, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
+}
+
+// A session's input and output tokens, from its log's last token_count total, or null where it has none.
+export function codexTokens(text) {
+  const events = eventsOf(text);
+  for (let i = events.length - 1; i >= 0; i--) {
+    const u = events[i]?.payload?.type === 'token_count' ? events[i].payload.info?.total_token_usage : null;
+    if (u && Number.isFinite(u.input_tokens) && Number.isFinite(u.output_tokens)) return { input: u.input_tokens, output: u.output_tokens };
+  }
+  return null;
 }
 // A session log's name, the same once Codex has compressed it.
 export const rolloutName = (path) => basename(path).replace(/\.zst$/, '');
@@ -251,16 +262,18 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
-  const { ran, log, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
+  const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
   const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
+  if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
   say(`allowance ${allowanceWords(allowance)}`);
   let state = null, slug = null;
   try { state = stateDir(); } catch { /* unlogged: stderr still says it */ }
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance, ...(tokens ? { tokens } : {}) });
   return { ran, mismatch };
 }
 

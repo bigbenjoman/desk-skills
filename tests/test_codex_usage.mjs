@@ -188,8 +188,16 @@ asked('11-30-00-other', 'Refute two', 'm-other', 1);
 const evidence = (prompt, dir = two) => { const e = C.reviewCallEvidence({ dir, wt: T, since: now - 10 * 60 * 1000, prompt, now }); return [e.log, e.ran.model]; };
 tj('DS-1627 a call\'s log is the one that holds its prompt, not the last written', evidence('Refute one'), ['rollout-2026-11-06T11-30-00-mine.jsonl', 'm-mine']);
 tj('DS-1627 with no log holding it none is named, and with no log at all it is null', [evidence('Refute three')[0] === undefined, evidence('x', join(T, 'no-codex'))[0]], [true, null]);
+// DS-1835: the call's own tokens, from its log's last token_count total.
+const tc = (input, output) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } } } });
+tj('DS-1835 a session\'s tokens are its last token_count total', C.codexTokens([tc(10, 1), tc(5000, 320), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: null } })].join('\n')), { input: 5000, output: 320 });
+t('DS-1835 a session with no token_count has none', C.codexTokens('{"type":"session_meta"}'), null);
+log(two, '11-30-00-counted', [{ type: 'session_meta', payload: { cwd: T } }, { type: 'turn_context', payload: { model: 'm-c', effort: 'low' } },
+  { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Find one' }] } }].map((e) => JSON.stringify(e)).join('\n') + `\n${tc(700, 60)}`, 1);
+tj('DS-1835 a call\'s evidence carries its own session\'s tokens', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Find one', now }).tokens, { input: 700, output: 60 });
 asked('11-30-00-again', 'Refute one', 'm-mine', 1);
 t('DS-1627 nor is one named where two hold the same prompt', evidence('Refute one')[0], undefined);
+tj('DS-1835 nor are its tokens read', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Refute one', now }).tokens, null);
 writeFileSync(call, rollout([{ primary: win(10, 300, 2), plan: 'plus' }]));
 stamp(call);
 t('DS-1451 AC4 a plan with no weekly window says so', C.weeklyAllowance(W, now).why, 'its plan has no weekly window');

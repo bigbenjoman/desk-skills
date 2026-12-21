@@ -12,6 +12,11 @@ directory.
 Send every finder, Bea (Phase 5) and the codex cold finder (below) in one message so they run in
 parallel; cap ~12 in flight on a sweep.
 
+**In an autopilot worker, describe each Claude finder's Agent call `desk-review <run> <role>`**
+(`desk-review a7b84ca-k3q9xz correctness`), `<run>` being Phase 2's id and `<role>` the seat's role. The
+pass reads each seat's tokens from the worker's log by that description (`desk/bin/seat-usage.mjs`),
+and the codex seat's from the `tokens` line its call prints, by its brief's name.
+
 **In an autopilot worker, the finders' model is config §3b Worker models' finder model**, or, on a
 ticket the `finder-model` lever drew a model for, that model's alias. Run
 `desk-env model finder` before dispatching. It prints a model: launch every routed Claude finder
