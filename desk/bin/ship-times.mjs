@@ -252,7 +252,7 @@ const DEPLOYS_QUERY = `query($owner: String!, $name: String!, $env: String!, $af
   deployments(environments: [$env], first: ${PAGE}, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
     pageInfo { hasNextPage endCursor }
     nodes { databaseId createdAt environment commitOid creator { __typename login }
-      statuses(first: ${STATUS_PAGE}) { totalCount nodes { state createdAt logUrl } } } } } }`;
+      statuses(first: ${STATUS_PAGE}) { totalCount nodes { state createdAt logUrl } } } } } }`.replace(/\s+/g, ' ');
 
 // A GraphQL deployment as the REST API gives it. GraphQL names a bot without REST's `[bot]`, and has one
 // link on a status, which REST gives as both log_url and target_url. `statuses` is null where the page
@@ -303,7 +303,7 @@ export function ghDeploys(repo, cwd, gh = ghRead, { production = null } = {}) {
       }
       throw new Error(`more than ${MAX_PAGES} pages of repos/${repo}/deployments`);
     },
-    statuses: (id) => listed.get(id) ?? JSON.parse(gh(['api', `repos/${repo}/deployments/${id}/statuses?per_page=${PAGE}`]))
+    statuses: (id) => listed.get(id) ?? pages(gh, `repos/${repo}/deployments/${id}/statuses`, (r) => r)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id),
     contains: (shas, head) => gitContains(cwd, shas, head),
   };

@@ -368,12 +368,14 @@ export function gitLog(cwd, ref, since) {
 // The default branch's push runs on GitHub on commit `sha`. A merge commit has a few runs, so one
 // page holds them; one with more than a page throws rather than pass for a complete read.
 export function ghRuns(repo, branch, sha, gh = ghRead) {
-  const page = JSON.parse(gh(['api', `repos/${repo}/actions/runs?head_sha=${sha}&branch=${encodeURIComponent(branch)}&event=push&per_page=${RUN_PAGE}`]));
+  const page = runsPage(repo, branch, `head_sha=${sha}`, gh);
   const list = page.workflow_runs ?? [];
   if (Number(page.total_count) > list.length) throw new Error(`${page.total_count} runs on ${sha.slice(0, 12)}, more than one page read`);
   return list.map(runRow);
 }
 
+// One page of the default branch's push runs on GitHub that match `query`.
+const runsPage = (repo, branch, query, gh) => JSON.parse(gh(['api', `repos/${repo}/actions/runs?${query}&branch=${encodeURIComponent(branch)}&event=push&per_page=${RUN_PAGE}`]));
 const runRow = (r) => ({ id: r.id, name: r.name, url: r.html_url, status: r.status, conclusion: r.conclusion, attempt: r.run_attempt, created_at: r.created_at, event: r.event, workflow_id: r.workflow_id });
 // GitHub lists no more than this many results of a filtered run list, whatever its total_count says.
 const RUN_LIST_CAP = 1000;
@@ -396,7 +398,7 @@ function pushRuns(repo, branch, since, gh, over) {
       if (pagesRead >= MAX_RUN_PAGES) return stop(`more than ${MAX_RUN_PAGES} pages of push runs`);
       let rows;
       try {
-        rows = JSON.parse(gh(['api', `repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&event=push&created=${encodeURIComponent(created)}&per_page=${RUN_PAGE}&page=${page}`])).workflow_runs;
+        rows = runsPage(repo, branch, `created=${encodeURIComponent(created)}&page=${page}`, gh).workflow_runs;
         if (!Array.isArray(rows) || rows.some((r) => !Number.isFinite(Date.parse(r?.created_at)))) throw new Error('no run list in the answer');
       } catch (e) { return stop(firstLine(e)); }
       pagesRead++;

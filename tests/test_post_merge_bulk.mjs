@@ -83,7 +83,7 @@ const scanWith = (name, gh, opts = {}) => {
   t('AC1 every merge has its production and staging time', ['prod', 'staging'].map((x) => r.written.filter((w) => w.kind === 'shipped' && w.target === x).length).join(), `${N},${N}`);
   t('AC1 a merge ships at the first deployment made after it', r.written.find((w) => w.ticket === 'T-3' && w.target === 'prod').deployment.id, 1004);
   t('AC1 the failed push run is recorded against its merge', r.written.filter((w) => w.kind === 'red_main').map((w) => `${w.ticket} ${w.run.id}`).join(), 'T-50 500');
-  t('AC1 the merges past their red window are not read again', r.scan.runs_done.length, N - 10);
+  t('AC1 the merges past their red window are not read again', r.scan.runs_done.length, N - 11);
 }
 
 // AC2: every gh call takes seven seconds on the scan's clock.
@@ -138,7 +138,7 @@ const scanWith = (name, gh, opts = {}) => {
   t('AC5 a run list cut short leaves the scan incomplete', r.scan.complete, false);
   t('AC5 naming each merge it was not read back to', /default-branch runs not read: #67 at [0-9a-f]{12}: push runs not read back to its merge \(gh: HTTP 502\); #68 /.test(r.scan.why), true);
   t('AC5 the merges it did cover are read', /#66 at/.test(r.scan.why), false);
-  t('AC5 a merge not covered is not closed as read', `${r.scan.runs_done.includes(`T-66#66@${sha(66)}`)} ${r.scan.runs_done.some((k) => k.startsWith('T-67#'))} ${r.scan.runs_done.length}`, 'true false 56');
+  t('AC5 a merge not covered is not closed as read', `${r.scan.runs_done.includes(`T-66#66@${sha(66)}`)} ${r.scan.runs_done.some((k) => k.startsWith('T-67#'))} ${r.scan.runs_done.length}`, 'true false 55');
   t('AC5 the list is not asked for again for each merge', pages, 3);
   // The red run of merge 50 was covered; one on merge 80 was not, and the next scan records it.
   const red80 = [...runs, run(9999, sha(80), mergedAt(80) + 5 * 60_000, 'failure')];
