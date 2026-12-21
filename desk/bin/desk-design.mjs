@@ -1615,7 +1615,9 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
 // so neither git status nor a commit sees them change, and the ref is unpacked over them as over an
 // untracked copy. The result then carries `shadowed`, the tracked copy's tree on HEAD, which names the
 // mismatch. A tracked copy the same as the ref's newest version, one with a change in this worktree, or
-// one beside a file the branch does not track (a save not yet published), is left as it is. git still
+// one beside a file the branch does not track (a save not yet published), is left as it is. In a folder
+// tracking no source.json, only the files that would change the render (staleTracked) are marked and
+// replaced; its other tracked files stay in `kept`. git still
 // compares a marked file on disk with the index when a merge, rebase or checkout changes it, and refuses
 // the change, so unshadowDesigns comes first.
 export function unpackDesign(root, dir, name, { shadow = false } = {}) {
@@ -1649,8 +1651,15 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
     shadowed = head;
     tracked = [];
   }
+  const headTree = () => gitOut(root, ['rev-parse', `HEAD:${relGit}`]);
+  // Files an earlier setup of this worktree marked are read as untracked: they hold the ref's copy.
+  if (!shadowed && listed.some((e) => e.flag === 'S')) {
+    shadowed = headTree();
+    tracked = listed.filter((e) => e.flag !== 'S').map((e) => e.path.slice(relGit.length + 1));
+  }
   const keep = new Set(tracked);
-  const kept = { ...(keep.size ? { kept: [...keep].sort() } : {}), ...(shadowed ? { shadowed } : {}) };
+  const stale = shadow ? staleTracked(root, refName, relGit, tracked) : [];
+  const kept = () => ({ ...(keep.size ? { kept: [...keep].sort() } : {}), ...(shadowed ? { shadowed } : {}) });
   if (existsSync(dest) && walkFiles(dest).some((f) => !keep.has(f.split(sep).join('/')))) {
     // Each version's tree without the tracked files, as the folder's is read without them.
     const versions = gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean).map((c) => treeWithout(root, c, keep));
@@ -1658,11 +1667,45 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
     if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
     // Already the ref's newest version (a render's files are not part of the tree): left as it is, so
     // its render stays and a kept worktree is not rendered again.
-    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept, version: sourceAt(root, refName)?.version ?? null }; }
+    if (tree && tree === versions[0] && !stale.length) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept(), version: sourceAt(root, refName)?.version ?? null }; }
+  }
+  if (stale.length) {
+    shadowed = headTree();
+    gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${stale.map((f) => `${relGit}/${f}`).join('\0')}\0` });
+    for (const f of stale) keep.delete(f);
   }
   exclude();
   const files = unpackTree(root, refName, dest, keep);
-  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept, version: sourceAt(root, refName)?.version ?? null };
+  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept(), version: sourceAt(root, refName)?.version ?? null };
+}
+
+// Each path any version of design ref <refName> holds, with every blob it has held there.
+function refBlobs(root, refName) {
+  const blobs = new Map();
+  for (const c of gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean)) {
+    for (const l of gitRaw(root, ['ls-tree', '-r', '-z', c]).split('\0').filter(Boolean)) {
+      const [head, path] = l.split('\t'); const [, type, sha] = head.split(' ');
+      if (type !== 'blob') continue;
+      if (!blobs.has(path)) blobs.set(path, new Set());
+      blobs.get(path).add(sha);
+    }
+  }
+  return blobs;
+}
+
+// Of the files <tracked> (relative to design folder <relGit>, which tracks no source.json), those that
+// would make a render differ from the ref: one at a path a version of the ref holds, or one a render
+// finds boards by (a canvas.json, deck.json or HTML page), that is not as the newest version has it. A
+// README.md is never one: a render does not read it. None where any of them has a change in this worktree.
+function staleTracked(root, refName, relGit, tracked) {
+  if (!tracked.length) return [];
+  const entries = (args) => gitRaw(root, args).split('\0').filter(Boolean).map((l) => { const [head, path] = l.split('\t'); return [path, head.split(' ')]; });
+  const newest = new Map(entries(['ls-tree', '-r', '-z', refName]).map(([path, head]) => [path, head[2]]));
+  const mine = new Map(entries(['ls-files', '-s', '-z', '--full-name', '--', `${relGit}/`]).map(([path, head]) => [path.slice(relGit.length + 1), head[1]]));
+  const held = refBlobs(root, refName);
+  const stale = tracked.filter((f) => f !== 'README.md' && (held.has(f) || kindOfFiles([f])) && mine.get(f) !== newest.get(f));
+  const changed = new Set(gitRaw(root, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', `${relGit}/`]).split('\0'));
+  return stale.some((f) => changed.has(`${relGit}/${f}`)) ? [] : stale;
 }
 
 // Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked
@@ -1674,23 +1717,14 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
 // -> the paths restored.
 export function unshadowDesigns(root, dir) {
   const relGit = dir.split(sep).join('/').replace(/\/+$/, '');
-  const marked = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${dir}/`]).split('\0')
-    .filter((l) => l.startsWith('S ')).map((l) => l.slice(2)).filter((p) => p.startsWith(`${relGit}/`));
+  const listed = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${dir}/`]).split('\0').filter(Boolean);
+  const marked = listed.filter((l) => l.startsWith('S ')).map((l) => l.slice(2)).filter((p) => p.startsWith(`${relGit}/`));
   if (!marked.length) return [];
-  const mine = new Set(marked);
+  // Every tracked file, marked or not: one the shadow left alone may match the ref's own copy.
+  const mine = new Set(listed.map((l) => l.slice(2)));
   for (const name of new Set(marked.map((p) => p.slice(relGit.length + 1).split('/')[0]))) {
-    // Each path any version of the ref holds, with every blob it has held.
-    const blobs = new Map();
-    try {
-      for (const c of gitOut(root, ['log', '--format=%H', `${DESIGN_REFS}${name}`]).split('\n').filter(Boolean)) {
-        for (const l of gitRaw(root, ['ls-tree', '-r', '-z', c]).split('\0').filter(Boolean)) {
-          const [head, path] = l.split('\t'); const [, type, sha] = head.split(' ');
-          if (type !== 'blob') continue;
-          if (!blobs.has(path)) blobs.set(path, new Set());
-          blobs.get(path).add(sha);
-        }
-      }
-    } catch { continue; }
+    let blobs;
+    try { blobs = refBlobs(root, `${DESIGN_REFS}${name}`); } catch { continue; }
     for (const [path, shas] of blobs) {
       const rel = `${relGit}/${name}/${path}`;
       const abs = join(root, rel);
