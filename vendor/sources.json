@@ -347,7 +347,7 @@
         "commit": "ff650ce44",
         "date": "2026-12-21"
       },
-      "license": "MIT",
+      "license": "CC-BY-4.0",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 7 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 6). Installed via `npx ski",
       "tree_sha256": "40996e675c23a6d558f080c4e17f12140c0ac75b0af546c841f3031a56b479f7"
     },
@@ -700,7 +700,7 @@
         "commit": "9a276e9b7",
         "date": "2026-12-21"
       },
-      "license": "MIT",
+      "license": "Apache-2.0",
       "notes": "Installed via `npx skills` 2026-02-13. Tree == lock skillFolderHash dd1788e; SKILL.md changed 9 times since (latest e69f4f0, 2026-09-05) - local behind. sickn33 is an aggregator repo; the skill may itself be copied from elsewhere, but it is the install source. Repo also has LICENSE-CONTENT.",
       "tree_sha256": "454f296f609ec52c2ca00e58e5711479c31448344de081b964e9af11dc999381"
     },
