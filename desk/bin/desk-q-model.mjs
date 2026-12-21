@@ -244,6 +244,14 @@ import {
   prRepoOf,
 } from './desk-q-json.mjs';
 import {
+  PERSON_MERGES,
+  holdText,
+  nowNeedsText,
+  ownHolds,
+  parseHoldNote,
+  personMerge,
+} from './desk-q-merge-holds.mjs';
+import {
   NO_DRIVER,
   noDriver,
   noDriverSegs,
@@ -925,41 +933,12 @@ const checksFailed = (n) => `${n} check${n === 1 ? '' : 's'} failed`;
 // from the ticket's pin, else its own repo's row (holdContext `levers`), never this process's repo.
 const tryOf = (t, ctx) => (budgetOn(t, ctx.levers) ? `try ${budgetTries(t.fix_tries).length + 1} of ${PROGRESS_CEILING}` : `try ${triesMade(t.fix_tries) + 1} of ${FIX_TRIES_MAX}`);
 
-// What a done ticket's unmerged PR needs, as { k, segs }: `merging` while it moves without the user
-// (checks running, green where something merges it, a draft the pass is undrafting, a red check or a
-// conflict the merge driver and the fix tries take on), `needs` when nothing moves until they act.
-// `segs` is WHAT IT NEEDS after the PR number: the reason, then the command. With `now` null, an
-// unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
-// names, which needs-you words for the person (prWhy).
-// A merge_blocked note the merge driver wrote for a §4 Merge hold, or null: { text (after the prefix),
-// why, where, handler (the hold check it names, or null), off (why it was not run, or null), failed
-// ({ sha, step }, or null), more (how many other holds with no check the PR touches, which the note
-// counts after the first: ` (and <n> more merge hold(s))`) }.
-export function parseHoldNote(note) {
-  const m = /^merge hold:\s*(.*)$/s.exec(String(note ?? ''));
-  if (!m) return null;
-  const text = m[1];
-  const r = /; check `([^`]+)` (?:not run: (.*)|failed at (\S+): (.*))$/s.exec(text);
-  let head = r ? text.slice(0, r.index) : text;
-  const extra = r ? null : / \(and (\d+) more merge hold\(s\)\)$/.exec(head);
-  if (extra) head = head.slice(0, extra.index);
-  const i = head.indexOf(' — ');
-  return {
-    text, why: (i < 0 ? head : head.slice(0, i)).trim(), where: i < 0 ? '' : head.slice(i + 3).trim(),
-    handler: r?.[1] ?? null, off: r?.[2] ?? null,
-    failed: r && r[3] ? { sha: r[3], step: r[4] } : null,
-    more: extra ? Number(extra[1]) : 0,
-  };
-}
-
 // What a green PR waits on where the grant covers it, passes run and no merge driver does (holdContext
 // batchMerges): its merge driver, or the session relaying the batch's merge lines.
 export const BATCH_MERGES = 'waits on whoever merges for the batch';
 // Where §4 Merge holds is set, no driver has read the PR's files against it, so a hold may make it the person's.
 export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 export const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
-// What a PR under a merge hold says: desk never merges it.
-export const PERSON_MERGES = 'only a person merges it';
 // A held head's check state (DS-1503), from prNeed's own read of its checks (evaluateGate, as the fix
 // tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
 // with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
@@ -974,6 +953,12 @@ export function heldChecks(gate) {
 // heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
 export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
   : c.state === 'running' ? 'running' : `not green: ${c.text}`);
+// What a done ticket's unmerged PR needs, as { k, segs }: `merging` while it moves without the user
+// (checks running, green where something merges it, a draft the pass is undrafting, a red check or a
+// conflict the merge driver and the fix tries take on), `needs` when nothing moves until they act.
+// `segs` is WHAT IT NEEDS after the PR number: the reason, then the command. With `now` null, an
+// unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
+// names, which needs-you words for the person (prWhy).
 export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
@@ -5399,16 +5384,6 @@ const runnerOf = (name) => {
 // An unmerged PR's WHAT IT NEEDS: its number, then prNeed's reason and command. With passes stopped
 // its checks are as old as the last pass, so it says when they were read, and is grey.
 // A change pushed after the PR opened that §4 Merge holds covers (new-holds.mjs) is said after it either way.
-export const NOW_NEEDS = 'now needs your merge';
-// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null.
-export const nowNeedsText = (t) => (t?.new_holds?.length ? `${NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
-// The files of its PR the pass's first read found under §4 Merge holds (new-holds.mjs hold_read.files),
-// read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
-// note says so until the driver tries. [] for none, or a read of another PR.
-export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
-// Held own files, where no merge_blocked hold note (prNeed) already says the merge is the person's.
-const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
-const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join(' · ') || null;
 const heldSegs = (t) => { const held = holdText(t); return held ? [[` · ${held}`, YOU]] : []; };
 // `max` is the columns the row is cut to, where it is.
 function prSegs(r, t, now, max = Infinity) {

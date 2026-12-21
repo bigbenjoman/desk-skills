@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { registerHooks } from 'node:module';
 import { xterm256, rgbOfSgr } from './sgr_rgb.mjs';
 import { scratch } from './scratch.mjs';
+import { parseHoldNote } from '../desk/bin/desk-q-merge-holds.mjs';
 import {
   BIN,
   NOW,
@@ -1315,7 +1316,7 @@ t('DS-1157 a merge hold note is read for its step, its check and why a failed ch
   JSON.stringify(['merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` failed at 1234abcde: handler plan-read exited 2: staging: P3009', 'review feedback: x',
-    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))'].map((n) => Q.parseHoldNote(n))),
+    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))'].map((n) => parseHoldNote(n))),
   JSON.stringify([
     { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: null, off: null, failed: null, more: 0 },
     { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: 'plan-read', off: '§3 merge-hold-routine is no', failed: null, more: 0 },

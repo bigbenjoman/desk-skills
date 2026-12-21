@@ -30,6 +30,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
+import { parseHoldNote } from './desk-q-merge-holds.mjs';
 import {
   AFTER,
   FAIL,
@@ -75,7 +76,6 @@ import {
   needsGroups,
   oldestNeed,
   overviewParts,
-  parseHoldNote,
   personHeld,
   placeless,
   portLeaseOf,
