@@ -175,10 +175,10 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"free_slot":true', repeats: true },
     when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE] } },
   { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md "filing its own findings"',
-    // A run is due only while a finding waits (findings-log.mjs due), so a recorded finding calls for it;
-    // an admit retry also writes the runs log, so only a run's own line is evidence.
+    // A run is due only while a finding waits (findings-log.mjs due), so it is owed from the first finding
+    // since the last run; an admit retry also writes the runs log, so only a run's own line is evidence.
     window: '2d', evidence: { kind: 'log', path: FINDINGS_RUNS, pattern: '"kind":"run"', words: 'a filing run recorded in findings-runs.jsonl' },
-    trigger: { kind: 'file', path: FINDINGS_LOGS, words: 'a finding recorded in findings.jsonl' }, when: { perm: 'desk-file-findings' } },
+    trigger: { kind: 'log', path: FINDINGS_LOGS, pattern: '^\\{"id":"', repeats: true, words: 'a finding recorded in findings.jsonl' }, when: { perm: 'desk-file-findings' } },
   { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/references/check-in-digest.md "Questions and taken calls reach the person at the config §3b"',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
   { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md "The auto-release installs only a commit the macOS"',
