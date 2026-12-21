@@ -1138,9 +1138,7 @@ format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
 # (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask. One queued
 # and not yet started (`queued`) is never stale: asking again changes nothing, so behind logs the hold
 # (sync_unstarted) instead.
-# A gh update is asked again once at a head (`update-reask-`); when that one is stale too, GitHub has
-# applied neither, so the head is held (`update-held-`) rather than asked a third time: behind logs the
-# hold every loop, and with no `updated-` marker the PR gives up its next-in-order turn.
+# A gh update is asked again once at a head (`update-reask-`); a stale re-ask holds it (`update-held-`).
 UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
 stale_update(){
   local f="$SD/updated-$1-$2" old="" why held=none
@@ -1365,7 +1363,7 @@ behind(){
     NO_SYNC=""
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
-    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
+    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"; back_off "$1"; fi
   else
     log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
     queue_note "$3" "$note"

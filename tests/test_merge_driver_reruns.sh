@@ -675,8 +675,6 @@ check "DS-1593 AC2: a gh update older than the bound whose head has not moved is
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "#1944 BEHIND; the update requested at f94400000 is stale (no new head 45 minutes after it) — dropped, and updating again" && [ -f "$SD/update-reask-1944-$SHA944" ]'
 touch "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1593: a gh update inside the bound is still waited for" '[ "$(ups 1944)" = 0 ] && echo "$out" | grep -qF "update already requested at f94400000"'
-# DS-1823: an update that never lands. The re-ask gives no new head either: held naming the cause, not
-# asked a third time, and with no update in flight the PR gives up its turn.
 touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1823 AC2/AC3: a re-asked gh update with no new head either is held naming the cause, not asked a third time" \
   '[ "$(ups 1944)" = 0 ] && [ ! -f "$SD/updated-1944-$SHA944" ] && [ -f "$SD/update-held-1944-$SHA944" ] && echo "$out" | grep -qF "#1944 BEHIND; the update asked again at f94400000 is stale too (no new head 45 minutes after it) — not asked a third time" && echo "$out" | grep -qF "#1944 BEHIND; gh pr update-branch was asked twice at f94400000 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch"'
@@ -685,5 +683,9 @@ check "DS-1823: the next loop logs the hold again and asks nothing" '[ "$(ups 19
 SHA944N=f944e00000000000000000000000000000000000
 jq --arg a "$SHA944N" '.["1944"].sha = $a' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/update-count-1944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1823: a new head is not held: its branch is updated as usual" '[ "$(ups 1944)" = 1 ] && [ -f "$SD/updated-1944-$SHA944N" ] && ! echo "$out" | grep -qF "HELD: the update never landed"'
+SHA944R=f944f00000000000000000000000000000000000
+jq --arg a "$SHA944R" '.["1944"].sha = $a | .["1944"].update_refused = "GraphQL: merge conflict between base and head (updatePullRequestBranch)"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/update-count-1944"; : > "$T/gh.log"; stloop config-up.md
+check "DS-1823 AC2: a refused update is logged with gh's cause and backed off" \
+  '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/updated-1944-$SHA944R" ] && [ -f "$SD/backoff-1944" ] && echo "$out" | grep -qF "#1944 BEHIND and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it"'
 
 finish reruns

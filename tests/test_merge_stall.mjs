@@ -296,13 +296,14 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const held = '05:50:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; its sync try asked at 7ef9d4cd1 is queued on SV-1 and has not started in 111 minutes — HELD for the pass to start it';
   t('DS-1685 the driver\'s line for it now is a hold', run([...log, held]), 0);
 }
-// ---- DS-1823: an update that never landed, as the driver logged #2594 ------------------------------
+// ---- an update that never landed, as the driver logged #2594 ---------------------------------------
 {
   const head = `7835219c5${'0'.repeat(31)}`;
   const moved = '#2594 green at 7835219c5, but main changed desk/bin/follow-steps.mjs, desk/bin/follow-tools.mjs, skills/desk-review/references/phase-3-find.md and 2 more since its checks ran at e79785b74';
   const run = (line) => mergeStalls({ tickets: [ready('DS-1604', 2594, { head })], seen: { 2594: { head, since: NOW - 3 * STALL_MS } }, log: [`${hhmm(NOW - 60_000)} ${line}`], now: NOW, green }).stalls.length;
   t('DS-1823 the recorded wait on an update that never landed reads as no hold', run(`${moved}; update already requested at 7835219c5 — waiting for it`), 1);
   t('DS-1823 AC2 the driver\'s hold once the re-ask gave no new head either is one', run(`${moved}; gh pr update-branch was asked twice at 7835219c5 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch`), 0);
+  t('DS-1823 AC2 the driver\'s line for an update GitHub refused is one', run(`${moved} and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it`), 0);
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
