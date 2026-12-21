@@ -1,7 +1,7 @@
 // suite: lock orphans (a test lock holder whose caller is gone is named, reclaimed past its grace, and ended by with-lock.sh's caller watch)
 // layer: L2
 // covers: desk/bin/lock-orphans.mjs desk/bin/lock-caller-watch.mjs desk/bin/with-lock.sh
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -241,6 +241,23 @@ try {
     } finally {
       if (caller) { try { process.kill(-caller.pid, 'SIGKILL'); } catch { /* gone */ } }
     }
+  }
+  // The stop never waits on bash's record of the child it ends: a flock(1) that outlives its TERM stands
+  // in for one whose exit bash missed (either way bash's `wait` blocks), and the run still exits, having
+  // ended it with SIGKILL after about 2 s.
+  {
+    const bin = W.fresh('stub');
+    const { d, env } = caseEnv(profile('off'), { PATH: `${bin}:${process.env.PATH}` });
+    const pidFile = join(d, 'flock-pid');
+    writeFileSync(join(bin, 'flock'), `#!/bin/sh\n[ "$1" = -n ] && exit 1\ntrap '' TERM\necho $$ > '${pidFile}'\nexec sleep 60\n`, { mode: 0o755 });
+    const stuck = spawn('bash', [script, 'test', '--', 'true'], { env, stdio: 'ignore' });
+    const ended = new Promise((r) => stuck.on('exit', (code, sig) => r(code ?? sig)));
+    const pid = await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')));
+    try {
+      stuck.kill('SIGTERM');
+      t('a TERM ends a run whose wait does not end on its own TERM', await Promise.race([ended, sleep(10000).then(() => 'still waiting')]), 143);
+      t('and ends that wait', await until(() => !alive(pid), 2000), true);
+    } finally { for (const p of [stuck.pid, pid]) if (p) try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
   }
   // AC3: a run inside another locked run starts no watch, so it ends with its outer run, not its caller:
   // with its caller killed it still runs its command to the end.

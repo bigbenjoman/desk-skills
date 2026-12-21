@@ -406,12 +406,25 @@ caller_gone() {
   pp="$(ps -o ppid= -p "$$" 2>/dev/null)"; pp="${pp//[!0-9]/}"
   { [ -n "$pp" ] && [ "$pp" != "$PPID" ]; } || ! kill -0 "$PPID" 2>/dev/null
 }
+# Ends child $1, with SIGKILL after about 2 s. Never bash's `wait`: where the child died as the TERM
+# arrived, bash can miss its exit, and `wait` then blocks for as long as another child lives, as the
+# caller watch does, which ignores TERM. Disowned, it is reaped with no "Terminated" line.
+end_child() {
+  local n=0
+  {
+    disown "$1"; kill "$1"
+    while kill -0 "$1"; do
+      [ "$n" -lt 40 ] || { kill -KILL "$1"; break; }
+      sleep 0.05; n=$((n + 1))
+    done
+  } 2>/dev/null
+}
 # Leaves the wait without running the command, exiting $1: out of the queue (its marker, which the
 # lease client writes too, and the lease's want, dropped once this pid exits), a slot directory just
 # taken given back, the run's record closed. The caller watch ending the run's tree sends TERM here.
 left_wait() {
   trap - TERM INT
-  [ -z "$waiter" ] || { kill "$waiter" 2>/dev/null; wait "$waiter" 2>/dev/null; }
+  [ -z "$waiter" ] || end_child "$waiter"
   unwatch; rm -f "$wdir/$$" "$wdir/$$.lease" "$wdir/$$.repair" 2>/dev/null; [ -z "${ldir:-}" ] || rm -rf "$ldir" 2>/dev/null
   note gave-up
   local by=""
@@ -433,9 +446,9 @@ watch_admission() {
   node "$here/admission.mjs" watch "$name" --pid "$$" --marker "$wdir/$$" 9>&- </dev/null >/dev/null 2>&1 &
   admit_pid=$!
 }
-# The watch is reaped here, its status unsaid: left for bash to reap while the script runs on (a run
-# granted its lease goes on to take a lock file), it says "Terminated" on the command's stderr.
-unwatch() { [ -z "$admit_pid" ] || { kill "$admit_pid" 2>/dev/null; wait "$admit_pid" 2>/dev/null; }; admit_pid=""; }
+# The watch is ended here, its status unsaid (end_child): left in bash's job table while the script runs
+# on (a run granted its lease goes on to take a lock file), it says "Terminated" on the command's stderr.
+unwatch() { [ -z "$admit_pid" ] || end_child "$admit_pid"; admit_pid=""; }
 # The run holds its lock: it waits no longer, and its command is told which lock and how long it waited.
 # A caller that has gone by the grant gets no command run in the slot.
 held() { unwatch; unqueue; ! caller_gone || left_wait 75; trap - TERM INT; w="$(waited_s)"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; }
