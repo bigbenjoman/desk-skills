@@ -1320,7 +1320,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const runs = (dir, lines) => writeFileSync(join(dir, 'findings-runs.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
   t('DS-1820 AC3 a non-home repo with no finding recorded owes no filing run', [one().state, /^nothing has called for it here/.test(one().why)], ['n/a', true]);
   finding(st, '2026-12-18T09:00:00Z');
-  t('DS-1820 AC3 a finding waiting past the window with no run since still raises', [one().state, one().due], ['never', 'a finding recorded in findings.jsonl called for it at 2026-12-18T09:00:00.000Z']);
+  t('DS-1820 AC3 a finding waiting past the window with no run since still raises', [one().state, one().due, /^called for 3d ago \(a finding recorded in findings\.jsonl\)/.test(one().why)], ['never', '<state>/findings.jsonl or <state>/batches/*/findings.jsonl called for it at 2026-12-18T09:00:00.000Z', true]);
   runs(st, [{ run: '2026-12-19T09:00:00.000Z', at: '2026-12-19T09:00:01.000Z', kind: 'run', repo: 'o/desk', filed: 1, commented: 0, failed: [], left: 0 }]);
   t('DS-1820 AC3 a run within the window after it passes', [one().state, one().last], ['ok', '2026-12-19T09:00:01.000Z']);
   t('DS-1820 AC3 days later, with nothing recorded since, it still passes', one(T0 + 5 * 24 * H).state, 'ok');
