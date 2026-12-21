@@ -10,6 +10,8 @@ import {
 import { goStartGate } from '../go-usage.mjs';
 import { resumedStage } from '../handoff.mjs';
 import { isEndpointVendor } from '../machine.mjs';
+import { fullWindow } from '../usage-pace.mjs';
+import { readLoginUsage } from '../usage-probe.mjs';
 import {
   chainApplies,
   chainTakes,
@@ -30,20 +32,32 @@ export { chainPick } from './start-login.mjs';
 // the repo coding on the Claude default, and a limit on its login stored (`stored`), met by a paused
 // worker (`pausedHere`), or still standing by the last decision's record (`still`): once the paused
 // workers that showed Claude's limit have moved to Go, nothing on its login shows it again, so its
-// recorded reset carries it, and a reset not known holds until a probe succeeds (`lifted`).
+// recorded reset carries it, and a reset not known holds until a probe succeeds (`lifted`). A reading
+// of the login newer than the record that finds no window full lifts it too (`freeSince`): the
+// recorded reset can be days out of date once the account's limit moved or was lifted early. The
+// reading is usage-probe.mjs readLoginUsage's: the login's own probe output alone, no worker logs.
 //   -> { fallback, applies, prev, still, walk }
-export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin, stored, pausedHere }) {
+export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = E.vendorFallback();
   const applies = chainApplies(repoSub);
   const prev = readFallbackState();
   const back = prev.claude_back_at ? Math.floor(Date.parse(prev.claude_back_at) / 1000) : null;
   const resetsAt = Number.isFinite(back) ? back : null;
-  const still = applies && fallback.on && (prev.active || prev.hold) && repoLogin && !lifted({ resetsAt }, repoLogin)
+  const held = applies && fallback.on && (prev.active || prev.hold) && repoLogin && !lifted({ resetsAt }, repoLogin);
+  const still = held && !freeSince(reading(repoLogin), prev.since)
     ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
   const walk = fallback.on && fallback.order.length && applies && (stored || pausedHere || still)
     ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
     : null;
   return { fallback, applies, prev, still, walk };
+}
+// Reading `r` (usage-pace.mjs newestReading's) shows the login free since ISO time `since`: read after
+// it, naming the 5-hour or 7-day window, with no window full.
+export function freeSince(r, since, now = Date.now()) {
+  const from = since ? Date.parse(since) : NaN;
+  if (!r || r.at == null || !Number.isFinite(from) || r.at <= from) return false;
+  if (!r.five_hour && !r.seven_day) return false;
+  return fullWindow(r, now) == null;
 }
 // A Codex login's state for the walk: usable only signed in, and not at its own limit.
 function codexState(sub, checkLogin) {
