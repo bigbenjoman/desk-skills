@@ -1868,6 +1868,30 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-545 AC5 and today\'s names desk-review Phase 7', fixTask(tk({ fix: tries.rereview })).includes('Review its head with desk-review and post that review on the PR (desk-review Phase 7), and change no code.'), true);
 }
 
+// DS-1799: a red ready PR behind its base gets the base merge before another fix try, outside
+// FIX_TRIES_MAX; a conflict keeps its own route, with the conflicting files named.
+{
+  const stale = pr([red('tests', '901')]);
+  const reads = ctx({ behind: () => 'main', refreshBase: false, formatBase: false, rerunsRun: false });
+  const first = fixCall(tk(), stale, reads);
+  t('DS-1799 AC1 the next try is an extra base sync, not another red-check fix', `${first?.call} | ${first?.fix.kind} | ${first?.fix.extra} | ${first?.fix.what}`,
+    'requeue | sync | true | ready PR behind main, merged by a worker before its red checks are fixed');
+  const brief = fixBrief(tk({ fix: first.fix }));
+  t('DS-1799 AC1 the worker merges the base first, without a force push or an update-branch grant', brief.includes('merge origin/main into your branch (git merge, never a rebase or a force push)') && !brief.includes('Desk would update it with gh pr update-branch'), true);
+  t('DS-1799 AC1 its task carries the same merge authority', fixTask(tk({ fix: first.fix })).includes('merge origin/main into your branch (git merge, never a rebase or a force push)'), true);
+
+  const spent = [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: 'b'.repeat(40), kind: 'checks' }];
+  const after = fixCall(tk({ fix_tries: spent }), stale, reads);
+  t('DS-1799 AC2 tries already spent at this head still get the base merge first', `${after?.call} | ${after?.fix?.kind} | ${after?.fix?.extra} | ${after?.fix?.try}/${after?.fix?.of}`, `requeue | sync | true | 2/${FIX_TRIES_MAX}`);
+  const synced = fixCall(tk({ fix_tries: [...spent, { try: 2, head: HEAD, kind: 'sync', extra: true }] }), stale, reads);
+  t('DS-1799 AC2 the extra base merge is one per head', synced?.call, 'stuck');
+
+  const conflict = fixCall(tk({ fix_tries: spent }), pr([red('tests', '901')], { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), reads);
+  t('DS-1799 AC3 a conflict keeps its own try', `${conflict?.call} | ${conflict?.fix.kind}`, 'requeue | conflict');
+  t('DS-1799 AC3 the conflict brief lists its files', fixBrief(tk({ fix: conflict.fix })).includes('Conflicting files: src/a.ts.'), true);
+  t('DS-1799 AC3 the conflict task forbids a force push', fixTask(tk({ fix: conflict.fix })).includes('git merge, never a rebase or a force push'), true);
+}
+
 // DS-548: a ready PR red on a §4 Check builds check gets the draft's host build and sync try, and
 // only a build that failed goes to the person, with its last line.
 {
