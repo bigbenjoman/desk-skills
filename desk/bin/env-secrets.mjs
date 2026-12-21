@@ -544,14 +544,16 @@ const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.
 // holds the same default), and the form of one: any other item is no prefix, keeps nothing, and strip says so.
 export const PLACEHOLDER_PREFIXES = Object.freeze(['dummy', 'placeholder', 'test_']);
 const PLACEHOLDER_PREFIX = /^[^\s"'`#]{3,}$/;
-// A one-line value as dotenv reads it, in quotes or not, and the comment that may follow it.
-const VALUE = /^(?:(["'`])(.*)\1|([^"'`#\r\n]*))[ \t]*(#.*)?$/;
+// A one-line value as dotenv reads it, in quotes or not, and the comment that may follow it. A quoted one
+// ends at its first closing quote, so a quoted word in the comment is never read as part of the value.
+const VALUE = /^(?:(["'`])((?:(?!\1).)*)\1|([^"'`#\r\n]*))[ \t]*(?:#.*)?$/;
 // Whether a value is a placeholder someone typed, not a key: it starts with one of `prefixes` in any
 // case, and nothing on its line, a comment included, reads like a key. `test_` starts some providers'
 // real keys, so once its filler is cut (cutFiller) the line holds no provider's key (keyPrefixesIn), no
 // unbroken run of RUN_MAX letters and digits, and under CODED_MAX characters in the parts with a digit;
 // nor does it open a private key whose body is on the lines below, set another variable that isSecret
-// names, to nothing included (`dummy # API_KEY=…`), or have a comment that would go on its own (holdsKey).
+// names, to nothing included (`dummy # API_KEY=…`), or hold after its first word, in the value or the
+// comment, what would go on a line of its own (holdsKey).
 const RUN_MAX = 24;
 const CODED_MAX = 12;
 export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
@@ -560,7 +562,7 @@ export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
   const v = (m?.[2] ?? m?.[3] ?? '').trim().toLowerCase();
   if (!prefixes.some((p) => PLACEHOLDER_PREFIX.test(p) && v.startsWith(p.toLowerCase()))) return false;
   const parts = cutFiller(line).split(/[^A-Za-z0-9]+/);
-  return !SECRET_ANYWHERE.test(line) && !holdsKey(m[4] ?? '') && !keyPrefixesIn(line).length && parts.every((p) => p.length < RUN_MAX)
+  return !SECRET_ANYWHERE.test(line) && !holdsKey(line.replace(/^[^\s#]+/, '')) && !keyPrefixesIn(line).length && parts.every((p) => p.length < RUN_MAX)
     && parts.filter((p) => /[0-9]/.test(p)).join('').length < CODED_MAX
     && ![...line.matchAll(/([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S*)/g)].some(([, name, set]) => isSecret(name, set));
 }
