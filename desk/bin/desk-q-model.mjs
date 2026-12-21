@@ -242,7 +242,7 @@ import {
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
-import { noDriverSegs } from './desk-q-no-driver.mjs';
+import { NO_DRIVER, noDriver, noDriverSegs, personMergeSegs } from './desk-q-no-driver.mjs';
 import {
   couldNotOpen,
   systemOpener,
@@ -888,7 +888,7 @@ function rootWords(b, key) {
     // A held head that is not green is not yet the person's merge (DS-1503).
     const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
     const what = m.k !== 'needs' ? m.k : merge ? 'your merge' : 'needs you';
-    return ` (PR #${bt.result.pr}, ${what})`;
+    return ` (PR #${bt.result.pr}, ${what}${noDriver(b.ctx, groupOf(m.k)) ? `, ${NO_DRIVER}` : ''})`;
   }
   return groupOf(shownState(b.q, bt, b.ctx ?? NOBODY)) === 'needs' ? ' (needs you)' : '';
 }
@@ -5406,11 +5406,12 @@ export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr 
 const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
 const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join(' · ') || null;
 const heldSegs = (t) => { const held = holdText(t); return held ? [[` · ${held}`, YOU]] : []; };
-function prSegs(r, t, now) {
+// `max` is the columns the row is cut to, where it is.
+function prSegs(r, t, now, max = Infinity) {
   const lead = [[`#${t.result.pr}`, PR_SGR], [' · ', null]];
-  // That only a person merges it leads, else that no driver runs, so a narrow cell still says it; a later change's new holds follow.
-  const own = personMerge(t), later = nowNeedsText(t), m = prNeed(r.q, t, r.ctx, r.live ? now : null), none = noDriverSegs(r.ctx, groupOf(m.k), WARN);
-  const front = [...(own ? [[own, YOU], [' · ', null]] : []), ...none];
+  // That only a person merges it and that no driver runs lead, so a narrow cell still says both; a later change's new holds follow.
+  const later = nowNeedsText(t), m = prNeed(r.q, t, r.ctx, r.live ? now : null), none = noDriverSegs(r.ctx, groupOf(m.k), WARN);
+  const front = personMerge(t) ? personMergeSegs(PERSON_MERGES, ownHolds(t), none.length > 0, { room: max - segText(lead).length, you: YOU, warn: WARN }) : none;
   const tail = later ? [[` · ${later}`, YOU]] : [];
   if (r.live) {
     // A Merging PR with no change for STALL_MS keeps its first reason and says so, which a 52-column
@@ -5477,9 +5478,9 @@ export function reviewWaitSegs(w, pr) {
 }
 
 // WHAT IT NEEDS in coloured runs. A held ticket says what it waits on (holdOf).
-export function needSegs(r, x, now = Date.now()) {
+export function needSegs(r, x, now = Date.now(), max = Infinity) {
   const { t, k } = x;
-  if (x.pr) return prSegs(r, t, now);
+  if (x.pr) return prSegs(r, t, now, max);
   if (k === 'stuck') return [[outsideText(t), null]];
   // One with a question of its own needs the user for that, whatever it is held behind.
   if (heldAsks(t)) return [[`${t.open_questions} triage question(s) open: answer them`, null]];
@@ -5878,7 +5879,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
     // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
-    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now, nw - 1).map(([t]) => [t, GREY]) : needSegs(of(x), x, now, nw - 1))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -6068,8 +6069,9 @@ function blockerRow(r, key, b, kw, now, max = null) {
     const at = text.lastIndexOf(': ');
     return segRow(b, fit([[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], [text.slice(0, at + 2), null], [text.slice(at + 2), BOLD]]), open);
   }
-  const what = prRow(bt) ? prSegs(r, bt, now) : [[cut(triageOf(r, b)?.summary ?? '', 70), null]];
-  return segRow(b, fit([[`  ${LABEL[bk][0]} ${pad(b, kw)}  `, STATE_SGR[bk] ?? null], [pad(LABEL[bk].slice(2), STATE_W - 2), STATE_SGR[bk] ?? null], ...what]), open);
+  const lead = [[`  ${LABEL[bk][0]} ${pad(b, kw)}  `, STATE_SGR[bk] ?? null], [pad(LABEL[bk].slice(2), STATE_W - 2), STATE_SGR[bk] ?? null]];
+  const what = prRow(bt) ? prSegs(r, bt, now, (max ?? Infinity) - segText(lead).length) : [[cut(triageOf(r, b)?.summary ?? '', 70), null]];
+  return segRow(b, fit([...lead, ...what]), open);
 }
 
 // Flags from triage and the last pass that bear on whether to let the ticket run.
