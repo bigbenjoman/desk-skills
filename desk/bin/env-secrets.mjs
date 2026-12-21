@@ -4,8 +4,13 @@
 // with one exception (WORKER_DEV_KEY): a development Clerk secret key (`sk_test_`) stays in a worktree's
 // env file, since desk's signed-in screenshots (desk-pr screenshot-surfaces.md) read it there. It reaches
 // a development Clerk instance only; a live Clerk key and every other `sk_test_` (Stripe's) still go.
+// A placeholder (isPlaceholder: `dummy-key`) stays too, being no key, so an app that only checks the
+// variable is set still starts.
 //
-//   env-secrets.mjs strip <src> <dest>     copy a dotenv file without its key lines; prints each name left out
+//   env-secrets.mjs strip <src> <dest> [--placeholders <prefix>...|none]
+//                                          copy a dotenv file without its key lines; prints each name left out, now
+//                                          or by an earlier copy. copy-env.sh passes config §4 Env placeholder
+//                                          prefixes; without them, PLACEHOLDER_PREFIXES
 //   env-secrets.mjs names [--keep-runtime|--keep-worker]
 //                                          print each variable in this environment that holds a key
 //   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
@@ -535,9 +540,33 @@ const WORKER_DEV_KEY = /^CLERK_SECRET_KEY$/;
 const CLERK_DEV_VALUE = /^(["']?)sk_test_[A-Za-z0-9_-]+\1$/;
 const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.test(name) && CLERK_DEV_VALUE.test(value.trim());
 
+// What a placeholder starts with where config §4 Env placeholder prefixes is unset (config-schema.mjs
+// holds the same default), and the form of one: a shorter or stranger item is no prefix, and keeps nothing.
+export const PLACEHOLDER_PREFIXES = Object.freeze(['dummy', 'placeholder', 'test_']);
+const PLACEHOLDER_PREFIX = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
+// Whether a value is a placeholder someone typed, not a key: one word, quoted or not, that starts with
+// one of `prefixes` in any case and does not go on like a generated key. `test_` starts some providers'
+// real keys, so once its filler is cut (cutFiller) it holds no provider's key (keyPrefixesIn), no
+// unbroken run of RUN_MAX letters and digits, and under CODED_MAX characters in the parts with a digit.
+const RUN_MAX = 24;
+const CODED_MAX = 12;
+export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
+  const v = /^(["'`]?)([^\s"'`#]+)\1$/.exec(String(value ?? '').trim())?.[2];
+  if (!v || !prefixes.some((p) => PLACEHOLDER_PREFIX.test(p) && v.toLowerCase().startsWith(p.toLowerCase()))) return false;
+  const parts = cutFiller(v).split(/[^A-Za-z0-9]+/);
+  return !keyPrefixesIn(v).length && parts.every((p) => p.length < RUN_MAX)
+    && parts.filter((p) => /[0-9]/.test(p)).join('').length < CODED_MAX;
+}
+
+// The comment that stands where a variable was left out, and the names such comments in a file give.
+const leftOut = (name) => `# ${name} left out by desk: workers hold no keys`;
+const LEFT_OUT = /^# ([A-Za-z_][A-Za-z0-9_.-]*) left out by desk: workers hold no keys\r?$/gm;
+const leftOutIn = (text) => [...text.matchAll(LEFT_OUT)].map((m) => m[1]);
+
 // The file's text with every key variable left out, a multi-line quoted value whole, and the names
 // left out. A comment stands where each was, so a reader sees the variable exists and why it is empty.
-export function stripEnvText(text) {
+// A variable set to a placeholder (isPlaceholder, by the prefixes `placeholders`) is kept.
+export function stripEnvText(text, placeholders = PLACEHOLDER_PREFIXES) {
   const lines = text.split('\n');
   const out = [];
   const removed = [];
@@ -567,7 +596,7 @@ export function stripEnvText(text) {
       // A commented-out assignment of a key, or a key anywhere on a comment or stray line, is left out too.
       const c = comment ? ASSIGN.exec(t.replace(/^#+\s*/, '')) : null;
       continued = false;
-      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`# ${c[1]} left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
+      if (c && isSecret(c[1], c[2])) { removed.push(c[1]); out.push(`${leftOut(c[1])}${cr}`); body = pemOpen(t) ? 'pem' : 'comment'; }
       else if (holdsKey(t)) { out.push(`# a line left out by desk: workers hold no keys${cr}`); body = pemOpen(t) ? 'pem' : comment ? 'comment' : 'var'; }
       else out.push(lines[i]);
       continue;
@@ -604,14 +633,15 @@ export function stripEnvText(text) {
       return !!a && isSecret(a[1], a[2]);
     });
     // The whole value is checked, so a private key, service account or key prefix on a later line is seen.
-    const key = !inner && keptDevKey(name, value, block) ? false
+    const kept = keptDevKey(name, value, block) || (block.length === 1 && isPlaceholder(value, placeholders));
+    const key = !inner && kept ? false
       : inner || isSecret(name, [value, ...block.slice(1)].join('\n'));
     body = !key ? false : pemOpen(block.join('\n')) ? 'pem' : 'var';
     // A key with no value on its own line (`SIGNING_KEY=`) runs on to the next: its value is there.
     continued = key && block.length === 1 && !value.trim();
     if (key) {
       removed.push(name);
-      out.push(`# ${name} left out by desk: workers hold no keys${cr}`);
+      out.push(`${leftOut(name)}${cr}`);
     } else out.push(...block);
   }
   return { text: out.join('\n'), removed };
@@ -628,8 +658,9 @@ export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWor
 };
 
 function cli([cmd, ...args]) {
-  if (cmd === 'strip' && args.length === 2) {
-    const [src, dest] = args;
+  if (cmd === 'strip' && (args.length === 2 || (args.length > 3 && args[2] === '--placeholders'))) {
+    const [src, dest, , ...given] = args;
+    const placeholders = !given.length ? PLACEHOLDER_PREFIXES : /^none$/i.test(given[0]) ? [] : given;
     // The copy is written only inside this directory (the worktree), never through a link: a link to
     // the primary checkout's file would otherwise have its keys taken out of the original. A directory
     // that resolves outside is exit 4, and the file is left alone.
@@ -640,17 +671,17 @@ function cli([cmd, ...args]) {
       return 4;
     }
     const before = readFileSync(src, 'utf8');
-    const { text, removed } = stripEnvText(before);
+    const { text, removed } = stripEnvText(before, placeholders);
+    const say = () => { for (const n of new Set([...leftOutIn(before), ...removed])) console.log(n); return 0; };
     const mode = statSync(src).mode & 0o777;
     const was = lstatSync(dest, { throwIfNoEntry: false });
     // A file stripped where it is with nothing to take out is left untouched, so a command reading it
     // meanwhile (a base worktree's gate) never sees it part-written.
-    if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return 0;
+    if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return say();
     // Written beside it and moved over it, so it is never seen part-written either. A link, symbolic or
     // hard, is replaced so, not written through: a hard link shares the original's contents.
     writeTextAtomic(dest, text, { mode });
-    for (const n of removed) console.log(n);
-    return 0;
+    return say();
   }
   if (cmd === 'names' && (!args.length || (args.length === 1 && ['--keep-runtime', '--keep-worker'].includes(args[0])))) {
     const opts = { keepRuntime: args[0] === '--keep-runtime', keepWorker: args[0] === '--keep-worker' };
@@ -662,7 +693,7 @@ function cli([cmd, ...args]) {
     for (const n of ENV_FILE_NAMES) console.log(`:(glob,icase)**/${n}`);
     return 0;
   }
-  console.error('usage: env-secrets.mjs strip <src> <dest> | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
+  console.error('usage: env-secrets.mjs strip <src> <dest> [--placeholders <prefix>...|none] | env-secrets.mjs names [--keep-runtime|--keep-worker] | env-secrets.mjs pathspecs');
   return 2;
 }
 

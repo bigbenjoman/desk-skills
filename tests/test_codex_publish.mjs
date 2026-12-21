@@ -180,6 +180,9 @@ mkdirSync(other);
   writeFileSync(join(wt, '.env.test'), 'stripe.secret=plain-generic-value-1234\napi-token=another-plain-value-5678\n');
   t('a value under a name with dots is found, as dotenv reads the name', secretsIn(wt, { added: '+x = plain-generic-value-1234' })[0]?.what, 'a value from an env file');
   t('... and with hyphens', secretsIn(wt, { final: 'used another-plain-value-5678' })[0]?.what, 'a value from an env file');
+  writeFileSync(join(wt, '.env.staging'), 'MAPS_API_KEY=dummy-maps\nMAIL_TOKEN=changeme-please\n');
+  t('DS-1801 a placeholder worktree setup kept is no key, by the default prefixes or the row\'s',
+    j([undefined, ['changeme'], []].map((placeholders) => ['dummy-maps', 'changeme-please'].map((v) => secretsIn(wt, { placeholders, added: `+k = ${v}` }).length))), j([[0, 1], [1, 0], [1, 1]]));
   // A named pipe named like an env file, with no writer: opening it would block the pass for good.
   execFileSync('mkfifo', [join(wt, '.env.pipe.local')]);
   t('an env file that is a named pipe is skipped without waiting for a writer', secretsIn(wt, { added: '+pw: correct-horse-battery' })[0]?.what, 'a value from an env file');

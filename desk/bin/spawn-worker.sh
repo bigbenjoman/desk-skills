@@ -864,6 +864,13 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
+# The key variables each env file in the worktree is without, by name and never with a value, in the
+# worker's log: an app that fails for want of one can then be read back to it.
+LEFT_OUT="$(printf '%s\n' "$ENV_OUT" | sed -n 's/^\[copy-env\] \(.*\) already there (left out, as keys: \(.*\))$/\1: \2/p')"
+if [ -n "$LEFT_OUT" ]; then
+  LEFT_OUT="$LEFT_OUT" node -e 'console.log(JSON.stringify({ type: "desk_env_left_out", files: process.env.LEFT_OUT.split("\n"), at: new Date().toISOString() }))' \
+    >> "$LOG" 2>/dev/null </dev/null || true
+fi
 
 cd "$WT"
 # Marks the worker as headless for desk-jira, which then refuses config §4 Priorities only you set.
