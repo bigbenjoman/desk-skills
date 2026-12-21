@@ -15,12 +15,17 @@
 // worker-cost's input column is input plus both cache kinds. `usd` is the session's total_cost_usd
 // (notional on a subscription), `preflight_usd` the permissions preflights logged before it, which
 // worker-cost adds to its cost column.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+//
+// A session whose exit wrapper never wrote its line (its release pruned while it ran, the machine
+// stopped) is still in its worker log: readers given the repo's batch state folders add it from there
+// (unrecorded), as phase0-report counts it.
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
+import { markedLines } from './marked-lines.mjs';
 import { logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -96,6 +101,55 @@ export function readTokenLog(path = tokenLogPath()) {
     rounds.set(`${d.repo}\u0000${d.batch ?? ''}\u0000${d.ticket}\u0000${d.session}`, d);
   }
   return [...rounds.values()];
+}
+
+// The session a worker log ran: its last start's (spawn-worker.sh's desk_spawn line), else its last result
+// event's, else null. Kept per file while its size and time stay the same.
+const sessions = new Map();
+function logSession(path, st) {
+  const seen = sessions.get(path);
+  if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen.session;
+  const last = (mark, field) => {
+    let found = null;
+    for (const l of markedLines(path, mark)) {
+      try { const d = JSON.parse(l); if (typeof d?.[field] === 'string' && d[field]) found = d[field]; } catch { /* a cut line */ }
+    }
+    return found;
+  };
+  const session = last('"desk_spawn"', 'session') ?? last('"type":"result"', 'session_id');
+  sessions.set(path, { size: st.size, mtimeMs: st.mtimeMs, session });
+  return session;
+}
+
+// The rounds repo `repo`'s worker logs in `states` (its batches' state folders) hold that `rounds` lack,
+// each log last written in [since, until): the line its exit would have written, at that last write. A
+// session still running reads as it stands, until its own line replaces it; a log holding only
+// preflights, or naming no session, is left out.
+export function unrecorded(rounds, { repo, states = [], since = -Infinity, until = Infinity }) {
+  const have = new Set(rounds.filter((r) => r.repo === repo).map((r) => `${r.ticket}\u0000${r.session}`));
+  const out = [];
+  for (const state of new Set(states)) {
+    let names = [];
+    try { names = readdirSync(join(state, 'logs')); } catch { continue; }
+    for (const name of names) {
+      const m = name.match(WORKER_LOG);
+      if (!m) continue;
+      const path = join(state, 'logs', name);
+      let st;
+      try { st = statSync(path); } catch { continue; }
+      if (!(st.mtimeMs >= since && st.mtimeMs < until) || !st.size) continue;
+      const session = logSession(path, st);
+      if (!session || have.has(`${m[1]}\u0000${session}`)) continue;
+      let text = '';
+      try { text = readLogFile(path); } catch { /* unreadable: an unknown round */ }
+      const line = roundLine({ text, repo, batch: batchOf(state), ticket: m[1], session, round: m[2] ? Number(m[2]) : logRoundOf(path), at: new Date(st.mtimeMs) });
+      // Only preflights: the spawn after them was refused, so no session ran.
+      if (!line) continue;
+      have.add(`${m[1]}\u0000${session}`);
+      out.push(line);
+    }
+  }
+  return out;
 }
 
 const KINDS = ['cache_read', 'cache_write', 'input', 'output'];
@@ -181,12 +235,17 @@ export function topTickets(rounds, { limit = 10 } = {}) {
 
 // What Usage & costs draws for the `days` 24-hour days to `now`, the window phase0-report --days
 // reads, for one repo or every one: the window's total, its tokens by local day (which add up to the
-// total), its top tickets, and `empty` while the log holds no round at all.
-export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, now = Date.now() } = {}) {
+// total), its top tickets, and `empty` while it has no round at all. `statesOf(slug)` gives a repo's
+// batch state folders, whose worker logs fill in the rounds the token log lacks (unrecorded); with
+// none, the token log alone.
+export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, now = Date.now(), statesOf = null } = {}) {
   const since = now - days * DAY_MS;
-  const shown = inWindow(rounds, { repo, since, until: now + 1 });
+  const until = now + 1;
+  const repos = repo ? [repo] : [...new Set(rounds.map((r) => r.repo))];
+  const all = statesOf ? [...rounds, ...repos.flatMap((slug) => unrecorded(rounds, { repo: slug, states: statesOf(slug), since, until }))] : rounds;
+  const shown = inWindow(all, { repo, since, until });
   return {
-    empty: rounds.length === 0, repo, days, since: new Date(since).toISOString(), until: new Date(now).toISOString(),
+    empty: all.length === 0, repo, days, since: new Date(since).toISOString(), until: new Date(now).toISOString(),
     total: totalOf(shown), by_day: byDay(shown, { since, now }), top: topTickets(shown),
   };
 }

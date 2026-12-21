@@ -2283,7 +2283,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const ticketPassAt = (batches, key) => nextPassAt(batches.filter((r) => r.q?.tickets?.[key]), clock());
 
   // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
-  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo
+  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), with the
+  // rounds it lacks read from each repo's batches' worker logs, for one repo
   // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
   async function costsRead(res, params) {
     const days = Number(params.get('days') ?? 14);
@@ -2291,9 +2292,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const repo = params.get('repo') || null;
     if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const [{ tokensView }, { billsJson }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs')]);
+      const [{ tokensView }, { billsJson }, { allBatches }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), import('./batches.mjs')]);
       const now = clock();
-      const tokens = tokensView({ repo, days, now });
+      const tokens = tokensView({ repo, days, now, statesOf: (slug) => allBatches(slug).map((b) => b.state) });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }

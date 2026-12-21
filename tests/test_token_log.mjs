@@ -131,6 +131,31 @@ t('AC2 the chart\'s days add up to its total', view.by_day.reduce((n, d) => n + 
 t('AC2 a 7-day window spans 8 local days, the first and last in part', TL.tokensView({ rounds, repo: SLUG, days: 7, now: FIXED }).by_day.length, 8);
 t('another repo\'s rounds are not in desk-skills\' window', TL.tokensView({ rounds, repo: 'acme__other', days: 7, now: NOW }).total.rounds, 0);
 
+// ---- sessions the token log never recorded (the exit wrapper's release removed, the machine stopped):
+// phase0-report reads them from their logs, so Usage & costs does too. DS-700 left a result, DS-701 none
+// (no preflight before it, as AIA-219, whose preflights phase0-report alone would count).
+const R3 = { ms: 900000, usd: 2.25, input: 20000, write: 80000, read: 600000, output: 12000 };
+writeFileSync(join(STATE, 'logs', 'DS-700.log'), roundLog({ session: 's-700-1', result: R3 }));
+writeFileSync(join(STATE, 'logs', 'DS-701.log'), roundLog({ session: 's-701-1', result: null, preflight: null }));
+writeFileSync(QUEUE, JSON.stringify({ ...JSON.parse(readFileSync(QUEUE, 'utf8')), tickets: { ...JSON.parse(readFileSync(QUEUE, 'utf8')).tickets,
+  'DS-700': { key: 'DS-700', state: 'running', added_at: ADDED }, 'DS-701': { key: 'DS-701', state: 'failed', added_at: ADDED } } }));
+const statesOf = (slug) => (slug === SLUG ? [STATE] : []);
+const NOW2 = Date.now() + 1000;
+const filled = TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: NOW2, statesOf });
+const out2 = P0.report({ slug: SLUG, batches: [{ name: 'DS-691', queue: QUEUE, state: STATE }], days: 7, now: NOW2, ci: false, root: null, repo: null,
+  installed: null, levers: { on: [], unknown: [] }, answered: {}, contract: null, memoryIndex: null, tokenLog: LOG });
+const spent2 = out2.find((l) => l.trim().startsWith('spent in the window:'))?.trim();
+t('the token log alone falls short of what phase0-report reads from the logs', TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: NOW2 }).total.total < filled.total.total, true);
+t('Usage & costs adds the sessions the token log lacks: its tokens, notional and unknown runs are phase0-report\'s', spent2,
+  `spent in the window: ${(filled.total.total - filled.total.tokens.output).toLocaleString('en-US')} input tokens · ${filled.total.tokens.output.toLocaleString('en-US')} output tokens · $${filled.total.usd.toFixed(2)} API-equivalent (${filled.total.unknown} run(s) with no result event not counted)`);
+t('which reads 6 rounds, the 2 with no result event counted as unknown', [filled.total.rounds, filled.total.unknown], [6, 2]);
+t('phase0-report\'s token log line reads the same', out2.find((l) => l.trim().startsWith('token log,'))?.trim(), P0.tokenLogLine(filled.total));
+t('a session read from its log counts its tokens and notional',TL.tokensView({ rounds: [], repo: SLUG, days: 7, now: NOW2, statesOf }).top.filter((x) => x.ticket === 'DS-700').map((x) => [x.total, x.usd.toFixed(2)]),
+  [[712000, '2.37']]);
+t('a session the token log holds is not read again from its log', TL.unrecorded(TL.readTokenLog(), { repo: SLUG, states: [STATE] }).map((r) => [r.ticket, r.session, r.round]).sort(),
+  [['DS-700', 's-700-1', 1], ['DS-701', 's-701-1', 1]]);
+t('a log outside the window is left out', TL.unrecorded([], { repo: SLUG, states: [STATE], since: NOW2 }).length, 0);
+
 // ---- AC5: top tickets by tokens, highest first; an unrecorded run reads unknown
 t('AC5 tickets by tokens, highest first, with notional and rounds, unknown last', view.top.map((x) => [x.ticket, x.total, x.usd == null ? null : x.usd.toFixed(2), x.rounds]),
   [['DS-606', 4200000, '11.40', 2], ['DS-676', 574000, '1.50', 1], ['AIA-219', null, null, 1]]);
@@ -300,9 +325,9 @@ mkdirSync(join(W, 'logs'), { recursive: true });
 const wrapEnv = (key) => ({ ...process.env, DESK_REPO_OVERRIDE: 'bigbenjoman/desk-skills', DESK_TOKEN_LOG_MJS: join(HERE, '..', 'desk', 'bin', 'token-log.mjs'),
   DESK_TOKEN_STATE: STATE, DESK_EXIT_KEY: key, DESK_EXIT_SID: `s-${key}`, DESK_WORKER_LOG: join(W, 'logs', `${key}.log`),
   DESK_STOP_MJS: join(HERE, '..', 'desk', 'bin', 'worker-stop.mjs'), DESK_EXIT_FILE: join(W, `${key}.exit.json`), DESK_EXITS_DIR: join(W, 'exits') });
-const runWrapper = (key, cmd, stop = false) => new Promise((done) => {
+const runWrapper = (key, cmd, stop = false, env = {}) => new Promise((done) => {
   writeFileSync(join(W, 'logs', `${key}.log`), roundLog({ session: `s-${key}`, result: R2 }));
-  const p = spawn('bash', ['-c', script, 'desk-worker', ...cmd], { env: wrapEnv(key), detached: true, stdio: 'ignore' });
+  const p = spawn('bash', ['-c', script, 'desk-worker', ...cmd], { env: { ...wrapEnv(key), ...env }, detached: true, stdio: 'ignore' });
   if (stop) setTimeout(() => process.kill(-p.pid, 'SIGTERM'), 500);
   p.on('exit', (code) => done(code));
 });
@@ -312,6 +337,10 @@ t('the wrapper records the round as the worker exits, then the exit record, keep
   [exited, recorded('W-1')?.usd, readFileSync(join(W, 'W-1.exit.json'), 'utf8').includes('"code":3')], [3, 3.08, true]);
 const stopped = await runWrapper('W-2', ['sleep', '30'], true);
 t('a stop that signals the wrapper\'s group still records the round', [stopped, recorded('W-2')?.usd], [143, 3.08]);
+// install.sh keeps the newest three releases, so a worker can outlive the one it started from.
+const pruned = await runWrapper('W-3', ['sh', '-c', 'exit 0'], false,
+  { DESK_TOKEN_LOG_MJS: join(T, 'pruned-release', 'token-log.mjs'), DESK_TOKEN_LOG_LIVE: join(HERE, '..', 'desk', 'bin', 'token-log.mjs') });
+t('a worker whose release was removed while it ran records its round with the live release\'s', [pruned, recorded('W-3')?.usd], [0, 3.08]);
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);
