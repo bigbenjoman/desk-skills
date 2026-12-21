@@ -43,6 +43,7 @@ import { stable } from './desk-ci.mjs';
 import { queueFile, stateDir } from './desk-env.mjs';
 import { bootstrap, seedOf } from './lever-stats.mjs';
 import { plain } from './model-router-classify.mjs';
+import { fellBack } from './model-router-evidence.mjs';
 import { auditJoin } from './model-router-observe.mjs';
 import { leverOf, parseRoute } from './model-router.mjs';
 import { everyTicket, isArchived, owesReopen, prClosed } from './queue-store.mjs';
@@ -95,7 +96,7 @@ export function shadowSummary(rows, { selected = new Set(), outcomes = new Map()
     const tier = out.tiers[r.tier ?? 'unknown'] ??= { starts: 0, observed: 0, projection_incomplete: 0, assessment: {}, reused: 0, low_confidence: 0, policy_fallback: 0, launch_fallback: 0 };
     tier.starts += 1;
     if (!r.projection?.of || r.projection.known < r.projection.of) tier.projection_incomplete += 1;
-    if (r.launch_fallback) tier.launch_fallback += 1;
+    if (fellBack(r.launch_fallback)) tier.launch_fallback += 1;
     const cls = agreementOf(r);
     if (!cls) continue;
     const rec = r.recommendations;
