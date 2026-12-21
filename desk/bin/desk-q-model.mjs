@@ -2299,16 +2299,16 @@ function etaScope(repos, slug, { now, checkin, epic = null, width = null, pinUsa
   // One repo's view adds its hit rate; every repo's leaves it to each repo's own. An epic's names it.
   const ep = epic ? dated[0]?.F.epics[epic] : null;
   const wrapped = (l) => [shortLine(l, width)];
-  const head = [...tabHead(repos, place, now, solidBars(width), pinUsage), ...(dated.length ? forecastSegs(now, dated.reduce((a, d) => a + d.F.count, 0), checkin, ep, slug ? list : null, slug && dated.length === 1 ? dated[0].F.calib : null) : [])].flatMap(wrapped);
+  const head = [...tabHead(repos, place, now, solidBars(width), pinUsage, width), ...(dated.length ? forecastSegs(now, dated.reduce((a, d) => a + d.F.count, 0), checkin, ep, slug ? list : null, slug && dated.length === 1 ? dated[0].F.calib : null) : [])].flatMap(wrapped);
   const stopped = noteLines(per.filter((p) => p.stopped).map(({ r }) => warnNote(`▲ ${tagOf(r)}`, `${lead(r)}${stoppedNote(r, now)}. `, `${resumeLine(r)}.`)), w, width);
   return { list, per, notes, items, head, stopped, manyBatches: !!slug && list.length > 1 };
 }
 
 // A ships view's header: the Queue's, one repo's state counts and who runs it, or every repo's
 // needs-you and machine lines.
-function tabHead(repos, r, now, solid, pinUsage) {
-  if (!r) return overviewHead(repos, shownRepos(repos, false), { now, solid, pinUsage, count: homeNeeds(repos, now) });
-  return r.q ? [countsLine(r, now), passHead(r, now)[0], ...(pinUsage ? [] : usageLines(usageOf(repos, now, [r]), { now, solid }))] : [];
+function tabHead(repos, r, now, solid, pinUsage, width = null) {
+  if (!r) return overviewHead(repos, shownRepos(repos, false), { now, width, solid, pinUsage, count: homeNeeds(repos, now) });
+  return r.q ? [countsLine(r, now), ...healthHead(r.batches ?? [r], now, { width, named: false }), passHead(r, now)[0], ...(pinUsage ? [] : usageLines(usageOf(repos, now, [r]), { now, solid }))] : [];
 }
 
 // A ships view's forecast lines, labels grey and figures bright: from when, over how many runs and
@@ -4374,6 +4374,7 @@ const tildeOf = (s) => { const h = process.env.HOME || homedir(); return String(
 // batches, one repo's held for the same reason, and a fix to run names each of them.
 //   -> { what, grey, then }
 const NOTHING = 'Nothing to do: new workers start as running ones finish.';
+const HEALTH_FIX = 'Run /desk-needs-you in a Claude session.';
 // A health hold in words: the checks holding (from the hold's own words, else the batch's health
 // record) and, from that record, since when the oldest has held, e.g. "the local database health check
 // has held new workers since 14:02 (2h 10m)". With no record, only that one is failing.
@@ -4424,7 +4425,8 @@ function holdCopy(h, g, now = Date.now()) {
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
       then: `Run /desk-autopilot in ${r.repo} to raise ${g.length > 1 ? 'them' : `${batchName(r)}'s budget`}.` };
-    case 'health': return { what: `${healthHeld(h, r, now)}.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
+    // While its record is current, healthHead names the check and its age above the table.
+    case 'health': return { what: healthHolding(r).length ? 'a failing health check holds new workers.' : `${healthHeld(h, r, now)}.`, grey: false, then: HEALTH_FIX };
     case 'config': return /"ask"$/.test(h.detail ?? '')
       ? { what: 'a config row asks for your approval before passes run.', grey: false, then: `Run /desk-autopilot in ${r.repo} to approve them.` }
       : { what: 'a config row stops new work.', grey: false, then: `Run /desk-setup in ${r.repo}.` };
@@ -4466,8 +4468,8 @@ const structured = (h) => !!(h?.cause && h.scope);
 // reason, timed from the repo's latest progress, its text the first batch's. Where a repo's batches
 // are held for different reasons, each note names its batches. A batch the test lock holds is in none
 // of those: every such batch, whatever its repo, is one grey note, `shared`, and `marked` holds the
-// slugs of the repos it names. Each note says what holdCopy says of its hold. `health` is healthNotes's.
-//   -> { notes: Map(batch -> { text, grey, fix, hide }), health, shared, marked }
+// slugs of the repos it names. Each note says what holdCopy says of its hold.
+//   -> { notes: Map(batch -> { text, grey, fix, hide }), shared, marked }
 function quietNotes(shown, now = Date.now()) {
   const groups = new Map(), throttled = [];
   for (const r of shown) {
@@ -4489,7 +4491,7 @@ function quietNotes(shown, now = Date.now()) {
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
-  return { notes, health: healthNotes(shown, [...groups.values()], now), shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
+  return { notes, shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
 }
 
 // The checks a live batch's current health record has holding its spawns, by id. Every pass rewrites a
@@ -4501,26 +4503,24 @@ function healthHolding(r) {
   if (!Array.isArray(rec?.holding) || (r.last ?? 0) - (timeOf(rec.at) ?? -Infinity) >= LIVE_MS) return [];
   return rec.holding.filter((id) => typeof id === 'string');
 }
-// Each health hold's note from its first pass, long before a "nothing started or merged" one is due and
-// whatever still merges: one per repo and set of checks, timed from the batch held longest, under its
-// first batch. None where the repo's no-progress note (`groups`, quietNotes's) already names the checks.
-// It has that note's hide key, so one hidden stays hidden when the other takes over.
-//   -> Map(batch -> { text, fix, hide, detail })
-function healthNotes(shown, groups, now) {
-  const named = (r) => groups.filter((g) => g[0].slug === r.slug && g[0].stall.hold?.cause === 'health').flatMap((g) => healthHolding(g[0]));
+// The head lines naming each health hold and its age, above the table on Home, a repo's screen and the
+// ships views, from the hold's first pass and whatever still merges: one per repo and set of checks,
+// timed from the batch held longest. A head line is no note, so h never hides it. `named` leads each
+// with its repo, as a screen of several needs. With a `width`, it wraps between words.
+function healthHead(batches, now, { width = null, named = true } = {}) {
   const held = new Map();
-  for (const r of shown) {
-    const ids = healthHolding(r);
-    if (!ids.length || ids.every((id) => named(r).includes(id))) continue;
+  for (const r of batches) {
+    const ids = r.error ? [] : healthHolding(r);
+    if (!ids.length) continue;
     const k = `${r.slug}\n${[...ids].sort().join()}`;
     held.set(k, [...(held.get(k) ?? []), r]);
   }
-  const h = { cause: 'health', scope: 'repo' };
   const from = (r) => Math.min(...healthHolding(r).map((id) => timeOf(healthRecord(r.stateDir).since?.[id]) ?? Infinity));
-  return new Map([...held.values()].map((g) => {
-    const c = holdCopy(h, [g.reduce((a, r) => (from(r) < from(a) ? r : a))], now);
-    return [g[0], { text: `${c.what} `, fix: c.then, hide: holdHide(h), detail: [...new Set(g.filter((r) => r.stall?.hold?.cause === 'health').flatMap((r) => holdDetail(r.stall)))] }];
-  }));
+  return [...held.values()].flatMap((g) => {
+    const words = healthHeld(null, g.reduce((a, r) => (from(r) < from(a) ? r : a)), now);
+    const segs = [[`${named ? `${g[0].name}: ${words}` : capital(words)}. `, WARN], [HEALTH_FIX, BOLD]];
+    return (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - 3))).map((l, i) => segLine([[i ? '   ' : ' ▲ ', WARN], ...l]));
+  });
 }
 
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
@@ -4665,8 +4665,6 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   if (u) out.push(note(`${u}. `, 'Press 6 to switch subscription and lift it sooner.'));
   const q = quiet.notes.get(r);
   if (q) out.push({ ...(q.grey ? greyNote(r.repo, q.text) : note(q.text, q.fix)), ...(q.hide ? { hide: q.hide } : {}), detail: q.detail });
-  const hh = quiet.health.get(r);
-  if (hh) out.push({ ...note(hh.text, hh.fix), hide: hh.hide, detail: hh.detail });
   // A base conflict fix that has waited BASE_FIX_WAIT_PASSES passes in a row to start (base-fix.mjs
   // notStarted), with no fix worker running, and why the last pass did not start it, in plain words.
   const bs = r.q?.base_fix?.start;
@@ -4837,12 +4835,12 @@ export function homeNeeds(repos, now) {
   };
 }
 
-// Every repo's header: a band for each batch no pass can run, what needs the user in each repo, the
-// machine, then usage.
-function overviewHead(repos, list, { now = Date.now(), solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
+// Every repo's header: a band for each batch no pass can run, each health check holding new workers,
+// what needs the user in each repo, the machine, then usage.
+function overviewHead(repos, list, { now = Date.now(), width = null, solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
   const running = machineRunning(repos);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), ...healthHead(list, now, { width }), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -4947,7 +4945,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // RUNS ON's cell, empty while the column is not shown.
   const runs = (r) => (!lay.runsW ? ['', null] : ((t) => [pad(t, lay.runsW), t === '—' ? GREY : null])(runsOn(r.slug)));
   const head = [
-    ...overviewHead(repos, shown, { now, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld), origin: leversAt }), count: needOf }),
+    ...overviewHead(repos, shown, { now, width, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld), origin: leversAt }), count: needOf }),
     '',
     bold(cutLine([`  ${pad('REPO', w)}`, lay.runsW ? pad('RUNS ON', lay.runsW) : '', pad('LAST PASS', lay.lastW), ...lay.cols.map(([h, , cw]) => rpad(h, cw)), `  ${pad('ALL DONE BY', lay.qdW)}`, '  WORKERS'], width)),
   ];
@@ -5874,6 +5872,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
     countsLine(r, now, nc),
+    ...healthHead(r.batches ?? [r], now, { width, named: false }),
     ...personHead(r),
     ...capHead(),
     ...cloudCapHead(r),
