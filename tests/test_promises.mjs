@@ -874,6 +874,26 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     t('DS-1821 AC2 the needs-you item names the ticket, its PR and the reason, not only the glob',
       watchAskText(r, flow('pr-images'), 'f').includes('called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (PR #1700\'s body has no _drag <file>_ cell naming them'), true);
   }
+  // DS-1821 AC2, no PR: a ticket a queue holds live with no PR recorded, and none open, is named with why.
+  {
+    const noPr = (fields) => {
+      queue(join(SQ, 'queue.json'), sv({ state: 'parked', ...fields }));
+      return check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [] : null), uploads: () => [] }, T25)[0];
+    };
+    const r = noPr({});
+    t('DS-1821 AC2 a parked ticket with no PR is owed, named with no PR and why',
+      [r.state, r.calls?.map((c) => [c.key, c.pr ?? null, c.why])], ['never', [['SV-1682', null, 'it is parked and no PR is open for it, so there is nowhere to upload them']]]);
+    t('DS-1821 AC2 its needs-you item names the ticket, that it has no PR, and why',
+      watchAskText(r, flow('pr-images'), 'f').includes('SV-1682\'s with no PR (it is parked and no PR is open for it, so there is nowhere to upload them)'), true);
+    t('DS-1821 AC2 a running worker with no PR yet is named as still running',
+      noPr({ state: 'running' }).calls?.[0]?.why, 'its worker is still running and no PR is open for it, so there is nowhere to upload them');
+    t('DS-1821 AC2 a ticket whose recorded PR is no longer open owes nothing, its PR merged or closed', noPr({ draft_pr: 1700 }).state, 'n/a');
+    queue(join(SQ, 'queue.json'), {});
+    queue(join(SQ, 'queue.archive.json'), sv({ state: 'parked' }));
+    t('DS-1821 AC2 nor does one only the archive holds',
+      check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [] : null), uploads: () => [] }, T25)[0].state, 'n/a');
+    queue(join(SQ, 'queue.archive.json'), {});
+  }
   queue(join(SQ, 'queue.json'), {});
   rmSync(SQ, { recursive: true });
 
