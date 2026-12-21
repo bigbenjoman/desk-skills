@@ -22,7 +22,7 @@
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
 // `front:<n>`), the front is the stall, with `blocking` the PRs behind it. The driver passes a head over
-// at that age (merge-driver.sh MERGE_DRIVER_HEAD_TURN_SECS), so one still in front is the driver's fault.
+// by then (merge-driver.sh MERGE_DRIVER_HEAD_TURN_SECS, checked once a loop), so one still in front is its fault.
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { finishingTry, syncTryNext } from '../spawn-order.mjs';
@@ -30,8 +30,11 @@ import { statusOfView } from './pr-status.mjs';
 import { readyToStart } from './shared.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
-// How long ready PRs may wait behind one PR first in order before that PR is the stall.
-export const TURN_MS = 2 * STALL_MS;
+// How long ready PRs may wait behind one PR first in order before that PR is the stall: the driver's pass-over
+// age and its longest pause between loops, from the same settings it reads, with its defaults.
+const secs = (v, d) => (/^[1-9][0-9]*$/.test(v ?? '') ? Number(v) : d);
+export const turnMs = (env = process.env) => (secs(env.MERGE_DRIVER_HEAD_TURN_SECS, 1800) + secs(env.MERGE_DRIVER_BUSY_MAX_SECS, 600)) * 1000;
+export const TURN_MS = turnMs();
 // A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait. A check
 // not green yet is one only while it runs: a merge extra check that never reports holds its PR for good.
 const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bparked for a person\b|\buntil tomorrow\b|\bnot next in order \(#[0-9]+ is first\)|\bnot green yet \(pending\): .*\bis (?:queued|in_progress|waiting|pending|requested)\b/;

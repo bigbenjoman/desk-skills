@@ -4,6 +4,7 @@ import {
   STALL_MS,
   TURN_MS,
   mergeStalls,
+  turnMs,
   stallFinding,
   stallLine,
   syncWaits,
@@ -227,6 +228,9 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1822 AC3 and its evidence its head and the line that named it', j(f.evidence.slice(0, 2)), j([`PR #2529 at 7c9e24b20, first in order since ${new Date(NOW).toISOString()}`, `the driver last logged: ${line(2539, '838a527c0')}`]));
   t('DS-1822 AC3 the pass\'s line says the same', stallLine(x, 30, 'logged as a serious desk finding'),
     `merge stall: PR #2529 (DS-1556) first in order for 30 minutes with #2539, #2562, #2564, #2570 waiting behind it, and no merge or new head (logged as a serious desk finding); the driver last logged: ${line(2539, '838a527c0')}; woke it to look again`);
+  t('DS-1822 TURN_MS is the driver\'s pass-over age and its longest pause between loops, from its settings or their defaults',
+    j([turnMs({}), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: '3600', MERGE_DRIVER_BUSY_MAX_SECS: '300' }), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: 'x', MERGE_DRIVER_BUSY_MAX_SECS: '0' })]),
+    j([2_400_000, 3_900_000, 2_400_000]));
   t('DS-1822 a ready PR\'s line is as before', stallLine({ pr: 1, key: 'K-1', last: null }, 15, 'logged'), 'merge stall: PR #1 (K-1) clean and green for 15 minutes with no merge and no hold from the merge driver (logged); the driver last logged: nothing; woke it to look again');
 }
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------

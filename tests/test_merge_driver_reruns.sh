@@ -498,7 +498,7 @@ check "DS-1822 AC1: a new head on the passed PR takes the turn again, and it is 
 echo "e950b00000000000000000000000000000000000 $(( $(date +%s) - 1801 )) passed" > "$SD/turn-1950"; : > "$T/gh.log"; turn_loop
 check "DS-1822: passed over with nothing else to take the turn, its record is dropped" 'echo "$out" | grep -qF "#1950 HELD as blocking" && [ ! -e "$SD/turn-1950" ]'
 turn_loop
-check "DS-1822: so on the next loop it holds the turn afresh" '! echo "$out" | grep -qF "HELD as blocking" && [ -z "$(cut -d" " -f3 "$SD/turn-1950")" ]'
+check "DS-1822: so on the next loop it holds the turn afresh" '! echo "$out" | grep -qF "HELD as blocking" && [ "$(cut -d" " -f1 "$SD/turn-1950")" = e950b00000000000000000000000000000000000 ] && [ $(( $(date +%s) - $(cut -d" " -f2 "$SD/turn-1950") )) -lt 1800 ] && [ -z "$(cut -d" " -f3 "$SD/turn-1950")" ]'
 
 # Red only on a known flaky check the waiver covers (reruns spent), a BEHIND PR takes its turn as a green one.
 SHA921=e921000000000000000000000000000000000000
