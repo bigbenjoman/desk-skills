@@ -3542,6 +3542,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
   if (only) items.splice(0, items.length, ...items.filter((i) => i.t.key === only));
+  if (only) offList.splice(0, offList.length, ...offList.filter((i) => i.t.key === only));
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
@@ -3718,9 +3719,11 @@ function itemJson(i, now) {
     contract: i.contract ?? null };
 }
 // An item put off, as `list --json` gives it: `put_off_at` and `until` are its not-now entry's `at` and
-// deadline, and `key` the item key desk-ui's bring-back route takes.
+// deadline, `key` the item key desk-ui's bring-back route takes, and `entry_key` the key the register
+// keeps that entry under, which the route clears.
 const offJson = (i) => ({ id: `${i.r.word}:${i.t.key}:${i.kind}`, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key,
-  ticket: itemTicket(i), question: i.need, by: i.entry?.by ?? null, put_off_at: i.entry?.at ?? null, until: i.entry?.deadline ?? null });
+  ticket: itemTicket(i), question: i.need, by: i.entry?.by ?? null, put_off_at: i.entry?.at ?? null, until: i.entry?.deadline ?? null,
+  entry_key: i.entry?.key ?? null });
 // One action `[action, why, note]` of item `i`, as `list --json` gives it.
 const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 

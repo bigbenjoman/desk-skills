@@ -3340,7 +3340,7 @@ t('DS-407 AC2 and every count reads it put off: the repo, the feature batch alon
 // ---- DS-1842: list --json lists each put-off item apart from the shown ones, with its entry's dates.
 if (PART === 1) {
   const q = (k) => `${k}: start it?`;
-  put('ds1842', { port: 5842, tickets: Object.fromEntries(['P-1', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6'].map((k) => [k, parked('A', 30, q(k))])) });
+  put('ds1842', { port: 5842, beat: 1, supervised: true, tickets: Object.fromEntries(['P-1', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6'].map((k) => [k, parked('A', 30, q(k))])) });
   const pState = join(env.HOME, '.desk-autopilot', 'acme__ds1842');
   const off = (k, at, days) => NN.addPutOff(NN.putOffEntry({ ticket: k, question: q(k), inputs: {}, by: 'Ben', at, days }), pState);
   const p1 = off('P-1', minsAgo(3 * 1440), 7), p2 = off('P-2', minsAgo(60), 30);
@@ -3352,9 +3352,11 @@ if (PART === 1) {
     JSON.stringify(j.put_off_items.find((i) => i.key === 'P-1'), ['key', 'kind', 'question', 'repo', 'put_off_at', 'until']),
     JSON.stringify({ key: 'P-1', kind: j.items.find((i) => i.key === 'P-3')?.kind, question: q('P-1'), repo: j.items[0]?.repo, put_off_at: p1.at, until: p1.deadline }));
   t('DS-1842 AC2 its until is the deadline its put-off was given', j.put_off_items.find((i) => i.key === 'P-2')?.until, p2.deadline);
+  t('DS-1842 each names the key the register keeps its entry under, which bring-back clears', j.put_off_items.map((i) => i.entry_key).sort().join(), [p1.key, p2.key].sort().join());
+  t('DS-1842 list --item lists only that key\'s put-off item', N.listItems({ word: 'ds1842', reads: null, only: 'P-1' }).put_off_items.map((i) => i.key).join(), 'P-1');
   t('DS-1842 AC5 one whose put-off has ended is with the shown items, not the put-off ones',
     `${j.items.some((i) => i.key === 'P-6')} ${j.put_off_items.some((i) => i.key === 'P-6')}`, 'true false');
-  put('ds1842e', { port: 5843, tickets: { 'E-1': parked('A', 30, q('E-1')) } });
+  put('ds1842e', { port: 5843, beat: 1, supervised: true, tickets: { 'E-1': parked('A', 30, q('E-1')) } });
   const e = N.listItems({ word: 'ds1842e', reads: null });
   t('DS-1842 AC6 with nothing put off the list is empty and put_off is 0', `${JSON.stringify(e.put_off_items)} ${e.put_off}`, '[] 0');
 }

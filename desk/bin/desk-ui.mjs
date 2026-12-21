@@ -68,8 +68,9 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear --key <entry>, in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
-//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            the same for the newest entry still put off for
-//                                 <KEY>, however long ago: asked again from now on; none is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            not-now.mjs clear --key <entry> for the item the
+//                                 Inbox lists as put off under <KEY> (put_off_items), however long ago: asked
+//                                 again from now on; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -907,29 +908,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       at: { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } } };
   }
 
-  // The newest not-now entry for the key still put off across the registers needs-you puts items off
-  // into (the repo's batches', and desk's own for machine-level items such as the screenshot uploader's
-  // page): for undo-not-now one put off in the last UNDO_MS, for bring-back one of any age. Cleared in
-  // the register that holds it, by the key the register keeps it under.
-  async function planClear(batches, repo, key, kind) {
+  // The registers needs-you puts a repo's items off into: its batches', and desk's own for machine-level
+  // items such as the screenshot uploader's page.
+  const registerDirs = (batches) => [...new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])];
+  // A not-now entry is cleared in the register that holds it, by the key the register keeps it under.
+  const clearEntry = (entryKey, stateDir) => ({ args: ['clear', '--key', entryKey], shown: ['clear', '--key', entryKey],
+    at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: stateDir } } });
+
+  // The newest not-now entry for the key across those registers, put off in the last UNDO_MS.
+  async function planUndo(batches, repo, key) {
     const { readRegister, expired } = await import('./not-now.mjs');
     const now = clock();
-    const within = kind === 'undo-not-now' ? UNDO_MS : Infinity;
     let best = null;
-    for (const dir of new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])) {
+    for (const dir of registerDirs(batches)) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
         const at = Date.parse(e.at);
-        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= within)) continue;
+        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= UNDO_MS)) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
     }
-    if (!best) return { refuse: [400, kind === 'undo-not-now' ? 'undo' : 'bring-back', kind === 'undo-not-now'
-      ? `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`
-      : `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
-    return { args: ['clear', '--key', best.e.key], shown: ['clear', '--key', best.e.key],
-      at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: best.stateDir } } };
+    if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
+    return clearEntry(best.e.key, best.stateDir);
+  }
+
+  // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
+  // item), the one put off last where two batches list it: its entry is cleared, however old. An entry
+  // the list no longer counts as put off (ended, dropped, or asked again since its inputs changed) is
+  // not one, so a key with no such item is refused.
+  async function planBringBack(batches, repo, key) {
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let off;
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key); } catch { off = null; }
+    if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const { readRegister } = await import('./not-now.mjs');
+    const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
+    const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
+      .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
+    if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
+    return clearEntry(best.row.entry_key, best.stateDir);
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {
@@ -953,7 +971,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
-      : kind === 'undo-not-now' || kind === 'bring-back' ? planClear(batches, repo, key, kind) : planAnswer(Q, batches, slug, repo, key, body)));
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
