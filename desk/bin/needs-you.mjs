@@ -414,6 +414,7 @@ import {
   gapsFix,
   instructionFix,
   lastTrySaid,
+  notQueued,
   personGapLines,
   personGapsIn,
   personReviewFix,
@@ -3920,7 +3921,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const putOff = () => addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: owner, at: new Date(now).toISOString(), days: offFor.days, actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
-  // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
+  // reads it, and taken back if the requeue is refused. null once the queue reads both back, else why not.
   // The fix records its class first (failure-class.mjs); the person sent it, so a class that waits
   // does not hold it.
   const sendFix = (fix) => {
@@ -3928,8 +3929,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const f = queueCmd(r, ['set', ticket, `fix=${JSON.stringify({ ...fix, ...classed, at: new Date(now).toISOString() })}`]);
     if (!f.ok) return `its fix was refused: ${f.out}`;
     const q = queueCmd(r, ['requeue', ticket]);
-    if (!q.ok) { queueCmd(r, ['set', ticket, 'fix=null']); return `the requeue was refused: ${q.out}`; }
-    return null;
+    if (!q.ok) return `the requeue was refused: ${q.out}${queueCmd(r, ['set', ticket, 'fix=null']).ok ? '' : '; its try could not be taken back either, so a pass closes it once it is five minutes old'}`;
+    try { return notQueued(JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket], fix); } catch { return notQueued(null, fix); }
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix
   // its next worker starts on, then requeued. Requeued whoever runs the batch: the next pass closes a
@@ -4060,7 +4061,6 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
     r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,
-    queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
   // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:

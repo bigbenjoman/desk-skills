@@ -26,6 +26,7 @@ import {
   lastReviewAt,
   newDecisions,
 } from '../decisions-change.mjs';
+import { repoSlug } from '../desk-env.mjs';
 import { CONVERSATION_HOLD } from '../desk-q-model.mjs';
 import { claimLock } from '../desk-ui-sessions.mjs';
 import {
@@ -147,6 +148,10 @@ export async function resumeKilled(ctx, t) {
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
+  // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
+  const full = endpointWhy && go ? ctx.goFullWhy?.(go) : null;
+  if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
@@ -491,7 +496,7 @@ export async function spawnHandoff(ctx, t, pick) {
   };
   // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
-  if (started.wait) return undefined;
+  if (started.wait) { ctx.heldBy(t.key, started.wait); return undefined; }
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;

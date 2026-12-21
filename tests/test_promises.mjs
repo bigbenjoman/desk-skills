@@ -26,6 +26,7 @@ import {
   spanWords,
   spawnHeld,
   watchAskText,
+  watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
@@ -1160,7 +1161,9 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   log('a', quiet);
   // The same owed call, with and without the flow's `spawns` mark: only the mark lets the cap excuse it.
   log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
-  const noSpawn = { ...flow('handoff-spawn'), spawns: false };
+  // Without its `settled` (DS-1675): a pattern settling a call by its ticket is a spawning flow's only.
+  const { settled: _s, settledWords: _w, ...noSettle } = flow('handoff-spawn').trigger;
+  const noSpawn = { ...flow('handoff-spawn'), trigger: noSettle, spawns: false };
   t('DS-1647 a flow that needs no spawn is broken as before, whatever the cap', [check([noSpawn], cctx(() => words), at)[0].state, row(() => words).state], ['never', 'n/a']);
   log(null, quiet);
 
@@ -1223,6 +1226,118 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1779 the finding\'s What happens reads in words, with no path or pattern', [finding.what.includes('(the pass requeued or sent a fix try for a red PR), and no fix worker spawned for it, or sent to its cloud session, in the pass log since'), /<state>|\\d/.test(finding.what)], [true, false]);
   t('DS-1779 its evidence list keeps the paths and pattern', finding.evidence[1].startsWith('<state>/supervisor.log or <state>/batches/*/supervisor.log /^spawned: '), true);
   log(null, quiet);
+
+  // DS-1675: a handoff the pass then recorded done on its own PR owes no fresh session, and one the
+  // passes after it held for a slot is held, as a fix try is.
+  const handoff = (key) => `advanced: ${key} handed off at the end of Stage 6: queued for a fresh session from Stage 7\n`;
+  const recorded = (key, pr, verb = 'recorded') => `PR status: ${key}'s own PR #${pr} is red on , and the ticket was triaged to resume at Stage 7: ${verb} it done on #${pr}, so its fix tries take the PR this pass\n`;
+  const handoffRow = (first, body = () => '') => { log(null, Array.from({ length: 7 }, (_, i) => `== ${new Date(Date.parse('2026-12-12T20:50:00Z') + i * 30 * 60 * 1000).toISOString().replace('.000', '')} pass: exit 10\n${i ? '' : first}${body(i)}`).join('')); return row(queues({})); };
+  t('DS-1675 a handoff 3h old with free passes and no spawn is still broken', handoffRow(handoff('DS-1')).state, 'never');
+  const adopted = handoffRow(handoff('DS-1') + recorded('DS-1', 12));
+  t('DS-1675 AC one the pass recorded done on its own PR in the same pass owes no worker, saying so', [adopted.state, adopted.why, adopted.due],
+    ['n/a', 'each ticket it was called for since owes no worker: the pass recorded its ticket done on its own PR, for the PR\'s fix tries or the merge to take', undefined]);
+  t('DS-1675 so does one recorded done by a later pass', handoffRow(handoff('DS-1'), (i) => (i === 2 ? recorded('DS-1', 12) : '')).state, 'n/a');
+  t('DS-1675 a dry run\'s line, another ticket\'s, or one before the call settles nothing', [
+    handoffRow(handoff('DS-1') + recorded('DS-1', 12, 'would record')).state,
+    handoffRow(handoff('DS-1') + recorded('DS-2', 13)).state,
+    handoffRow(recorded('DS-1', 12) + handoff('DS-1')).state], ['never', 'never', 'never']);
+  t('DS-1675 a settled handoff beside one still owed leaves the flow broken', handoffRow(`advanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | ${handoff('DS-2')}${recorded('DS-2', 13)}`).state, 'never');
+  const slotFull = 'why idle: 25 eligible ticket(s) spawned nothing — DS-1, DS-2: every slot is taken: 1 worker(s) running against the batch\'s cap of 2\n';
+  const waitSlot = '  DS-1: waiting for a slot (held by DS-9) — its Stage 7 session starts once one frees, and its 15-minute deadline runs from then\n';
+  const capped = handoffRow(handoff('DS-1'), () => slotFull);
+  t('DS-1675 AC a handoff the passes held at the batch\'s cap for 3h is held, naming it', [capped.state, capped.why.startsWith('the pass held it (the batch\'s worker cap) from 2026-12-12T20:50:00.000Z on every pass since')], ['n/a', true]);
+  t('DS-1675 so is one whose own line waited for a slot', handoffRow(handoff('DS-1'), () => waitSlot).why.startsWith('the pass held it (no free local slot)'), true);
+  t('DS-1675 a slot wait for another ticket holds nothing', handoffRow(handoff('DS-2'), () => waitSlot).state, 'never');
+  t('DS-1675 a settled pattern on a ticket\'s flow must name the ticket', [
+    rowErrors({ ...flow('handoff-spawn'), trigger: { ...flow('handoff-spawn').trigger, settled: 'recorded it done' } }),
+    rowErrors({ ...flow('epic-close-out'), trigger: { ...flow('epic-close-out').trigger, settled: '(?<key>\\S+) done' } })],
+  [['handoff-spawn: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same'], ['epic-close-out: only a log trigger naming its PR, or a spawn\'s naming its ticket, is settled, by a pattern naming the same']]);
+  // DS-1751: no usable worker login, set so on purpose (a login set off, a subscription waiting at its
+  // usage limit: the pass records it as `login_held`), is the hold for each flow needing a spawn whose
+  // ticket it refused a new session, and is said once. A login off by accident records no hold.
+  const offWhy = 'o/r: config §3b Subscription names work@example.com, which is off (claude work), so nothing new starts for o/r; it never falls back to another';
+  const loginHold = (...tickets) => ({ pass: { hold: null, login_held: { why: offWhy, tickets } } });
+  const loginWords = `no worker login is usable, held on purpose: ${offWhy}`;
+  t('DS-1751 AC1 a login hold set on purpose names itself for each ticket it refused, and only those', [spawnHeld(loginHold('DS-1'), 'DS-1', null), spawnHeld(loginHold('DS-1'), 'DS-2', null)], [loginWords, null]);
+  t('DS-1751 AC3 a pass that recorded no login hold, or one with no words, excuses nothing', [spawnHeld({ pass: { login_held: null } }, 'DS-1', null), spawnHeld({ pass: { login_held: { why: '', tickets: ['DS-1'] } } }, 'DS-1', null)], [null, null]);
+  // A call for each flow needing a spawn, 27h ago in the standing batch's log (worker-resume's window is a day).
+  const callLog = `== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b | DS-2 killed before it finished (exit 137): queued to resume\n${fixCall('DS-3', 33)}capture try: DS-4 requeued for PR #34 — 1 screenshot(s) not taken: after.png\n`;
+  log(null, callLog);
+  Object.assign(prStates, { 33: 'OPEN', 34: 'OPEN' });
+  const spawnFlows = FLOWS.filter((f) => f.spawns);
+  const later = Date.parse('2026-12-14T00:00:00Z');
+  const rowsOf = (byBatch) => check(spawnFlows, { ...cctx(queues(byBatch)), row: (id) => (id === 'batches-run-by' ? 'supervisor' : id === 'resume-killed' ? '1' : null) }, later);
+  const all = rowsOf({ '': loginHold('DS-1', 'DS-2', 'DS-3', 'DS-4') });
+  t('DS-1751 AC1 with every login off on purpose, each flow needing a spawn reads n/a naming the login hold, owing nothing',
+    all.map((r) => [r.id, r.state, r.why.startsWith(`${loginWords}, so nothing has started for it: called for 27h ago`), r.due]), spawnFlows.map((f) => [f.id, 'n/a', true, undefined]));
+  t('DS-1751 AC1 those are handoff-spawn, worker-resume, capture-try and fix-try', spawnFlows.map((f) => f.id), ['handoff-spawn', 'worker-resume', 'capture-try', 'fix-try']);
+  t('DS-1751 AC1 a call the login hold did not refuse is still a stopped flow', rowsOf({ '': loginHold('DS-1', 'DS-2', 'DS-3') }).map((r) => r.state), ['n/a', 'n/a', 'never', 'n/a']);
+  t('DS-1751 AC3 with no login hold recorded (signed out, another account, a failed check), each reads as before: stopped', rowsOf({ '': { pass: { hold: null, login_held: null } } }).map((r) => r.state), ['never', 'never', 'never', 'never']);
+  // AC2: the report names the hold once, with the flows it excuses; each row points at it.
+  const report = reportLines(all);
+  t('DS-1751 AC2 the report says the login hold once, naming every flow it excuses', report.filter((l) => l.includes(loginWords)),
+    [`held on purpose: ${loginWords}; this excuses handoff-spawn, worker-resume, capture-try, fix-try, which start once it lifts`]);
+  t('DS-1751 AC2 each excused row points at that notice and keeps its own call', report.filter((l) => / n\/a: held on purpose \(named once below\), so nothing has started for it: called for 27h ago/.test(l)).length, 4);
+  // The cap set by hand (DS-1647) is a deliberate hold too: one notice of its own.
+  log(null, '== 2026-12-12T20:50:00Z pass: exit 0\nadvanced: DS-1 handed off at Stage 4: queued for a fresh session from Stage 4b\n');
+  const capRow = row(holds({ '': atCap('DS-1') }));
+  t('DS-1751 AC2 a cap set by hand is named once too', reportLines([capRow, { ...capRow, id: 'other' }]).filter((l) => l.startsWith('held on purpose: ')), [`held on purpose: ${words}; this excuses handoff-spawn, other, which start once it lifts`]);
+  t('DS-1751 AC2 a row with no hold names none', reportLines([row(() => null)]).some((l) => l.startsWith('held on purpose: ')), false);
+  // The hourly watch: no item or finding for a held flow, and the notice said once, then not again while it stands.
+  const first = watchPlan(all, FLOWS, { open: {}, recovered: [], unclear: [], held: [] }, '2026-12-14T00:00:00Z');
+  t('DS-1751 AC2 the watch raises no item or finding for a flow the hold excuses', [first.raise, first.findings], [[], []]);
+  t('DS-1751 AC2 it says the hold once, with the flows it excuses', first.told, [{ hold: loginWords, flows: ['handoff-spawn', 'worker-resume', 'capture-try', 'fix-try'] }]);
+  t('DS-1751 AC2 and a later check with the same hold says nothing again', watchPlan(all, FLOWS, { open: {}, recovered: [], unclear: [], held: first.held }, '2026-12-14T01:00:00Z').told, []);
+  // Flows the watch raised before the hold was set: their items clear inside the hold's one notice, with
+  // no line per flow.
+  log(null, callLog);
+  const stopped = rowsOf({ '': { pass: { hold: null, login_held: null } } });
+  const HW = join(S, '1751-watch'), asks = [];
+  mkdirSync(HW, { recursive: true });
+  const hdeps = (rows) => ({ flows: FLOWS, rows: () => rows, addFindings: () => {}, ask: (text) => { asks.push(text); return asks.length; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) });
+  await watchTick(HW, hdeps(stopped), { now: later });
+  t('DS-1751 AC3 with no hold set on purpose the watch raises each stopped flow, as before', asks.length, 4);
+  const cleared = await watchTick(HW, hdeps(all), { now: later + 3600_000 });
+  t('DS-1751 AC2 once the hold is set on purpose, the flows it excuses clear in its one notice, with no line per flow', cleared.lines,
+    [`promises: held on purpose: ${loginWords}; this excuses handoff-spawn, worker-resume, capture-try, fix-try, which start once it lifts; needs-you items 1, 2, 3, 4 cleared`]);
+  log(null, quiet);
+  // A fix try a pass held only for a login signed out by accident reads as it did before DS-1751 (n/a,
+  // naming the passes that held it), and is no hold set on purpose: no `held`, no notice.
+  const signedOut = fixRow(() => 'why idle: 1 eligible ticket(s) spawned nothing — DS-30: no login could start a new session: signed out\n');
+  t('DS-1751 AC3 a fix try held only by a signed-out login reads as before, not as held on purpose',
+    [signedOut.state, signedOut.why.startsWith('the pass held it (no login to start a session on) from'), signedOut.held, reportLines([signedOut]).some((l) => l.startsWith('held on purpose: ') || l.includes('named once below'))], ['n/a', true, undefined, false]);
+  log(null, quiet);
+}
+
+// DS-1820: findings filing runs only while a finding waits, in the repo's state folder or a named batch's.
+{
+  const D = join(S, '1820'), st = join(D, 'state'), named = join(st, 'batches', 'b1');
+  mkdirSync(named, { recursive: true });
+  const T0 = Date.parse('2026-12-21T07:00:00Z'), H = 3600_000;
+  const fctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'client/app', homeRepo: 'o/desk', row: () => null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = (x = T0) => check([flow('findings-filing')], fctx, x)[0];
+  const finding = (dir, ...isos) => writeFileSync(join(dir, 'findings.jsonl'), isos.map((iso, i) => `${JSON.stringify({ id: `f${i}`, at: iso, what: 'x' })}\n`).join(''));
+  const runs = (dir, lines) => writeFileSync(join(dir, 'findings-runs.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+  t('DS-1820 AC3 a non-home repo with no finding recorded owes no filing run', [one().state, /^nothing has called for it here/.test(one().why)], ['n/a', true]);
+  finding(st, '2026-12-18T09:00:00Z');
+  t('DS-1820 AC3 a finding waiting past the window with no run since still raises', [one().state, one().due, /^called for 3d ago \(a finding recorded in findings\.jsonl\)/.test(one().why)], ['never', '<state>/findings.jsonl or <state>/batches/*/findings.jsonl /^\\{"id":"/ called for it at 2026-12-18T09:00:00.000Z', true]);
+  runs(st, [{ run: '2026-12-19T09:00:00.000Z', at: '2026-12-19T09:00:01.000Z', kind: 'run', repo: 'o/desk', filed: 1, commented: 0, failed: [], left: 0 }]);
+  t('DS-1820 AC3 a run within the window after it passes', [one().state, one().last], ['ok', '2026-12-19T09:00:01.000Z']);
+  t('DS-1820 AC3 days later, with nothing recorded since, it still passes', one(T0 + 5 * 24 * H).state, 'ok');
+  // An admit retry writes the runs log hourly without a run: not evidence of one.
+  finding(st, '2026-12-19T10:00:00Z');
+  runs(st, [{ run: '2026-12-19T09:00:00.000Z', at: '2026-12-19T09:00:01.000Z', kind: 'run' }, { run: '2026-12-19T09:00:00.000Z', at: '2026-12-21T06:00:00.000Z', kind: 'admit', key: 'DS-1', admitted: false, retry: true }]);
+  t('DS-1820 AC3 an admit retry after the finding is no run', [one(T0 + 12 * H).state, one(T0 + 12 * H).last], ['late', '2026-12-19T09:00:01.000Z']);
+  // A finding a day keeps no stopped run hidden: it is owed from the first finding since the last run.
+  finding(st, '2026-12-19T10:00:00Z', '2026-12-20T10:00:00Z', '2026-12-21T06:00:00Z');
+  t('DS-1820 AC3 findings each day after the last run still raise two days after the first', [one(T0 + 5 * H).state, /^called for 2d ago/.test(one(T0 + 5 * H).why)], ['late', true]);
+  rmSync(join(st, 'findings.jsonl')); rmSync(join(st, 'findings-runs.jsonl'));
+  // A named batch files from its own folder, and its run counts.
+  finding(named, '2026-12-18T09:00:00Z');
+  t('DS-1820 AC2 a named batch\'s finding calls for a run too', one().state, 'never');
+  runs(named, [{ run: '2026-12-20T09:00:00.000Z', at: '2026-12-20T09:00:02.000Z', kind: 'run', repo: 'o/desk' }]);
+  t('DS-1820 AC2 and its own run is the evidence', [one().state, one().last], ['ok', '2026-12-20T09:00:02.000Z']);
+  t('DS-1820 under §3 desk-file-findings only', check([flow('findings-filing')], { ...fctx, perm: () => 'ask' }, T0)[0].state, 'n/a');
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

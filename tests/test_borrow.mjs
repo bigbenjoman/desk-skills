@@ -142,7 +142,7 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const Q = await import(join(BIN, 'desk-q-model.mjs'));
   const qRow = { k: 'ready', t: { key: 'Y-1', state: 'triaged' } };
   const qr = { slug: 'acme__a', batch: null, workers: 2, cap: 4, live: false, queuePath: queuePath('acme__a'), rows: [{ k: 'running', t: { key: 'R-1', state: 'running' } }, qRow] };
-  t('issue-1938 AC3 desk-q: the normal batch has no slot beyond its running worker while the high claim fills the machine', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  t('issue-1938 AC3 desk-q: the normal batch has no slot beyond its running worker while the high claim fills the machine', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1,"firstBy":"priority"}');
   t('issue-1938 AC3 desk-q: its ready ticket says a higher Batch priority batch takes the free slots first', Q.startHold(qr, qRow.t)?.text,
     'waits for a machine slot (a batch of higher Batch priority takes the free ones first)');
   repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9 });
@@ -160,7 +160,7 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
   repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
   registry([{ sessionId: 'live-1' }]);
-  t('DS-1553 AC3 desk-q\'s slot plan counts another queue\'s live workers', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  t('DS-1553 AC3 desk-q\'s slot plan counts another queue\'s live workers', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1,"firstBy":"priority"}');
   registry([]);
   t('DS-1553 AC3 and none of its starts that never came up', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
   process.env.PATH = path;
@@ -762,7 +762,7 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
 {
   const p = B.borrowPlan({ on: true, share: 3, cap: 5, running: 0, wanted: 3, others: [], machine: 2 });
   t('issue-1747 18:44 a plan line with its own wording counts the machine after the pass\'s spawns',
-    B.borrowedLine(p, { share: 3, running: 0, spawned: 2 }), 'borrowing: starting 2 of the 3 the batch\'s own number of 3 leaves room for: the machine is full (machine 2: 2 running, 0 claimed by other batches), and the rest start as running workers finish');
+    B.borrowedLine(p, { share: 3, running: 0, spawned: 2 }), 'borrowing: starting 2 of the 3 the batch\'s own number of 3 leaves room for: the machine is full (machine 2: 2 running, 0 claimed by other batches), and the next to free is held for this batch, which has never started one');
   t('issue-1747 18:44 with nothing spawned the plan line reads as counted',
     B.borrowedLine(p, { share: 3, running: 0, spawned: 0 }), p.line);
   t('issue-1747 18:44 the machine budget line adds the running count after the spawns',
@@ -838,6 +838,112 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('DS-1747 AC2 nor on the desk-review verdict job, where §4 State checks is none', red(['desk-review verdict'], []), '');
   t('DS-1747 AC2 nor on a review gate the repo names in §4 State checks', red(['🔐 Review gate'], parseStateChecks(['🔐 Review gate: approval']).checks), '');
   t('DS-1747 AC2 a red check a worker can fix still gets one', red(['tests', 'protected-path approval']), 'tests');
+}
+
+// Two repos with ready work on a machine cap of 2. A freed slot goes to the repo whose last
+// worker start is oldest, whichever repo's pass runs first, and every waiting pass names who it is held for.
+{
+  const T0 = Date.parse('2026-12-19T00:00:00Z');
+  const at = (mins) => new Date(T0 + mins * 60000).toISOString();
+  const other = (slug, running, last, extra = {}) => ({ slug, batch: null, live: true, running, ready: 8, share: 3, cap: 3, repoSide: 0, last, priority: 'normal', ...extra });
+  const passOf = (slug, running, last, others, extra = {}) => B.borrowPlan({ on: false, share: 3, cap: 3, running, wanted: 8, machine: 2, memory: { avail: 32, start: 8 }, priority: 'normal', slug, last, others, ...extra });
+  // web last started at 15:02 the day before; skills started its 2 at 00:00 and 00:30. One of skills' exits.
+  let web = passOf('acme__web', 0, at(-538), [other('acme__skills', 1, at(30))]);
+  let skills = passOf('acme__skills', 1, at(30), [other('acme__web', 0, at(-538))]);
+  t('DS-1774 AC1 the repo that won the race (skills) holds the freed slot for the oldest start', skills.slots, 0);
+  t('DS-1774 AC1 the repo with the oldest last start (web) takes it', Math.min(web.slots, 1), 1);
+  t('DS-1774 AC1 borrowing on, the same', passOf('acme__skills', 1, at(30), [other('acme__web', 0, at(-538))], { on: true }).slots, 0);
+  t('DS-1774 AC3 the waiting pass names the repo the slot is held for, and why',
+    skills.line, 'machine slots: starting 0 of the 2 the batch\'s own number of 3 leaves room for: the free slot goes first to acme/web (8 ready, 0 of its own 3 running, last started 2026-12-18T15:02Z), below its own number with ready tickets, and the rest start once it has (machine 2: 1 running, 3 claimed by other batches)');
+  t('DS-1774 AC3 desk-q is told it is a turn, not a Batch priority', skills.firstBy, 'turn');
+  // The machine full: both passes wait, and each names the repo the next free slot is held for.
+  web = passOf('acme__web', 0, at(-538), [other('acme__skills', 2, at(30))]);
+  skills = passOf('acme__skills', 2, at(30), [other('acme__web', 0, at(-538))]);
+  t('DS-1774 AC3 the full machine: the older repo\'s pass says the next slot is its own', web.line,
+    'machine slots: starting 0 of the 3 the batch\'s own number of 3 leaves room for: the machine is full (machine 2: 2 running, 1 claimed by other batches), and the next to free is held for this batch, last started 2026-12-18T15:02Z, before acme/skills (8 ready, 2 of its own 3 running)');
+  t('DS-1774 AC3 and the newer repo\'s pass names the older one', /^machine slots: starting 0 of the 1 .*: no free machine slot, and the next to free goes first to acme\/web \(8 ready, 0 of its own 3 running, last started 2026-12-18T15:02Z\)/.test(skills.line), true);
+  t('DS-1774 a higher Batch priority still comes first, and its line says so',
+    /^batch priority: /.test(passOf('acme__web', 0, at(-538), [other('acme__skills', 1, at(30), { priority: 'high' })]).line), true);
+  t('DS-1774 a high repo does not wait for an older normal one', passOf('acme__skills', 1, at(30), [other('acme__web', 0, at(-538))], { priority: 'high' }).slots, 2);
+  t('DS-1774 a sibling batch of the same repo is left to repoBudget', passOf('acme__skills', 1, at(30), [other('acme__skills', 0, at(-538), { batch: 'X-1' })]).slots, 2);
+  t('DS-1774 a repo that never started goes first', passOf('acme__skills', 1, at(30), [other('acme__web', 0, null)]).slots, 0);
+  t('DS-1774 two that never started each start their own, as before', passOf('acme__skills', 1, null, [other('acme__web', 0, null)]).slots, 2);
+
+  // AC2: workers live 60 minutes, and every time one exits skills' pass runs before web's. Over 24
+  // hours neither repo goes two worker lifetimes (120 minutes) without a start.
+  const lifetime = 60;
+  let workers = [{ slug: 'acme__skills', end: 30 }, { slug: 'acme__skills', end: 60 }];
+  const last = { acme__skills: at(30), acme__web: at(-538) };
+  const starts = { acme__skills: [0], acme__web: [0] };
+  for (let guard = 0; guard < 200; guard++) {
+    workers.sort((a, b) => a.end - b.end);
+    const now = workers.shift().end;
+    if (now > 24 * 60) break;
+    for (const slug of ['acme__skills', 'acme__web']) {
+      const mine = workers.filter((w) => w.slug === slug).length;
+      const theirs = slug === 'acme__web' ? 'acme__skills' : 'acme__web';
+      const p = passOf(slug, mine, last[slug], [other(theirs, workers.length - mine, last[theirs])]);
+      const n = Math.min(p.slots, 2 - workers.length);
+      for (let i = 0; i < n; i++) workers.push({ slug, end: now + lifetime });
+      if (n > 0) { last[slug] = at(now); starts[slug].push(now); }
+    }
+  }
+  const gap = (xs) => Math.max(...xs.slice(1).map((x, i) => x - xs[i]));
+  t('DS-1774 AC2 web, whose pass always runs second, never waits more than 2 lifetimes for a start', gap(starts.acme__web) <= 2 * lifetime, true);
+  t('DS-1774 AC2 nor does skills', gap(starts.acme__skills) <= 2 * lifetime, true);
+  t('DS-1774 AC2 and both keep starting all day', [starts.acme__web.length > 10, starts.acme__skills.length > 10].join(), 'true,true');
+
+  // A turn is a repo's: repo a runs two batches, a1 last started at 00:00 and a2 at 02:00, and repo b's
+  // one batch at 01:00. Repo a started more recently than b, so the freed slot goes to b.
+  const a1 = other('acme__a', 1, at(0)), a2 = other('acme__a', 0, at(120), { batch: 'A-2' }), b = other('acme__b', 0, at(60));
+  t('DS-1774 AC1 repo b, older than repo a\'s newest start, takes the slot though a1\'s own stamp is older',
+    Math.min(passOf('acme__b', 0, at(60), [a1, a2]).slots, 1), 1);
+  t('DS-1774 AC1 and a1\'s pass, running first, holds it for b', passOf('acme__a', 1, at(0), [a2, b]).slots, 0);
+  t('DS-1774 AC1 a2\'s pass holds it for b too', passOf('acme__a', 0, at(120), [a1, b]).slots, 0);
+  t('DS-1774 AC1 an idle sibling\'s start still counts for its repo', passOf('acme__a', 1, at(0), [{ ...a2, live: false }, b]).slots, 0);
+  t('DS-1774 AC1 a1\'s line names repo a\'s newest start against b\'s',
+    /goes first to acme\/b \(8 ready, 0 of its own 3 running, last started 2026-12-19T01:00Z\)/.test(passOf('acme__a', 1, at(0), [a2, b]).line), true);
+
+  // AC3 where the memory ceiling binds and the worker count does not: the hold is kept, and said.
+  const tight = (o) => passOf('acme__skills', 1, at(30), [other('acme__web', 0, at(-538), { ready: 1 })], { machine: 3, ...o });
+  t('DS-1774 AC1 by worker count alone the newer repo starts its one free slot', tight({}).slots, 1);
+  t('DS-1774 AC1 with memory for only one more, it holds that one for the older repo', tight({ roomCap: 1 }).slots, 0);
+  const memWeb = passOf('acme__web', 0, at(-538), [other('acme__skills', 1, at(30))], { roomCap: 0 });
+  t('DS-1774 AC3 the memory ceiling full: the older repo\'s pass names itself', /: the machine's memory ceiling is full \(machine 2: 1 running, 2 claimed by other batches\), and the next to free is held for this batch, last started 2026-12-18T15:02Z/.test(memWeb.line), true);
+  t('DS-1774 AC3 and its next names the repo', memWeb.next, 'the next free machine slot is held for this batch (acme/web)');
+  t('DS-1774 AC3 the newer repo\'s next names the older', tight({ roomCap: 0 }).next, 'the next free machine slot is held for acme/web (last started 2026-12-18T15:02Z)');
+  // AC3 where the claims cannot be counted, borrowing off or on: said, as held for no repo in turn.
+  const lockNext = 'the next free machine slot is held for no repo in turn: the machine lock was busy, so the waiting repos cannot be counted';
+  t('DS-1774 AC3 borrowing off, uncounted, the plan still says who the slot is held for', passOf('acme__skills', 1, at(30), [], { lock: 'the machine lock was busy' }).next, lockNext);
+  t('DS-1774 AC3 borrowing on, uncounted, the same', passOf('acme__skills', 1, at(30), [], { lock: 'the machine lock was busy', on: true }).next, lockNext);
+  t('DS-1774 AC3 an unreadable queue is named', passOf('acme__skills', 1, at(30), [{ slug: 'acme__web', batch: null, error: 'bad json' }], { on: true }).next,
+    'the next free machine slot is held for no repo in turn: another repo\'s queue cannot be read (bad json), so the waiting repos cannot be counted');
+
+  // decideSlots adds it to the machine budget line wherever that budget leaves the pass short.
+  const { decideSlots } = await import(join(BIN, 'pass', 'eligibility.mjs'));
+  const snap = (o) => decideSlots({
+    borrowOn: false, concurrency: 3, cap: 3, running: 0, spawnable: 2, others: [], machineCap: 2, memory: { avail: 32, start: 8 }, spawnHeld: null, lockWhy: null,
+    ownBaseFix: 0, auditWorkers: 0, baseWanted: false, machineProfiled: true, repoCaps: { acme__skills: 3 }, repoBatches: [], batch: null, maintHold: false,
+    slug: 'acme__web', lastStart: at(-538), priority: 'normal',
+    otherRepos: [{ slug: 'acme__skills', batch: null, q: { tickets: { x: { key: 'x', state: 'running' } } } }], ...o,
+  })[0];
+  const ceilinged = snap({ machineCeiling: 10, weight: { gb: 6, set: true }, repoWeights: { acme__skills: 6 }, others: [other('acme__skills', 1, at(30))] });
+  t('DS-1774 AC3 decideSlots: the memory ceiling binds and nothing starts', ceilinged.slots, 0);
+  t('DS-1774 AC3 decideSlots: the machine budget line names the repo the next slot is held for', ceilinged.machineLine.endsWith('so nothing starts this pass; the next free machine slot is held for this batch (acme/web)'), true);
+  const unlocked = snap({ lockWhy: 'the machine lock was busy', otherRepos: [{ slug: 'acme__skills', batch: null, q: { tickets: { x: { key: 'x', state: 'running' }, y: { key: 'y', state: 'running' } } } }] });
+  t('DS-1774 AC3 decideSlots: counted without the lock, the line says the slot is held for no repo in turn', unlocked.machineLine.endsWith(`(counted without the lock: the machine lock was busy); ${lockNext}`), true);
+  t('DS-1774 AC3 decideSlots: with room, the line adds nothing', /held for/.test(snap({ otherRepos: [] }).machineLine), false);
+
+  // The base worker's recount under the lock (start-basefix.mjs sharedRoom) waits with machineWait: it
+  // names the repo too, whichever budget binds, though the unlocked count found room.
+  const { machineWait } = await import(join(BIN, 'pass', 'eligibility.mjs'));
+  const held = 'the next free machine slot is held for this batch (acme/web)';
+  const baseFull = snap({ machineCap: 1, spawnable: 0, baseWanted: true });
+  t('DS-1774 AC3 base recount: the worker count full, no room', baseFull.machine.room, 0);
+  t('DS-1774 AC3 base recount: the wait names the repo the next slot is held for', machineWait(baseFull), `${baseFull.machine.line}; ${held}`);
+  const baseMem = snap({ spawnable: 0, baseWanted: true, machineCeiling: 10, weight: { gb: 6, set: true }, repoWeights: { acme__skills: 6 }, others: [other('acme__skills', 1, at(30))] });
+  t('DS-1774 AC3 base recount: the memory ceiling full, its line binds and names the repo', [baseMem.machine.room <= 0, machineWait(baseMem).startsWith(baseMem.machine.line), machineWait(baseMem).endsWith(held)].join(), 'true,true,true');
+  t('DS-1774 AC3 base recount: with no next, the budget line alone', machineWait({ machine: { line: 'machine budget: x' }, plan: {} }), 'machine budget: x');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');

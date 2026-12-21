@@ -5,7 +5,9 @@ DELAY = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0
 # "page_size": n, "link_readback": "normal"|"drop", "remotelinks": {KEY: [...]}, "remotelink_fail": [KEY],
 # "page_fault": {KEY: "repeat"|"missing"|"endless"}, "edit_drop": [field], "fields": [field list GET /field
 # answers], "unlink_readback": "normal"|"keep", "projects": {KEY: id}, "create_seq": n,
-# "changelogs": {KEY: [history]} (with it, GET changelog and comment answer), "create_fail": [summary],"create_drop": {summary: [field]} (fields a create leaves empty: [] for a list, else null), "search": [KEY] (what any search but `parent =` or `key in (...)` returns; `key in` answers its own keys)}. Issue links posted are kept in memory, on both
+# "changelogs": {KEY: [history]} (with it, GET changelog and comment answer), "create_fail": [summary],"create_drop": {summary: [field]} (fields a create leaves empty: [] for a list, else null), "search": [KEY] (what any search but `parent =` or `key in (...)` returns; `key in` answers its own keys),
+# "createmeta": {type: {field id: createmeta field}} (GET createmeta answers for those types), "stamp_created": true (each create
+# gets a `created` time, and a `created >=` search returns every issue with one)}. Issue links posted are kept in memory, on both
 # issues, the way Jira shows them: the other side, from each issue's point of view. A DELETE of a
 # link id removes it from both.
 FIX = {"issues": {}, "children": {}}
@@ -84,9 +86,16 @@ class H(BaseHTTPRequestHandler):
             if m:
                 keys = [k.strip() for k in m.group(1).split(",") if k.strip()]
                 return self._send(200, {"issues": [issue(k) for k in keys if issue(k)], "isLast": True})
+            if FIX.get("stamp_created") and re.search(r"\bcreated\s*>=", body.get("jql", "")):
+                return self._send(200, {"issues": [issue(k) for k, i in FIX["issues"].items() if i.get("created")], "isLast": True})
             if "search" in FIX:
                 return self._send(200, {"issues": [issue(k) for k in FIX["search"] if issue(k)], "isLast": True})
             return self._send(200, {"issues": [{"key": "KAN-1", "fields": {"summary": "s", "status": {"name": "To Do"}, "priority": {"name": "High"}}}]})
+        if path == "/rest/api/2/issue/createmeta" and self.command == "GET" and "createmeta" in FIX:
+            q = parse_qs(urlparse(self.path).query)
+            want = [t.lower() for t in q.get("issuetypeNames", [])]
+            types = [{"name": n, "fields": f} for n, f in FIX["createmeta"].items() if not want or n.lower() in want]
+            return self._send(200, {"projects": [{"key": q.get("projectKeys", [""])[0], "issuetypes": types}]})
         m = re.match(r"/rest/api/[23]/issue/([A-Z][A-Z0-9]*-[0-9]+)/remotelink$", path)
         if m and self.command == "GET":
             if not authed or m.group(1) in FIX.get("remotelink_fail", []):
@@ -158,6 +167,8 @@ class H(BaseHTTPRequestHandler):
                 f[k] = [] if isinstance(f.get(k), list) else None
             a = f.get("assignee")
             f["assignee"] = dict(a, displayName="Me") if isinstance(a, dict) and a.get("accountId") == "abc" else a
+            if FIX.get("stamp_created"):
+                f["created"] = time.strftime("%Y-%m-%dT%H:%M:%S.000+0000", time.gmtime())
             key = "KAN-99"
             if "create_seq" in FIX:
                 key = "KAN-%d" % FIX["create_seq"]

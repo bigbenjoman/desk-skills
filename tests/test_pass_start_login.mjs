@@ -51,6 +51,18 @@ const signedOutState = { state: 'signed out' };
   t('AC2 a second ask neither checks the login again nor says the stall again', `${checked.length} ${stalls.length}`, '1 1');
   noLogin(ctx, 'another reason');
   t('AC2 a later reason keeps the first', ctx.noLoginWhy.startsWith("this repo's subscription"), true);
+  t('DS-1751 AC3 a signed-out login is no hold set on purpose', ctx.loginHeld ?? null, null);
+  noLogin(ctx, 'set off later', { onPurpose: true });
+  t('DS-1751 AC3 nor does a later reason set on purpose make the first one so', ctx.loginHeld ?? null, null);
+}
+
+// DS-1751: the repo's Claude login set off (desk-env logins set) is a hold set on purpose.
+{
+  const { ctx } = fakeCtx({}, { repoSub: { login: null, off: { name: 'work' }, email: repo.account, from: 'config §3b Subscription', fix: 'the row' } });
+  t('DS-1751 AC1 a Claude login set off starts nothing, and is a login hold set on purpose', j([repoLogin(ctx), ctx.loginHeld != null, ctx.loginHeld === ctx.noLoginWhy]), j([null, true, true]));
+  const wrong = fakeCtx({ work: { state: 'signed in', email: 'other@example.com' } }).ctx;
+  repoLogin(wrong);
+  t('DS-1751 AC3 one signed in to another account is not', j([wrong.noLoginWhy != null, wrong.loginHeld ?? null]), j([true, null]));
 }
 
 // AC3: a preflight the usage limit refuses on the repo's login holds the batch and starts no worker.
@@ -240,6 +252,12 @@ const reviewCtx = (limited) => {
   const full = codexCtx({ pro: { state: 'signed in' } }, { codexUntil: () => Date.now() / 1000 + 3600 });
   t('DS-1303 AC7 at its limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1303 AC7 it waits for that subscription\'s reset, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length} ${/new work waits for #1 Codex, which is at its usage limit until .*; it never moves to another subscription/.test(full.waits[0]?.[1] ?? '')}`, '1 usage-reset 0 true');
+
+  // DS-1751: a login set off, or a subscription waiting at its usage limit, is a hold set on purpose
+  // (ctx.loginHeld, which the pass records for the promised-flow checks); one signed out is not.
+  t('DS-1751 AC1 a Codex login set off is a login hold set on purpose', j([off.ctx.loginHeld != null, off.ctx.loginHeld === off.ctx.noLoginWhy]), j([true, true]));
+  t('DS-1751 AC1 so is a subscription waiting at its usage limit', j([full.ctx.loginHeld != null, full.ctx.loginHeld === full.ctx.noLoginWhy]), j([true, true]));
+  t('DS-1751 AC3 a Codex login signed out is not', j([out.ctx.noLoginWhy != null, out.ctx.loginHeld ?? null]), j([true, null]));
 
   // A preflight refused at the limit waits there: no Claude login is probed, nothing falls back.
   const late = codexCtx({ pro: { state: 'signed in' } }, { onRepoLogin: () => { throw new Error('probed a Claude login'); } });

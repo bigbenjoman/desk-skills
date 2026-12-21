@@ -1,6 +1,6 @@
 // suite: desk-codex (codex review calls: final message only, timed out, no stdin, model and effort per role)
 // layer: L2
-// covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs
+// covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs desk/bin/codex-catalog.mjs
 // A fake codex on PATH records its argv and behaves as $T/mode says: answer (progress, then a final
 // message), hang, read stdin, or fail. Scratch config and state only.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync, realpathSync } from 'node:fs';
@@ -80,7 +80,8 @@ case "$(cat "${T}/mode")" in
   notfound) echo "ERROR: unexpected status 404 Not Found: model not found: $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)" >&2; exit 1 ;;
   catalog) echo "error: The model is not in catalog for this account" >&2; exit 1 ;;
   notaccessible) echo "ERROR: The model $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1) is not accessible" >&2; exit 1 ;;
-  findnotfound) if printf '%s\n' "$@" | grep -qx m-find; then echo "Error: model_not_found" >&2; exit 1; fi; echo CODEX_OK > "$out" ;;
+  refuse) m="$(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)"; echo "$m" >> "${T}/models"
+    if grep -qx -- "$m" "${T}/refuse"; then echo "ERROR: model not found: $m" >&2; exit 1; fi; echo CODEX_OK > "$out" ;;
 esac
 `);
 chmodSync(fake, 0o755);
@@ -255,20 +256,25 @@ const pass = JSON.parse(readFileSync(record, 'utf8'));
 writeFileSync(record, JSON.stringify({ ...pass, models: 'finder=other refuter=m-ref' }));
 t('DS-1474 a pass on other models does not stand for the row\'s', codex(['probe']).calls, 2);
 
-// DS-1474: a configured model the subscription will not serve is a configuration fault, named with its
-// role and the setting, never a plain failure the review reads as codex unusable.
+// DS-1474, DS-1664: a configured model the subscription will not serve is recorded and its role runs
+// again at its fallback; only with no fallback left is it a configuration fault, named with its role
+// and the setting, never a plain failure the review reads as codex unusable.
 const fault = (role, model) => new RegExp(`config fault: config §3b Codex review \\(codex-models\\) ${role} model ${model} is not servable`);
+const fellBack = (role, model, to) => new RegExp(`model fallback: config §3b Codex review \\(codex-models\\) ${role} model ${model} is not servable on .*, so the ${role} runs at ${to};`);
+const probeRecord = () => JSON.parse(readFileSync(record, 'utf8'));
+const refusedOf = (role) => (probeRecord().refused ?? []).filter((x) => x.role === role).map((x) => x.model);
 mode('notfound');
 rmSync(record, { force: true });
 r = codex(['probe']);
-t('DS-1474 AC1 AC6 a probe answered model not found exits 78, printing no CODEX_OK', [r.status, r.out], [78, '']);
+t('DS-1474 AC1 AC6 a probe answered model not found for every model exits 78, printing no CODEX_OK', [r.status, r.out], [78, '']);
+t('DS-1664 AC2 having tried each model the catalog lists, one call each', r.calls, 5);
 t('DS-1474 AC2 it names the setting and each role whose model was refused', [fault('finder', 'm-find').test(r.err), fault('refuter', 'm-ref').test(r.err)], [true, true]);
-t('DS-1474 the refusal is recorded as a failure, with each model', [JSON.parse(readFileSync(record, 'utf8')).ok, JSON.parse(readFileSync(record, 'utf8')).refused], [false, [{ role: 'finder', model: 'm-find' }, { role: 'refuter', model: 'm-ref' }]]);
+t('DS-1474 the refusal is recorded as a fault, with each model', [probeRecord().ok, probeRecord().fault, refusedOf('finder'), refusedOf('refuter')], [false, true, ['m-find', 'm-ref', 'a', 'm-one', 'm-new'], ['m-ref', 'a', 'm-one', 'm-new']]);
 r = codex(['settings']);
 t('DS-1474 AC3 settings shows the models not servable', [r.status, r.out], [0, 'finder=m-find:medium refuter=m-ref:low timeout=2 unservable=finder:m-find,refuter:m-ref\n']);
 t('DS-1474 AC3 and says each as a configuration fault', fault('finder', 'm-find').test(r.err), true);
-const FIXED = config('fixed', '`codex`', '| Codex review | `none` | `finder=m-new:medium refuter=m-ref:low timeout=2` |');
-t('DS-1474 AC3 a role whose model has changed since is not shown', codex(['settings'], { cfg: FIXED }).out, 'finder=m-new:medium refuter=m-ref:low timeout=2 unservable=refuter:m-ref\n');
+const FIXED = config('fixed', '`codex`', '| Codex review | `none` | `finder=m-other:medium refuter=m-ref:low timeout=2` |');
+t('DS-1474 AC3 a role whose model has changed since is not shown', codex(['settings'], { cfg: FIXED }).out, 'finder=m-other:medium refuter=m-ref:low timeout=2 unservable=refuter:m-ref\n');
 mode('catalog');
 r = codex(['probe']);
 t('DS-1474 AC1 AC6 a probe answered not in catalog is the same fault', [r.status, r.out, fault('refuter', 'm-ref').test(r.err)], [78, '', true]);
@@ -276,39 +282,61 @@ mode('notaccessible');
 rmSync(record, { force: true });
 r = codex(['probe']);
 t('DS-1535 AC1 a probe answered model not accessible is the same fault, for each role', [r.status, r.out, fault('finder', 'm-find').test(r.err), fault('refuter', 'm-ref').test(r.err)], [78, '', true, true]);
-t('DS-1535 AC1 and the model is recorded as refused', JSON.parse(readFileSync(record, 'utf8')).refused, [{ role: 'finder', model: 'm-find' }, { role: 'refuter', model: 'm-ref' }]);
+t('DS-1535 AC1 and the model is recorded as refused', [refusedOf('finder').includes('m-find'), refusedOf('refuter').includes('m-ref')], [true, true]);
 const { modelRefusal } = await import('../desk/bin/codex-catalog.mjs');
 const REFUSALS = ['ERROR: unexpected status 404 Not Found: model not found: gpt-x', 'Error: model_not_found', 'error: The model is not in catalog for this account', 'The model gpt-x is not accessible', 'error code: model-not-accessible', '{"code":"model_not_accessible"}'];
 t('DS-1535 AC2 every refusal form, old and new, is a refusal', REFUSALS.map(modelRefusal), REFUSALS.map(() => true));
 t('DS-1535 AC2 a "not accessible" naming no model is no refusal', [modelRefusal('gh: Resource not accessible by integration (HTTP 403)'), modelRefusal('The workspace is not accessible'), modelRefusal(undefined)], [false, false, false]);
 mode('catalog');
 const SAME = config('same', '`codex`', '| Codex review | `none` | `finder=m-one:medium refuter=m-one:low timeout=2` |');
+rmSync(record, { force: true });
 r = codex(['probe'], { cfg: SAME });
-t('DS-1474 AC2 one model for both roles: one call, both roles named', [r.status, r.calls, fault('finder', 'm-one').test(r.err), fault('refuter', 'm-one').test(r.err)], [78, 1, true, true]);
-mode('findnotfound');
-r = codex(['probe']);
-t('DS-1474 AC1 only the finder\'s model refused: the probe still fails, naming the finder alone', [r.status, r.out, fault('finder', 'm-find').test(r.err), fault('refuter', 'm-ref').test(r.err)], [78, '', true, false]);
-r = codex(['finder', 'x']);
-t('DS-1474 AC4 a finder call on a refused model exits 78 with the fault, not a bare failure', [r.status, r.out, fault('finder', 'm-find').test(r.err)], [78, '', true]);
+t('DS-1474 AC2 one model for both roles: one call a model, both roles named', [r.status, r.calls, fault('finder', 'm-one').test(r.err), fault('refuter', 'm-one').test(r.err)], [78, 5, true, true]);
+rmSync(record, { force: true });
+mode('catalog');
 r = codex(['refuter', 'x']);
-t('DS-1474 the refuter, on a model served, still answers', [r.status, r.out], [0, 'CODEX_OK\n']);
-t('DS-1474 AC3 and its answer does not clear the finder\'s refusal from settings', codex(['settings']).out, 'finder=m-find:medium refuter=m-ref:low timeout=2 unservable=finder:m-find\n');
+t('DS-1474 AC4 a refuter call answered not in catalog for every model exits 78 naming the refuter', [r.status, r.out, fault('refuter', 'm-ref').test(r.err), fault('finder', 'm-find').test(r.err)], [78, '', true, false]);
+
+// DS-1664: a refused model falls back, the other role's model first, and the review runs cross-vendor on it.
+const refuse = (...models) => { writeFileSync(join(T, 'refuse'), models.map((m) => `${m}\n`).join('')); rmSync(join(T, 'models'), { force: true }); };
+const tried = () => (existsSync(join(T, 'models')) ? readFileSync(join(T, 'models'), 'utf8').trim().split('\n') : []);
+mode('refuse');
+refuse('m-find');
+rmSync(record, { force: true });
 r = codex(['probe']);
-t('DS-1474 AC1 nor does it stand as a probe pass: the next probe runs and fails on the finder', [r.status, r.calls > 0, fault('finder', 'm-find').test(r.err)], [78, true, true]);
+t('DS-1664 AC2 AC4 the finder\'s model refused: the probe runs it again at the refuter\'s model and passes', [r.status, r.out, tried()], [0, 'CODEX_OK\n', ['m-find', 'm-ref']]);
+t('DS-1664 AC1 AC4 saying which model of which role fell back, and to what', [fellBack('finder', 'm-find', 'm-ref').test(r.err), /config fault/.test(r.err), /finder m-ref at medium · refuter m-ref at low/.test(r.err)], [true, false, true]);
+t('DS-1664 the pass is recorded on the fallback, with the refusal', [probeRecord().ok, probeRecord().models, probeRecord().refused, probeRecord().fault], [true, 'finder=m-ref refuter=m-ref', [{ role: 'finder', model: 'm-find' }], undefined]);
+r = codex(['settings']);
+t('DS-1664 AC2 settings prints the fallback the finder runs at, and the model it could not serve', [r.out, fellBack('finder', 'm-find', 'm-ref').test(r.err), /config fault/.test(r.err)], ['finder=m-ref:medium refuter=m-ref:low timeout=2 unservable=finder:m-find\n', true, false]);
+refuse('m-find');
+r = codex(['finder', 'x']);
+t('DS-1664 AC2 a finder call starts on the fallback, never calling the refused model', [r.status, r.out, tried()], [0, 'CODEX_OK\n', ['m-ref']]);
+r = codex(['probe']);
+t('DS-1664 and the pass on the fallback stands for the next probe within the hour', [r.status, r.out, r.calls], [0, 'CODEX_OK\n', 0]);
+r = codex(['refuter', 'x']);
+t('DS-1474 AC3 a refuter answer does not clear the finder\'s refusal from settings', [r.status, codex(['settings']).out], [0, 'finder=m-ref:medium refuter=m-ref:low timeout=2 unservable=finder:m-find\n']);
+refuse('m-find', 'm-ref');
+rmSync(record, { force: true });
+r = codex(['probe']);
+t('DS-1664 AC2 with the other role\'s model refused too, both run at the catalog\'s first it serves', [r.status, r.out, tried(), fellBack('finder', 'm-ref', 'a').test(r.err) || fellBack('finder', 'm-find', 'a').test(r.err), fellBack('refuter', 'm-ref', 'a').test(r.err)], [0, 'CODEX_OK\n', ['m-find', 'm-ref', 'a'], true, true]);
+refuse('m-find');
+rmSync(record, { force: true });
+r = codex(['finder', 'x']);
+t('DS-1664 AC2 a finder call codex refuses with no probe behind it runs again at its fallback', [r.status, r.out, tried(), fellBack('finder', 'm-find', 'm-ref').test(r.err)], [0, 'CODEX_OK\n', ['m-find', 'm-ref'], true]);
+t('DS-1664 and records the refusal for the calls after it', refusedOf('finder'), ['m-find']);
+refuse();
+writeFileSync(record, JSON.stringify({ ...probeRecord(), ok: true, models: 'finder=m-ref refuter=m-ref', at: new Date(Date.now() - 61 * 60000).toISOString() }));
+r = codex(['probe']);
+t('DS-1664 a probe over an hour later tries the row\'s own models again', [r.status, tried()], [0, ['m-find', 'm-ref']]);
+t('DS-1474 AC3 and once they pass, settings shows nothing unservable', codex(['settings']).out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
 rmSync(record, { force: true });
 mode('probe');
 codex(['refuter', 'x']);
 t('DS-1474 a refuter answer with no probe of this row is no probe pass', codex(['probe']).calls, 2);
-mode('findnotfound');
-mode('catalog');
-r = codex(['refuter', 'x']);
-t('DS-1474 AC4 a refuter call answered not in catalog exits 78 naming the refuter', [r.status, fault('refuter', 'm-ref').test(r.err)], [78, true]);
 mode('fail');
 r = codex(['refuter', 'x']);
-t('DS-1474 a usage limit is no configuration fault', [r.status, /config fault/.test(r.err)], [1, false]);
-mode('probe');
-codex(['probe']);
-t('DS-1474 AC3 once a probe passes, settings shows nothing unservable', codex(['settings']).out, 'finder=m-find:medium refuter=m-ref:low timeout=2\n');
+t('DS-1474 a usage limit is no configuration fault', [r.status, /config fault|model fallback/.test(r.err)], [1, false]);
 
 // AC7: with the lever off nothing runs through here.
 r = codex(['probe'], { cfg: OFF });
@@ -317,21 +345,31 @@ t('a flag in the role\'s place is refused', codex(['-m', 'x', 'finder', 'y']).st
 t('a second prompt is refused rather than passed on', codex(['finder', 'a', '--model', 'b']).status, 2);
 
 // DS-1481: every configured model is checked against the Codex login's catalog before any call.
-const { readCatalog, notListed, REVIEW_ROW } = await import('../desk/bin/codex-catalog.mjs');
+const { readCatalog, notListed, fallbackModel, REVIEW_ROW } = await import('../desk/bin/codex-catalog.mjs');
 catalog('recorded');
 const rec = readCatalog({ CODEX_HOME: join(T, 'codex') });
 t('DS-1481 the recorded catalog reads as its models, in priority order', rec.models, ['gpt-reserve', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'codex-auto-review']);
 t('DS-1481 a model it lists, and no model, pass', [notListed(rec, 'gpt-5.6-sol', 'x'), notListed(rec, null, 'x')], [null, null]);
+const row = (finder, refuter) => ({ finder: { model: finder }, refuter: { model: refuter } });
+t('DS-1664 the fallback is the other role\'s model where the catalog lists it, else the catalog\'s first, else none',
+  [fallbackModel(rec, row('gpt-x', 'gpt-5.6-luna'), 'finder'), fallbackModel(rec, row('gpt-x', null), 'finder'), fallbackModel(rec, row('gpt-x', 'gpt-y'), 'refuter'),
+    fallbackModel(rec, row('gpt-x', 'gpt-5.6-luna'), 'finder', (m) => m !== 'codex-auto-review'), fallbackModel(rec, row('gpt-x', 'gpt-y'), 'finder', () => true)],
+  ['gpt-5.6-luna', 'gpt-reserve', 'gpt-reserve', 'codex-auto-review', null]);
 const TEMPLATE = config('template', '`codex`', '| Codex review | `none` | `finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=2` |');
 mode('probe');
+rmSync(record, { force: true });
 r = codex(['probe'], { cfg: TEMPLATE });
-const FAULT = 'config fault: config §3b Codex review (codex-models) finder model gpt-6.1-sol is not in this Codex login\'s catalog';
-t('DS-1481 AC1 a probe on a model the catalog omits runs no call, exit 78', [r.status, r.calls, r.out], [78, 0, '']);
-t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', [r.err.includes(FAULT), r.err.includes('refuter model gpt-6.1-sol'),
-  r.err.includes('which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review')], [true, true, true]);
+const UNLISTED = 'model fallback: config §3b Codex review (codex-models) finder model gpt-6.1-sol is not in this Codex login\'s catalog';
+const OFFERS = 'which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review';
+t('DS-1664 AC2 a probe on a model the catalog omits runs at the catalog\'s first instead, and passes', [r.status, r.calls, r.out, pair('-m')], [0, 1, 'CODEX_OK\n', 'gpt-reserve']);
+t('DS-1481 AC1 DS-1664 AC1 naming the row, each role, the model, the models the login offers and the fallback', [r.err.includes(`${UNLISTED} (${CATALOG}), ${OFFERS}, so the finder runs at gpt-reserve`), r.err.includes('refuter model gpt-6.1-sol'), /config fault/.test(r.err)], [true, true, false]);
 mode('answer');
 r = codex(['finder', 'x'], { cfg: TEMPLATE });
-t('DS-1481 AC1 so does a finder call, naming only its own role', [r.status, r.calls, r.err.includes(FAULT), r.err.includes('refuter model')], [78, 0, true, false]);
+t('DS-1481 AC1 so does a finder call, naming only its own role', [r.status, pair('-m'), r.err.includes(UNLISTED), r.err.includes('refuter model')], [0, 'gpt-reserve', true, false]);
+const PARTIAL = config('partial', '`codex`', '| Codex review | `none` | `finder=gpt-6.1-sol:medium refuter=gpt-5.6-terra:low timeout=2` |');
+r = codex(['finder', 'x'], { cfg: PARTIAL });
+t('DS-1664 AC2 a role the catalog omits runs at the other role\'s model where the catalog lists it', [r.status, pair('-m'), pair('-c')], [0, 'gpt-5.6-terra', 'model_reasoning_effort="medium"']);
+t('DS-1664 AC2 and settings prints it', codex(['settings'], { cfg: PARTIAL }).out, 'finder=gpt-5.6-terra:medium refuter=gpt-5.6-terra:low timeout=2\n');
 const LISTED = config('listed', '`codex`', '| Codex review | `none` | `finder=gpt-5.6-sol:medium refuter=default:low timeout=2` |');
 r = codex(['refuter', 'x'], { cfg: LISTED });
 t('DS-1481 AC2 a model the catalog lists runs; default passes no model, at the role\'s effort', [r.status, argv().includes('-m'), pair('-c')], [0, false, 'model_reasoning_effort="low"']);
@@ -345,6 +383,10 @@ t('DS-1481 AC3 and says the catalog is unreadable', /model catalog .*models_cach
 t('DS-1481 AC3 settings records the default it ran at', codex(['settings'], { cfg: TEMPLATE }).out, 'finder=default:medium refuter=default:low timeout=2\n');
 writeFileSync(CATALOG, '{"models": []}');
 t('DS-1481 AC3 a catalog listing no model is unreadable too', /unreadable \(it lists no models\)/.test(codex(['refuter', 'x'], { cfg: TEMPLATE }).err), true);
+mode('notfound');
+rmSync(record, { force: true });
+r = codex(['probe'], { cfg: TEMPLATE });
+t('DS-1664 with the catalog unreadable and the login\'s default refused, the probe exits 78 naming each role at default', [r.status, r.out, r.calls, fault('finder', 'default').test(r.err), fault('refuter', 'default').test(r.err)], [78, '', 1, true, true]);
 catalog('recorded');
 const CAT = join(root, 'desk', 'bin', 'codex-catalog.mjs');
 const catCli = (args, cfg = TEMPLATE) => spawnSync('node', [CAT, ...args], { env: env(cfg), encoding: 'utf8', timeout: 30000 });
