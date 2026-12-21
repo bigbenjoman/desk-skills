@@ -1,6 +1,6 @@
 // suite: each Claude account's owner and this computer's owner rule (DS-1837)
 // layer: L2
-// covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
+// covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs
 // The Owners table in subscriptions.md, the machine profile's login-owners row, and what desk-env
 // subscription list, desk-q's Usage and needs-you show of them, on a fixed clock, under a throwaway HOME,
 // DESK_CONFIG_ROOT, DESK_MACHINE and DESK_SUBSCRIPTIONS. One check or more per acceptance criterion.

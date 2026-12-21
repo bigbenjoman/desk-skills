@@ -328,10 +328,8 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
-  untrustedByLogin,
   userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
@@ -476,18 +474,7 @@ import {
   NAMED_MAX_BYTES,
   saveNamedFixtures,
 } from './live-read.mjs';
-import {
-  ownerCommand,
-  ownerRule,
-  unowned,
-  unownedName,
-} from './login-owners.mjs';
-import {
-  claudeAccount,
-  readSubscriptions,
-  repoSubscription,
-  untrustedRepos,
-} from './logins.mjs';
+import { claudeAccount } from './logins.mjs';
 import {
   lostAt,
   readRearm,
@@ -526,6 +513,12 @@ import {
   parkHolder,
   pushClaim,
 } from './needs-you-holds.mjs';
+import {
+  OWNER_UNSET,
+  TRUST,
+  loginOwnerItems,
+  trustItems,
+} from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import * as NO from './needs-you-only.mjs';
 import {
@@ -2355,50 +2348,9 @@ function signinItems(batches, only = null) {
   });
 }
 
-// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
-// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
-// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
-// every repo it has still to trust, with the command for each. It is listed in a batch of its first
-// repo, else the first; done records nothing: the first read that finds them all answered drops it.
-const TRUST = 'login-trust';
-export function trustItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
-  let untrusted;
-  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
-  return untrusted.flatMap(({ login, repos }) => {
-    const mine = (b) => repos.some((x) => x.slug === b.slug);
-    if (only && !only.some(mine)) return [];
-    return [trustItem(live.find(mine) ?? live[0], login, repos)];
-  });
-}
-// One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
-export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
-  need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
-  actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
-  since: null } });
-
-// ---- Claude subscriptions with no owner while an owner rule is set (login-owners.mjs): one item -----
-// A subscription with no owner is never permitted for pooling, so one item names every one, with the
-// command that sets it. It is listed in the first readable batch; done records nothing: the first read
-// that finds each with an owner, or no rule set, drops it.
-const OWNER_UNSET = 'login-owner';
-export function loginOwnerItems(batches, now = Date.now()) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
-  let list;
-  try {
-    const pool = ownerRule(now);
-    if (!pool || pool.problem) return [];
-    list = unowned(readSubscriptions(subscriptionsPath()));
-  } catch { return []; }
-  return list.length ? [loginOwnerItem(live[0], list)] : [];
-}
-// The item, in batch `r`, for the Claude subscriptions `list` (login-owners.mjs unowned's) with no owner.
-export const loginOwnerItem = (r, list) => ({ r, dir: r.stateDir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
-  need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule ${list.length === 1 ? 'does not permit it' : 'permits none of them'} for pooling. Only you know whose each account is: run ${ownerCommand()} for each`,
-  actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
-  since: null } });
+// ---- the machine's Claude logins (needs-you-logins.mjs): a login yet to trust repos' checkouts, and
+// the subscriptions with no owner while an owner rule is set -----------------------------------------
+export { loginOwnerItem, loginOwnerItems, trustItem, trustItems } from './needs-you-logins.mjs';
 
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no

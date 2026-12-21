@@ -347,11 +347,9 @@ import {
   codexAuthPath,
   defaultLogin,
   defaultOf,
-  goModelCommand,
   groupByAccount,
   loginAccount,
   loginLabelOf,
-  migrateLogins,
   multiAccount,
   numbered,
   readSubscriptions,
@@ -3538,7 +3536,7 @@ const checkKey =(tool, configDir) => `${tool} ${configDir ?? defaultLogin(tool).
 // following: [slug], bySlug: Map(slug -> its repoSubscription) }, `following` the repos on the Claude
 // default; no pins and an empty `bySlug` when the rows cannot be read.
 function loginUses(subs = readSubscriptions(subscriptionsPath())) {
-  const moved = migrateLogins(subs.logins);
+  const moved = Logins.migrateLogins(subs.logins);
   let subsOf = [];
   try { subsOf = repoSubscriptions({ repoSubscription }, subs); } catch { /* no repo rows: nothing pinned */ }
   return { defaults: { claude: defaultOf(moved, 'claude'), codex: defaultOf(moved, 'codex') },
@@ -3613,15 +3611,7 @@ export function usageTable(repos, now, checked = null, keep = []) {
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: Full.untilOf(x.login, now) });
-  // Each Claude row's owner is its account's, so two folders on one account show one owner; with an
-  // owner rule set, a row with none says so.
-  let pool = null;
-  try { pool = Owners.ownerRule(now); } catch { /* an unreadable profile: no rule */ }
-  const owned = listedSubs();
-  for (const x of claude) {
-    x.owner = owned ? Logins.ownerOfAccount(owned, rowAccount(x).email) : null;
-    x.ownerTag = x.owner ?? (pool && !pool.problem ? 'no owner' : null);
-  }
+  const pool = Owners.tagRows(claude, listedSubs(), (x) => rowAccount(x).email, now);
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
@@ -3893,12 +3883,6 @@ function unusable(x) {
 const fixCommand = (x) => (x?.login && unusable(x) ? signInParts(x.login).shell : null);
 // A row's name: with accounts pinned a not set up folder has no account, so its folder's name.
 const rowLabel = (x) => (x.multi && x.check?.state === 'not set up' ? x.login.name : loginLabel(x.login));
-// SUBSCRIPTION's cell `w` wide: the row's name, then its owner (usageTable's ownerTag), which a long
-// name is cut to make room for.
-function nameCell(x, w) {
-  const tag = x.ownerTag ? ` · ${x.ownerTag}` : '';
-  return [[cut(rowLabel(x), Math.max(1, w - 1 - tag.length)), null], ...(tag ? [[tag, x.owner ? GREY : WARN]] : [])];
-}
 // A row's id: a Claude or Codex login's by its account check key, an OpenCode Go subscription's by its key file.
 const rowId = (x) => (x.tool === GO ? `sub ${GO} ${x.login.dir}` : `login ${checkKey(x.tool, x.login.configDir)}`);
 // A subscription's row. `cols` is usageCols' widths. `sub` is what c and r need: its number, name, whether
@@ -3914,7 +3898,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
-  const segs = [['  ', null], ...fitCell([[x.n == null ? '' : String(x.n), null]], U_NO), ...fitCell(nameCell(x, cols.name), cols.name),
+  const segs = [['  ', null], ...fitCell([[x.n == null ? '' : String(x.n), null]], U_NO), ...fitCell(Owners.nameCell(x, rowLabel(x), cols.name, GREY, WARN), cols.name),
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
@@ -4113,7 +4097,7 @@ const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
 // How to give the OpenCode Go subscription being added its key, and what the last key check found.
 function goAddPanel(a, w) {
   const path = a.login.folder;
-  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
+  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [Logins.goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
     ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
   const found = a.checkedAt == null ? null
     : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
@@ -4211,9 +4195,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const key = t.claude.length <= 1 && t.codex.length <= 1
     ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
     : [];
-  const notes = all.map(fixNote).filter(Boolean);
-  // The owner rule's one line once its pooling has ended, or while it does not read.
-  if (u.pool?.ended || u.pool?.problem) notes.push({ tag: 'owners', sgr: u.pool.problem ? WARN : GREY, text: [[Owners.ruleLine(u.pool), null]] });
+  const notes = [...all.map(fixNote), Owners.usageNote(u.pool, GREY, WARN)].filter(Boolean);
   const unread = t.claude.filter((x) => inUse(x.login) && !unusable(x) && x.reading?.at == null);
   if (unread.length) {
     const probed = probedBy();
