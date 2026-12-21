@@ -5690,15 +5690,15 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   ], width), null);
   return { ...row, item: t.key, word: b?.word ?? r.word, ...(k === 'needs' ? { needs: true } : {}) };
 };
-// A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
-export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
-const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
+// A capacity hold (held) is a row of Waiting's, and a ticket with no put-off of its own held behind a put-off or dropped item (behindoff) one of Put off's: each is listed in a group of its own after it.
+export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF], ['Behind what you put off', 'behindoff']];
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `inGroup` its GROUPS key; `nc` r's needsCount.
 export function needsGroups(r, nc = needsCount(r)) {
-  const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
-  return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
+  const asked = new Set(nc.rows), behind = new Set(nc.stepRows), off = new Set(nc.offRows.map((o) => o.t));
+  const gk = (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF);
+  return { nc, gk, inGroup: (x) => (gk(x) === 'held' ? 'held' : gk(x) === PUT_OFF && !off.has(x.t) ? 'behindoff' : groupOf(gk(x))) };
 }
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
@@ -5830,7 +5830,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  const { gk } = needsGroups(r, nc);
+  const { gk, inGroup } = needsGroups(r, nc);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
@@ -5867,10 +5867,10 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
   const extraOf = { needs: items, [AFTER]: after, [FYI]: fyi, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
-    const g = list.filter((x) => queueGroup(gk(x)) === k);
+    const g = list.filter((x) => inGroup(x) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
-    return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
+    return n ? [segRow(null, [[`  ${name}`, [PUT_OFF, 'behindoff'].includes(k) ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
   });
   const shownKs = [...list.map(gk), ...items.map(() => 'needs'), ...after.map(() => AFTER), ...fyi.map(() => FYI), ...offItems.map(() => PUT_OFF)];
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
