@@ -69,7 +69,9 @@ let rss = 200 * MB; // the server's resident memory, as its memory watch reads i
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
 let builds = 0; // the feed's rebuilds, which carry the badges
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, onBuild: () => { builds += 1; } }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 } });
+// The pane cache holds nothing (ttl 0): each check writes a record and reads Health at once, before
+// fs.watch has reported the write, and what is tested here is the view; test_desk_ui_panes.mjs tests the cache.
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now, onBuild: () => { builds += 1; } }, memory: { rss: () => rss, everyMs: 60 * 60 * 1000 }, panes: { ttl: 0 } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const call = (method, path, opts) => callPort(PORT, method, path, opts);
