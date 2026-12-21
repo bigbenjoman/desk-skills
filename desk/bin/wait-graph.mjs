@@ -32,7 +32,7 @@ import {
 } from './batch-state.mjs';
 import { fixTriesLeft, prInConflict, repoGate, reviewTriesSpent } from './fix-tries.mjs';
 import { evaluateGate } from './gate.mjs';
-import { archiveMarker, listBatches } from './batches.mjs';
+import { archiveMarker, listBatches, recordedPromotion } from './batches.mjs';
 import { batchSkip } from './driver-sweep.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -214,7 +214,8 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   epic-merge  an epic node waits on its open epic PR, or, before one is open, on each child holding it
 //   pr-state    a done ticket waits on its open PR; `states` names what stops it merging: draft, red,
 //               conflict, behind (its base), review-tries or fix-tries (spent), none while it is mergeable
-//   driver      a ticket PR waits on its batch's merge driver while that driver is dead or archived
+//   driver      a ticket PR, or the batch's own epic or promotion PR, waits on its batch's merge driver
+//               while that driver is dead or archived
 // Typed nodes: `pr:<repo>#<n>`, `epic:<repo>:<batch>` and `driver:<repo>:<batch>` (`standing` for the
 // standing batch), with `kind` pr, epic or driver; a ticket node's kind is ticket, or outside.
 // A batch may carry `queue` (its queue.json, each edge's source) and `queueAt` (that file's last write),
@@ -224,8 +225,9 @@ const EPIC_ID = (b) => `epic:${b.repo ?? ''}:${b.batch ?? 'standing'}`;
 const qSource = (b) => b?.queue ?? null;
 // When ticket `t` of batch `b` began to wait: its park's start, else its last change, else when it was added.
 const startOf = (t, b) => t?.park?.since ?? t?.updated_at ?? t?.added_at ?? b?.queueAt ?? null;
-// An epic PR is open from when it is recorded until it merges; one recorded after the last merge is a new one.
-const epicPrOpen = (p) => p?.pr != null && (!p.merged_at || Date.parse(p.since ?? p.at ?? '') > Date.parse(p.merged_at));
+// Batch queue `q`'s epic or promotion PR while the queue does not record it merged, as { pr, at: when it was
+// recorded }, else null. Its `since` is the merge of the one before it, never this one's start.
+const openPromotion = (q) => (q?.promotion?.pr != null && !recordedPromotion(q) ? q.promotion : null);
 
 // What stops done ticket `t`'s open PR (status `ps`) merging, as pr-state edges name it. Red and the fix
 // tries are read as prNeed reads them, from `gate` (a batch's `gate`).
@@ -260,8 +262,8 @@ function typedEdges(nodes, batches) {
     const id = EPIC_ID(b);
     if (nodes.has(id)) return nodes.get(id);
     const node = typed(id, { kind: 'epic', key: b.q.epic, repo: b.repo ?? null, batch: b.batch ?? null, base: b.q.base });
-    const p = b.q.promotion;
-    if (epicPrOpen(p)) add(node, { to: prNode(b, p.pr).id, kind: 'epic-merge', source: qSource(b), since: p.since ?? p.at ?? b.queueAt ?? null, pr: Number(p.pr) });
+    const p = openPromotion(b.q);
+    if (p) add(node, { to: prNode(b, p.pr).id, kind: 'epic-merge', source: qSource(b), since: p.at ?? b.queueAt ?? null, pr: Number(p.pr) });
     else {
       for (const h of epicHolders(b.q)) {
         const to = idOf(b.stateDir, h.key);
@@ -301,9 +303,13 @@ function typedEdges(nodes, batches) {
   }
   for (const b of batches) {
     const d = b.driver;
-    if (!['dead', 'archived'].includes(d?.state) || !prsOf.has(b)) continue;
+    if (!['dead', 'archived'].includes(d?.state)) continue;
+    // The batch's own epic or promotion PR is its driver's to see through, as each ticket's is.
+    const own = openPromotion(b.q);
+    const prs = [...(prsOf.get(b) ?? []), ...(own ? [prNode(b, own.pr)] : [])];
+    if (!prs.length) continue;
     const driver = typed(`driver:${b.repo ?? ''}:${b.batch ?? 'standing'}`, { kind: 'driver', key: `driver ${b.batch ?? 'standing'}`, repo: b.repo ?? null, batch: b.batch ?? null, state: d.state });
-    for (const pr of prsOf.get(b)) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
+    for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
   }
   return all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to));
 }

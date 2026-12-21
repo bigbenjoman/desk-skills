@@ -355,7 +355,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   const epicChain = () => {
     const epic = {
       repo: 'acme__app', batch: 'ABC-1', stateDir: '/s/epic', queue: '/q/epic/queue.json',
-      q: { epic: 'ABC-1', base: 'epic/ABC-1', promotion: { pr: 901, since: AT }, tickets: {
+      q: { epic: 'ABC-1', base: 'epic/ABC-1', promotion: { pr: 901, at: AT }, tickets: {
         'ABC-2': { key: 'ABC-2', state: 'done', result: { pr: 902 }, merged_at: AT, pr_status: { pr: 902, state: 'MERGED' } },
         'ABC-3': since({ key: 'ABC-3', state: 'parked', promotion_wait: 'abc123', park: { question: 'waits for abc123 on main', clears_when: { kind: 'commit-on', sha: 'abc123', branch: 'main' } } }),
       } },
@@ -385,7 +385,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   // Once the epic PR has taken the child to main the chain is no longer on-base; before an epic PR is
   // open the epic waits on the children still holding it.
   const landed = epicChain();
-  landed[0].q.promotion = { pr: 901, since: AT, merged_at: '2026-12-19T09:00:00.000Z' };
+  landed[0].q.promotion = { pr: 901, at: AT, merged_at: '2026-12-19T09:00:00.000Z' };
   t('DS-1805 a child the epic PR has promoted is a plain blocks edge again', j(buildGraph(landed).nodes.get('/s/std\tABC-10').edges.map((e) => e.kind)), j(['blocks']));
   const early = epicChain();
   early[0].q.promotion = null;
@@ -446,6 +446,50 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1805 AC4 a dead driver with no log names the queue that hands it over, and that file\'s time', `${noLog?.source} ${!!noLog?.since}`, `${sq2} true`);
   writeFileSync(join(sd, 'archive-driver-stopped.json'), JSON.stringify({ at: AT }));
   t('DS-1805 AC3 a batch being archived reads archived, from its marker\'s time', j(driverState('acme__app', sd, {})), j({ state: 'archived', source: join(sd, 'archive-driver-stopped.json'), since: AT }));
+
+  // ---- the zero-worker day, from disk: two made-up queues with the shape of that day's (nothing queued or
+  // running, 32 tickets of the standing batch behind one open epic PR whose children have all merged)
+  {
+    const fixture = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'wait-graph', f), 'utf8');
+    const place = (slug, name, body) => {
+      const sub = name ? ['batches', name] : [];
+      const dir = join(process.env.DESK_HOME, 'repos', slug, ...sub), state = join(process.env.HOME, '.desk-autopilot', slug, ...sub);
+      for (const d of [dir, state]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(dir, 'queue.json'), body);
+      return { queue: join(dir, 'queue.json'), state };
+    };
+    const day = (slug) => ({ std: place(slug, null, fixture('standing-queue.json')), epic: place(slug, 'ABC-1', fixture('epic-queue.json')),
+      graph: () => buildGraph(loadBatches({ slugs: [slug] }).batches) });
+    // acme__shop has no merge grant, so no driver is owed.
+    const shop = day('acme__shop'), z = shop.graph();
+    t('DS-1805 AC1 the fixture has no worker running and none to start', [...z.nodes.values()].filter((n) => ['running', 'queued', 'triaged'].includes(n.t?.state)).length, 0);
+    t('DS-1805 AC1 its epic PR is the top root, holding 33 tickets: 32 of the standing batch and one of its own', `${z.edgeRoots[0].id} ${z.edgeRoots[0].count}`, 'pr:acme__shop#901 33');
+    t('DS-1805 AC1 beside it, the ticket parked on the person and the draft PR are roots of their own', j(z.edgeRoots.slice(1).map((r) => `${r.key} ${r.count}`)), j(['ABC-51 1', '#950 1']));
+    t('DS-1805 AC4 every edge read from disk has its kind, source file and start time', z.edges.filter((e) => !e.kind || !existsSync(e.source ?? '') || !e.since).length, 0);
+    t('DS-1805 AC4 the epic\'s wait starts when its PR was recorded', z.nodes.get('epic:acme__shop:ABC-1').edges[0].since, AT);
+    // An archived epic batch: its driver would have merged the epic PR, so that driver is the root.
+    writeFileSync(join(shop.epic.state, 'archive-driver-stopped.json'), JSON.stringify({ at: AT }));
+    const arch = shop.graph();
+    t('DS-1805 AC3 with every child merged, an archived epic batch\'s own open epic PR waits on its driver',
+      j(arch.nodes.get('pr:acme__shop#901').edges.map((e) => `${e.kind}>${e.to} ${e.state} ${e.since}`)), j([`driver>driver:acme__shop:ABC-1 archived ${AT}`]));
+    t('DS-1805 AC3 so that driver is the root holding all 33', `${arch.edgeRoots[0].id} ${arch.edgeRoots[0].count}`, 'driver:acme__shop:ABC-1 33');
+    // acme__granted lets desk merge, and neither batch's driver holds its lock: both are dead.
+    const dead = day('acme__granted').graph();
+    t('DS-1805 AC3 a dead driver holds its batch\'s open PRs, the epic PR and the ticket PR alike',
+      j(['901', '950'].map((n) => dead.nodes.get(`pr:acme__granted#${n}`).edges.map((e) => `${e.to} ${e.state}`))),
+      j([['driver:acme__granted:ABC-1 dead'], ['driver:acme__granted:standing dead']]));
+  }
+  // A later epic PR's record: `since` is the merge before it, `at` its own start.
+  {
+    const again = epicChain();
+    again[0].q.promotion = { pr: 910, since: '2026-12-10T09:00:00.000Z', merged: [{ pr: 901, merged_at: '2026-12-10T09:00:00.000Z' }], at: AT };
+    const e = buildGraph(again).nodes.get('epic:acme__app:ABC-1').edges[0];
+    t('DS-1805 AC4 a second epic PR\'s wait starts at its own record, not at the last one\'s merge', `${e.to} ${e.since}`, `pr:acme__app#910 ${AT}`);
+    const drvOf = (q) => buildGraph([{ repo: 'acme__app', batch: 'f1', stateDir: '/s/f', queue: '/q/f/queue.json', q: { epic: 'ABC-1', base: 'feat/ABC-1', tickets: {}, ...q }, driver: { state: 'dead', source: '/q/f/queue.json', since: AT } }]).edges.map((x) => `${x.from}>${x.kind}`);
+    t('DS-1805 AC3 a feature batch\'s open promotion PR waits on its dead driver too', j(drvOf({ feature: true, promotion: { pr: 920, at: AT } })), j(['pr:acme__app#920>driver']));
+    t('DS-1805 AC3 negative control: a merged one, recorded either way, waits on nothing',
+      j([drvOf({ promotion: { pr: 920, at: AT, merged_at: AT } }), drvOf({ feature: true, promotion: { pr: 920, at: AT, merged: [{ pr: 920, merged_at: AT }] } })]), j([[], []]));
+  }
 
   // ---- red and the fix tries read as prNeed reads them, and every edge's source and time
   const { prStates } = await import('../desk/bin/wait-graph.mjs');
