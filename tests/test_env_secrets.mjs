@@ -239,7 +239,7 @@ t('DS-1801 the repo\'s own prefixes stand in place of the default ones, and none
 t('DS-1801 the config schema\'s default is the strip\'s own', ROWS.find((e) => e.id === 'env-placeholders').default, PLACEHOLDER_PREFIXES);
 
 // ---- copy-env.sh into a worktree ---------------------------------------------------------------------
-const T =scratch('env-secrets-');
+const T = scratch('env-secrets-');
 const HOME = join(T, 'home'); mkdirSync(HOME, { recursive: true });
 const gitcfg = join(T, 'gitconfig'); writeFileSync(gitcfg, '[user]\n\temail = t@example.com\n\tname = t\n');
 const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('DESK_')));
