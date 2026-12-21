@@ -230,7 +230,10 @@ t('DS-1801 AC1 in any case, with a number, padded or long',
 t('DS-1801 AC1 with a comment after it, or of several words',
   ['dummy # not a real key', '"dummy" # set me, see README', 'dummy#note', '"dummy key"', "'placeholder value'", 'dummy key'].filter((v) => !kept(v)), []);
 t('DS-1801 AC2 a key set in the comment after a placeholder takes the line out',
-  ['dummy # API_KEY=hunter2', 'dummy # was DB_PASSWORD = hunter2', '"dummy" # sk-ant-' + random].filter((v) => kept(v)), []);
+  ['dummy # API_KEY=hunter2', 'dummy # OLD_KEY=', 'dummy # was DB_PASSWORD = hunter2', '"dummy" # sk-ant-' + random].filter((v) => kept(v)), []);
+t('DS-1801 AC2 a private key opened after a placeholder goes to its END line, its body commented out or not',
+  ['dummy # ', 'dummy ', '"dummy" # '].flatMap((v) => ['', '# '].map((c) => stripEnvText(`APP_KEY=${v}-----BEGIN PRIVATE KEY-----\n${c}MIIEvQIBADAN\n${c}-----END PRIVATE KEY-----\nMODE=x\n`)))
+    .filter((r) => r.removed.join() !== 'APP_KEY' || r.text !== '# APP_KEY left out by desk: workers hold no keys\nMODE=x\n'), []);
 t('DS-1801 AC2 a value that starts so and goes on like a generated key is left out',
   [`test_${random}`, `dummy-${random}`, `test_${random.slice(0, 14)}`, `test_${random.slice(0, 7)}-${random.slice(7, 14)}_${random.slice(14, 21)}`, `placeholder-${uuid}`, `dummy:sk-ant-${random}`].filter((v) => kept(v)), []);
 t('DS-1801 AC2 so is a real-looking value, a prefix later in it, or anything more on its line',
