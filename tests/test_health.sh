@@ -785,9 +785,36 @@ mode docker stuck; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1800 a dry-run pass runs no fix" '[ "$(calls fix)" = 1 ]'
 pj
 check "DS-1800 AC1 a new failure runs it again" '[ "$(calls fix)" = 2 ]'
+AUTOPILOT_DRY_RUN=1 pj
+check "DS-1800 AC1 a dry run after the fix keeps its run in health.json" '[ "$(calls fix)" = 2 ] && grep -q fix_runs "$T/state/health.json"'
+pj
+check "DS-1800 AC1 so the next real pass of that failure does not run it again" '[ "$(calls fix)" = 2 ] && [ "$(field H-62 state)" = triaged ]'
 mode docker ok; pj
 q set H-62 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+# A failure worktree setup found (markFailed) is the streak's first, with no fix run: the next pass both
+# restarts the container and runs the fix, and the line still says the container started.
+q add H-63; q set H-63 state=triaged branch=fix/H-63
+: > "$T/calls.fix"; : > "$T/calls.docker"
+mode docker stuck
+node --input-type=module -e 'const m = await import(process.argv[1]); m.markFailed("database", "cannot reach Postgres");' "$B/health.mjs"
+pj
+check "DS-1800 a run that restarts the container and runs the fix says it started the container" '[ "$(starts)" = 1 ] && [ "$(calls fix)" = 1 ] && [ "$(field H-63 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out" && ! grep -qF "could not start the container" <<< "$out"'
+mode docker ok; pj
+q set H-63 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+# A server error between two failures of a check is no pass of it: the fix still runs once.
+: > "$T/calls.fix"
+EXTRA="| Health fixes | \`gh: echo ran >> $T/calls.fix\` |" config yes yes
+mode gh out; pj
+check "DS-1800 a sign-in's fix runs on its first failing run" '[ "$(calls fix)" = 1 ]'
+mode gh server; pj
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); delete h.backoff; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+# Two passes: a sign-in is told once it has failed two runs in a row, which the server error restarted.
+mode gh out; pj; pj
+check "DS-1800 AC1 a server error in the middle of a failure does not run it again" '[ "$(calls fix)" = 1 ] && grep -qF "Desk tried: desk ran its §4 Health fixes command" <<< "$out"'
+mode gh ok; pj
+rm -f "$T/state/health.json"
 DBROW="postgres container acme-pg" config yes yes
 
 # AC3/AC4: health passes, then setup itself fails.

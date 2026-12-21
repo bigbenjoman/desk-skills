@@ -2752,6 +2752,38 @@ t('DS-1049 AC2 two batches of one repo at 0 workers: one note naming both, its f
 put1048('actf', 5980, hold1049('config', 'repo', { detail: 'config §3 autopilot-merge is "ask"', action: { text: 'confirm', cmd: 'AUTOPILOT_USER_APPROVED=1 node /b/pass.mjs' } }));
 t('DS-1049 AC2 a config row set to ask: amber, ending with where to approve the passes',
   notesIn(lines(ov1049(['actf'])), 'actf').join(' / '), 'nothing started or merged for 3h 5m: a config row asks for your approval before passes run. Run /desk-autopilot in actf to approve them.');
+// DS-1800 AC4: a check holding spawns is named with its age from its first pass, whatever still merges,
+// and once, by the no-progress note, when that is due. `at` is the record's, `since` the hold's, in minutes.
+const health1800 = (name, holding, since, { batch = null, at = 1 } = {}) => {
+  const dir = join(I.env.HOME, '.desk-autopilot', `acme__${name}`, ...(batch ? ['batches', batch] : []));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'health.json'), JSON.stringify({ at: minsAgo(at), results: {}, failing: holding, holding, since: Object.fromEntries(holding.map((id) => [id, minsAgo(since)])) }));
+};
+const hhmm1800 = (m) => new Date(NOW - m * 60000).toTimeString().slice(0, 5);
+const said1800 = (name, opts = {}) => notesIn(lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === name), { now: NOW, avail: 30, ...opts })), name).join(' / ');
+const db1800 = (m, age) => `the local database health check has held new workers since ${hhmm1800(m)} (${age}). Run /desk-needs-you in a Claude session.`;
+const hold1800 = hold1049('health', 'repo', { detail: 'a failing health check (database) holds every spawn' });
+put454('hca', 6100, null, hold1800.detail, 5, hold1800);
+health1800('hca', ['database'], 10);
+t('DS-1800 AC4 ten minutes into a hold, with a merge 5 minutes ago, desk-q names the check and its age', said1800('hca'), db1800(10, '10m'));
+t('DS-1800 AC4 its hide key is the no-progress note\'s, so one hidden stays hidden', said1800('hca', { hidden: new Map([['▲ hca hold health repo', NOW]]) }), '');
+put454('hca', 6100, null, hold1800.detail, 185, hold1800);
+health1800('hca', ['database'], 190);
+t('DS-1800 AC4 past an hour with nothing merged, the one note is the no-progress one, with the same words', said1800('hca'), `nothing started or merged for 3h 5m: ${db1800(190, '3h 10m')}`);
+health1800('hca', [], 0);
+put454('hca', 6100, null, null, 5);
+t('DS-1800 the check passing again: no note', said1800('hca'), '');
+health1800('hca', ['database'], 60, { at: 40 });
+t('DS-1800 a record from well before the last pass, as with the checks since turned off: no note', said1800('hca'), '');
+put454('hcb', 6110, null, hold1800.detail, 5, hold1800);
+put454('hcb', 6110, 'B2', hold1800.detail, 5, hold1800);
+health1800('hcb', ['database'], 10);
+health1800('hcb', ['database'], 20, { batch: 'B2' });
+t('DS-1800 AC4 two batches of one repo held by one check: one note, timed from the first held', said1800('hcb'), db1800(20, '20m'));
+put454('hcc', 6120, null, 'concurrency 0', 185, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 } }));
+health1800('hcc', ['database'], 10);
+t('DS-1800 AC4 a batch stalled on something else too: each hold has its note', said1800('hcc'),
+  `nothing started or merged for 3h 5m: the batch's worker count is 0. Run: desk-q hcc workers 1 / ${db1800(10, '10m')}`);
 t('DS-1049 AC2 a usage hold: amber, ending with the key that switches subscription',
   /Press 6 to switch subscription and lift it sooner\.$/.test(notesIn(act1049, 'actd').join(' / ')), true);
 const cellActd = (rowOf(act1049.join('\n'), 'actd') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];

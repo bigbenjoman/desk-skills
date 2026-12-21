@@ -1195,26 +1195,34 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     results.claude = real('claude', own, results.claude);
     for (const l of others) loginResults[loginKey(l)] = real(`login:${loginKey(l)}`, l, loginResults[loginKey(l)]);
     // §4 Health fixes: a check failing this run in a way that holds spawns, with a fix the row names,
-    // has it run once for its failure streak (since it last passed: the `since` it holds spawns from),
-    // never on a dry run, and is then checked again. A later failing run of the same streak finds it in
-    // `fix_runs` and runs nothing.
+    // has it run once for its failure streak (every failing run since it last passed), never on a dry run,
+    // and is then checked again. A later failing run of the same streak finds it in `fix_runs` and runs
+    // nothing.
     const iso = new Date(now).toISOString();
     for (const { check: id, command } of healthFixes()) {
       const r = results[id];
-      if (!r || r.ok || waiting.has(id) || HOLDS_NO_SPAWN.has(id) || ['limit', 'server'].includes(r.kind) || env.AUTOPILOT_DRY_RUN) continue;
-      const streakSince = prev?.failing?.includes(id) && prev.since?.[id] ? prev.since[id] : iso;
+      if (!r || r.ok) continue;
+      // Kept on every failing run, one that may run no fix included (a dry run, a server error, a used-up
+      // limit): dropped there, the next run would run the fix again. One that cleared its check ended its
+      // streak, so a failure after it is a new one.
+      const earlier = prev?.failing?.includes(id) ? prev.fix_runs?.[id] : null;
+      const was = earlier && !earlier.passed ? earlier : null;
+      if (was) fixRuns[id] = was;
+      if (waiting.has(id) || HOLDS_NO_SPAWN.has(id) || ['limit', 'server'].includes(r.kind)) continue;
       // Run already: what it did stays named while the check keeps failing.
-      const was = prev?.fix_runs?.[id];
-      if (was?.since === streakSince) {
-        fixRuns[id] = was;
+      if (was) {
         if (was.tried && !r.tried?.includes(was.tried)) results[id] = { ...r, tried: [...(r.tried ?? []), was.tried] };
         continue;
       }
+      if (env.AUTOPILOT_DRY_RUN) continue;
+      const streakSince = prev?.failing?.includes(id) && prev.since?.[id] ? prev.since[id] : iso;
       const f = await runCommand(['/bin/sh', '-c', command], timeoutMs * 3, undefined, false, fixCwd());
       // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
-      // never kept, so this one is made afresh), and a failing database still capped where it was.
+      // never kept, so this one is made afresh), and a failing database still capped where it was. The
+      // container restart this run made stays on the database's result, which the health line reads.
       const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, {});
-      const again = id === 'claude' ? real('claude', own, ran) : id === 'database' && !ran.ok && r.capped ? { ...ran, capped: true } : ran;
+      const again = id === 'claude' ? real('claude', own, ran)
+        : id === 'database' ? { ...ran, ...(!ran.ok && r.capped ? { capped: true } : {}), ...(r.restart ? { restart: r.restart } : {}) } : ran;
       const tried = `desk ran its §4 Health fixes command (${command})${f.ok ? '' : `, which failed (${f.why})`}, and the check ${again.ok ? 'passed' : `still failed (${again.why})`}`;
       // A fix that cleared it is the line's `fixed:` note, below, not one more thing desk tried.
       results[id] = again.ok ? { ...again, ...(r.tried?.length ? { tried: r.tried } : {}) } : { ...again, tried: [...(r.tried ?? []), tried] };

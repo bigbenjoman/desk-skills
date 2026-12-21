@@ -4466,8 +4466,8 @@ const structured = (h) => !!(h?.cause && h.scope);
 // reason, timed from the repo's latest progress, its text the first batch's. Where a repo's batches
 // are held for different reasons, each note names its batches. A batch the test lock holds is in none
 // of those: every such batch, whatever its repo, is one grey note, `shared`, and `marked` holds the
-// slugs of the repos it names. Each note says what holdCopy says of its hold.
-//   -> { notes: Map(batch -> { text, grey, fix, hide }), shared, marked }
+// slugs of the repos it names. Each note says what holdCopy says of its hold. `health` is healthNotes's.
+//   -> { notes: Map(batch -> { text, grey, fix, hide }), health, shared, marked }
 function quietNotes(shown, now = Date.now()) {
   const groups = new Map(), throttled = [];
   for (const r of shown) {
@@ -4489,7 +4489,38 @@ function quietNotes(shown, now = Date.now()) {
     const text = `${quiet}${c.what ? `: ${c.what}` : '.'} ${c.grey ? c.then : ''}`.trimEnd();
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
-  return { notes, shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
+  return { notes, health: healthNotes(shown, [...groups.values()], now), shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
+}
+
+// The checks a live batch's current health record has holding its spawns, by id. Every pass rewrites a
+// failing record, so one LIVE_MS older than the batch's last pass is from before the checks went off.
+function healthHolding(r) {
+  if (!r.live || !r.stateDir) return [];
+  let rec = null;
+  try { rec = healthRecord(r.stateDir); } catch { /* unread: none known */ }
+  if (!Array.isArray(rec?.holding) || (r.last ?? 0) - (timeOf(rec.at) ?? -Infinity) >= LIVE_MS) return [];
+  return rec.holding.filter((id) => typeof id === 'string');
+}
+// Each health hold's note from its first pass, long before a "nothing started or merged" one is due and
+// whatever still merges: one per repo and set of checks, timed from the batch held longest, under its
+// first batch. None where the repo's no-progress note (`groups`, quietNotes's) already names the checks.
+// It has that note's hide key, so one hidden stays hidden when the other takes over.
+//   -> Map(batch -> { text, fix, hide, detail })
+function healthNotes(shown, groups, now) {
+  const named = (r) => groups.filter((g) => g[0].slug === r.slug && g[0].stall.hold?.cause === 'health').flatMap((g) => healthHolding(g[0]));
+  const held = new Map();
+  for (const r of shown) {
+    const ids = healthHolding(r);
+    if (!ids.length || ids.every((id) => named(r).includes(id))) continue;
+    const k = `${r.slug}\n${[...ids].sort().join()}`;
+    held.set(k, [...(held.get(k) ?? []), r]);
+  }
+  const h = { cause: 'health', scope: 'repo' };
+  const from = (r) => Math.min(...healthHolding(r).map((id) => timeOf(healthRecord(r.stateDir).since?.[id]) ?? Infinity));
+  return new Map([...held.values()].map((g) => {
+    const c = holdCopy(h, [g.reduce((a, r) => (from(r) < from(a) ? r : a))], now);
+    return [g[0], { text: `${c.what} `, fix: c.then, hide: holdHide(h), detail: [...new Set(g.filter((r) => r.stall?.hold?.cause === 'health').flatMap((r) => holdDetail(r.stall)))] }];
+  }));
 }
 
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
@@ -4634,6 +4665,8 @@ function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   if (u) out.push(note(`${u}. `, 'Press 6 to switch subscription and lift it sooner.'));
   const q = quiet.notes.get(r);
   if (q) out.push({ ...(q.grey ? greyNote(r.repo, q.text) : note(q.text, q.fix)), ...(q.hide ? { hide: q.hide } : {}), detail: q.detail });
+  const hh = quiet.health.get(r);
+  if (hh) out.push({ ...note(hh.text, hh.fix), hide: hh.hide, detail: hh.detail });
   // A base conflict fix that has waited BASE_FIX_WAIT_PASSES passes in a row to start (base-fix.mjs
   // notStarted), with no fix worker running, and why the last pass did not start it, in plain words.
   const bs = r.q?.base_fix?.start;
