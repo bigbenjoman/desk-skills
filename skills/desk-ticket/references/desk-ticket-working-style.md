@@ -171,7 +171,9 @@ by default, short and plain, three parts, nothing more:
 2. The fix, one sentence.
 3. The PR link.
 
-Then the `<TICKET>/desk-ticket` marker. No headings, no bullet lists, no verification
+Then the `<TICKET>/desk-ticket` marker. Other desk comments (a priority note) carry it too, so
+the check before posting skips only a comment with both the marker and the same PR link
+(`desk-jira` Idempotency). No headings, no bullet lists, no verification
 logs, no test counts, no merge or coordination notes: those belong in the PR body, where
 the reviewer is actually looking. Plain sentences, not a report.
 

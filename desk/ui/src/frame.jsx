@@ -1,14 +1,11 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
-import { clock, dayTime } from './system.jsx';
-import { place } from './resources.js';
-
-// Where each screen was scrolled to in this window, by path.
-const SCROLLED = place('scroll');
+import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
@@ -209,20 +206,22 @@ export function Banners({ list }) {
 const countText = (n) => (n > 99 ? '99+' : String(n));
 
 // The Inbox's count: the list the server holds (`inbox`: what the Inbox shows) once it holds one, else
-// the snapshot's needs-you count. `current` is false while the snapshot's count has moved from the one
-// the list was read at, until the list is read again.
+// the snapshot's needs-you count, or null while neither has been read (pending, never a false 0).
+// `current` is false while the snapshot's count has moved from the one the list was read at, until the
+// list is read again.
 export function inboxCount(snapshot) {
   const held = snapshot?.inbox, n = snapshot?.needs_you?.count;
-  if (!held || !Number.isSafeInteger(held.count)) return { n: n ?? 0, current: true };
+  if (!held || !Number.isSafeInteger(held.count)) return { n: n ?? null, current: true };
   return { n: held.count, current: held.needs_you == null || n == null || n === held.needs_you };
 }
 
 function Pill({ needs, count, broken, onClick }) {
   const { n, current } = count;
-  const tip = `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
+  const tip = n == null ? 'Needs-you count pending'
+    : `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
   const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs">{n}</span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
+  const body = <><span aria-hidden="true">◆</span><span data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -266,7 +265,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
       </div>
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
-        {asOf != null && <span data-as-of="" title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0 font-mono text-xs text-muted-fg">◌ As of {clock(asOf)}</span>}
+        {asOf != null && <span title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0"><AsOf at={asOf} /></span>}
         {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
         <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
@@ -331,10 +330,10 @@ function UsageFigure({ u, rail = false }) {
   return <span className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
 }
 
-// While the server is down (`reach` set) the sidebar and rail are dimmed, and a page the window never
-// loaded is inert: it has nothing kept to show until the server is back.
+// While the server is down (`reach` set) the sidebar and rail show what was kept, at full contrast (the
+// title bar's "◌ As of" says when it was read), and a page the window never loaded is inert: it has
+// nothing kept to show until the server is back.
 const INERT = 'Opens once the server is back';
-const DIM = 'opacity-70';
 const inert = (reach, to) => reach != null && !reach(to);
 
 function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, badge, usage } }) {
@@ -362,8 +361,8 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
   );
   const openRepo = (id) => (routes.repos && !inert(reach, `/repos/${id}`) ? () => go(`/repos/${id}`) : null);
   return (
-    <nav aria-label="Desk" data-dimmed={reach ? '' : undefined}
-      className={`flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm ${reach ? DIM : ''}`}>
+    <nav aria-label="Desk" data-kept={reach ? '' : undefined}
+      className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
         <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
@@ -405,8 +404,8 @@ function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
     </li>
   );
   return (
-    <nav aria-label="Desk" data-rail="" data-dimmed={reach ? '' : undefined}
-      className={`flex w-14 shrink-0 flex-col items-center gap-px border-r border-border bg-sidebar px-1.5 pt-2.5 pb-2 ${reach ? DIM : ''}`}>
+    <nav aria-label="Desk" data-rail="" data-kept={reach ? '' : undefined}
+      className="flex w-14 shrink-0 flex-col items-center gap-px border-r border-border bg-sidebar px-1.5 pt-2.5 pb-2">
       <ul className="flex flex-col items-center gap-px">{screens.map(item)}</ul>
       {settings && <ul className="mt-auto">{item(settings)}</ul>}
     </nav>
@@ -428,11 +427,9 @@ function StatusBar({ snapshot, live }) {
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
 // While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
 // (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
-// oldest saved copy on screen was read, once past its freshness window (null for none). Each screen's
-// scroll position is kept by path, so one opened again is where it was left.
+// oldest saved copy on screen was read, once past its freshness window (null for none). HistoryScreen
+// owns each visit's scroll position.
 export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
-  const scroller = useRef(null);
-  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = SCROLLED.get(path) ?? 0; }, [path]);
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -460,7 +457,7 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
         {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
-          <div ref={scroller} onScroll={(e) => SCROLLED.set(path, e.currentTarget.scrollTop)} className="min-h-0 flex-1 overflow-auto">{children}</div>
+          <div className="min-h-0 flex-1 overflow-auto">{children}</div>
         </div>
       </div>
       {!compact && <StatusBar snapshot={snapshot} live={live} />}

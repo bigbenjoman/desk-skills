@@ -13,6 +13,10 @@
 // the first build after a refresh reads each path once, and every build after it reads none until the
 // next staleReads or freshFiles. A write to a path through fs drops that path and its folder from the index.
 import {
+  keepAnswer,
+  keptAnswer,
+} from './git-answers.mjs';
+import {
   spawn,
   spawnSync,
 } from 'node:child_process';
@@ -22,10 +26,7 @@ import {
   dirname,
   resolve,
 } from 'node:path';
-import {
-  keepAnswer,
-  keptAnswer,
-} from './git-answers.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`
@@ -73,8 +74,9 @@ export function buildObjects() {
 // reads it as null and a status check as failed.
 export const PENDING = Object.freeze({ pending: true, status: null, signal: null, stdout: '', stderr: '', error: new Error('not read yet') });
 
-// Holds reads from now on, until releaseReads. `landed(key)` is called as each read lands; called
-// again while holding, it keeps what is held and only changes `landed`.
+// Holds reads from now on, until releaseReads. `landed(key, changed)` is called as each read lands,
+// `changed` false where it landed with the answer already held; called again while holding, it keeps
+// what is held and only changes `landed`.
 export function holdReads({ landed = () => {} } = {}) {
   indexFiles();
   if (held) held.landed = landed;
@@ -178,6 +180,8 @@ export async function readsLanded() {
 }
 // The keys of every held read asked since reads were held, for prefetch to start again.
 export const askedKeys = () => (held ? [...held.asked].map((k) => JSON.parse(k)) : []);
+// Each path a build has read through the index since it was last emptied, or null with nothing held.
+export const heldPaths = () => (held ? held.paths.keys() : null);
 
 // Slow read `key`: outside held reads, run() as remember runs it; inside, the held answer (`pending`
 // before the first), with start() (a promise of the answer) begun on the next turn when none is out and
@@ -200,9 +204,13 @@ function begin(k, start, pending) {
   const h = held, gen = h.gen;
   const p = new Promise((res) => { setImmediate(res); }).then(start).catch(() => pending).then((value) => {
     if (held !== h) return;
-    h.answers.set(k, { value, gen });
+    // A stale read that lands with the answer it already held keeps that answer, and lands unchanged,
+    // unless a reread since it began left it stale: then the build it brings asks for it again.
+    const was = h.answers.get(k);
+    const same = !!was && isDeepStrictEqual(was.value, value);
+    h.answers.set(k, { value: same ? was.value : value, gen });
     h.out.delete(k);
-    h.landed(k);
+    h.landed(k, !same || gen < h.gen);
   });
   h.out.set(k, p);
 }

@@ -8,11 +8,13 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
+import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
+import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -175,9 +177,9 @@ function Kind({ kind }) {
   );
 }
 function Ring() {
-  return <span aria-hidden="true" className="inline-block size-3 animate-spin rounded-full border-2 border-border border-t-muted-fg" />;
+  return <Hold className="size-3" />;
 }
-const Bar = ({ w = '100%', h = 12 }) => <span className="block rounded bg-muted" style={{ width: w, height: h }} />;
+const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: w, height: h }} />;
 
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
 function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
@@ -885,18 +887,24 @@ function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
   );
 }
 
-// The stamp at the header's right: what the list was read as of, and whether GitHub answered.
-function Stamp({ data, checking, check }) {
+// The Inbox's one stamp, in its header: what the list was read as of ("◌" once it is past its freshness
+// window), whether GitHub answered, and Check now; "Asking GitHub…" after 3 s with no list held. The list
+// is read here, not by a query of the window's, so its Try again is this screen's own read (`retry`).
+// GitHub's silence takes no Try again here: the alert under the header already offers it (Try again, or
+// Check again once signed in), and two links for one read would be one too many.
+function Stamp({ data, checking, check, pending, kept, retry }) {
+  const slow = useDelay(pending && !data, 3000);
+  const now = useNow(1000);
   if (checking) return <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status"><Ring />Checking GitHub and Jira…</span>;
-  if (!data) return null;
+  if (!data) return slow ? <span role="status" className="text-xs whitespace-nowrap text-muted-fg">Asking GitHub…</span> : null;
   const gh = data.github;
-  const at = clock(gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at);
-  if (gh && !gh.ok) return <span className="text-xs whitespace-nowrap text-muted-fg" role="status">◌ As of {at} · {gh.reason === 'signin' ? 'GitHub sign-in expired' : "GitHub didn't answer"}</span>;
+  const at = gh && !gh.ok ? (data.settled_at ?? data.generated_at) : data.generated_at;
+  if (kept) return <span role="status"><AsOf at={at} source="Desk" failed retry={retry} /></span>;
+  if (gh && !gh.ok) return <span role="status"><AsOf at={at} source="GitHub" failed why={gh.reason === 'signin' ? 'GitHub sign-in expired' : undefined} /></span>;
   return (
-    <span className="inline-flex gap-1.5 text-xs whitespace-nowrap text-muted-fg" role="status">
-      As of {at} ·
-      <button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
-    </span>
+    <span role="status"><AsOf at={at} stale={isStale(at, now)}>
+      <span aria-hidden="true">·</span><button type="button" onClick={check} className="text-foreground underline decoration-ring underline-offset-2">Check now</button>
+    </AsOf></span>
   );
 }
 
@@ -956,6 +964,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The list is held with the window's other reads (resources.js): the screen opened again, a new window
   // or the popover draws the last one until the server's next.
   const data = useSaved(INBOX_KEY);
+  // The list is the window's kept copy, given while the server could not be reached (rememberAnswer).
+  const keptCopy = data && client.getQueryData([INBOX_KEY])?.kept;
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
@@ -1093,7 +1103,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (!m) return;
     let id = null;
     try { id = decodeURIComponent(m[1]); } catch { id = null; }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
     if (!id) return;
     select(id, true);
     // The popover read the list afresh; this window's copy may predate the item (a red main moves no
@@ -1106,7 +1116,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (!m) return;
     let repo = null;
     try { repo = decodeURIComponent(m[1]); } catch { repo = null; }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
     if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
@@ -1117,12 +1127,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const m = /^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path ?? '');
     if (!m || !data) return;
     let repo, key;
-    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox'); return; }
+    try { repo = decodeURIComponent(m[1]); key = decodeURIComponent(m[2]); } catch { go?.('/inbox', { replace: true }); return; }
     const hits = items.filter((i) => (i.ticket ?? i.key) === key && (i.repo === repo || repo.endsWith(`__${i.repo}`)));
     const hit = hits.find((i) => i.production_broken) ?? hits.find((i) => i.kind === m[3]) ?? hits[0];
     if (!hit && !readHere) return;
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
-    go?.('/inbox');
+    go?.('/inbox', { replace: true });
   }, [path, data, readHere]);
   const step = (by) => {
     if (!visible.length) return;
@@ -1370,7 +1380,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         {data && items.length > 0 && (compact
           ? <Button variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((x) => !x)}>Filter</Button>
           : filters)}
-        <Stamp data={data} checking={checking} check={() => load(true)} />
+        <Stamp data={data} checking={checking} check={() => load(true)} pending={!readHere} kept={!!keptCopy} retry={() => load(false)} />
       </div>
       {compact && filtersOpen && <div className="flex shrink-0 flex-wrap gap-2 border-b border-border px-5 py-2" data-filters="">{filters}</div>}
       {active.length > 0 && (

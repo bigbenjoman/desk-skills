@@ -1,8 +1,16 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
-import { readFileSync } from 'node:fs';
-import { mergeStalls, stallFinding, syncWaits, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
+import {
+  STALL_MS,
+  TURN_MS,
+  mergeStalls,
+  turnMs,
+  stallFinding,
+  stallLine,
+  syncWaits,
+} from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
+import { readFileSync } from 'node:fs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -100,6 +108,130 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     said: { 2363: { at: NOW - 60_000, lines: [wait] } }, seen, now: NOW, green }).stalls.length;
   t('DS-1575 AC1 one whose sync try is running is none, however long ago it was asked', running({}), 0);
   t('DS-1575 AC1 one whose sync try finished and left its head is a stall again', running({ finished: '2026-12-09T11:50:00Z' }), 1);
+}
+// ---- DS-1761: six ready PRs, each waiting behind the PR first in order, read in one pass ---------------
+// Each PR's head, the base commit its checks ran at and the PR first in order are from the driver's line
+// in its finding.
+{
+  const SIX = [[2531, '89dd848e0', 'candidates.mjs, desk/bin/covered.mjs, desk/bin/intake.mjs and 10', '8ef1b2aff', 2515],
+    [2525, '5490b895e', 'desk-q-audit.mjs, desk/bin/desk-q-model.mjs, desk/bin/desk-q.mjs and 7', 'fac7ca360', 2523],
+    [2532, '57da65a88', 'desk-q-audit.mjs, desk/bin/desk-q-model.mjs, desk/bin/desk-q.mjs and 7', 'fac7ca360', 2523],
+    [2529, 'a9f720ac9', 'desk-q-audit.mjs, desk/bin/desk-q-model.mjs, desk/bin/desk-q.mjs and 3', '7bd8f8a17', 2523],
+    [2533, '1110c711d', 'desk-q-audit.mjs, desk/bin/desk-q-model.mjs, desk/bin/desk-q.mjs and 3', '7bd8f8a17', 2523],
+    [2530, '891c08ab1', 'bench-arm3.mjs, desk/bin/bench-blind.mjs, desk/bin/bench-report.mjs and 3', '1e39a523a', 2524]];
+  const tickets = SIX.map(([pr, head]) => ready(`DS-${pr}`, pr, { head: head.padEnd(40, '0') }));
+  const seen = Object.fromEntries(SIX.map(([pr, head]) => [pr, { head: head.padEnd(40, '0'), since: NOW - 16 * 60_000 }]));
+  const line = ([pr, head, files, ran, first], tail) => `#${pr} green at ${head}, but main changed desk/bin/${files} more since its checks ran at ${ran}, and it is not next in order (#${first} is first) — ${tail}`;
+  const pass = (tail) => {
+    const said = Object.fromEntries(SIX.map((x) => [x[0], { at: NOW - 60_000, lines: [line(x, tail)] }]));
+    const log = SIX.map((x) => `${hhmm(NOW - 60_000)} ${line(x, tail)}`);
+    return [mergeStalls({ tickets, said, seen, now: NOW, green }), mergeStalls({ tickets, seen, log, now: NOW, green })].map((r) => r.stalls.map((s) => s.pr));
+  };
+  t('DS-1761 six ready PRs held behind the first in order, as the driver says it now, are no stall, from its record or its log', j(pass('HELD, not updated this loop')), j([[], []]));
+  t('DS-1822 AC3 as it said it on 11 Dec, with no HELD, none is either: each waits behind the PR it names first', j(pass('not updated this loop')), j([[], []]));
+}
+// ---- DS-1784: the thirteen stalls of 11 Dec, each at the time the pass reported it -----------------------
+// Each PR's head, when it went ready, when the stall was reported and what the driver last said of it, from
+// the findings and merge-driver.log; `ask` is when the driver asked the pass for the PR's sync try.
+{
+  const moved = (files, at) => `but main changed ${files} since its checks ran at ${at}`;
+  const cases = [
+    [2535, 'DS-1562', '566055332', '03:10:09', '03:26:15', `${moved('desk/bin/graduation.mjs, desk/bin/pass/ticketless-prs.mjs, desk/bin/pr-body.mjs and 9 more', '81e0e314e')}, and it is not next in order (#2525 is first) — not updated this loop`],
+    [2534, 'DS-1560', '29b85f7b2', '04:02:54', '04:41:25', `${moved('tests/test_desk_q_spawn_once.mjs', 'fa68a4907')}, and it is not next in order (#2525 is first) — not updated this loop`],
+    [2536, 'DS-1561', '274f7e6ab', '03:26:15', '04:41:25', `${moved('desk/bin/graduation.mjs, desk/bin/pass/ticketless-prs.mjs, desk/bin/pr-body.mjs and 10 more', '81e0e314e')}, and it is not next in order (#2525 is first) — not updated this loop`],
+    [2539, 'DS-1564', 'ece0c022d', '05:08:55', '05:24:44', `${moved('desk/bin/borrow.mjs, desk/bin/desk-q-model.mjs, desk/bin/merge-driver.sh and 29 more', '3e0e9055a')}, and it is not next in order (#2527 is first) — not updated this loop`],
+    [2540, 'DS-1566', 'fe3f4dff0', '05:08:55', '05:24:44', `${moved('desk/bin/borrow.mjs, desk/bin/desk-q-model.mjs, desk/bin/merge-driver.sh and 29 more', '3e0e9055a')}, and it is not next in order (#2527 is first) — not updated this loop`],
+    [2545, 'DS-1570', 'c7accb7e6', '06:47:48', '07:12:52', `${moved('tests/compare_pass.mjs, tests/test_compare_pass.sh', '01d8d0d6b')}, and it is not next in order (#2527 is first) — not updated this loop`],
+    [2542, 'DS-1567', '593625664', '08:44:19', '08:59:20', `${moved('skills/desk-checkout/scripts/claude_activity.py, tests/test_checkout.mjs', '15c0b909f')}, and it is not next in order (#2530 is first) — not updated this loop`],
+    [2547, 'DS-1569', '55c32574a', '09:10:59', '09:28:52', `${moved('desk/bin/ci-commands.mjs, desk/bin/desk-ci.mjs, desk/bin/desk-env-cli.mjs and 5 more', '1568b7aa1')}, and it is not next in order (#2534 is first) — not updated this loop`],
+    [2548, 'DS-1559', '85c7c16c1', '09:31:45', '09:49:19', `${moved('desk/bin/covered.mjs, desk/bin/intake.mjs, tests/prose_code.covers and 2 more', '75eaeafd7')}, and it is not next in order (#2531 is first) — not updated this loop`],
+    [2529, 'DS-1556', 'd0f9cc5b6', '10:13:10', '10:31:19', `${moved('desk/bin/github-signin.mjs, desk/bin/health.mjs, desk/bin/needs-you.mjs and 4 more', '7d115a6e3')}, and it is not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop`],
+    [2539, 'DS-1564', '838a527c0', '16:11:44', '16:29:31', `${moved('desk/bin/batch.mjs, tests/test_batch.mjs', '95e44a36a')}, and it is not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop`],
+    [2529, 'DS-1556', '47f86eb6f', '08:27:44', '09:28:52', 're-check -> sync try asked of the pass at 47f86eb6f: a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges main in and runs them (the pass\'s sync try) rather than gh pr update-branch', '09:28:10'],
+    [2536, 'DS-1561', '619dca58f', '11:51:50', '12:07:17', `${moved('desk-config.md, desk/bin/desk-env-cli.mjs, desk/bin/lever-changes.mjs and 10 more', 'fa3b6f5f0')}; update already requested at 619dca58f — waiting for it`, '11:53:00'],
+  ];
+  const day = (hms) => Date.parse(`2026-12-11T${hms}Z`);
+  const stalls = (pr, key, h, since, at, line, fields = {}) => {
+    const head = `${h}${'0'.repeat(31)}`;
+    const ticket = { ...ready(key, pr, { head }), ...fields };
+    return mergeStalls({ tickets: [ticket], said: { [pr]: { at: day(at) - 30_000, lines: [`#${pr} ${line.startsWith('re-check') ? '' : `green at ${h}, `}${line}`] } }, seen: { [pr]: { head, since: day(since) } }, now: day(at), green }).stalls.length;
+  };
+  const turn = cases.filter((c) => !c[6]);
+  t('DS-1822 AC3 of the eleven, as the driver said it then, the nine behind the PR first in order read as held; the two at the update cap, as stalls',
+    j(turn.map((c) => stalls(...c.slice(0, 6)))), j(turn.map((c) => (/ is first\)/.test(c[5]) ? 0 : 1))));
+  t('DS-1784 as the driver says it now, HELD, none is', j(turn.map((c) => stalls(...c.slice(0, 5), c[5].replace(/ — not updated this loop$/, ' — HELD, not updated this loop')))), j(turn.map(() => 0)));
+  const asked = cases.filter((c) => c[6]);
+  t('DS-1784 the two waiting on a sync try asked of the pass read as stalls with no ask recorded on the ticket', j(asked.map((c) => stalls(...c.slice(0, 6)))), j([1, 1]));
+  t('DS-1784 with the ask the driver recorded on the ticket (base_sync), neither is', j(asked.map((c) => stalls(...c.slice(0, 6), { base_sync: { head: `${c[2]}${'0'.repeat(31)}`, at: new Date(day(c[6])).toISOString() } }))), j([0, 0]));
+}
+// ---- DS-1791, DS-1792: eight more stalls of 11 Dec, each held behind the PR first in order ---------------
+// Each PR's head, what main changed, the base its checks ran at, the PR first in order, when it went ready and
+// when the stall was reported, from the findings; each read from the driver's record and, with none, its log.
+{
+  const cases = [
+    [2552, 'DS-1573', '85ada3f21', 'desk/bin/desk-env-cli.mjs, desk/bin/promises.mjs, desk/bin/supervisor.mjs and 7 more', '61e50da04', 2540, '12:53:29.271', '13:44:44.141'],
+    [2558, 'DS-1575', 'ed06c6e42', 'desk/bin/desk-env-cli.mjs, desk/bin/promises.mjs, desk/bin/supervisor.mjs and 4 more', '7d2bff080', 2540, '13:57:12.917', '14:14:26.955'],
+    [2564, 'DS-1587', '99ff343bc', 'tests/test_needs_you.mjs', 'a6a42c5d0', 2540, '14:02:54.676', '14:18:31.806'],
+    [2560, 'DS-1581', '46214f89e', 'docs/guide/development.md, tests/compare_pass.sh, tests/lib/automount_path.sh and 3 more', 'a6a42c5d0', 2542, '14:18:31.789', '14:35:55.574'],
+    [2562, 'DS-1578', 'd1d75e094', 'docs/guide/development.md, tests/compare_pass.sh, tests/lib/automount_path.sh and 2 more', '847e9ba5c', 2542, '14:26:53.388', '14:45:06.571'],
+    [2566, 'DS-1588', 'e9ab039d2', 'bin/desk-jira, desk/bin/merge-driver.sh, desk/bin/rerun.sh and 6 more', 'd204f5463', 2542, '15:33:40.320', '15:50:04.201'],
+    [2559, 'DS-1580', 'f67040365', 'bin/desk-jira, desk/bin/aws-fallback.mjs, desk/bin/merge-driver.sh and 9 more', 'fe5cf81de', 2539, '15:19:36.348', '15:35:41.376'],
+    [2565, 'DS-1584', 'de8955e1a', 'bin/desk-jira, desk/bin/aws-fallback.mjs, desk/bin/merge-driver.sh and 14 more', '847e9ba5c', 2539, '15:19:36.348', '15:35:41.376'],
+  ];
+  const day = (hms) => Date.parse(`2026-12-11T${hms}Z`);
+  const reads = ([pr, key, h, files, ran, first, since, at], tail) => {
+    const head = `${h}${'0'.repeat(31)}`;
+    const now = day(at);
+    const line = `#${pr} green at ${h}, but main changed ${files} since its checks ran at ${ran}, and it is not next in order (#${first} is first) — ${tail}`;
+    const args = { tickets: [ready(key, pr, { head })], seen: { [pr]: { head, since: day(since) } }, now, green };
+    return [mergeStalls({ ...args, said: { [pr]: { at: now - 30_000, lines: [line] } } }), mergeStalls({ ...args, log: [`${hhmm(now - 30_000)} ${line}`] })].map((r) => r.stalls.length);
+  };
+  t('DS-1822 AC3 the eight, as the driver said it then, read as held from its record and its log', j(cases.map((c) => reads(c, 'not updated this loop'))), j(cases.map(() => [0, 0])));
+  t('DS-1791 DS-1792 as the driver says it now, HELD, none is', j(cases.map((c) => reads(c, 'HELD, not updated this loop'))), j(cases.map(() => [0, 0])));
+}
+// ---- DS-1822 AC3: the PR first in order that ready PRs wait behind is reported, not them ---------------
+// The shape of 12 Dec 01:18 (merge-driver.log): ready PRs each HELD behind #2529, first in order with its
+// checks running, read pass after pass.
+{
+  const WAIT = [[2539, '838a527c0'], [2562, 'd1d75e094'], [2564, '99ff343bc'], [2570, 'c4e999ba3']];
+  const FRONT = `7c9e24b20${'0'.repeat(31)}`;
+  const line = (pr, h, front = 2529) => `#${pr} green at ${h}, but main changed a.mjs since its checks ran at bbbbbbbbb, and it is not next in order (#${front} is first) — HELD, not updated this loop`;
+  const waiting = WAIT.map(([pr, h]) => ready(`W-${pr}`, pr, { head: h.padEnd(40, '0') }));
+  const front = { key: 'DS-1556', state: 'done', result: { pr: 2529 }, pr_status: { pr: 2529, state: 'OPEN', isDraft: false, mergeState: 'BLOCKED', head: FRONT, checks: [{ name: 'test', conclusion: null }] } };
+  const said = (at, f) => Object.fromEntries(WAIT.map(([pr, h]) => [pr, { at: at - 30_000, lines: [line(pr, h, f)] }]));
+  const read = (at, { tickets = [...waiting, front], seen = {}, f, ...more } = {}) => mergeStalls({ tickets, said: said(at, f), seen, now: at, green, ...more });
+  const first = read(NOW);
+  t('DS-1822 AC3 a first look keeps when the PRs began waiting behind the front, and reports nothing', j([first.seen['front:2529'], first.stalls.length]), j([{ head: FRONT, since: NOW }, 0]));
+  t('DS-1822 AC3 nor while they have waited under TURN_MS, though each is ready past STALL_MS', read(NOW + TURN_MS - 1, { seen: first.seen }).stalls.length, 0);
+  const late = read(NOW + TURN_MS, { seen: first.seen });
+  t('DS-1822 AC3 after TURN_MS the front is the one stall, naming its ticket, head and the PRs behind it',
+    j(late.stalls.map((x) => [x.key, x.pr, x.head, x.since, x.blocking])), j([['DS-1556', 2529, FRONT, NOW, WAIT.map(([pr]) => pr)]]));
+  t('DS-1822 AC3 its last line is a waiting PR\'s, which names it', late.stalls[0]?.last, line(2539, '838a527c0'));
+  const moved = read(NOW + TURN_MS, { seen: first.seen, tickets: [...waiting, { ...front, pr_status: { ...front.pr_status, head: 'c'.repeat(40) } }] });
+  t('DS-1822 AC3 a new head on the front starts its time again', j([moved.stalls.length, moved.seen['front:2529']]), j([0, { head: 'c'.repeat(40), since: NOW + TURN_MS }]));
+  const next = read(NOW + TURN_MS, { seen: first.seen, f: 2540 });
+  t('DS-1822 AC3 a front the driver moved past is no stall, and the one they now wait behind starts afresh', j([next.stalls.length, Object.keys(next.seen).filter((k) => k.startsWith('front:'))]), j([0, ['front:2540']]));
+  const listed = read(NOW + TURN_MS, { seen: { 'front:2529': { head: FRONT, since: NOW } }, tickets: [...waiting, { key: 'DS-1556', state: 'running', branch: 'fix/DS-1556' }],
+    prs: [{ number: 2529, title: 'x', headRefName: 'fix/DS-1556', baseRefName: 'main', isDraft: false, mergeStateStatus: 'BEHIND', headRefOid: FRONT, statusCheckRollup: [] }] });
+  t('DS-1822 AC3 a front only the driver\'s open list shows is read from it', j(listed.stalls.map((x) => [x.key, x.pr, x.head])), j([['DS-1556', 2529, FRONT]]));
+  const unknown = read(NOW + TURN_MS, { seen: { 'front:2529': { head: null, since: NOW } }, tickets: waiting });
+  t('DS-1822 AC3 a front no ticket or list shows is still reported, by its number', j(unknown.stalls.map((x) => [x.key, x.pr, x.head])), j([[null, 2529, '']]));
+  t('DS-1822 AC3 nor while the driver holds every merge', read(NOW + TURN_MS, { seen: first.seen, log: [`${hhmm(NOW)} HOLDING on red main: test failed`] }).stalls.length, 0);
+  const own = read(NOW + TURN_MS, { seen: { ...first.seen, 2529: { head: FRONT, since: NOW } }, tickets: [...waiting, ready('DS-1556', 2529, { head: FRONT })] });
+  t('DS-1822 AC3 a front that is itself a ready stall is reported once, as its own', j(own.stalls.map((x) => [x.pr, x.blocking ?? null])), j([[2529, null]]));
+  const older = mergeStalls({ tickets: [...waiting, front], said: { 2539: { at: NOW - 30_000, lines: [line(2539, 'eeeeeeeee')] } }, now: NOW, green });
+  t('DS-1822 AC3 a wait said of another head of the PR names no front', older.seen['front:2529'], undefined);
+  const x = late.stalls[0];
+  const f = stallFinding(x, 30);
+  t('DS-1822 AC3 the finding names the front, how long it led and what waits behind it', f.what,
+    'serious: PR #2529 (DS-1556) has been first in the merge order for 30 minutes, with ready PRs #2539, #2562, #2564, #2570 waiting behind it, and the merge driver neither merged it nor passed its turn on');
+  t('DS-1822 AC3 and its evidence its head and the line that named it', j(f.evidence.slice(0, 2)), j([`PR #2529 at 7c9e24b20, first in order since ${new Date(NOW).toISOString()}`, `the driver last logged: ${line(2539, '838a527c0')}`]));
+  t('DS-1822 AC3 the pass\'s line says the same', stallLine(x, 30, 'logged as a serious desk finding'),
+    `merge stall: PR #2529 (DS-1556) first in order for 30 minutes with #2539, #2562, #2564, #2570 waiting behind it, and no merge or new head (logged as a serious desk finding); the driver last logged: ${line(2539, '838a527c0')}; woke it to look again`);
+  t('DS-1822 TURN_MS is the driver\'s pass-over age and its longest pause between loops, from its settings or their defaults',
+    j([turnMs({}), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: '3600', MERGE_DRIVER_BUSY_MAX_SECS: '300' }), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: 'x', MERGE_DRIVER_BUSY_MAX_SECS: '0' })]),
+    j([2_400_000, 3_900_000, 2_400_000]));
+  t('DS-1822 a ready PR\'s line is as before', stallLine({ pr: 1, key: 'K-1', last: null }, 15, 'logged'), 'merge stall: PR #1 (K-1) clean and green for 15 minutes with no merge and no hold from the merge driver (logged); the driver last logged: nothing; woke it to look again');
 }
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
 {

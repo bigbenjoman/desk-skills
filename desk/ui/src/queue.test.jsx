@@ -188,7 +188,7 @@ describe('reading the queue', () => {
   it("says so when the server doesn't know the repo", async () => {
     const get = vi.fn(async () => json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404));
     render(<Queue path="/repos/acme__nope" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
-    expect((await screen.findByRole('alert')).textContent).toBe('That is not a configured repo or batch.');
+    expect((await screen.findByRole('alert')).textContent).toContain('That is not a configured repo or batch.');
     expect(get).toHaveBeenCalledWith('/api/repos/acme__nope');
   });
 

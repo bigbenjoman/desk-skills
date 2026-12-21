@@ -16,6 +16,7 @@ import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 import { syncTryNext } from '../spawn-order.mjs';
+import { parseVerdict } from '../../templates/scripts/desk/review-gate.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -329,15 +330,34 @@ export const cloudHead = (t) => {
   const tries = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])];
   return tries.some((f) => f?.head === head) ? null : head;
 };
+// Review authors GitHub ties to the repo. Anyone can post a review on a public repo, so a verdict
+// from any other author, or from a review read without authorAssociation, never counts.
+const REPO_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+// On a cloud ticket's own PR `pr`, the login that posted the latest desk-format verdict at the head its
+// session left (cloudHead) among `reviews` (gh pr view's), counting only authors tied to the repo: its
+// session's review, whichever login it wrote as. null for any other PR, a local ticket, or no such verdict.
+export const cloudPoster = (t, pr, reviews) => {
+  const head = cloudHead(t);
+  if (!head || pr == null || t.cloud.pr == null || Number(t.cloud.pr) !== Number(pr)) return null;
+  const login = (reviews ?? []).filter((r) => {
+    if (!REPO_ASSOCIATIONS.has(String(r?.authorAssociation ?? '').toUpperCase())) return false;
+    const sha = parseVerdict(String(r?.body ?? ''))?.sha;
+    return sha && head.startsWith(String(sha));
+  }).at(-1)?.author?.login;
+  return typeof login === 'string' && login.trim() ? login.trim() : null;
+};
 // The logins whose desk-format verdict counts on PR `pr`: `handle` (verdictLogins), plus, on a cloud
 // ticket's own PR, the login that opened it (cloud.opener, kept with cloud.pr when the pass adopts the
-// PR), as its session posted its review under that login. Any other PR, and a ticket with no handle,
-// reads `handle` alone.
-export const verdictHandle = (t, pr, handle) => {
+// PR), as its session posted its review under that login, and, given the PR's `reviews`, the login that
+// posted the verdict at its cloud head (cloudPoster). Any other PR, and a ticket with no handle, reads
+// `handle` alone.
+export const verdictHandle = (t, pr, handle, reviews = null) => {
   const c = t?.location === 'cloud' ? t.cloud : null;
-  const opener = typeof c?.opener === 'string' ? c.opener.trim() : '';
-  if (!handle || !opener || c.pr == null || pr == null || Number(c.pr) !== Number(pr) || loginIn(opener, handle)) return handle;
-  return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
+  if (!handle || c?.pr == null || pr == null || Number(c.pr) !== Number(pr)) return handle;
+  const opener = typeof c.opener === 'string' ? c.opener.trim() : '';
+  const extra = [...new Set([opener, reviews ? cloudPoster(t, pr, reviews) : null].filter((l) => l && !loginIn(l, handle)))];
+  if (!extra.length) return handle;
+  return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), ...extra];
 };
 // The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
 // so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a

@@ -33,7 +33,7 @@ const payload = ({ reviews = [], comments = [] } = {}) => ({ data: { repository:
 const comment = (id, login, at, body) => ({ id, author: { login }, createdAt: at, body });
 
 // The read carries the PR's author and its conversation comments.
-t('the threads read asks for the PR author and its comments', /author\{login\}/.test(THREADS_QUERY) && /comments\(last:\d+\)\{nodes\{id author\{login\} body createdAt\}\}/.test(THREADS_QUERY), true);
+t('the threads read asks for the PR author and its comments', /author\{login\}/.test(THREADS_QUERY) && /comments\(last:\d+\)\{nodes\{id author\{login __typename\} body createdAt\}\}/.test(THREADS_QUERY), true);
 
 // AC1: a post after the clean verdict, from anyone but the PR's author (or desk's own handle), is late.
 {

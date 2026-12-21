@@ -162,6 +162,22 @@ const groupsFor = (a, b, match = 40) => ({ groups: [
   t('AC2 at most once a day', step(dir, { perm: 'yes', deps, now: clock(NOW + DAY_MS - 1) }).lines.length, 0);
 }
 
+// DS-1820: in a repo other than desk's home repo, the step fires at most once a day while a finding
+// waits, and records its run in that repo's own state folder.
+{
+  const { dir, a, b } = seed();
+  const deps = { gh: stubGh().gh, target: () => 'acme/desk', privateNames: () => ['client/app', 'app'], model: () => ({ payload: groupsFor(a, b) }) };
+  const runs = () => readRuns(dir).filter((x) => x.kind === 'run');
+  t('DS-1820 AC2 a non-home repo\'s step fires', step(dir, { perm: 'yes', deps, now: clock(NOW) }).lines[0], 'desk findings → acme/desk: filed #77 fix(triage): a two-file change is not lane C, commented on #40');
+  t('DS-1820 AC2 its run is recorded in that repo\'s state folder, naming the home repo it filed to', j(runs().map((x) => [x.at, x.repo, x.filed, x.commented])), j([[new Date(NOW).toISOString(), 'acme/desk', 1, 1]]));
+  t('DS-1820 AC2 a second step the same day does not fire', j([step(dir, { perm: 'yes', deps, now: clock(NOW + DAY_MS - 1) }).lines.length, runs().length]), j([0, 1]));
+  t('DS-1820 AC2 with nothing waiting a day on, no run is due', j([due(dir, NOW + DAY_MS), step(dir, { perm: 'yes', deps, now: clock(NOW + DAY_MS) }).lines.length, runs().length]), j([false, 0, 1]));
+  const c = findingEntry({ finding: { what: 'a new defect in the client repo', evidence: ['app'], fix: 'fix it' }, source: 'worker', ticket: 'APP-3', at: new Date(NOW + DAY_MS).toISOString() });
+  addFindings([c], dir);
+  const again = { ...deps, model: () => ({ payload: { groups: [{ ids: [c.id], match: 40, comment: 'Seen again.' }] } }) };
+  t('DS-1820 AC2 a finding recorded later makes it due, and the next step fires once more', j([due(dir, NOW + DAY_MS), step(dir, { perm: 'yes', deps: again, now: clock(NOW + DAY_MS) }).lines.length > 0, runs().length]), j([true, true, 2]));
+}
+
 // The model's groups are checked before anything is filed.
 {
   const fs = [findingEntry({ finding: F1, source: 'pass', ticket: null })];

@@ -47,11 +47,22 @@ Your settings are an **allow-list**: anything not named here is refused.
   prefix (`desk-env get command-prefix`) run on its own (`<prefix> <anything>`) are refused. Run a TS script
   with the worktree's installed runner, e.g. `node <worktree>/node_modules/tsx/dist/cli.mjs <file>.ts`.
 - **Screenshot and image scripts**, only where §3 `worker-screenshots` is `yes`, and only under the
-  browser lock from your worktree: `~/.claude/desk/bin/with-lock.sh browser` then `node ./<script>` or
-  `node <worktree>/<script>` (a script at the root, or Playwright under `node_modules/`),
-  `./node_modules/.bin/<playwright|storybook|test-storybook|storycap> …`, or
-  `<python|python3|uv run python|.venv/bin/python> ./<script>.py`. Any worktree script that captures
-  a screenshot or generates an image runs this way. Never a `..`. Otherwise parks naming the row.
+  browser lock from your worktree: `~/.claude/desk/bin/with-lock.sh browser`, optionally followed by
+  `--`, `--cwd .` or `--cwd <worktree>` (each with or without the `--`; no other directory), then
+  `node ./<script>` or `node <worktree>/<script>` (a script at the root, or Playwright under
+  `node_modules/`), `./node_modules/.bin/<playwright|storybook|test-storybook|storycap> …`, or
+  `<python|python3|uv run python|.venv/bin/python> ./<script>.py`. So
+  `~/.claude/desk/bin/with-lock.sh browser node ./<script>.mjs` and
+  `~/.claude/desk/bin/with-lock.sh browser --cwd . -- node ./<script>.mjs` both run. Any worktree script
+  that captures a screenshot or generates an image runs this way. Never a `..`, and never an argument
+  naming the credentials folder, the bypass token's file or an env file. Otherwise parks naming the row.
+- **A preview or staging behind Vercel's protection** (§4 Staging bypass token location, `desk-env get
+  staging-bypass`): your capture script imports desk's helper and calls it once per browser context
+  before its first navigation, ``const { bypassPreview } = await
+  import(`${process.env.HOME}/.claude/desk/bin/preview-bypass.mjs`)`` then `const { cookie } = await
+  bypassPreview(context, '<preview URL>')`. It reads the token itself and sets Vercel's bypass cookie,
+  so you never read, print or pass the token. `cookie: false` means the deployment refused it: no
+  screenshot from it. It is a Node (Playwright) script's only; the row unset throws, and parks naming it.
 - **Local services**: only where §3 `worker-local-services` is `yes`, and only
   `docker compose -f <main checkout>/<its compose file> [-f <its override file>] up -d --no-recreate
   --no-deps <service>` for a service §4 Local services (`desk-env list local-services`) names: the shared project, never one named

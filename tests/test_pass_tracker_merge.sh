@@ -276,8 +276,9 @@ const checks = n === '712' ? [...green, { __typename: 'CheckRun', name: 'Review 
 const mergeable = n === '705' ? 'CONFLICTING' : n === '708' ? 'UNKNOWN' : 'MERGEABLE';
 const verdict ='<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=$HEAD_A p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex round=1 -->\n**desk-review, round 1: clean at \`aaaaaaa\`**';
 if (a[0] === 'pr' && a[1] === 'view' && fields.startsWith('state,')) {
+  // The head and reviews too: a review try reads them live first (DS-1668, gh-confirm.mjs confirmPr).
   console.log(JSON.stringify({ state: 'OPEN', url: 'https://github.com/acme/widgets/pull/' + n, isDraft: !has('.ready'), mergeable,
-    statusCheckRollup: checks }));
+    statusCheckRollup: checks, headRefOid: n === '704' ? '$HEAD_B' : '$HEAD_A', reviews: [{ author: { login: 'ben' }, body: verdict }] }));
 } else if (a[0] === 'pr' && a[1] === 'view' && fields.startsWith('headRefOid,')) {
   console.log(JSON.stringify({ headRefOid: n === '704' ? '$HEAD_B' : '$HEAD_A', mergeable, mergeStateStatus: n === '705' ? 'DIRTY' : n === '708' ? 'UNKNOWN' : 'DRAFT', body: '## Summary',
     reviews: [{ author: { login: 'ben' }, body: verdict }], statusCheckRollup: checks }));

@@ -77,6 +77,9 @@ mkdirSync(STUBS, { recursive: true });
 writeFileSync(join(STUBS, 'claude'), `#!/usr/bin/env node
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const dir = process.env.DESK_UI_STUB_DIR;
+// The server's event feed reads the session registry on every rebuild (codex-worker.mjs readWorkersFresh):
+// an empty one, and no conversation, so it is not counted among the starts or the exits.
+if (process.argv[2] === 'agents') { process.stdout.write('[]\\n'); process.exit(0); }
 appendFileSync(dir + '/starts.jsonl', JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), configDir: process.env.CLAUDE_CONFIG_DIR ?? null,
   apiKey: process.env.ANTHROPIC_API_KEY ?? null, cwd: process.cwd() }) + '\\n');
 let buf = '';

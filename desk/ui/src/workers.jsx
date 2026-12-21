@@ -5,6 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -300,7 +301,7 @@ function Tile({ w, log, now, open, get, held, stopped }) {
       </div>
       <div data-tlog="" className="flex min-h-[86px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
-          : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : 'Reading its log…'}</div>}
+          : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
       </div>
       {held ? (
         <div className="flex items-center gap-1.5 text-xs">
@@ -382,12 +383,12 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
-        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1>
+        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
         <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed.length)}</span>
       </header>
       <div className="flex grow flex-col gap-4 p-5">
-        {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
-        {!read && <p className="m-0 text-sm text-muted-fg">Reading the workers…</p>}
+        {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
+        {!read && <Hold className="h-9 w-full" />}
         {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
         {workers.length > 0 && (
           <div className="grid content-start gap-4 grid-cols-2 min-[1400px]:grid-cols-3">
@@ -410,7 +411,7 @@ function Stages({ label, times }) {
         const state = cur < 0 ? 'f' : i < cur ? 'd' : i === cur ? 'c' : 'f';
         return (
           <li key={id} data-stage={id} aria-current={state === 'c' ? 'step' : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
-            <i className={`block h-1 rounded-sm ${state === 'd' ? 'bg-run opacity-50' : state === 'c' ? 'animate-pulse bg-run motion-reduce:animate-none' : 'bg-border'}`} />
+            <i className={`block h-1 rounded-sm ${state === 'd' ? 'bg-run opacity-50' : state === 'c' ? 'bg-run' : 'bg-border'}`} />
             <span className={`truncate ${state === 'f' ? 'text-muted-fg' : 'font-medium'}`}>{state === 'd' ? '✓ ' : ''}{id} {name}</span>
             <span className="font-mono text-[11px] text-muted-fg">{times[id] ? clock(times[id]) : ' '}</span>
           </li>
@@ -430,10 +431,13 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState(null);
   const [all, setAll] = useState(false);
-  const toggle = async () => {
+  const toggle = () => {
     const next = !open;
     setOpen(next);
-    if (!next || body || !out) return;
+    if (next && !body && out) read();
+  };
+  const reread = () => { setBody(null); read(); };
+  const read = async () => {
     try {
       const r = await get(`${base}/log?at=${out.offset}&round=${out.round ?? 1}`);
       const b = await r.json();
@@ -447,7 +451,7 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
     <div data-tool={e.name} className="rounded-lg border border-border bg-card text-[13px]">
       <button type="button" aria-expanded={out ? open : undefined} disabled={!out} onClick={toggle}
         className="flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-[12.5px] font-medium enabled:hover:bg-muted">
-        <span className="text-muted-fg"><Icon name={running ? 'loader-circle' : TOOL_ICON[e.name] ?? 'square-terminal'} size={14} className={running ? 'animate-spin motion-reduce:animate-none' : ''} /></span>
+        <span className="text-muted-fg"><Icon name={TOOL_ICON[e.name] ?? 'square-terminal'} size={14} /></span>
         {e.name}<span className="min-w-0 truncate font-normal text-muted-fg">{e.summary}</span>
         {e.added != null && <span className="text-done">+{e.added}</span>}
         {e.removed != null && <span className="text-fail">−{e.removed}</span>}
@@ -457,7 +461,7 @@ const ToolCard = memo(function ToolCard({ e, out, running, base, get }) {
       </button>
       {open && (
         <div data-output="" className="rounded-b-lg border-t border-border bg-subtle px-3 py-2 font-mono text-xs leading-[18px] text-muted-fg">
-          {!body ? 'Reading the output…' : body.error ? <span className="text-fail">{body.error}</span> : (
+          {!body ? <Hold className="h-3 w-[60%]" /> : body.error ? <Unanswered error={body.error} retry={reread} /> : (
             <>
               <pre className="m-0 whitespace-pre-wrap break-words">{shown.join('\n')}</pre>
               {lines.length > shown.length && <button type="button" className="mt-1 text-foreground underline-offset-2 hover:underline" onClick={() => setAll(true)}>Show {plural(lines.length - shown.length, 'more line')}</button>}
@@ -661,10 +665,10 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                   <code className="rounded-md bg-background px-2 py-1 font-mono text-xs select-all">tail -f {err.path}</code>
                 </div>
               </div>
-            ) : !log?.backfilled ? <p className="m-0 text-sm text-muted-fg">Reading its log…</p>
+            ) : !log?.backfilled ? <span data-log-pending="" className="block"><Hold className="h-9 w-full" /></span>
               : log.waiting && !log.events.length ? (
                 <div className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3.5 text-[13.5px]">
-                  <span>{NO_LOG_YET}</span><span className="h-3 w-[70%] animate-pulse rounded bg-muted" /><span className="h-3 w-[45%] animate-pulse rounded bg-muted" />
+                  <span>{NO_LOG_YET}</span><Hold className="h-3 w-[70%]" /><Hold className="h-3 w-[45%]" />
                 </div>
               ) : (
                 <>
@@ -674,8 +678,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
                       <div key={`round${n}`} data-round={n} className="flex flex-col gap-3 opacity-80">
                         <Divider>Round {n}</Divider>
                         {got?.events ? <Cards events={got.events} {...cardProps} />
-                          : got?.error ? <p role="alert" className="m-0 text-[13px] text-fail">{got.error}</p>
-                            : <p className="m-0 text-sm text-muted-fg">Reading round {n}…</p>}
+                          : got?.error ? <Unanswered error={got.error} retry={() => setFetched((f) => { const g = { ...f }; delete g[n]; return g; })} />
+                            : <span data-round-pending={n} className="block"><Hold className="h-9 w-full" /></span>}
                       </div>
                     );
                   })}

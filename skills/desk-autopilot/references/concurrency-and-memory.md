@@ -15,7 +15,8 @@ are account-level, shared with the user's own sessions. Worker ports start **one
 "Preferred dev-server port" (`AUTOPILOT_PORT_FLOOR` overrides), skipping any port another ticket
 holds, a peer session claimed (`port-claims.mjs`, from its handshake), with the port lease kind on another session leases (`port-lease.mjs`), or anything bound. Where §4 Local database is set and §3 `db-per-ticket` allows, each ticket
 gets its own database; otherwise every §4 Database URL variable in its worktree is blanked, and a
-ticket that needs a database parks. Shared local services (§4 Local services: a search index, a cache) cannot be
+ticket that needs a database opens its draft PR and parks after it, waiting on CI's integration run
+(the Stage 4 worker contract file). Shared local services (§4 Local services: a search index, a cache) cannot be
 isolated, so workers park rather than rebuild them.
 
 Count a worker at ~0.5GB idle and ~3GB in its heavy stages (typecheck, lint and specs in its own
@@ -113,8 +114,11 @@ and why), a full machine, the cap, the gate.
 **Config §3b "Batch priority"** (`normal` unless it is `high`) breaks ties between batches that each
 want the same free slots within their own numbers: a `high` repo's first claim comes before a
 `normal` batch's own number, borrowing on or off, and that batch's line (`batch priority:`, or
-`borrowing:` with borrowing on) names the batch the slots go to. Between equals each starts its own
-number as slots free, as before. Where the slots cannot be counted (another repo's queue unreadable, no machine
+`borrowing:` with borrowing on) names the batch the slots go to. Between equals, a freed slot goes
+to the repo whose last worker start is oldest (one that never started first), whichever repo's pass
+runs first: its start then makes it the newest, so the slots rotate. Its line is `machine slots:`
+(or `borrowing:`), and a pass that waits on the machine names the batch the next free slot is held
+for, its own included. A repo's own batches share its §3b cap by the same rule. Where the slots cannot be counted (another repo's queue unreadable, no machine
 profile, the lock held past two minutes), the batch starts up to its own number as with borrowing
 off, and the line says why. Borrowed workers are not a reason to lower the count: the ladder leaves
 the batch's own number as it is.

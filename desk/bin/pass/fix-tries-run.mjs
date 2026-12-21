@@ -21,6 +21,7 @@ import {
   ciReviewOwed,
   feedbackReply,
   personGapsIn,
+  queuedSince,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
@@ -41,6 +42,7 @@ import {
 import {
   buildCall,
   humanReviewed,
+  verdictReadAt,
 } from '../undraft.mjs';
 import { tryLabel } from './fix-tries.mjs';
 import {
@@ -90,6 +92,20 @@ export function scopeOutside(ctx, n, head, key) {
 export function triageTitle(ctx, key) {
   try { return readTriage(ctx.state, key)?.summary ?? null; } catch { return null; }
 }
+// A PR's reviews in a THREADS_QUERY payload, or undefined.
+const reviewNodes = (payload) => payload?.data?.repository?.pullRequest?.reviews?.nodes;
+// The desk-format verdict a live read (`payload`) found at ready PR s's head before a review try went out
+// (pass/fix-tries.mjs liveReviewHold), recorded at that head as atHead's is, whatever waits on it: with it
+// on the ticket, reviewTry sends that head no review try, and what still holds the PR is the person's.
+// -> whether one was there to record.
+export function recordPosted(ctx, t, s, payload) {
+  const handle = verdictHandle(t, s.pr, ctx.conflictHandle, reviewNodes(payload));
+  const r = verdictReadAt(reviewNodes(payload), handle, s.head, cloudHead(t));
+  if (!r) return false;
+  ctx.recordVerdict(t.key, s.pr, s.head, r.location);
+  if (r.location === 'cloud') ctx.enrollShadow(t.key, s.pr, s.head, reviewNodes(payload), handle);
+  return true;
+}
 // The reads fix-tries.mjs's calls make for ready PR s of ticket t, each run only when a call makes it:
 // fixCall's ctx, the head against the base (baseMerge, and moves() read afresh for the verdict try), a
 // review's inline comments, and the verdict at the head.
@@ -100,6 +116,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
+  const handleIn = (payload) => verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload));
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
@@ -135,18 +152,19 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     },
     // The verdict at the head, read whatever waits on it, and recorded nowhere: what tells a head that merges
     // from the base alone moved since its last clean verdict, with no §4 Local review or merge grant too.
-    verdict: (payload, carry, scope) => seenClean(readVerdict(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) })),
+    verdict: (payload, carry, scope) => seenClean(readVerdict(payload, { handle: handleIn(payload), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) })),
     // Read where the merge driver waits on a verdict, or where a fix try pushed the head CI-first and so owes
     // it a review (ciReviewOwed), merge grant or none: `owed` marks the latter.
     atHead: (payload, carry, scope) => {
       if (!localReviewSet(E.configValue('local-review'))) return null;
       const owed = !E.mergeGrant(ctx.queue()).by && ciReviewOwed(t, s.head);
       if (!owed && !E.mergeGrant(ctx.queue()).by) return null;
-      const r = seenClean(readVerdict(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
+      const r = seenClean(readVerdict(payload, { handle: handleIn(payload), clean: E.configValue('clean-verdict'), carry, scope, cloudHead: cloudHead(t) }));
       if (r?.location) ctx.recordVerdict(t.key, n, r.head, r.location, !!r.carried);
-      if (r?.location === 'cloud') ctx.enrollShadow(t.key, n, r.head, payload?.data?.repository?.pullRequest?.reviews?.nodes, verdictHandle(t, n, ctx.conflictHandle));
+      if (r?.location === 'cloud') ctx.enrollShadow(t.key, n, r.head, reviewNodes(payload), handleIn(payload));
       return r && owed ? { ...r, owed: true } : r;
     },
+    posted: (payload) => recordPosted(ctx, t, s, payload),
   };
 }
 // The repo's named batches that still exist, or null where they cannot be listed.
@@ -168,7 +186,7 @@ export function readFeedback(ctx, n, gate = false, t = null, fresh = false) {
     const payload = JSON.parse(r.out);
     const clean = ctx.E.configValue('clean-verdict');
     // Only a live read is compared with the mirror's copy: a kept one may predate it.
-    const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
+    const read = readThreads(payload, { handle: verdictHandle(t, n, ctx.conflictHandle, reviewNodes(payload)), clean, shadow: r.cached ? null : { repo: ctx.GH_REPO, n } });
     const g = gate && ctx.gateHandle();
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }
@@ -228,6 +246,10 @@ export function refreshBranch(ctx, t, n, head, c) {
 // put back if its requeue is refused; `instead` names what the try replaces, for the report.
 export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
   const { E, q, PASS_AT } = ctx;
+  // A fix try queued since this pass read the ticket, or one the person sent that has not started, is
+  // that try's: no stuck record or other try goes over it, and the spawn starts it.
+  const queued = queuedSince(t, ctx.queue().tickets?.[t.key], PASS_AT);
+  if (queued) { ctx.out.push(`fix tries: PR #${n} (${t.key}) is left to the fix try queued for it (${queued.what ?? queued.kind}), which the spawn starts`); return; }
   // An adopted PR with no ticket takes no try: what one would fix is put to the person, by name.
   const c = adoptedCall(n, c0, E.adoptedTicketless(t));
   const rec = keptHold(t.base_red, c, PASS_AT);

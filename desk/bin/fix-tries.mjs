@@ -2313,6 +2313,31 @@ export function personFeedbackFix(t, { pr, head, threads, external = null }) {
     threads: left.map(({ id, text, body, whole, open_only }) => ({ id: id ?? null, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}) })),
     ...(external?.login ? { external } : {}) };
 }
+// A try the person sent (byPerson) that no worker has started: needs-you writes it before its requeue, so
+// nothing but its own worker ends it, whatever the ticket's own tries left.
+export const personUnstarted = (f) => !!f && !f.finished && !f.started && byPerson(f);
+// On a ticket still done, only between that write and its requeue: written longer ago than this at `at`,
+// the requeue never came (refused, or needs-you stopped), and the try is closed as any other.
+const PERSON_SEND_MS = 5 * 60_000;
+export const personSending = (f, at) => personUnstarted(f) && Date.parse(at) - Date.parse(f.at) < PERSON_SEND_MS;
+// The unfinished fix try ticket `live` (the queue as it is now) holds that `t`, the read a pass decided
+// on at `at`, did not, or a person's not yet started and not left on a done ticket: that try's to carry
+// out, so nothing decided from `t` is written over it. null otherwise.
+export function queuedSince(t, live, at) {
+  const f = live?.fix;
+  const person = personUnstarted(f) && (live.state !== 'done' || personSending(f, at));
+  return f && !f.finished && (f.at !== t?.fix?.at || person) ? f : null;
+}
+// Why the person's try `fix`, written and requeued (needs-you.mjs sendFix), does not start as sent, read
+// from `back`, its ticket's queue record after the requeue; null where it is triaged with that try on it,
+// unfinished, which the next pass's spawn starts whatever the ticket's own tries left.
+export function notQueued(back, fix) {
+  if (!back) return 'the queue could not be read back after the requeue, so whether a worker takes it is not known';
+  const f = back.fix;
+  if (!f || f.finished || f.kind !== fix?.kind) return `the queue shows ${f ? `a ${f.finished ? 'finished ' : ''}${f.kind} try` : 'no fix try'} on it after the requeue, so no worker takes the one sent`;
+  if (back.state === 'parked') return `the queue shows it parked after the requeue (${String(back.park?.question ?? 'no question').split('\n')[0]}), so its worker starts only once that clears`;
+  return back.state === 'triaged' ? null : `the queue shows it ${back.state} after the requeue, so no worker takes the try sent`;
+}
 // A whole review body item's text (bodyItems) as a stuck reason quotes it: its words without the label,
 // cut to BODY_QUOTE_MAX, in quotes; '' for a body with no words.
 const BODY_QUOTE_MAX = 240;
@@ -2668,7 +2693,9 @@ function bodyItems(text, login) {
 // its open threads and its review's text go to a fix worker as review feedback (`external` on the try:
 // the worker posts no desk review, and the PR waits for that reviewer's next review). undefined where
 // no such check is red. ctx: { required, advisory, stateChecks, external(login) (review-threads.mjs
-// externalReview), clean (§4 Clean review verdict), resolvedNow (thread ids the pass resolved this pass) }; gate: evaluateGate's read of s, where the caller has it.
+// externalReview), clean (§4 Clean review verdict), resolvedNow (thread ids the pass resolved this pass),
+// mergedOnly(from) (undraft.mjs mergedOnly: merges from the base alone moved the head since `from`) }; gate: evaluateGate's read of s, where the caller has it.
+// A review carried forward with findings a reply already answered goes to the person (carriedAnswered).
 export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] })) {
   const reds = stateFailing(gate.failing, ctx.stateChecks).filter((x) => x.kind === 'external');
   if (!reds.length) return undefined;
@@ -2687,6 +2714,8 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   const body = r.body && !approved && bodyFeedback(r.body, ctx.clean) ? bodyItems(r.body, f.login) : [];
   // A thread the pass resolved this pass (ctx.resolvedNow) is read open still in the payload it read first.
   const threads = r.threads.filter((x) => !(ctx.resolvedNow ?? []).includes(x.id));
+  const carried = body.length && !threads.length ? carriedAnswered(r, ctx) : null;
+  if (carried) return { call: 'stuck', why: `its "${f.name}" check reads ${f.login}'s review at the head, which carries its review of ${r.prior.head.slice(0, 12)} forward through a merge from the base alone, with the same findings, and ${carried} posted after that review already answers them: ask ${f.login} for a fresh review of the head rather than spend a fix try` };
   const c = feedbackFix(t, { pr: s.pr, head: s.head, decision: r.state, threads: [...threads, ...body], external: { login: f.login, check: f.name } });
   if (c) return c;
   // Red with nothing of theirs to work, on an error line asking a person's approval for protected files:
@@ -2694,6 +2723,20 @@ export function externalTry(t, s, ctx, gate = evaluateGate(s.checks ?? [], { req
   const asks = (s.checks ?? []).find((x) => x.name === f.name && checkLines(x).some((l) => approvalFiles(l)));
   if (asks) return { call: 'stuck', why: `still red: its "${f.name}" check asks a person's approval for protected files, and ${f.login} reviewed the head with nothing to work` };
   return { call: 'stuck', why: `its "${f.name}" check, which reads ${f.login}'s review, is red though ${f.login} reviewed the head with nothing to work: re-run the check if its run started before that review` };
+}
+// Whether an outside reviewer's review at the head (externalReview's read, r) is its verdict carried
+// forward and already answered: its review just before (r.prior) lists the same open findings, merges
+// from the base alone moved the head since that review's commit (ctx.mergedOnly), and someone else
+// replied, by a comment or an edit of the PR's body, after that review and before the push (r.replies).
+// -> what answered it, as the stuck reason names it, else null. Its fix try would push nothing real.
+function carriedAnswered(r, ctx) {
+  if (!r.prior || !r.replies?.length) return null;
+  const now = openFindings(r.body, BODY_SEVS), was = openFindings(r.prior.body, BODY_SEVS);
+  if (!now.length || now.length !== was.length) return null;
+  const m = matchFindings(was, now);
+  if (m.fixed.length || m.fresh.length || !ctx.mergedOnly?.(r.prior.head)) return null;
+  const x = r.replies[0];
+  return `${x.by}'s ${x.what} at ${x.at}${r.replies.length > 1 ? ` (and ${r.replies.length - 1} more)` : ''}`;
 }
 
 // The try a ready PR's head needs where the merge driver would hold it for want of a clean verdict,

@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 
-// State that survives a reload of the window and nothing else (screen-spec §2.5: reloading for a new
-// app keeps an unsent answer, the Inbox position and its filters). Each value is written to
+// A history visit owns its filters, selection and drafts even while its screen is unmounted.
+export const VisitState = createContext(null);
+
+// State in this window (screen-spec §2.5: reloading for a new app keeps an unsent answer, the Inbox
+// position and its filters). Each value is written to
 // sessionStorage as the page goes away (pagehide, or saveKept() before a reload) and read back once by
-// the next page: a screen opened again later in the same page starts fresh.
+// the next page. Within history, a visit also keeps its values while its screen is unmounted.
 const live = new Map(); // key -> () => its current value
 const restored = new Map(); // key -> the value the last page left, until a mount takes it
 let armed = false;
@@ -55,7 +58,9 @@ function take(key) {
 
 // useState, kept across a reload under `key`.
 export function useKept(key, initial) {
-  const [value, setValue] = useState(() => { const v = take(key); return v === undefined ? initial : v; });
+  const visit = useContext(VisitState);
+  const [value, setValue] = useState(() => { const v = visit && Object.hasOwn(visit, key) ? visit[key] : take(key); return v === undefined ? initial : v; });
+  if (visit) visit[key] = value;
   const now = useRef(value);
   now.current = value;
   useEffect(() => {
