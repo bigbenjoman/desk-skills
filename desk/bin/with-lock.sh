@@ -408,12 +408,16 @@ caller_gone() {
 }
 # Ends child $1, with SIGKILL after about 2 s. Never bash's `wait`: where the child died as the TERM
 # arrived, bash can miss its exit, and `wait` then blocks for as long as another child lives, as the
-# caller watch does, which ignores TERM. Disowned, it is reaped with no "Terminated" line.
+# caller watch does, which ignores TERM. Disowned, it is reaped with no "Terminated" line. It has ended
+# once ps shows it a zombie or gone (and `kill -0` agrees): bash reaps a disowned child only at its next fork or wait, so
+# `kill -0` still finds the zombie and would hold every stop for the whole 2 s.
 end_child() {
-  local n=0
+  local n=0 st
   {
     disown "$1"; kill "$1"
-    while kill -0 "$1"; do
+    while :; do
+      st="$(ps -o stat= -p "$1")"; st="${st//[[:space:]]/}"
+      case "$st" in Z*) break ;; '') kill -0 "$1" || break ;; esac
       [ "$n" -lt 40 ] || { kill -KILL "$1"; break; }
       sleep 0.05; n=$((n + 1))
     done
