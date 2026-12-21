@@ -1118,7 +1118,8 @@ t('DS-194 AC3 (DS-279 AC8) its state reads ▸ merging, and WHAT IT NEEDS its PR
   `     -  LD-1      ▸ merging    ${'#164 · macOS: no runner, 14m · 1 of 2 done'.padEnd(52)}${'started'.padEnd(13)}${'—'.padEnd(14)}resume from the last round`);
 // DS-1797 AC3: a PR shown as merging has a live driver owning it, or its row says none is running.
 {
-  const need = (r) => Q.needText(r, r.prs.find((p) => p.t.key === 'LD-1'));
+  // Read at the fixture's clock: on a slow run the wall clock is a minute past the check's 14m.
+  const need = (r) => Q.needSegs(r, r.prs.find((p) => p.t.key === 'LD-1'), NOW).map(([s]) => s).join('');
   driverDown('land');
   t('DS-1797 AC3 a green PR\'s drawn queue row says none is running, whole, its reason cut instead',
     landRow(landQueue(landRepo([ubuntu, { ...ubuntu, name: 'lint' }])), 'LD-1').includes('▸ merging    #164 · no merge driver is running · all 2 checks'), true);
