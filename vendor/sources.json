@@ -697,12 +697,12 @@
         "path": "skills/gcp-cloud-run/"
       },
       "pin": {
-        "commit": "dd8e9923c",
-        "date": "2026-10-24"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13. Tree == lock skillFolderHash dd1788e; SKILL.md changed 9 times since (latest e69f4f0, 2026-09-05) - local behind. sickn33 is an aggregator repo; the skill may itself be copied from elsewhere, but it is the install source. Repo also has LICENSE-CONTENT.",
-      "tree_sha256": "60c1b8ccf9749e1b4a46391457d6d8e2614770c01d10cf08578abd05ee45ccbf"
+      "tree_sha256": "454f296f609ec52c2ca00e58e5711479c31448344de081b964e9af11dc999381"
     },
     "ml-pipeline-workflow": {
       "source": {
