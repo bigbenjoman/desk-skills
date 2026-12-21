@@ -285,6 +285,21 @@ if (!pw.entry) {
   c = null;
   try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
   t('DS-1603: one that never settles throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
+  // Replaced once while a covered click waits on it, the page then stalled past the check that follows
+  // the click's timeout, as a loaded CI runner does, and the fresh one holding no focus: still a replacement.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  await page.evaluate(() => {
+    const root = document.querySelector('#composer-root');
+    root.addEventListener('focusin', (e) => e.target.blur());
+    setTimeout(() => { const ta = root.querySelector('textarea'); ta.replaceWith(ta.cloneNode()); }, 600);
+    setTimeout(() => { const end = performance.now() + 2500; while (performance.now() < end); }, 1600);
+  });
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('DS-1840: one replaced on a page too stalled to say so at once throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
   // Taken off the page while a covered click waits on it, with none in its place: no replacement to
   // blame, so the click's timeout stays one and reads as a page change.
   await open('react');
