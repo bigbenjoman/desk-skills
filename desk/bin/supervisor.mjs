@@ -151,7 +151,7 @@ import { effectiveMode } from './ask-gate.mjs';
 import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
-import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, openTicketPrs, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -165,7 +165,6 @@ import {
   TICK_ENV,
   TICK_FILE,
   mirrorFresh,
-  openTicketPrs,
   readStatuses,
   readTick,
   tickLine,

@@ -1,0 +1,13 @@
+{
+  "epic": "ABC-1",
+  "base": "epic/ABC-1",
+  "supervised": true,
+  "promotion": { "pr": 901, "at": "2026-12-18T09:00:00.000Z" },
+  "tickets": {
+    "ABC-2": { "key": "ABC-2", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-16T10:00:00.000Z", "result": { "pr": 902 }, "pr_status": { "pr": 902, "state": "MERGED", "at": "2026-12-16T10:05:00.000Z" } },
+    "ABC-3": { "key": "ABC-3", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-16T14:00:00.000Z", "result": { "pr": 903 }, "pr_status": { "pr": 903, "state": "MERGED", "at": "2026-12-16T14:05:00.000Z" } },
+    "ABC-4": { "key": "ABC-4", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-17T09:00:00.000Z", "result": { "pr": 904 }, "pr_status": { "pr": 904, "state": "MERGED", "at": "2026-12-17T09:05:00.000Z" } },
+    "ABC-5": { "key": "ABC-5", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-18T08:00:00.000Z", "result": { "pr": 905 }, "pr_status": { "pr": 905, "state": "MERGED", "at": "2026-12-18T08:05:00.000Z" } },
+    "ABC-7": { "key": "ABC-7", "state": "parked", "added_at": "2026-12-15T08:00:00.000Z", "promotion_wait": "0a1b2c3d", "park": { "question": "waits for 0a1b2c3d on main", "since": "2026-12-17T11:00:00.000Z", "clears_when": { "kind": "commit-on", "sha": "0a1b2c3d", "branch": "main" } } }
+  }
+}
