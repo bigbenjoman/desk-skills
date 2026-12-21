@@ -229,6 +229,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1834 AC2 the held round is kept on the ticket for desk-q', j(JSON.parse(wait[2].slice('round_wait='.length))), j({ try_at: TRY_AT, head: HEAD, pr: 702, at: AT, held: true }));
   t('DS-1834 AC2 and logged as held', j(on.lines.map((l) => [l.event, l.mode, l.held])), j([['would_skip_round', 'on', true]]));
   t('DS-1834 AC2 desk-q reads the held round at that head', j([roundWaiting(on.tk, PS), roundWaiting(on.tk, { ...PS, head: OLD })]), j([true, false]));
+  t('DS-1834 AC2 a review or check that changes with no new try ends the wait', j([roundWaiting(on.tk, { ...PS, review_mark: '2@2026-12-08T11:30:00Z' }), roundWaiting(on.tk, { ...PS, checks: [PS.checks[0], { ...PS.checks[1], conclusion: 'FAILURE' }] })]), j([false, false]));
 
   const moved = (s, tk) => { const x = round('on', tk, s); return [x.r, x.lines.length, x.log.waits.length]; };
   const queued = j(['requeued', 0, 0]);
@@ -239,6 +240,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1834 AC3 or one running again', j(moved({ ...PS, checks: [PS.checks[0], { ...PS.checks[1], status: 'in_progress', conclusion: null }] })), queued);
   t('DS-1834 AC3 a check that ran again to the same state is no change', j(moved({ ...PS, checks: [{ ...PS.checks[0], completed: '2026-12-08T11:40:00Z' }, PS.checks[1]] })), j([undefined, 1, 1]));
   t('DS-1834 AC4 a verdict for an older head than the PR\'s: the last review try was at that head, so one try at the head goes', j(moved(PS, reviewed(OLD))), queued);
+  t('DS-1834 AC4 once that one try at the head has ended with the verdict still for the older head and nothing changed, the next waits', j(moved(PS, reviewed(HEAD))), j([undefined, 1, 1]));
   t('DS-1834 a try of another kind since the review try is a change', j(moved(PS, { ...reviewed(), fix_tries: [...reviewed().fix_tries, { try: 2, head: HEAD, kind: 'feedback', person: true, at: '2026-12-08T11:10:00.000Z' }] })), queued);
   t('DS-1834 a review try not yet marked from a read after it ended holds nothing', j(moved(PS, { ...reviewed(), fix: { ...reviewed().fix, seen: undefined } })), queued);
   t('DS-1834 at off, nothing is read or logged', j((({ r, lines, log }) => [r, lines.length, log.waits.length])(round('off'))), queued);

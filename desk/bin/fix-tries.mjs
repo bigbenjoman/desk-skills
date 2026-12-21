@@ -2503,7 +2503,8 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
 // finished review try at this head, and its head, reviews and check states are as the first read of the
 // PR after that try ended found them (fix.seen). A head moved, a review posted or a check that changed
 // state is a change; so is any try since, a person's included. A verdict for an older head is no hold:
-// the last review try was at that older head, so the head counts as moved.
+// the last review try was at that older head, so the head counts as moved. Once one review try at the
+// head has ended, a verdict still for the older head is no new change.
 export const ROUND_LOG = 'review-rounds.jsonl';
 export const ROUND_WATCH = 'a new commit on its head, a new review on the PR, or a check changing state';
 export const ROUND_MODES = Object.freeze(['off', 'report', 'on']);
@@ -2527,9 +2528,10 @@ export function roundUnchanged(t, s) {
   if ((t.fix_tries ?? []).at(-1)?.at !== f.at) return null;
   return JSON.stringify(roundMark(s)) === JSON.stringify(f.seen) ? { pr: f.pr, head: s.head, try_at: f.at, since: f.finished } : null;
 }
-// Whether t's held round (round_wait) still stands at PR status s: the same finished try, at its head.
+// Whether t's held round (round_wait) still stands at PR status s: the same finished try, at its head, and
+// nothing changed since, so a review or check that changed with no new try ends the wait too.
 export const roundWaiting = (t, s) => t?.round_wait?.held === true && !!t.fix && t.round_wait.try_at === t.fix.at
-  && t.fix.kind === 'rereview' && !!s?.head && t.round_wait.head === s.head;
+  && t.round_wait.head === s?.head && roundUnchanged(t, s) !== null;
 export const roundWaitText = (head) => `waits for a change before another review try at ${String(head ?? '').slice(0, 12)}: ${ROUND_WATCH}`;
 
 // The review-only tries made at `head`: none given back unrun (refunded or withdrawn).

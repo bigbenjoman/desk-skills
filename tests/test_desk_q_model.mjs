@@ -109,10 +109,12 @@ t('a batch whose sessions were never read carries none', run(MODEL, '"sids" in m
 // at the PR's head) is the ticket's line, naming what it waits for; at another head it is not.
 {
   const H = 'a'.repeat(40);
-  const tk = (head) => `{ key: 'K-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', isDraft: false, head: '${head}', checks: [] }, fix: { kind: 'rereview', at: 'A', finished: 'B' }, round_wait: { try_at: 'A', head: '${H}', pr: 7, held: true } }`;
+  const tk = (head, more = '') => `{ key: 'K-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', isDraft: false, head: '${head}', checks: []${more} }, fix: { kind: 'rereview', head: '${H}', at: 'A', finished: 'B', seen: { head: '${H}', checks: [], reviews: null } }, fix_tries: [{ kind: 'rereview', at: 'A' }], round_wait: { try_at: 'A', head: '${H}', pr: 7, held: true } }`;
   t('DS-1834 AC2 a held review round reads as waiting for a change, naming the three things it watches', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H)})`).out,
     { k: 'waiting', segs: [[`waits for a change before another review try at ${H.slice(0, 12)}: a new commit on its head, a new review on the PR, or a check changing state`, null]] });
   t('DS-1834 AC2 once its head moves, the held round no longer stands', run(MODEL, `m.prNeed({ tickets: {} }, ${tk('b'.repeat(40))}).segs?.[0]?.[0]`).out === `waits for a change before another review try at ${H.slice(0, 12)}: a new commit on its head, a new review on the PR, or a check changing state`, false);
+  t('DS-1834 AC2 nor once a review lands at that head with no new try', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H, ", review_mark: '1@2026-12-21T10:00:00Z'")}).k`).out === 'waiting', false);
+  t('DS-1834 AC2 nor once a check changes state there', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H, ", checks: [{ workflow: 'ci', name: 'tests', status: 'completed', conclusion: 'FAILURE' }]")}).k`).out === 'waiting', false);
 }
 
 process.exit(fails ? 1 : 0);
