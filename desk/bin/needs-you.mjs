@@ -418,6 +418,7 @@ import {
   personGapLines,
   personGapsIn,
   personReviewFix,
+  quoteLines,
   reviewFix,
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
@@ -998,7 +999,10 @@ function stuckPlain(r, n, s, t, reads = null) {
       ...theirs.map((c) => `${label(c)} needs a step outside GitHub: ${c.command}`)];
     const fix = [...built, ...mine];
     const todo = fix.length ? `${built.length ? 'Send it back to a worker on the PR with what to fix, or fix' : 'Fix'} ${fix.length === 1 ? 'it' : 'them'} on its branch${theirs.length ? ', and do that step' : ''}` : `Do ${theirs.length === 1 ? 'that step' : 'those steps'}`;
-    const said = mine.filter((c) => c.error).map((c) => ` "${c.name}" says: "${one(c.error)}".`).join('');
+    // A stopped repeat (fix-tries.mjs repeatOf) names every failing line and the tries spent, in place of each check's first line.
+    const rp = s?.repeat;
+    const said = rp ? ` Desk made ${rp.spent} ${rp.spent === 1 ? 'repair' : 'repairs'}, and the last was sent at these same failing lines, so another would repeat it and none was sent: ${quoteLines(rp.lines)}. A resume with an instruction sends one more repair carrying it.`
+      : mine.filter((c) => c.error).map((c) => ` "${c.name}" says: "${one(c.error)}".`).join('');
     return `${n}: ${parts.join('; ')}.${said} ${todo}; ${thenMerge(r)}.`;
   }
   const why = String(s?.why ?? '');

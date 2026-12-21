@@ -2,7 +2,9 @@
 // layer: L1
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { fixBrief, fixCall, instructionFix, repeatOf, repeatStopMode, REPEAT_STOP } from '../desk/bin/fix-tries.mjs';
+import { stuckOf } from '../desk/bin/desk-q-model.mjs';
 import { decideFixTries } from '../desk/bin/pass/fix-tries.mjs';
+import { matchedUsd } from '../desk/bin/pass/fix-tries-run.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { ownCommitsOnly } from '../desk/bin/undraft.mjs';
@@ -62,6 +64,19 @@ const same = pr([ok('tests'), red('Backend tests', [LINE])]);
   t('AC2 on: and the tries already spent', c?.why.includes('after 1 fix try'), true);
   t('AC2 on: and how to send one more try', c?.why.includes('desk-needs-you resume'), true);
   t('AC2 on: the check is kept by name, so desk-q drops it once green', j(c?.checks?.map((x) => x.name)), j(['Backend tests']));
+  // desk-q reads the stuck record the pass writes (fix-tries-run.mjs keeps `repeat` on it).
+  const rec = { state: 'done', result: { pr: 697 }, stuck: { why: c.why, pr: 697, head: HEAD, lead: c.lead, checks: c.checks, repeat: c.repeat }, pr_status: { pr: 697, head: HEAD, checks: same.checks } };
+  const q = stuckOf(rec, GATE);
+  t('AC2 on: desk-q says every failing line and how to send one more try', j([q?.why.includes(`failing lines: "Backend tests": "${LINE}"`), q?.why.includes('desk-needs-you resume'), q?.repeat?.spent]), j([true, true, 1]));
+}
+
+// AC1's dollars: every matched start's cost, or null where any was not recorded.
+{
+  const m = (cost, known = true, carried = []) => ({ start: { cost, known }, carried: carried.map(([c, k = true]) => ({ cost: c, known: k })) });
+  t('AC1 dollars: each try and the starts that carried it on', matchedUsd([m(1.5, true, [[0.5]]), m(2.5)]), 4.5);
+  t('AC1 dollars: a start with no recorded result makes the sum unknown', matchedUsd([m(1.5), m(0.1, false)]), null);
+  t('AC1 dollars: so does a carried start with none', matchedUsd([m(1.5, true, [[0.2, false]])]), null);
+  t('AC1 dollars: no try matched is unknown', matchedUsd([]), null);
 }
 
 // AC3: the same check failing on other lines is a new failure: queued in every mode.
@@ -93,6 +108,7 @@ const same = pr([ok('tests'), red('Backend tests', [LINE])]);
   t('AC4 repeatOf: a check red on the base too is not compared', repeatOf(tk().fix_tries, { mine: base.mine, checks: same.checks, base: { ...base, red: [{ name: 'Lint' }] }, baseSha: BASE, ownOnly: () => true }), null);
   t('AC4 repeatOf: nor one whose base state is unknown', repeatOf(tk().fix_tries, { mine: base.mine, checks: same.checks, base: { ...base, unknown: [base.mine[0]] }, baseSha: BASE, ownOnly: () => true }), null);
   t('AC4 repeatOf: nor one failing its own tests on a red base', repeatOf(tk().fix_tries, { mine: [{ ...base.mine[0], own: ['a.test'] }], checks: same.checks, base, baseSha: BASE, ownOnly: () => true }), null);
+  t('AC4 repeatOf: nor one red on the base too at a step of its own', repeatOf(tk().fix_tries, { mine: [{ ...base.mine[0], own_steps: ['Run tests'] }], checks: same.checks, base, baseSha: BASE, ownOnly: () => true }), null);
   t('AC4 repeatOf: nor under a base red hold at the head', repeatOf(tk().fix_tries, { mine: base.mine, checks: same.checks, held: true, baseSha: BASE, ownOnly: () => true }), null);
   t('AC4 repeatOf: the same failure on a clean base read is one', repeatOf(tk().fix_tries, { mine: base.mine, checks: same.checks, base, baseSha: BASE, ownOnly: () => true })?.prev.try, 1);
   t('AC4 a last try of another kind is not compared', fixCall(tk([{ try: 1, head: FIRST, kind: 'conflict', at: '2026-12-20T10:00:00Z' }]), same, ctx({ repeatStop: 'on' }))?.call, 'requeue');

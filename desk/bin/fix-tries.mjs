@@ -554,8 +554,7 @@ export const REPEAT_STOP = 'fix-repeat-stop';
 export const REPEAT_LABEL = 'Stop a repeated fix try';
 const REPEAT_MODES = ['off', 'report', 'on'];
 export const repeatStopMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return REPEAT_MODES.includes(v) ? v : 'report'; };
-const seenLines = (name, checks) => errorLines(latestPerCheck(checks ?? []).find((c) => c.name === name)).slice(0, LINES_PER_CHECK).map((l) => normaliseLine(cutText(l, LINE_CHARS)));
-const seenOf = (mine, checks) => mine.map((f) => ({ name: f.name, lines: seenLines(f.name, checks) }));
+const seenOf = (mine, checks) => withLines(mine, checks).map((f) => ({ name: f.name, lines: f.lines.map(normaliseLine) }));
 const sameSeen = (a, b) => !!b && a.lines.length > 0 && a.lines.length === b.lines.length && a.lines.every((l, i) => l === b.lines[i]);
 // The repeat a red-checks try at `head` would be, or null. `mine` the checks it would be sent for, `base`
 // againstBase's read (or null), `held` a base red hold at the head, `baseSha` the base's tip now (null
@@ -564,14 +563,16 @@ const sameSeen = (a, b) => !!b && a.lines.length > 0 && a.lines.length === b.lin
 export function repeatOf(done, { mine, checks, base = null, held = false, baseSha, ownOnly }) {
   const prev = (done ?? []).filter((x) => !x.withdrawn && !x.refunded).at(-1);
   if (prev?.kind !== 'checks' || prev.extra || !prev.head || !prev.base_sha || !Array.isArray(prev.seen) || held) return null;
-  if (base && (base.red?.length || base.unknown?.length || mine.some((f) => f.own?.length))) return null;
+  if (base && (base.red?.length || base.unknown?.length || mine.some((f) => f.own?.length || f.own_steps?.length))) return null;
   const now = seenOf(mine, checks);
   if (!now.length || now.length !== prev.seen.length || !now.every((x) => sameSeen(x, prev.seen.find((y) => y.name === x.name)))) return null;
   if (!baseSha || baseSha !== prev.base_sha) return null;
   if (!ownOnly?.(prev.head)) return null;
   return { prev, checks: now.map((x) => x.name), lines: now.flatMap((x) => x.lines.map((line) => ({ name: x.name, line }))) };
 }
-const quoteLines = (lines) => lines.map((x) => `"${x.name}": "${x.line}"`).join('; ');
+export const quoteLines = (lines) => lines.map((x) => `"${x.name}": "${x.line}"`).join('; ');
+// What a stopped repeat's stuck reason adds after its checks: every failing line, and how to send one more try.
+export const repeatTail = (r) => `; failing lines: ${quoteLines(r.lines)}. Answer with an instruction (desk-needs-you resume) to send one more try with it, or fix it on the PR's branch (config §3b "${REPEAT_LABEL}" is on)`;
 // A numbered red-checks try `next`, under ctx.repeatStop (the pass's repeatStopMode; absent, off): given its
 // failing lines and the base's tip to record, and read for a repeat.
 function repeatCall(next, done, { t, s, mine, notMine, base, ctx }) {
@@ -585,7 +586,7 @@ function repeatCall(next, done, { t, s, mine, notMine, base, ctx }) {
   if (mode === 'report') return { ...sent, repeat };
   const lead = `a fix try would repeat: fix try ${r.prev.try ?? triesMade(done)} was sent for this same failure, and the head since holds only its own commits, on an unmoved base, so no ${ordinal(next.fix.try)} try is sent after ${tries(triesMade(done))}`;
   const stuck = checksStuck(lead, withLines(mine, s.checks), notMine, ctx);
-  return { ...stuck, repeat, why: `${stuck.why}; failing lines: ${quoteLines(r.lines)}. Answer with an instruction (desk-needs-you resume) to send one more try with it, or fix it on the PR's branch (config §3b "${REPEAT_LABEL}" is on)` };
+  return { ...stuck, repeat, why: `${stuck.why}${repeatTail(repeat)}` };
 }
 const ordinal = (n) => (n === 2 ? 'second' : n === 3 ? 'third' : `${n}th`);
 

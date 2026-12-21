@@ -306,7 +306,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (c.call === 'stuck') {
     if (c.waiver?.length && ctx.addWaiverLabel(t, n, head, c.waiver)) return;
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
-    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
+    // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
+    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
     if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
@@ -359,13 +360,15 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
 
 // What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a
 // try: each matched start's dollars and those of the starts that carried it on. -> dollars, or null where
-// no try was matched to a start or the logs cannot be read.
+// no try was matched to a start, any of those starts' cost was not recorded (ticketStarts `known`), or the
+// logs cannot be read.
 export function triesUsd(state, t) {
-  try {
-    const matched = ticketTries(ticketStarts(workerLogs(state, t.key)), t);
-    return matched.length ? matched.reduce((n, m) => n + m.start.cost + m.carried.reduce((k, x) => k + x.cost, 0), 0) : null;
-  } catch { return null; }
+  try { return matchedUsd(ticketTries(ticketStarts(workerLogs(state, t.key)), t)); } catch { return null; }
 }
+export const matchedUsd = (matched) => {
+  const starts = matched.flatMap((m) => [m.start, ...m.carried]);
+  return starts.length && starts.every((s) => s.known) ? starts.reduce((n, s) => n + s.cost, 0) : null;
+};
 // A repeated fix try (fix-tries.mjs repeatOf), one line each in fix-repeat.jsonl: what the comparison of
 // report mode against on reads.
 export const REPEAT_LOG = 'fix-repeat.jsonl';

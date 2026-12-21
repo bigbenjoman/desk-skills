@@ -64,7 +64,7 @@
 //                                       (sweep-redo.mjs rebuildSweep)
 //   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
 //   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -462,7 +462,7 @@ function* repeatReport(t, p, c, s) {
   const r = c.repeat, stop = c.call === 'stuck';
   const kind = stop ? 'stop_repeat' : 'would_stop_repeat';
   const usd = yield { type: 'tries-usd', key: t.key };
-  const lines = r.lines.map((x) => `"${x.name}": "${x.line}"`).join('; ');
+  const lines = quoteLines(r.lines);
   const cost = usd == null ? 'the earlier tries\' dollars were not recorded' : `$${usd.toFixed(2)} spent on the earlier tries`;
   yield out(`fix tries: ${kind}${s.dry ? ' (dry run)' : ''}: PR #${p.pr} (${t.key}) still fails ${r.checks.map((x) => `"${x}"`).join(', ')} with the lines fix try ${r.prev ?? r.try - 1} was sent at (${lines}), at a head holding only that try's commits on an unmoved base: fix try ${r.try} ${stop ? 'is not sent' : `is sent as before, config §3b "${REPEAT_LABEL}" being report`}; ${cost}`);
   if (!s.dry) yield { type: 'repeat-log', entry: { at: s.at ?? null, kind, ticket: t.key, pr: p.pr, head: p.head, checks: r.checks, try: r.try, spent: r.spent, usd, lines: r.lines } };
