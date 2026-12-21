@@ -110,7 +110,8 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     // The description is written when the hand-off adds a line or desk-jira would refuse one it holds.
     const edits = want.link || want.ref || facts.length > 0;
     let pending = null;
-    if (some && !want.link && !want.ref) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
+    // Screens are checked before the edit only when there is no edit: a pending one renders after it.
+    if (some && !edits) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
     if (!edits && !want.screens) { skip('already handed off'); return; }
     if (edits && repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list (${REPAIRABLE_FIELD_LINES.join(', ')})`); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
@@ -123,19 +124,30 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     try {
       if (edits) {
         jira.edit(key, repair.text);
-        const backText = String(jira.read(key)?.description ?? '');
-        const back = designSection(backText) ?? '';
-        if (want.link && !hasLink(back)) throw new Error(`written, but its Design section reads back without ${source.url}`);
-        if (want.ref && !back.includes(d.ref)) throw new Error(`written, but its Design section reads back without ${d.ref}`);
-        if (repair.removed.length && repairDuplicateFieldLines(backText, jira.facts(backText)).removed.length) throw new Error('written, but its description reads back with the lines removed still in it');
-        if (want.link) wrote.push('the Claude Design link');
-        if (want.ref) wrote.push(`a line naming ${d.ref}`);
-        if (repair.removed.length) {
-          wrote.push(`the removal of ${repair.removed.length === 1 ? 'a line' : `${repair.removed.length} lines`}`);
-          const note = repairComment(repair.removed);
-          // The removal is already written, so a rerun has nothing to comment on: the ask carries the text.
-          try { jira.comment(key, note); } catch (e) { throw new Error(`its comment failed (${firstLine(e)}); post it by hand: ${note}`); }
-          wrote.push('a comment naming what was removed');
+        // The removal is written with the edit, so a rerun has nothing to comment on: until the comment
+        // is posted, every failure carries its text for the ask.
+        let note = repair.removed.length ? repairComment(repair.removed) : null;
+        try {
+          const backText = String(jira.read(key)?.description ?? '');
+          const back = designSection(backText) ?? '';
+          if (note) {
+            let still;
+            try { still = repairDuplicateFieldLines(backText, jira.facts(backText)).removed.length > 0; } catch (e) { throw new Error(`written, but its read-back could not be checked (${firstLine(e)})`); }
+            // The lines are still there, so a rerun repairs and comments: nothing to post by hand.
+            if (still) { note = null; throw new Error('written, but its description reads back with the lines removed still in it'); }
+            wrote.push(`the removal of ${repair.removed.length === 1 ? 'a line' : `${repair.removed.length} lines`}`);
+          }
+          if (want.link && !hasLink(back)) throw new Error(`written, but its Design section reads back without ${source.url}`);
+          if (want.ref && !back.includes(d.ref)) throw new Error(`written, but its Design section reads back without ${d.ref}`);
+          if (want.link) wrote.push('the Claude Design link');
+          if (want.ref) wrote.push(`a line naming ${d.ref}`);
+          if (note) {
+            try { jira.comment(key, note); } catch (e) { throw new Error(`its comment failed (${firstLine(e)})`); }
+            note = null;
+            wrote.push('a comment naming what was removed');
+          }
+        } catch (e) {
+          throw note ? new Error(`${firstLine(e)}; the comment naming the lines removed is not posted, so post it by hand: ${note}`) : e;
         }
       }
       const p = want.screens ? pending ?? await unsent() : null;

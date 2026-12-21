@@ -207,6 +207,33 @@ t('a label repeated outside the Design section, or with two values, does not par
 const jc = fakeJira({ 'DS-115': { description: `Size: S\n${RECORDED.description}` } });
 const rc = await run({ designs: [design('CMT', { tickets: [{ key: 'DS-115', boards: [] }] })], jira: { ...jc, comment: () => { throw new Error('desk-jira comment failed (503)'); } } });
 t('AC2: a failed comment names the text to post and that the removal went on', `${rc.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${rc.failed[0]?.why.includes('the removal of a line went on before it')}`, 'true true');
+
+// A read-back that fails after the edit: the lines are gone, so the ask still carries the comment's text.
+const jr = fakeJira({ 'DS-116': { description: `Size: S\n${RECORDED.description}` } });
+const rr = await run({ designs: [design('BACK', { tickets: [{ key: 'DS-116', boards: [] }] })], jira: { ...jr, read: (k) => (jr.calls.some((c) => c[0] === 'edit') ? null : jr.read(k)) } });
+t('AC2: a read-back failing after the edit names the comment to post by hand', `${rr.failed[0]?.why.startsWith('written, but its Design section reads back without https://claude.ai/design/p/BACK')} ${rr.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${jr.calls.filter((c) => c[0] === 'comment').length}`, 'true true 0');
+const jf = fakeJira({ 'DS-117': { description: `Size: S\n${RECORDED.description}` } });
+let factCalls = 0;
+const rf = await run({ designs: [design('FACT', { tickets: [{ key: 'DS-117', boards: [] }] })], jira: { ...jf, facts: (text) => { if (factCalls++) throw new Error('desk-jira facts failed (503)'); return jf.facts(text); } } });
+t('AC2: a facts check failing after the edit names the comment to post by hand', `${rf.failed[0]?.why.includes('desk-jira facts failed (503)')} ${rf.failed[0]?.why.includes('post it by hand: design hand-off: removed')}`, 'true true');
+
+// A repair on a ticket already carrying some screens: the screens render only after the edit.
+const SOME = design('SOME', { tickets: [{ key: 'DS-118', boards: ['Home', 'Cart'] }], screens: false });
+const js = fakeJira({ 'DS-118': { description: `Size: S\n${withDesign([linkLine('https://claude.ai/design/p/SOME')])}`, attachment: [{ id: '1', filename: 'design-SOME@home@390.png' }] } });
+const rs = await run({ designs: [SOME], jira: js, renderDir: async (at) => {
+  js.calls.push(['render', 'DS-118']);
+  const images = [['Home', 390], ['Cart', 1280]].map(([b, width]) => ({ board: b, screen: b.toLowerCase(), width, drawn: true, file: `screens/${b.toLowerCase()}@${width}.png` }));
+  for (const s of images) put(join(at, s.file), PNG);
+  put(join(at, 'screens/screens.json'), JSON.stringify({ version: '3', images }));
+} });
+t('a repair with screens still to send renders them after its edit', `${js.calls.map((c) => c[0]).join(' ')} | ${rs.written[0]?.wrote.join(', ')}`, 'edit comment render attach | the removal of a line, a comment naming what was removed, 1 screen (rendered)');
+
+// A Claude Design line holding two links is not a repeat of a line holding one of them.
+const twoLinks = 'Claude Design: https://claude.ai/design/p/A https://claude.ai/design/p/B';
+const oneLink = 'Claude Design: https://claude.ai/design/p/A';
+const twoRepair = repairDuplicateFieldLines(withDesign([twoLinks, oneLink]), []);
+t('a line holding two design links is kept beside a line holding one of them', `${twoRepair.removed.length} ${twoRepair.text.includes(twoLinks)}`, '0 true');
+t('a line holding the same two design links twice keeps its last copy', repairDuplicateFieldLines(withDesign([twoLinks, oneLink, twoLinks]), []).removed.map((l) => l.text).join('|'), twoLinks);
 ask.length = 0;
 
 // migrate: AC6 the folder is deleted though its ticket could not be written; AC7 a repo migrated before.

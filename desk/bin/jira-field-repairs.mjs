@@ -10,7 +10,8 @@ const handoffLine = new Set(HANDOFF_LINES.map((l) => l.toLowerCase()));
 
 const LABELLED = /^\s*(?:(?:[*#>|+-]|h[1-6]\.|bq\.)\s*)*[*_]*([A-Za-z][A-Za-z0-9 -]*?)[*_]*\s*:\s*(.*?)\s*$/;
 const valueOf = (key, value) => {
-  if (key === 'claude design') { const url = claudeDesignLinks(value)[0]; return url ? canonicalUrl(url) : value; }
+  // Every link on the line: a line holding two links repeats only a line holding the same two.
+  if (key === 'claude design') { const urls = [...new Set(claudeDesignLinks(value).map(canonicalUrl))].sort(); return urls.length ? urls.join(' ') : value; }
   if (key === 'design ref') return value.split(/\s+/)[0];
   return value;
 };
