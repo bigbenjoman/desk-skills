@@ -2,9 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useRead } from './connection.jsx';
 import { Frame } from './frame.jsx';
+import { HistoryScreen } from './history.jsx';
 import { Queue } from './queue.jsx';
 import { Repos } from './repos.jsx';
-import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, KEPT_HEADER, newClient, oldestShown, overCap, readUrl, remember, rememberAnswer, restoreSaved, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
+import { CAP_BYTES, client, FORMAT, FRESH_MS, idbStore, KEPT_HEADER, newClient, oldestShown, overCap, readUrl, remember, rememberAnswer, restoreSaved, restoreSavedKeys, savedBody, saves, SNAPSHOT_KEY } from './resources.js';
 import { json, memoryStore } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Tray } from './tray.jsx';
@@ -72,6 +73,60 @@ describe('the saved copy', () => {
     const idb = { open: (name) => { opened.push(name); const req = {}; queueMicrotask(() => req.onerror?.()); return req; } };
     await idbStore(undefined, idb).all().catch(() => {});
     expect(opened).toEqual([`desk-resources-v${FORMAT}`]);
+  });
+
+  it('restores selected history reads from disk without replacing newer memory', async () => {
+    const store = await savedBy([
+      ['/api/repos/old', { rows: ['disk'] }],
+      ['/api/repos/new', { rows: ['disk'] }],
+    ]);
+    const c = newClient();
+    c.setQueryData(['/api/repos/new'], answer({ rows: ['memory'] }), { updatedAt: Date.now() + 1000 });
+    await restoreSavedKeys([['/api/repos/old'], ['/api/repos/new']], { c, store });
+    expect(savedBody('/api/repos/old', c)).toEqual({ rows: ['disk'] });
+    expect(savedBody('/api/repos/new', c)).toEqual({ rows: ['memory'] });
+  });
+
+  it('an older history answer never overwrites a newer saved answer', async () => {
+    const store = memoryStore(), c = newClient();
+    const p = await restoreSaved({ c, store, writeMs: 0 });
+    const now = Date.now();
+    c.setQueryData(['/api/repos/a'], answer({ rows: ['new'] }), { updatedAt: now });
+    c.setQueryData(['/api/repos/a'], answer({ rows: ['old'] }), { updatedAt: now - 1000 });
+    c.setQueryData(['/api/repos/b'], answer({ rows: ['new'] }), { updatedAt: now });
+    await p.flush();
+    c.setQueryData(['/api/repos/b'], answer({ rows: ['old'] }), { updatedAt: now - 1000 });
+    await p.flush();
+    p.stop();
+    const next = newClient();
+    const q = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
+    q.stop();
+    expect(savedBody('/api/repos/a', next)).toEqual({ rows: ['new'] });
+    expect(savedBody('/api/repos/b', next)).toEqual({ rows: ['new'] });
+  });
+
+  it('an evicted pending answer cannot overwrite another window’s newer answer', async () => {
+    const base = memoryStore(), hash = keyOf('/api/repos/a');
+    const put = vi.spyOn(base, 'put');
+    let evict = true;
+    const store = { ...base, meta: async () => evict ? (evict = false, [{ hash, at: 1, size: CAP_BYTES + 1 }]) : base.meta() };
+    const first = newClient(), p = await restoreSaved({ c: first, store, writeMs: 0 });
+    const now = Date.now();
+    first.setQueryData(['/api/repos/a'], answer({ rows: ['old'] }), { updatedAt: now - 1000 });
+    await p.flush();
+    const second = newClient(), q = await restoreSaved({ c: second, store, writeMs: 0 });
+    second.setQueryData(['/api/repos/a'], answer({ rows: ['new'] }), { updatedAt: now });
+    await q.flush();
+    put.mockClear();
+    first.setQueryData(['/api/repos/b'], answer({ rows: ['unrelated'] }), { updatedAt: now });
+    await p.flush();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0].map((row) => row.hash)).toEqual([keyOf('/api/repos/b')]);
+    p.stop(); q.stop();
+    const next = newClient();
+    const r = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
+    r.stop();
+    expect(savedBody('/api/repos/a', next)).toEqual({ rows: ['new'] });
   });
 
   it('the last snapshot a window remembered is there in the next window, before the server answers or with it stopped', async () => {
@@ -187,15 +242,18 @@ describe('a pane opened again', () => {
     expect(document.querySelector('[data-row="DS-660"]')).toBe(kept);
   });
 
-  it('keeps each screen\'s scroll position by path', () => {
-    const frame = (path) => <Frame snapshot={null} live path={path} go={vi.fn()} routes={{}} title={null}><div style={{ height: 5000 }} /></Frame>;
-    const { rerender, container } = render(frame('/repos'));
+  it('keeps each visit\'s scroll position, including a return to the top', () => {
+    const first = { values: {}, places: {} }, second = { values: {}, places: {} };
+    const frame = (entry) => <Frame snapshot={null} live path="/repos" go={vi.fn()} routes={{}} title={null}><HistoryScreen entry={entry}><div style={{ height: 5000 }} /></HistoryScreen></Frame>;
+    const { rerender, container } = render(frame(first));
     const scroller = () => container.querySelector('.overflow-auto');
+    expect(scroller().scrollTop).toBe(0);
+    rerender(frame(second));
     scroller().scrollTop = 420;
     fireEvent.scroll(scroller());
-    rerender(frame('/inbox'));
+    rerender(frame(first));
     expect(scroller().scrollTop).toBe(0);
-    rerender(frame('/repos'));
+    rerender(frame(second));
     expect(scroller().scrollTop).toBe(420);
   });
 });
