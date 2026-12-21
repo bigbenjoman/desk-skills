@@ -101,6 +101,21 @@ describe('the Workers grid', () => {
     expect(tile.getByText('· opus · high · ben@studia.example')).toBeTruthy();
   });
 
+  it('a tile\'s log box is as tall with no line read as with its four, so a log arriving moves no tile', async () => {
+    const s = grid();
+    await screen.findByText('DS-682');
+    const box = () => document.querySelector('[data-worker="DS-676"] [data-tlog]');
+    const unread = box();
+    // Four 18 px lines, 16 px of padding and the 2 px border.
+    expect(unread.className).toContain('min-h-[90px]');
+    expect([...document.querySelectorAll('[data-tlog]')].every((b) => b.className.includes('min-h-[90px]'))).toBe(true);
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [said('one'), said('two'), said('three'), said('four'), said('five')] });
+    expect(box()).toBe(unread);
+    expect(box().children).toHaveLength(4);
+    expect(box().className).toContain('leading-[18px]');
+    expect([...box().children].every((d) => d.className.includes('truncate'))).toBe(true);
+  });
+
   it('AC3: a worker with no activity for over 10 minutes and two idle passes has an amber border, says it may be stuck, and offers Look closer', async () => {
     const { go } = grid({ workers: [worker('DS-676', { idle_passes: 2, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
     const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));

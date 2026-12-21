@@ -27,6 +27,16 @@ function open(body) {
 afterEach(cleanup);
 
 describe('Decisions', () => {
+  it('the read stamp keeps its place in the header: it comes before the count, which is read later', async () => {
+    open({ since: SINCE, checkin: true, items: TWELVE });
+    const head = screen.getByRole('heading', { level: 1 }).parentElement;
+    const stamp = head.querySelector('.desk-resource-stamp');
+    expect(head.children[1]).toBe(stamp);
+    const count = await screen.findByText('12 since the 08:00 check-in');
+    expect([...head.children].indexOf(stamp)).toBe(1);
+    expect([...head.children].indexOf(count)).toBe(2);
+  });
+
   it('AC5 12 since the 08:00 check-in, grouped by ticket, newest first, each with its question, choice and other options', async () => {
     open({ since: SINCE, checkin: true, items: TWELVE });
     await screen.findByText('12 since the 08:00 check-in');

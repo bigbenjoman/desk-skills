@@ -29,13 +29,44 @@ const TABLE = { '/api/settings/repos': REPOS, '/api/settings/repos/studia__studi
 function appearance(dark) {
   window.matchMedia = vi.fn(() => ({ matches: dark, addEventListener: () => {}, removeEventListener: () => {} }));
 }
-function Harness({ path, get, bridge = null, go = () => {} }) {
+function Harness({ path, get, bridge = null, go = () => {}, snapshot = null }) {
   const prefs = usePrefs(bridge);
-  return <Prefs.Provider value={prefs}><Settings path={path} go={go} get={get} routes={ROUTES} /></Prefs.Provider>;
+  return <Prefs.Provider value={prefs}><Settings path={path} go={go} get={get} routes={ROUTES} snapshot={snapshot} /></Prefs.Provider>;
 }
 
 beforeEach(() => { appearance(false); });
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); delete document.documentElement.dataset.theme; vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('the repo list while it is read', () => {
+  const SNAP = { repos: [{ name: 'studia-web' }, { name: 'studia-zendesk' }], no_batch: ['studia-zendesk', 'ai-agents'] };
+  const held = () => document.querySelectorAll('[data-repo-held]');
+
+  it('holds a row for each repo the snapshot names, each as tall as a repo\'s row, until the list is read', async () => {
+    let answer;
+    const { '/api/settings/repos': list, ...rest } = TABLE;
+    const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
+    render(<Harness path="/settings/install" get={get} snapshot={SNAP} />);
+    const nav = screen.getByRole('navigation', { name: 'Settings' });
+    const install = within(nav).getByRole('button', { name: /Desk install/ });
+    expect(held()).toHaveLength(3);
+    expect([...held()].every((li) => li.className.includes('h-8') && li.parentElement === within(nav).getByRole('list', { name: 'Repos' }))).toBe(true);
+    await act(async () => { answer(); });
+    const row = await within(nav).findByRole('button', { name: 'studia-web' });
+    expect(row.className).toContain('h-8');
+    expect(held()).toHaveLength(0);
+    expect(within(nav).getByRole('button', { name: /Desk install/ })).toBe(install);
+  });
+
+  it('holds none where no snapshot names a repo', () => {
+    render(<Harness path="/settings" get={serve({})} />);
+    expect(held()).toHaveLength(0);
+  });
+
+  it('holds none once the read has failed', async () => {
+    render(<Harness path="/settings" get={vi.fn((url) => (url === '/api/settings/repos' ? json({ error: { message: 'no' } }, 500) : new Promise(() => {})))} snapshot={SNAP} />);
+    await waitFor(() => expect(held()).toHaveLength(0));
+  });
+});
 
 describe('a repo\'s settings', () => {
   it('AC1 shows each row\'s value and meaning, and an unset Jira site as Not set', async () => {

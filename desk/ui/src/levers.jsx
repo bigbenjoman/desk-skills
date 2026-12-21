@@ -9,7 +9,7 @@
 // The window draws its own banner (Banner): late or out of date with Rebuild, which runs levers-view build
 // through desk-ui's rebuild route, and a failed rebuild with Try again. A change levers undo reverses (the
 // page marks it data-undo-repo) gets an Undo, which runs levers undo through the levers route.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
@@ -66,7 +66,8 @@ function useBody(ref, html, hash) {
   const [picked, setPicked] = useState({ html: null, kind: '', ba: false, repo: '' });
   const pick = picked.html === html ? picked : { html, kind: '', ba: false, repo: '' };
   const setPick = (f) => setPicked((x) => ({ ...f(x.html === html ? x : { kind: '', ba: false, repo: '' }), html }));
-  useEffect(() => {
+  // Before the body is painted: a view hidden or a bar sized a frame later moves everything under it.
+  useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
     // The page's markup carries a bar's width as a style attribute, which the CSP refuses from markup.
@@ -175,7 +176,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const { chooseRange, setPick } = useBody(ref, p?.body, hash);
   // Each change levers undo reverses gets its Undo, but one undone on this body.
   const undoKey = (ce) => `${ce.getAttribute('data-undo-repo')}\t${ce.getAttribute('data-undo-lever')}`;
-  useEffect(() => {
+  useLayoutEffect(() => {
     for (const el of ref.current?.querySelectorAll('.ce[data-undo-repo] .cd') ?? []) {
       if (el.querySelector('[data-undo]') || GONE.keys.has(undoKey(el.closest('.ce')))) continue;
       const b = document.createElement('button');

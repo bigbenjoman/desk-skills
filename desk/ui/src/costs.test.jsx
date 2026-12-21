@@ -174,6 +174,34 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(screen.queryByText('Top tickets by tokens')).toBeNull();
   });
 
+  it('while the costs are read, each card under the usage holds its place in its own shape', async () => {
+    let answer = null;
+    const base = (url) => {
+      const u = new URL(url, 'http://desk');
+      if (u.pathname === '/api/costs/callers') return json(CALLERS(Number(u.searchParams.get('days'))));
+      return json({ tokens: { ...WINDOW(14, null), by_day: MODELS(14) }, infra: BILLS, budgets: BUDGETS });
+    };
+    const get = vi.fn((url) => (new URL(url, 'http://desk').pathname === '/api/costs' ? new Promise((ok) => { answer = () => ok(base(url)); }) : Promise.resolve(base(url))));
+    render(<Usage snapshot={{ ...SNAP, subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
+    await waitFor(() => expect(answer).not.toBeNull());
+    const region = (name) => screen.getByRole('region', { name });
+    const holds = (name) => [...region(name).querySelectorAll('.desk-hold')].map((h) => h.className);
+    // The chart: its total's line, the plot at its proportions, its legend's line.
+    expect(holds('Tokens by day').map((c) => /h-\[1lh\]|aspect-\[636\/230\]|h-4/.exec(c)?.[0])).toEqual(['h-[1lh]', 'aspect-[636/230]', 'h-4']);
+    // Top tickets: the 10 rows the server lists at most, 2rem each less the last row's border spacing.
+    const top = region('Top tickets by tokens');
+    expect(top.querySelector('[data-top-held] .desk-hold').style.height).toBe('18rem');
+    // Budgets: one row for the one repo the snapshot names.
+    expect(holds('Budgets')).toHaveLength(1);
+    await act(async () => { answer(); });
+    await screen.findByText(/Tokens 10\.3M/);
+    expect(region('Top tickets by tokens')).toBe(top);
+    expect(document.querySelector('[data-top-held]')).toBeNull();
+    expect(document.querySelectorAll('[data-top]')).toHaveLength(3);
+    expect(region('Tokens by day').querySelector('.desk-hold')).toBeNull();
+    expect(region('Budgets').querySelector('.desk-hold')).toBeNull();
+  });
+
   it('AC6: with no worker finished since the token log began, the chart says so', async () => {
     openUsage({ empty: true });
     expect((await screen.findByText(NO_HISTORY)).textContent).toBe('Token history starts once workers finish. None have since desk was updated.');

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp } from './loading.jsx';
+import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp, fontsReady } from './loading.jsx';
 import { Frame } from './frame.jsx';
 import { Queue } from './queue.jsx';
 import { TicketPage } from './ticket.jsx';
@@ -36,6 +36,25 @@ describe('shared loading states', () => {
     expect(document.querySelector('.desk-field')).toBe(slot);
     expect(slot.style.width).toBe('10ch');
     expect(document.body.innerHTML).not.toMatch(/animate-|transition/);
+  });
+
+  it('fontsReady waits for every bundled face, and no longer than its limit where one never loads', async () => {
+    vi.useFakeTimers();
+    const asked = [];
+    let done = false;
+    await fontsReady({ load: (f) => { asked.push(f); return Promise.resolve([]); } }).then(() => { done = true; });
+    expect(done).toBe(true);
+    expect(asked).toHaveLength(7);
+    expect(asked).toContain('600 13px "Geist Sans"');
+    expect(asked).toContain('500 13px "Geist Mono"');
+    let late = false;
+    fontsReady({ load: () => new Promise(() => {}) }, 300).then(() => { late = true; });
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(late).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(late).toBe(true);
+    await expect(fontsReady({ load: () => Promise.reject(new Error('no face')) })).resolves.toBeUndefined();
+    await expect(fontsReady(null)).resolves.toBeUndefined();
   });
 
   it('keeps zero as a known figure, and an unanswered field has a dash, inline error and retry', () => {

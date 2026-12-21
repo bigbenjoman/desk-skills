@@ -311,7 +311,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
       <div className="flex min-w-0 flex-col gap-4">
         <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
         <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
-        <Budgets read={costs} retry={refreshCosts} />
+        <Budgets read={costs} retry={refreshCosts} repos={repos} />
       </div>
     </div>
   );

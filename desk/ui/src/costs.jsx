@@ -172,7 +172,10 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-const Skeleton = ({ h = 'h-[230px]' }) => <Hold className={`block w-full ${h}`} />;
+const Skeleton = ({ h }) => <Hold className={`block w-full ${h}`} />;
+// The tokens card's body while its read is out, in the body's own shape: the total's line, the chart at
+// its proportions and the legend's line.
+const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="aspect-[636/230] w-full" /><Hold className="h-4 w-80" /></>;
 // A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
 const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
@@ -197,7 +200,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   let body;
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
-    body = !callers ? <Skeleton />
+    body = !callers ? <ChartHold />
       : !callers.by_day ? <Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed>
         : (
           <>
@@ -208,7 +211,7 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
         );
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
-    body = !read ? <Skeleton />
+    body = !read ? <ChartHold />
       : !tk ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
         : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
           : (
@@ -290,13 +293,14 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Each repo's batch budget and how much of it its current batch has used, toned as the usage meters
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
-export function Budgets({ read, retry }) {
+// Until the costs are read, a budget row's place is held for each of `repos`, the repos the snapshot names.
+export function Budgets({ read, retry, repos = [] }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
       <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
-        {!read ? <Skeleton h="h-16" />
+        {!read ? (repos.length ? repos.map((r) => <Hold key={r.slug} className="h-[calc(1lh+0.625rem)] w-full" />) : <Skeleton h="h-16" />)
           : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
@@ -323,14 +327,17 @@ export function Budgets({ read, retry }) {
 
 // The window's tickets by tokens, highest first; one with an unrecorded run reads unknown. A key opens
 // its ticket page only where the server found it in a batch (`open`), so an archived one never 404s.
+// Until the costs are read its place is held at TOP_ROWS rows, the most the server lists.
+const TOP_ROWS = 10;
 export function TopTickets({ read, repos, open }) {
   const top = read?.tokens?.top;
-  if (!top || read.tokens.empty) return null;
+  if (read && (!top || read.tokens.empty)) return null;
   const repoOf = (slug) => repos.find((r) => r.slug === slug) ?? null;
   return (
     <section aria-labelledby="top-tickets" className="rounded-lg border border-border">
       <h2 id="top-tickets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Top tickets by tokens</h2>
-      {!top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
+      {!read ? <div className="p-4" data-top-held=""><Hold className="w-full" style={{ height: `${TOP_ROWS * 2 - 2}rem` }} /></div>
+        : !top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
         <table className="w-full text-[12.5px]">
           <tbody>
             {top.map((x) => (

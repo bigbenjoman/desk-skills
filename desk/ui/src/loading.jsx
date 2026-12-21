@@ -16,6 +16,16 @@ export function useDelay(pending, ms = 300) {
   return pending && shown;
 }
 
+// The faces theme.css bundles. One that loads after the first frame re-flows every line drawn in it.
+const FACES = ['400', '500', '600', '700'].map((w) => `${w} 13px "Geist Sans"`).concat(['400', '500', '600'].map((w) => `${w} 13px "Geist Mono"`));
+// Resolves once the window's fonts are loaded, or after `waitMs` where one does not load.
+export function fontsReady(fonts = globalThis.document?.fonts, waitMs = 300) {
+  if (!fonts?.load) return Promise.resolve();
+  let timer;
+  return Promise.race([Promise.all(FACES.map((f) => fonts.load(f))), new Promise((ok) => { timer = setTimeout(ok, waitMs); })])
+    .catch(() => {}).then(() => { clearTimeout(timer); });
+}
+
 export const isStale = (at, now = Date.now()) => at != null && now - new Date(at).getTime() > FRESH_MS;
 
 export function Hold({ pending = true, className = '', style, children }) {

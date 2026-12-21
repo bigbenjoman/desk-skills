@@ -103,6 +103,25 @@ describe('DS-735 a desk:// link opens its screen', () => {
 });
 
 describe('the title bar, sidebar and status bar', () => {
+  it('a sidebar badge appearing, changing or going leaves its row the same row at the same height', async () => {
+    const s = await open();
+    const inbox = within(nav()).getByRole('button', { name: /^Inbox/ });
+    const workers = within(nav()).getByRole('button', { name: /^Workers/ });
+    const shape = () => [inbox, workers].map((b) => b.className);
+    const before = shape();
+    expect(before.every((c) => /(^| )h-8( |$)/.test(c))).toBe(true);
+    // Each badge sits at the row's end, inside it, so it takes no line of its own.
+    expect(inbox.querySelector('[data-badge="inbox"]').parentElement.className).toContain('ml-auto');
+    s.send('home', { ...fixture(), needs_you: { count: 3, put_off: 0, oldest_at: null }, machine: { running: 0, cap: 30, room: 30, avail_gib: 27.5 } });
+    expect(inbox.querySelector('[data-badge="inbox"]').textContent).toBe('3');
+    expect(workers.querySelector('[data-badge]')).toBeNull();
+    s.send('home', { ...fixture(), needs_you: { count: 0, put_off: 0, oldest_at: null } });
+    expect(inbox.querySelector('[data-badge]')).toBeNull();
+    expect(workers.querySelector('[data-badge="workers"]').textContent).toBe('7');
+    expect(inbox.isConnected && workers.isConnected).toBe(true);
+    expect(shape()).toEqual(before);
+  });
+
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();
     const pill = screen.getByRole('button', { name: /^25 need you · oldest 12d 14h$/ });

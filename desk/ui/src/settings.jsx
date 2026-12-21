@@ -338,9 +338,12 @@ function NavItem({ on, onClick, children, badge = null }) {
 }
 
 // `path` is /settings/<section>; `go` opens another; `get` is the window's fetch.
-export function Settings({ path, go, get, routes }) {
+export function Settings({ path, go, get, routes, snapshot = null }) {
   const s = sectionOf(path);
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
+  const list = useRead(get, '/api/settings/repos');
+  const repos = list.data ?? [];
+  // Until the list is read, a row's place is held for each repo the sidebar names, so Desk install stays put.
+  const held = list.data || list.failed ? 0 : new Set([...(snapshot?.repos ?? []).map((r) => r.name), ...(snapshot?.no_batch ?? [])]).size;
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
   const updates = useRead(get, '/api/meta').data?.updates;
@@ -357,6 +360,7 @@ export function Settings({ path, go, get, routes }) {
         <div className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-fg" id="settings-repos">Repos</div>
         <ul aria-labelledby="settings-repos" className="flex flex-col gap-px">
           {repos.map((r) => <NavItem key={r.slug} on={s.id === 'repo' && s.slug === r.slug} onClick={() => go(`/settings/repos/${encodeURIComponent(r.slug)}`)}>{r.name}</NavItem>)}
+          {Array.from({ length: held }, (_, i) => <li key={i} data-repo-held="" className="flex h-8"><Hold className="w-full" /></li>)}
         </ul>
         <ul className="mt-3 flex flex-col gap-px">
           <NavItem on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>

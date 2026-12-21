@@ -20,6 +20,17 @@ const line = (id) => document.querySelector(`[data-row="${id}"]`);
 afterEach(cleanup);
 
 describe('Health', () => {
+  it('the read stamp keeps its place in the header: it comes before the summary line, which is read later', async () => {
+    open({ at: at(10, 7), rows: [...PASSING, DESK_OK] });
+    const head = screen.getByRole('heading', { level: 1 }).parentElement;
+    expect(sub()).toBeUndefined();
+    const stamp = head.querySelector('.desk-resource-stamp');
+    expect(head.children[1]).toBe(stamp);
+    await screen.findByText('All 8 checks pass · checked 10:07');
+    expect(head.querySelector('.desk-resource-stamp')).toBe(stamp);
+    expect([...head.children].map((c) => (c === stamp ? 'stamp' : c.hasAttribute('data-sub') ? 'sub' : c.tagName))).toEqual(['H1', 'stamp', 'sub']);
+  });
+
   it('AC1 a failing check is the first row: why, how many passes, what it holds, and its fix to copy', async () => {
     const browser = { id: 'browser', name: 'browser', state: 'failed', why: "Playwright can't start Chrome", runs: 3, since: at(9, 58),
       holds: 'holds every spawn in desk-skills', fix: null, run: 'npx playwright install chromium', repos: ['desk-skills'] };

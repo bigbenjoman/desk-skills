@@ -6,10 +6,11 @@ import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Command, clock } from './system.jsx';
 
+// The stamp's place comes before the line, which is read later and varies in length, so it never moves.
 export function PageHead({ title, sub }) {
   return <PaneHead title={title}>
-    {sub && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums" data-sub="">{sub}</span>}
     <ResourceStamp url={title === 'Decisions' ? '/api/decisions' : '/api/health'} />
+    {sub && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums" data-sub="">{sub}</span>}
   </PaneHead>;
 }
 
