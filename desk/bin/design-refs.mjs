@@ -45,10 +45,9 @@ import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
 import { mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
-import { FILE, append, readLog } from './design-refs-log.mjs';
+import { append, readLog } from './design-refs-log.mjs';
 import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, gitErr, gitOut, treeOf } from './desk-design.mjs';
 
-export { FILE, readLog };
 const DAY_MS = 86_400_000;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // Enough to know one open ticket links the artifact: a page with more behind it keeps the ref as well.

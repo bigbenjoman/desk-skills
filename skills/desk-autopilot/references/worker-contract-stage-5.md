@@ -33,8 +33,6 @@ origin with `git-force-with-lease` not `yes` takes `git merge origin/<default>` 
 no force push. Your settings refuse that rebase. Where your prompt names a force-push the person
 approved once, your branch was rebased before that park: bring a moved base in with
 `git merge origin/<default>`, then push with exactly that lease, through `push-retry.mjs` as below.
-Either way, run `desk-design.mjs unshadow` before it and `desk-design.mjs shadow <TICKET>` after it
-(Stage 3 commands file).
 A park asking for a force-push names the SHA it would overwrite: its question gives the exact
 `git push --force-with-lease=<branch>:<sha> origin <branch>`, and `AUTOPILOT_PARK_INPUTS` holds
 `"lease": "<sha>"`, origin's branch as `git rev-parse origin/<branch>` reads it. A yes to that park is

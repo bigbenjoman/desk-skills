@@ -8,8 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep, FILE } from '../desk/bin/design-refs.mjs';
-import { recordShadows } from '../desk/bin/design-refs-log.mjs';
+import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, passSweep } from '../desk/bin/design-refs.mjs';
+import { FILE, recordShadows } from '../desk/bin/design-refs-log.mjs';
 import { keySearch } from '../desk/bin/jira-search.mjs';
 import { scratch } from './scratch.mjs';
 
