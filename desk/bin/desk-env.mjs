@@ -2224,14 +2224,16 @@ function linuxMeminfo() {
     return m.MemTotal ? m : null;
   } catch { return null; }
 }
-// vm_stat's text as bytes: { free, inactive, speculative, purgeable }.
+// vm_stat's text as bytes: { free, inactive, speculative, purgeable, avail }, avail being macOS's
+// available memory, the four added.
 export function parseVmStat(out) {
   const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1] ?? 4096);
   const pages = (label) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0) * pageSize;
-  return {
+  const v = {
     free: pages('Pages free'), inactive: pages('Pages inactive'),
     speculative: pages('Pages speculative'), purgeable: pages('Pages purgeable'),
   };
+  return { ...v, avail: v.free + v.inactive + v.speculative + v.purgeable };
 }
 function macVmStat() {
   try {
@@ -2245,7 +2247,7 @@ export function availableGiB() {
   const m = linuxMeminfo();
   if (m?.MemAvailable) return m.MemAvailable / GiB;
   const v = platform() === 'darwin' ? macVmStat() : null;
-  if (v) return (v.free + v.inactive + v.speculative + v.purgeable) / GiB;
+  if (v) return v.avail / GiB;
   return freemem() / GiB; // last resort; under-reports, which only ever delays a spawn
 }
 export function usedGiB() {

@@ -7,6 +7,7 @@ import {
   RAW_KEEP_DAYS,
   hourlyFile,
   loadTick,
+  machineWorkers,
   parseDf,
   rollup,
   sampleFile,
@@ -51,6 +52,12 @@ const read = (p) => { if (!(p in proc)) throw new Error(`ENOENT ${p}`); return p
 t('AC1 on linux the sample reads /proc and df',
   takeSample({ now: T0, platform: 'linux', proc: '/p', read, run: macRun({ df }), ...fixed }),
   { at: '2026-12-21T09:00:00.000Z', load_1m: 3.25, cores: 12, mem_avail_gb: 6, compressed_gb: 0.25, swap_used_gb: 0.5, disk_free_gb: 100, workers: 3 });
+{
+  const q = (tickets, extra = {}) => ({ slug: 'o__r', q: { tickets: Object.fromEntries(tickets.map(([key, state]) => [key, { key, state }])), ...extra } });
+  const claim = { pid: process.pid, at: new Date().toISOString(), floor: 6 };
+  t('AC2 workers: the running tickets of every readable queue, not a pass\'s claim for slots it has not started, nor a start that never came up',
+    machineWorkers([q([['A-1', 'running'], ['A-2', 'running'], ['A-3', 'done']], { slot_claim: claim }), { ...q([['B-1', 'running'], ['B-2', 'running']]), unstarted: new Set(['B-2']) }, { slug: 'x__y', error: 'unreadable' }]), 3);
+}
 t('AC1 df: the Available column of its last line, in GiB', [parseDf(df), parseDf('Filesystem 1024-blocks Used Available Capacity Mounted on\nmap auto_home 0 0 0 100% /System/Volumes/Data/home'), parseDf('')], [100, 0, null]);
 
 // AC3: a reading that cannot be taken is null, and the rest are kept.

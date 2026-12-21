@@ -11,6 +11,7 @@ import { parseVmStat } from './desk-env.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { leaseDir, sampleLoad } from './leases.mjs';
 import { parseMeminfo } from './machine.mjs';
+import { quantile } from './quantile.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
@@ -39,9 +40,10 @@ export function parseDf(text) {
 }
 
 // The workers running on this computer across every repo's batches (borrow.mjs runningIn: not those in a
-// cloud session); a queue that cannot be read counts none.
+// cloud session, nor a pass's slot claim for workers it has not started yet); a queue that cannot be read
+// counts none.
 export const machineWorkers = (queues = otherQueues({ seen: true })) => queues.filter((o) => !o.error)
-  .reduce((n, o) => n + runningIn(o.q), 0);
+  .reduce((n, o) => n + runningIn(o.q, o.unstarted, { claim: false }), 0);
 
 // One sample of this computer now. `run`, `read`, `cores` and `workers` are tests'; each reading that
 // throws or cannot be parsed is null.
@@ -55,8 +57,7 @@ export function takeSample({ now = Date.now(), platform = process.platform, run 
       ? tryOr(() => {
         const out = run('vm_stat', []);
         if (!/Pages free:/.test(String(out))) return null;
-        const v = parseVmStat(out);
-        return (v.free + v.inactive + v.speculative + v.purgeable) / GIB;
+        return parseVmStat(out).avail / GIB;
       })
       : null;
   return {
@@ -78,13 +79,6 @@ const readLines = (file) => {
 };
 const hourOf = (at) => String(at).slice(0, 13);
 
-const median = (xs) => {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return round2(s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2);
-};
-
 // Each UTC hour of `samples` before `beforeHour` and after `afterHour` (hours as `YYYY-MM-DDTHH`, either
 // may be null), in order: { hour, samples, <measure>: { median, max } }, nulls left out of each figure.
 export function rollup(samples, { afterHour = null, beforeHour = null } = {}) {
@@ -100,7 +94,7 @@ export function rollup(samples, { afterHour = null, beforeHour = null } = {}) {
     const row = { hour, samples: rows.length };
     for (const k of MEASURES) {
       const xs = rows.map((r) => r[k]).filter((v) => typeof v === 'number' && Number.isFinite(v));
-      row[k] = { median: median(xs), max: xs.length ? round2(Math.max(...xs)) : null };
+      row[k] = { median: round2(quantile(xs, 0.5)), max: xs.length ? round2(Math.max(...xs)) : null };
     }
     return row;
   });
