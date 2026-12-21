@@ -1000,7 +1000,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     // Sent to start over (--fresh): the pass then records it on no open PR of its own (pass/stuck-prs.mjs).
     requeued_fresh: fresh || null,
     // Done by another's PR no longer, once sent back for work of its own.
-    spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
+    spine_check: null, spec_check: null, approved: null, approved_at: null, approved_relayed_from: null, done_by: null,
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
     priority_holds: null,
     // So does a sweep's wait for its files (pass.mjs, spawn-order.mjs timedSweepWait).
@@ -2369,16 +2369,19 @@ switch (cmd) {
   // A finished feature spine whose specs passed pass.mjs's check, approved by the person: the spine is
   // done, its PR leaves draft (§3 pr-ready), and it merges under the batch's merge rules, after which
   // what is held behind it is released. answer.mjs never un-parks; this is the orchestrator's decision.
+  // --relayed-from <session>: the approval came relayed from that session, not from the person (wait-graph relay).
   case 'approve': {
     const [key] = args;
-    if (!key) throw new Error('usage: queue.mjs approve <SPINE>');
+    const ri = args.indexOf('--relayed-from');
+    const relayedFrom = ri < 0 ? null : String(args[ri + 1] ?? '').trim();
+    if (!key || key.startsWith('--') || relayedFrom === '') throw new Error('usage: queue.mjs approve <SPINE> [--relayed-from <session>]');
     const t = ticket(q, key);
     const sp = spinePark(t);
     if (sp === 'specs') throw new Error(`${key}'s specs failed the check (${(t.spine_check?.problems ?? []).join('; ')}): no approval. Send it back: queue.mjs reject ${key} "<what to fix>"`);
     if (sp !== 'approval' || t.spine_check?.ok !== true) throw new Error(`${key} is not a feature spine waiting for approval (state ${t.state}${t.park?.question ? `: ${t.park.question}` : ''})`);
     const pr = t.result?.pr;
     if (pr == null) throw new Error(`${key} records no PR to approve`);
-    Object.assign(t, { state: 'done', park: null, approved: true, approved_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+    Object.assign(t, { state: 'done', park: null, approved: true, approved_at: new Date().toISOString(), approved_relayed_from: relayedFrom, updated_at: new Date().toISOString() });
     save(q);
     const held = Object.values(q.tickets).filter((x) => isHeld(x) && blockersOf(x).includes(key)).map((x) => x.key);
     const after = held.length ? `${held.join(', ')} ${held.length > 1 ? 'are' : 'is'} released once it merges` : 'nothing is held behind it';

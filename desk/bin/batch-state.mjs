@@ -827,9 +827,14 @@ function allReads(asked) {
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
+// A park on a design no worker can read and a session can snapshot: a designPark, or such a lane D park.
+export const designHold = (question) => {
+  const q = String(question ?? '');
+  return !!designParkUrls(q)?.length || canvasGapPark(q);
+};
 export function browserStep(question) {
   const q = String(question ?? '');
-  if (designParkUrls(q)?.length || canvasGapPark(q)) return 'read';
+  if (designHold(q)) return 'read';
   if (!BROWSER.test(q)) return null;
   const asked = parkClauses(q).filter((c) => !listTail(c)).join(' ');
   if (BROWSER_WRITE.test(asked)) return 'write';
@@ -1017,11 +1022,6 @@ const LANE_C = /(?<!\b(?:not|from|no longer|than) )\blane C\b/i;
 const LANE_D = /(?<!\b(?:not|from|no longer|than) )\blane D\b/i;
 const NO_CANVAS = /\bcanvas (?:is |was )?not (?:saved|on)\b|\bno saved canvas\b|\blinks no Claude Design canvas\b|\bonly (?:in|design is a) Figma\b/i;
 export const sessionPark = (question) => LANE_C.test(question) || (LANE_D.test(question) && NO_CANVAS.test(question)) || neverStep(question) !== null;
-// A park on a design no worker can read: a designPark, or a lane D park whose canvas is not saved.
-export const designHold = (question) => {
-  const q = String(question ?? '');
-  return !!designParkUrls(q)?.length || (LANE_D.test(q) && NO_CANVAS.test(q));
-};
 
 // A park saying its ticket has no worker work left: it asks for the ticket to leave the queue, or says
 // no worker has anything to do on it. A requeue only parks it again, so drop is its recommendation.

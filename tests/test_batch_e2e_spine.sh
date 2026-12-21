@@ -77,8 +77,10 @@ pass
 check "the reworked spine parks for approval again"             '[ "$(state T-20)" = parked ] && field T-20 park | grep -q "spine awaiting approval"'
 
 # AC4 + AC5: approved, the spine is done and its PR leaves draft; with no merge grant the person merges.
-out=$(node "$B/queue.mjs" approve T-20 2>&1); rc=$?
+check "approve --relayed-from with no session is refused"       '! node "$B/queue.mjs" approve T-20 --relayed-from 2>/dev/null && [ "$(state T-20)" = parked ]'
+out=$(node "$B/queue.mjs" approve T-20 --relayed-from session-abc 2>&1); rc=$?
 check "AC4: approve marks the spine done and undrafts its PR"    '[ "$(state T-20)" = done ] && [ "$(field T-20 approved)" = true ] && grep -q "^pr ready 120 --repo acme/widgets" "$T/gh.log"'
+check "an approval relayed from another session records that session" '[ "$(field T-20 approved_relayed_from)" = "\"session-abc\"" ]'
 check "AC5: with no merge grant, approve asks the person to merge the spine PR" '[ $rc -eq 11 ] && echo "$out" | grep -q "merge PR #120 yourself" && echo "$out" | grep -q "T-21, T-22 are released once it merges"'
 pass
 check "AC5: the pass report asks for the merge too, and the children are not released" '[ $rc -eq 11 ] && echo "$out" | grep -q "T-20: SPINE APPROVED — merge PR #120" && [ "$(state T-21)" = parked ] && echo "$out" | grep -q "WAITING ON MERGE: T-21 (T-20)"'
@@ -94,7 +96,7 @@ pass
 
 # An approved spine sent back again needs a fresh approval, and its PR back in draft.
 out=$(node "$B/queue.mjs" requeue T-20 2>&1)
-check "requeueing an approved spine clears its approval and says its PR left draft" '[ "$(field T-20 approved)" = null ] && echo "$out" | grep -q "gh pr ready 120 --repo acme/widgets --undo"'
+check "requeueing an approved spine clears its approval and says its PR left draft" '[ "$(field T-20 approved)" = null ] && [ "$(field T-20 approved_relayed_from)" = null ] && echo "$out" | grep -q "gh pr ready 120 --repo acme/widgets --undo"'
 # Its worktree holds the spine's unpushed spec commits, which drop refuses to discard: discarded first.
 check "drop refuses a worktree holding unpushed commits, naming it" 'node "$B/queue.mjs" drop T-20 2>&1 | grep -q "$T/wt/T-20 holds work origin does not have (.*commit(s) not pushed" && [ -d "$T/wt/T-20" ]'
 git -C "$T/repo" worktree remove --force "$T/wt/T-20"; q drop T-20

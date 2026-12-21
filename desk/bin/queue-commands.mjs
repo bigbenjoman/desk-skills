@@ -25,7 +25,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   withdraw: [],
   'step-done': [],
   'follow-ran': [],
-  approve: [],
+  approve: ['--relayed-from'],
   reject: [],
   front: ['--placed'],
   move: [],

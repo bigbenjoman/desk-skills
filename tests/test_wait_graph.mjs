@@ -557,6 +557,17 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1806 AC2 the check is the root of those tickets, with its fix', j(g.edgeRoots.map((r) => `${r.id} ${r.count} ${r.fix}`)), j(['health:acme__app:gh 3 gh auth login']));
     t('DS-1806 AC2 negative control: a failing check that holds nothing, a running ticket and another repo give no health edge',
       j(['/s/h\tH-3', '/s/w\tW-1'].map((id) => g.nodes.get(id).edges.length).concat(g.nodes.has('health:acme__app:browser'))), j([0, 0, false]));
+    const newer = { ...batch('acme__app', '/s/h3', {}), health: { at: '2026-12-20T10:00:00.000Z', failing: [], holding: [] }, healthFile: '/s/h3/health.json' };
+    t('DS-1806 AC2 negative control: an older batch\'s record is not read once a newer one holds nothing', buildGraph([h, newer]).edges.filter((e) => e.kind === 'health').length, 0);
+  }
+
+  // A lane D park with no canvas at all has nothing for a session to snapshot: no design edge.
+  {
+    const g = buildGraph([batch('acme__app', '/s/d', {
+      'D-1': { state: 'parked', park: { question: 'lane D — it links no Claude Design canvas', since: AT } },
+      'D-2': { state: 'parked', park: { question: 'lane D — its only design is a Figma frame, which a worker cannot read', since: AT } },
+    })]);
+    t('DS-1806 AC1 negative control: a lane D park with no canvas to snapshot waits on no design node', g.edges.filter((e) => e.kind === 'design').length, 0);
   }
 
   // ---- AC3: needs-you items and put-offs, each to the person or session that acts, from §4 People
@@ -584,9 +595,9 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1806 AC3 so the person holds both', g.edgeRoots.find((r) => r.id === 'person:Ben').count, 3);
     // The rows read from a repo's own config on disk.
     mkdirSync(join(T, 'config', 'repos', 'acme__people'), { recursive: true });
-    writeFileSync(join(T, 'config', 'repos', 'acme__people', 'config.md'), '## 1. Who you are in this repo\n\n| Field | Value |\n|---|---|\n| Name | `Pat Person` |\n\n## 4. People\n\n| Field | Value |\n|---|---|\n| Infra and security owner | `Ivan Ops` |\n| Designer | `none` |\n| Product owner | `you` |\n');
+    writeFileSync(join(T, 'config', 'repos', 'acme__people', 'config.md'), '## 1. Who you are in this repo\n\n| Field | Value |\n|---|---|\n| Name | `Pat Person` |\n| Jira display name | `Patricia Person` |\n\n## 4. People\n\n| Field | Value |\n|---|---|\n| Infra and security owner | `Ivan Ops` |\n| Designer | `none` |\n| Product owner | `you` |\n');
     const od = (await import('../desk/bin/wait-graph.mjs')).onDisk('acme__people', null, join(T, 'people'), { tickets: {} });
-    t('DS-1806 AC3 a batch read from disk carries its repo\'s People rows and the person\'s name', `${od.people['infra-owner']} ${od.me}`, 'Ivan Ops Pat Person');
+    t('DS-1806 AC3 a batch read from disk carries its repo\'s People rows and the person\'s name, §1 Name first as the pass routes',`${od.people['infra-owner']} ${od.me}`, 'Ivan Ops Pat Person');
   }
 
   // ---- AC4: an approval relayed from another session

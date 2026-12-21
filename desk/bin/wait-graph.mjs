@@ -42,7 +42,7 @@ import { batchSkip } from './driver-sweep.mjs';
 import { describeCond, restating } from './clears-when.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { lookup, notNowPath, readRegister } from './not-now.mjs';
-import { ownerOf as roleOwner, peopleRows, stepRole } from './route-step.mjs';
+import { ownerOf as roleOwner, peopleRows, personName, stepRole } from './route-step.mjs';
 import { strongGroups } from './spawn-order.mjs';
 import { DESK_STEP_KINDS } from './step-label.mjs';
 import { prWhy } from './desk-q-model.mjs';
@@ -237,7 +237,7 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   relay       a ticket approved (`approved`) where the approval only came relayed from another session
 //               (`approved_relayed_from`) waits on that session, and on the person for their own
 //   health      each ready ticket (queued or triaged) of a repo waits on each check holding new spawns
-//               in any of its batches' health.json (`holding`), since that check began failing
+//               in the newest health.json of its batches (`holding`), since that check began failing
 //   backlog     a repo's free slot (no ticket of its batches queued, triaged or running) waits on its
 //               backlog where its last intake run admitted none of its candidates (`reasons`: each
 //               one's key, outcome and why), or found none
@@ -405,15 +405,13 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy }) {
   for (const b of batches) byRepo.set(b.repo ?? '', [...(byRepo.get(b.repo ?? '') ?? []), b]);
   for (const [repo, bs] of byRepo) {
     const mine = tickets.filter((n) => !n.outside && n.t && (n.repo ?? '') === repo);
-    const checks = new Map();
-    for (const b of bs) {
-      for (const id of Array.isArray(b.health?.holding) ? b.health.holding : []) {
-        if (typeof id === 'string' && !checks.has(id)) checks.set(id, { source: b.healthFile ?? null, since: b.health.since?.[id] ?? b.health.at ?? null, fix: b.health.fixes?.[id] ?? null });
-      }
-    }
-    for (const [id, c] of checks) {
-      const h = typed(`health:${repo}:${id}`, { kind: 'health', key: `health ${id}`, repo: repo || null, batch: null, check: id, fix: c.fix });
-      for (const n of mine) if (READY.includes(n.t.state)) add(n, { to: h.id, kind: 'health', source: c.source, since: c.since, check: id });
+    // The repo's newest health record across its batches, as desk-ui-health reads it: an older batch's
+    // record may still hold a check that has passed since.
+    const hb = bs.filter((b) => Number.isFinite(Date.parse(b.health?.at ?? ''))).sort((a, b) => Date.parse(b.health.at) - Date.parse(a.health.at))[0];
+    const rec = hb?.health;
+    for (const id of new Set(Array.isArray(rec?.holding) ? rec.holding.filter((x) => typeof x === 'string') : [])) {
+      const h = typed(`health:${repo}:${id}`, { kind: 'health', key: `health ${id}`, repo: repo || null, batch: null, check: id, fix: rec.fixes?.[id] ?? null });
+      for (const n of mine) if (READY.includes(n.t.state)) add(n, { to: h.id, kind: 'health', source: hb.healthFile ?? null, since: rec.since?.[id] ?? rec.at, check: id });
     }
     if (mine.some((n) => BUSY.includes(n.t.state))) continue;
     // The last intake run's candidates are the entries it wrote at its own start time.
@@ -734,8 +732,7 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
   };
   const json = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
   const healthFile = join(stateDir, 'health.json'), intakeFile = join(stateDir, 'intake.json');
-  let me = null;
-  if (repo) try { me = E.repoConfigValue(repo, 'jira-display-name') ?? E.repoConfigValue(repo, 'name') ?? null; } catch { /* no config: the person stays unnamed */ }
+  const me = repo ? personName((id) => E.repoConfigValue(repo, id)) : null;
   return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: repoGate(repo),
     register: reg.ok ? reg.entries : new Map(), registerFile: notNowPath(stateDir), triage,
     people: repo ? peopleRows((id) => E.repoConfigValue(repo, id)) : {}, me,
