@@ -103,12 +103,13 @@ export function readTokenLog(path = tokenLogPath()) {
   return [...rounds.values()];
 }
 
-// The session a worker log ran: its last start's (spawn-worker.sh's desk_spawn line), else its last result
-// event's, else null. Kept per file while its size and time stay the same.
-const sessions = new Map();
-function logSession(path, st) {
-  const seen = sessions.get(path);
-  if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen.session;
+// What one worker log was read as, kept while its size and time stay the same: `session`, the session
+// it ran (its last start's desk_spawn line, else its last result event's, else null), and `line`, its
+// round once read for `repo` (null for only preflights).
+const readLogs = new Map();
+function logRead(path, st) {
+  const seen = readLogs.get(path);
+  if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs) return seen;
   const last = (mark, field) => {
     let found = null;
     for (const l of markedLines(path, mark)) {
@@ -116,9 +117,9 @@ function logSession(path, st) {
     }
     return found;
   };
-  const session = last('"desk_spawn"', 'session') ?? last('"type":"result"', 'session_id');
-  sessions.set(path, { size: st.size, mtimeMs: st.mtimeMs, session });
-  return session;
+  const read = { size: st.size, mtimeMs: st.mtimeMs, session: last('"desk_spawn"', 'session') ?? last('"type":"result"', 'session_id'), line: undefined };
+  readLogs.set(path, read);
+  return read;
 }
 
 // The rounds repo `repo`'s worker logs in `states` (its batches' state folders) hold that `rounds` lack,
@@ -138,15 +139,19 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
       let st;
       try { st = statSync(path); } catch { continue; }
       if (!(st.mtimeMs >= since && st.mtimeMs < until) || !st.size) continue;
-      const session = logSession(path, st);
+      const read = logRead(path, st);
+      const { session } = read;
       if (!session || have.has(`${m[1]}\u0000${session}`)) continue;
-      let text = '';
-      try { text = readLogFile(path); } catch { /* unreadable: an unknown round */ }
-      const line = roundLine({ text, repo, batch: batchOf(state), ticket: m[1], session, round: m[2] ? Number(m[2]) : logRoundOf(path), at: new Date(st.mtimeMs) });
+      if (read.line === undefined || read.repo !== repo) {
+        let text = '';
+        try { text = readLogFile(path); } catch { /* unreadable: an unknown round */ }
+        read.repo = repo;
+        read.line = roundLine({ text, repo, batch: batchOf(state), ticket: m[1], session, round: m[2] ? Number(m[2]) : logRoundOf(path), at: new Date(st.mtimeMs) });
+      }
       // Only preflights: the spawn after them was refused, so no session ran.
-      if (!line) continue;
+      if (!read.line) continue;
       have.add(`${m[1]}\u0000${session}`);
-      out.push(line);
+      out.push(read.line);
     }
   }
   return out;

@@ -2294,7 +2294,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       const [{ tokensView }, { billsJson }, { allBatches }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), import('./batches.mjs')]);
       const now = clock();
-      const tokens = tokensView({ repo, days, now, statesOf: (slug) => allBatches(slug).map((b) => b.state) });
+      // A repo whose batches can't be listed reads from its token log alone.
+      const statesOf = (slug) => { try { return allBatches(slug).map((b) => b.state); } catch { return []; } };
+      const tokens = tokensView({ repo, days, now, statesOf });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
