@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { postMergeScan, readPostMerge, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
 import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
+import { graphqlDeploys } from './lib/gh_deploys.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -167,7 +168,8 @@ t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} $
 // Listing deployments starts no page once the budget has run out.
 {
   let pagesRead = 0;
-  const gh = () => { pagesRead++; return JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: pagesRead * 1000 + i, created_at: iso(NOW - i * 60_000) }))); };
+  const all = Array.from({ length: 300 }, (_, i) => ({ id: 1000 + i, sha: sha(1), environment: 'production', created_at: iso(NOW - i * 60_000), statuses: [] }));
+  const gh = (args) => { pagesRead++; return graphqlDeploys(args, all); };
   let threw = null;
   try { ghDeploys('o/r', tmp, gh).list('production', iso(NOW - 100 * H), () => pagesRead >= 2); } catch (e) { threw = e; }
   t('AC1 a deployment listing stops between pages at the budget', `${threw instanceof PastBudget} ${pagesRead}`, 'true 2');
