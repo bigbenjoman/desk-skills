@@ -473,6 +473,33 @@ sed '/HELD with no clean review at its head/,/return 1/s/next_release "\$n"; ret
 out=$(turn_kept "$T/driver-held.sh")
 check "DS-1557 AC2: that check fails on a return with neither" '[ "$(printf "%s\n" "$out" | grep -c "return 1")" = 1 ]'
 
+# ---- DS-1822: a PR stuck first in order is passed over, and the PRs behind it still merge -------------
+# #1950 is first, clean-reviewed and BEHIND, its update asked at its head and no new head coming: it keeps
+# the turn, so #1951 waits behind it, until it has held the turn for MERGE_DRIVER_HEAD_TURN_SECS.
+turn_prs BEHIND lint SUCCESS "$CLEAN" BEHIND; rm -f "$SD"/turn-195*; touch "$SD/updated-1950-$SHA950"; turn_loop
+check "DS-1822 AC4 loop 1: the stuck first PR keeps its turn, and the PR behind it waits" \
+  '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND; update already requested at e95000000 — waiting for it" && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)" && [ "$(cut -d" " -f1 "$SD/turn-1950")" = "$SHA950" ]'
+echo "$SHA950 $(( $(date +%s) - 1801 ))" > "$SD/turn-1950"; : > "$T/gh.log"; turn_loop
+check "DS-1822 AC1 loop 2: past MERGE_DRIVER_HEAD_TURN_SECS at one head, it is HELD as blocking, naming it" \
+  'echo "$out" | grep -qF "#1950 HELD as blocking: it has been first in order at e95000000 since " && echo "$out" | grep -qF "past MERGE_DRIVER_HEAD_TURN_SECS=1800, so it is passed over until it gets one — the next ready PR takes its turn" && [ "$(cut -d" " -f3 "$SD/turn-1950")" = passed ]'
+check "DS-1822 AC1 loop 2: and the next ready PR takes the turn and is updated" '[ "$(ups 1950)" = 0 ] && [ "$(ups 1951)" = 1 ] && ! echo "$out" | grep -qF "(#1950 is first)"'
+# #1951's update gives it a new head, green, clean-reviewed and confirmed a loop ago; #1950 is still stuck.
+SHA951B=e951b00000000000000000000000000000000000
+vp 1951 "$SHA951B" "$CLEAN"; setsha 1951 e951b
+jq '."1951".mergeState = "CLEAN"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+echo "$SHA951B 1" > "$SD/green-1951"; : > "$T/gh.log"; turn_loop
+check "DS-1822 AC4 loop 3: the PR behind the stuck one merges, two loops after the turn passed it" '[ "$(merged)" = 1951 ] && echo "$out" | grep -q "#1951 MERGED" && [ "$(cut -d" " -f3 "$SD/turn-1950")" = passed ]'
+# A new head on #1950 starts its time again, and it takes the turn once more.
+vp 1950 e950b00000000000000000000000000000000000 "$CLEAN"; setsha 1950 e950b
+jq '."1951".draft = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; : > "$T/gh.log"; turn_loop
+check "DS-1822 AC1: a new head on the passed PR takes the turn again, and it is updated" \
+  '[ "$(ups 1950)" = 1 ] && [ "$(cut -d" " -f1 "$SD/turn-1950")" = e950b00000000000000000000000000000000000 ] && [ -z "$(cut -d" " -f3 "$SD/turn-1950")" ] && ! echo "$out" | grep -q "HELD as blocking"'
+# Passed over with no other ready PR to take the turn, it gets the turn back on the next loop.
+echo "e950b00000000000000000000000000000000000 $(( $(date +%s) - 1801 )) passed" > "$SD/turn-1950"; : > "$T/gh.log"; turn_loop
+check "DS-1822: passed over with nothing else to take the turn, its record is dropped" 'echo "$out" | grep -qF "#1950 HELD as blocking" && [ ! -e "$SD/turn-1950" ]'
+turn_loop
+check "DS-1822: so on the next loop it holds the turn afresh" '! echo "$out" | grep -qF "HELD as blocking" && [ "$(cut -d" " -f1 "$SD/turn-1950")" = e950b00000000000000000000000000000000000 ] && [ $(( $(date +%s) - $(cut -d" " -f2 "$SD/turn-1950") )) -lt 1800 ] && [ -z "$(cut -d" " -f3 "$SD/turn-1950")" ]'
+
 # Red only on a known flaky check the waiver covers (reruns spent), a BEHIND PR takes its turn as a green one.
 SHA921=e921000000000000000000000000000000000000
 jq --arg s "$SHA921" '. + { "1921": { head: "fix/T-921", base: "main", sha: $s, state: "open", draft: false, mergeState: "BEHIND", files: ["src/q.ts"],

@@ -72,7 +72,7 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     const s = server();
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path={`/inbox/${encodeURIComponent('studia-web:SV-4003:parked')}`} />);
     await waitFor(() => expect(detail()).not.toBeNull());
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
     expect(within(detail()).getAllByText('SV-4003').length).toBeGreaterThan(0);
     expect(row('SV-4003').getAttribute('aria-selected')).toBe('true');
   });
@@ -135,7 +135,7 @@ describe('the Inbox list', () => {
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
     expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
     expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('DS-736 a route naming a ticket not in the list opens the Inbox as it is', async () => {
@@ -143,7 +143,7 @@ describe('the Inbox list', () => {
     const go = vi.fn();
     window.innerWidth = 1440;
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999/parked" />);
-    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
+    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox', { replace: true }));
     expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
     expect(screen.queryByRole('article')).toBeNull();
   });
@@ -163,7 +163,7 @@ describe('the Inbox list', () => {
     expect(go).not.toHaveBeenCalled();
     await act(async () => { answer(json(s.list)); });
     expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
@@ -1253,7 +1253,7 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     await waitFor(() => expect(rows().length).toBe(1));
     expect(row('DS-651')).toBeTruthy();
     expect(screen.getByLabelText('Repo').value).toBe('desk-skills');
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('AC5 o on SV-3844\'s detail opens the Start sheet in a side panel, and the item\'s question stays visible', async () => {
