@@ -376,22 +376,22 @@ for (const [was, behind] of [[DESK, false], [OLD, true]]) {
   t('AC3 one send was tried', calls().length, 1);
 }
 
-// AC3: a session on a login at its limit is sent nothing and given up on.
+// AC1: a session on a login at its limit is sent nothing until that login's reset, and never given up on
+// for a writer on another Claude login: the try stays queued for its own session.
 {
   const { ctx, rec } = cloudCtx(stateDir(), { cloudLoginPast: () => 'login main is at the weekly usage limit' });
   sendCloudFix(ctx, { key: 'K-5', branch: 'task/K-5-x', cloud: cloudOf('K-5'), fix });
-  t('AC3 a session past its share is recorded abandoned with no send error, as at the merge-base', at(rec.q),
-    at([['set', 'K-5', `cloud=${j({ ...cloudOf('K-5'), abandoned_at: 'x' }).replace('"x"', '"2000-01-01T00:00:00.000Z"')}`]]));
-  t('AC3 and sends nothing', `${rec.running.length} ${calls().length}`, '0 0');
-  t('AC3 said as a step', rec.waits[0]?.[0], 'step');
+  t('AC1 a session past its share is not given up on: nothing is written', j(rec.q), '[]');
+  t('AC1 and sends nothing', `${rec.running.length} ${calls().length}`, '0 0');
+  t('AC1 said as waiting for the usage reset, naming its limit', j([rec.waits[0]?.[0], rec.waits[0]?.[1].includes('login main is at the weekly usage limit') && rec.waits[0]?.[1].endsWith('It stays queued for that session until the limit lifts')]), j(['usage-reset', true]));
 }
-// DS-1724: a session an older desk started on a Claude fallback login is sent nothing and given up on.
+// AC2: a session an older desk started on a Claude fallback login, not at a limit, is sent its try as
+// any other, on its own login.
 {
   const { ctx, rec } = cloudCtx(stateDir());
   const c = { ...cloudOf('K-5'), login: { ...cloudOf('K-5').login, name: 'spare', config_dir: join(T, 'spare'), fallback: true } };
   sendCloudFix(ctx, { key: 'K-5', branch: 'task/K-5-x', cloud: c, fix });
-  t('DS-1724 a session on a retired fallback is recorded abandoned', at(rec.q), at([['set', 'K-5', `cloud=${j({ ...c, abandoned_at: 'x' }).replace('"x"', '"2000-01-01T00:00:00.000Z"')}`]]));
-  t('DS-1724 and sends nothing, naming why', `${rec.running.length} ${calls().length} ${rec.waits[0]?.[1].includes('login spare was a Claude fallback desk no longer uses')}`, '0 0 true');
+  t('AC2 a session on a retired fallback is not given up on, and its try is sent', `${rec.q.some((x) => String(x).includes('abandoned_at'))} ${rec.running.length} ${calls().length}`, 'false 1 1');
 }
 
 // AC4: a cloud ticket given up on is marked abandoned and listed for the person to archive.

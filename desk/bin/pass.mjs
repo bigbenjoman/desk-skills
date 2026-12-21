@@ -6475,7 +6475,6 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
       landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
-        if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
         endTry(a.outcome, a.path, a.extra);
         recordBaseStopRow(BASE_FIX_KEY, sid, { outcome: a.outcome, extra: a.extra, reaped: a.reaped === true });

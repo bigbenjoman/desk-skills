@@ -216,19 +216,12 @@ export function* decideBaseSync(s) {
     // as no marker. Once per limit: a resume that ends before the model answers, with no new rejection,
     // leaves the same count of limits in the log, and then ends the try as any other exit.
     const awaitsLift = exited && !!atLimit && bf.resume_limits !== usage.limits.length;
-    // A try's session gone at a limit that has not lifted, on a login new work no longer starts on (the
-    // repo's subscription changed): waiting there holds the base worktree, and with it the sync and every spawn
-    // it holds, until that login's reset, days off for a weekly limit. The try ends instead, spending
-    // none (base-fix.mjs countedTry), and a new one starts on the login new work starts on: for a merge
-    // try at the next conflict this pass meets, and for an epic PR review or promotion check try at the
-    // same head, which the ended try does not count as tried. One whose limit lifted is resumed there
-    // instead (resumeBaseFix), and a resume that login refuses again, at that limit or another its log
-    // does not name, ends the try the same way in the same pass (pass/start-basefix.mjs).
+    // A try's session gone at a limit that has not lifted waits for that login's reset, whichever login
+    // new work starts on now: ending it so a new try starts on another Claude login would carry the work
+    // around the limit. One whose limit lifted is resumed there (resumeBaseFix).
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
     const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
-    const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
-    const outcome = movedOff ? `exited at ${limitName(atLimit.type)}${untilText(atLimit)} on ${loginText(from)}, which new work has moved off, so it ends`
-      : awaitsLift ? null
+    const outcome = awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
         : reg.read && (said || exited) ? baseFixOutcome(markers)
           : null;
@@ -240,12 +233,10 @@ export function* decideBaseSync(s) {
       // so the next one starts its tries afresh (base-fix.mjs liveTries).
       const trying = bf.tries?.[bf.tries.length - 1];
       const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
-      const extra = { ...(lockWait ? { lock_wait: true } : movedOff ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
-      // A try moved off its login carries the limit it was paused at, which the pass notes for that login
-      // (usage-probe.mjs noteLimit), as for a ticket's worker moved off it.
-      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(movedOff ? { left: { login: from, limit: atLimit } } : {}), ...(pid && !s.dry ? { reaped: true } : {}) };
+      const extra = { ...(lockWait ? { lock_wait: true } : {}), ...(landed ? { landed: true } : {}) };
+      bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(pid && !s.dry ? { reaped: true } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
-      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : movedOff ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
+      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
       baseFixLive = true;
       // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
@@ -262,7 +253,6 @@ export function* decideBaseSync(s) {
       if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
-        // Alone on the repo's login: a try on another login has ended above.
         if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
         yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does.

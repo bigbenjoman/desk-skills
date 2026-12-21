@@ -63,20 +63,18 @@ stopped(){
   limit_event "$(( $(date +%s) + 3600 ))"; age_log
   echo "$on $(( $(date +%s) + 3600 ))" > "$LIM"
 }
-# A conflict fix try gone at its login's limit, while new work starts on another login: its try ends,
-# spending none, and the base syncs on the login new work starts on.
+# AC1: a conflict fix try gone at its login's limit, while new work starts on another login, waits for
+# that login's reset: its try is never ended so a new one starts on another Claude login.
 logins default b; stopped m1conflict conflict; pass
-check "DS-1057 a conflict try gone at b's limit, the default with room, ends rather than waiting on b" \
-  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
-# DS-1127 AC3, for an epic PR review try: login b at its limit, the default login with room. Waiting on b
-# would hold the base until b's reset, so the try ends as a merge try does, spending none (base-fix.mjs
-# prTryCall starts the next at the same head), and its session is never resumed on b.
+check "AC1 a conflict try gone at b's limit, the default with room, waits on b rather than ending" \
+  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"exited at the 5-hour usage limit until "*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"which new work has moved off"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
+# AC1, for an epic PR review try: it waits on b too, and once b's limit lifts its own session resumes there.
 logins default b; stopped m1review review; pass
-check "DS-1127 AC3 review: a review try gone at b's limit, the default with room, ends rather than waiting on b" \
-  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"base epic PR review: try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
+check "AC1 review: a review try gone at b's limit, the default with room, waits on b rather than ending" \
+  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"epic PR review try 1 of 2 in "*" exited at the 5-hour usage limit until "*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"which new work has moved off"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
 : > "$LIM"; limit_event "$(( $(date +%s) - 60 ))"; age_log; pass
-check "DS-1127 AC3 review: once b's limit lifts, the ended try's session is not resumed there" \
-  '! grep -q "RESUME session=sid-old" "$T/spawns" && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != sid-old ]'
+check "AC1 review: once b's limit lifts, the try's own session resumes on b" \
+  'grep -q "^base-feat-x .*RESUME session=sid-old" "$T/spawns" && [[ "$out" == *"base-feat-x resumed"*"login=b"* ]]'
 for kind in conflict review; do
   # One login: it is held and resumed exactly as before.
   logins default; stopped "m5$kind" "$kind" "$LD"; pass
@@ -92,7 +90,7 @@ check "DS-620 a base worker paused on the repo's login holds the batch, with the
   '[ "$(grep -c "^T-1 " "$T/spawns")" = 0 ] && [ "$(jq -r ".tickets[\"T-1\"].state" "$DESK_QUEUE")" = triaged ] && [ "$(jq -r .usage_hold.preflight "$DESK_QUEUE")" = null ] && [ "$(jq -r .usage_hold.resets_at "$DESK_QUEUE")" != null ]'
 logins default b; stopped m8 conflict; node "$B/queue.mjs" set-batch feature=false >/dev/null; rm -f "$C/state/feature.json"; pass
 check "DS-620 a base worker paused on a login that is not the repo's holds nothing else" \
-  '[ "$(grep -c "^T-1 " "$T/spawns")" = 1 ] && [ "$(jq -r .usage_hold "$DESK_QUEUE")" = null ] && [[ "$out" == *"which new work has moved off"* ]]'
+  '[ "$(grep -c "^T-1 " "$T/spawns")" = 1 ] && [ "$(jq -r .usage_hold "$DESK_QUEUE")" = null ] && [[ "$out" == *"on login b (session sid-old): it resumes its own session there once the limit lifts"* ]]'
 unset DESK_SUBSCRIPTIONS; rm -f "$LIM"; probe_off
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
 if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1 \$2 \${AUTOPILOT_BRANCH:-} \${AUTOPILOT_TASK:-}\${AUTOPILOT_RESUME:+RESUME session=\$3 \$AUTOPILOT_RESUME}" >> "$T/spawns"; echo "[spawn] ticket=\$1"; fi
