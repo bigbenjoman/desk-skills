@@ -601,6 +601,18 @@ q set CW-43 state=running stage=cloud result.pr=83 "cloud=$cw43_cloud"
 echo '{"number":83,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-43","title":"feat: CW-43","url":"u","createdAt":"2026-11-20T10:00:00Z","comments":[]}' > "$T/cloud-fixpr.json"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC1 a quiet session at its login's limit waits for that reset, not for a new writer" '[ "$(field CW-43 state)" = "\"running\"" ] && [ "$(field CW-43 cloud.abandoned_at)" = null ] && echo "$out" | grep -F "CW-43: its fix try 1 of 2 out to cloud session" | grep -F "but its login b is " | grep -qF "so it waits for that reset rather than going to a new writer"'
+check "DS-1838 AC1 the reset it waits for is kept on the try" '[ "$(field CW-43 cloud.fix.held_until | tr -d "\"" | cut -c1-2)" = 20 ]'
+# b's limit has lifted. The window a sent fix is given runs from that reset, not from the send, so the
+# first pass after it does not hand the try to a new writer on c; a full window on from the reset does.
+b_usage(){ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+  five_hour: { utilization: +process.argv[1], resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' "$1" > "$T/usage-fb/probe.b.log"; }
+cw43_held(){ q set CW-43 "cloud=$(field CW-43 cloud | jq -c --argjson ago "$1" '.fix.held_until = (now - $ago | todate)')"; }
+b_usage 0.1; cw43_held 600
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 the first pass after that reset still waits on the session: its window runs from the reset" '[ "$(field CW-43 state)" = "\"running\"" ] && [ "$(field CW-43 cloud.abandoned_at)" = null ] && [ "$(field CW-43 cloud.fix.try)" = 1 ] && echo "$out" | grep -F "CW-43: its fix try 1 of 2 is out to cloud session" | grep -qF "its window runs from there"'
+cw43_held 10800
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 quiet for a full window after the reset, it is counted gone" '[ "$(field CW-43 cloud.abandoned_at)" != null ] && echo "$out" | grep -F "CW-43: its fix try 1 of 2 out to cloud session" | grep -qF "since its login'"'"'s limit lifted"'
 q set CW-43 state=done; rm -f "$T/cloud-fixpr.json"
 rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
@@ -665,6 +677,21 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 the next pass, within the wait, sends no second follow-up" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
 cl_quiet CW-13; out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 an hour on with no push, it is sent a second" '[ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ]'
+# DS-1838 AC1: its follow-ups run out while its login b is at its limit and new work runs on c. It waits
+# for b's reset rather than moving to this computer, and once the limit lifts its last follow-up is sent
+# again, so it has the full wait on its own login.
+cw13_login=$(field CW-13 cloud.login)
+mkdir -p "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"; cp "$HOME/.claude.json" "$HOME/.claude-logins/b/.claude.json"; cp "$HOME/.claude.json" "$HOME/.claude-logins/c/.claude.json"
+cl_quiet CW-13; b_usage 1
+q set CW-13 "cloud=$(field CW-13 cloud | jq -c --arg d "$HOME/.claude-logins/b" '.login = { name: "b", email: "b@example.com", config_dir: $d }')"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 an idle unfinished session at its login's limit waits for that reset, not moved to this computer" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ] && [ "$(field CW-13 cloud.unfinished.held_until)" != null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && echo "$out" | grep -F "CW-13: cloud session" | grep -F "but its login b is " | grep -qF "so it waits for that reset rather than moving to this computer"'
+b_usage 0.1
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 once that limit lifts its last follow-up is sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 3 ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ] && echo "$out" | grep -qF "sent follow-up 2 of 2 with the check results"'
+q set CW-13 "cloud=$(field CW-13 cloud | jq -c --argjson l "$cw13_login" '.login = $l')"
+head -2 "$T/cloud-sent" > "$T/cloud-sent.2"; mv "$T/cloud-sent.2" "$T/cloud-sent"
+rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 cl_quiet CW-13; rm -f "$T/cloud-prompt"; out=$(node "$B/pass.mjs" 2>&1)
 # issue-1689 AC3: after its follow-ups run out it is moved to this computer, pinned local, rather than
 # parked or started in another cloud session, and a local worker goes on from the PR's branch.

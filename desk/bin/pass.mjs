@@ -1969,7 +1969,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // What pass/start-cloud.mjs reads off the context besides, each read at the call, as this pass declares
 // some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  PASS_AT, sh, leverFor, cloudLoginPast, lateCloudPush,
+  PASS_AT, sh, leverFor, cloudLoginPast, cloudLoginHold, lateCloudPush,
   cloudEtaOf: (t) => cloudEtaOf(CTX, t),
   get REPO_LOGIN() { return REPO_LOGIN; },
   get cloudEnv() { return cloudEnv; },
@@ -2572,13 +2572,15 @@ const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.lo
 // Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null
 // (issue-1965): its login is not the one new work starts on (REPO_LOGIN), and its newest reading has it at
 // a limit. Another login with no reading is not held, and with no login for new work (REPO_LOGIN null)
-// nothing is.
-function cloudLoginPast(c) {
+// nothing is. cloudLoginHold gives the same answer with the reset it waits for:
+//   -> { why, until: ISO time of that reset } | null
+function cloudLoginHold(c) {
   const login = cloudLoginOf(c);
   if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;
   const w = fullWindow(loginReading(login), Date.now());
-  return w ? `login ${login.name} is at ${limitName(w.type)}${untilText(w)}` : null;
+  return w ? { why: `login ${login.name} is at ${limitName(w.type)}${untilText(w)}`, until: new Date(w.resetsAt * 1000).toISOString() } : null;
 }
+function cloudLoginPast(c) { return cloudLoginHold(c)?.why ?? null; }
 
 // Deletes `branch` on origin, pinned to `sha`, where config §3 branch-delete is `yes`.
 //   -> null once deleted, else a clause saying it was left or why deleting it failed

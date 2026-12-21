@@ -248,17 +248,28 @@ export function cloudFixPr(ctx, t, c, where) {
   const given = cloudFixWait(cloudEtaOf(ctx, t));
   const reply = cloudFixReply({ comments: v.comments, reviews: v.reviews, opener: c.opener, since: f.sent_at });
   const replied = reply ? `, its last reply at ${reply}` : '';
-  const waited = Date.now() - Date.parse(reply ?? f.sent_at);
+  // A session whose login is at a limit cannot work until that login's reset, so its window starts over
+  // there: the reset is kept on the try (`fix.held_until`) whenever a pass finds the login at its limit,
+  // within the window or past it, and the wait is measured from it once it has passed (from this pass,
+  // where the limit lifted before it). Otherwise the first pass after the reset would hand the try on.
+  const now = Date.now();
+  const hold = ctx.cloudLoginHold(c);
+  if (hold && hold.until !== f.held_until && !DRY) q('set', t.key, `cloud=${JSON.stringify({ ...c, fix: { ...f, held_until: hold.until } })}`);
+  const lifted = hold ? NaN : Math.min(Date.parse(f.held_until ?? ''), now);
+  const last = Date.parse(reply ?? f.sent_at);
+  const sinceLift = Number.isFinite(lifted) && !(lifted < last);
+  const waited = now - (sinceLift ? lifted : last);
   if (!(waited > given)) {
-    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, Date.now() - Date.parse(f.sent_at)) || 0)} since it was sent${replied})`);
+    const back = sinceLift ? `; its login's limit lifted ${wallTime(waited)} ago, and its window runs from there` : '';
+    report.quiet.push(`${t.key}: its ${label} is out to cloud session ${where}, no push to PR #${f.pr} yet (${wallTime(Math.max(0, now - Date.parse(f.sent_at)) || 0)} since it was sent${replied}${back})`);
     return null;
   }
-  const quiet = reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
+  const quiet = sinceLift ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its login's limit lifted`
+    : reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
   // A session quiet because its login is at a limit waits for that login's reset: a new writer would run
   // on another Claude login.
-  const past = ctx.cloudLoginPast?.(c);
-  if (past) {
-    report.quiet.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}, but its ${past}, so it waits for that reset rather than going to a new writer`);
+  if (hold) {
+    report.quiet.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}, but its ${hold.why}, so it waits for that reset rather than going to a new writer`);
     return null;
   }
   if (DRY) { report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet} (dry run: nothing recorded)`); return null; }
@@ -335,13 +346,19 @@ export function cloudUnfinished(ctx, t, c, pr, view, mark, where) {
   const last = (view.commits ?? []).at(-1);
   const head = view.headRefOid ?? last?.oid ?? null;
   const pushedAt = last?.committedDate ?? last?.authoredDate ?? pr.createdAt ?? null;
-  const d = cloudIdle({ prior: c.unfinished ?? null, pr: pr.number, head, pushedAt, checks });
+  // A session held at its login's limit (`unfinished.held_until`, below) could not answer its last
+  // follow-up. Once that limit has lifted, the follow-up is counted unsent, so it is sent again and the
+  // session has its full wait on its own login before it is moved.
+  const hold = ctx.cloudLoginHold(c);
+  const { held_until: heldUntil, ...was } = c.unfinished ?? {};
+  const prior = !c.unfinished ? null : heldUntil && !hold ? { ...was, sent: Math.max(0, (Number(was.sent) || 0) - 1) } : c.unfinished;
+  const d = cloudIdle({ prior, pr: pr.number, head, pushedAt, checks });
   const keep = (record) => q('set', t.key, 'stage=cloud', `branch=${pr.headRefName}`, `cloud=${JSON.stringify({ ...c, unfinished: record })}`);
   const idle = `idle since ${d.record.pushed_at ?? 'its PR opened'}`;
-  const past = d.act === 'park' ? ctx.cloudLoginPast?.(c) : null;
-  if (past) {
+  if (hold && d.act === 'park') {
     // Idle at its login's limit: it waits for that reset, since a local worker would run on another login.
-    sayWait('usage-reset', `${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}) and is ${idle}, but its ${past}, so it waits for that reset rather than moving to this computer`);
+    if (!DRY && d.record.held_until !== hold.until) keep({ ...d.record, held_until: hold.until });
+    sayWait('usage-reset', `${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}) and is ${idle}, but its ${hold.why}, so it waits for that reset rather than moving to this computer`);
     return;
   }
   if (d.act === 'park') {
