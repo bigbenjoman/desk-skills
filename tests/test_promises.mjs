@@ -17,6 +17,7 @@ import {
   check,
   filedAs,
   findingsFor,
+  ghJson,
   lineTime,
   parseSpan,
   readWatch,
@@ -32,7 +33,6 @@ import {
 } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 import {
-  chmodSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -880,18 +880,20 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     check([flow('pr-images')], { ...sctx, gh: (a) => { reads.push(a.slice(0, 2).join(' ')); return a[1] === 'list' ? [{ ...svPr, body: 'none' }] : null; }, uploads: () => [] }, T25);
     t('DS-1821 AC2 naming why reads each PR body from the one open-PR list, with no read per PR', reads, ['pr list']);
     // The list as the real gh reader takes it, over Node's 1 MiB default output buffer: bodies make it large.
-    const ghBin = scratch('promises-gh-');
+    // The spawn stands in for spawnSync as Node runs it, cutting output past maxBuffer (1 MiB unset) with
+    // ENOBUFS, so the suite starts no process (test_scope_sections.mjs keeps an L1 suite to its own).
     const filler = Array.from({ length: 400 }, (_, i) => ({ number: 2000 + i, title: `other ${i}`, headRefName: `fix/other-${i}`, body: 'x'.repeat(4096) }));
-    writeFileSync(join(ghBin, 'list.json'), JSON.stringify([{ ...svPr, body: 'none' }, ...filler]));
-    writeFileSync(join(ghBin, 'gh'), `#!/bin/sh\ncat '${join(ghBin, 'list.json')}'\n`);
-    chmodSync(join(ghBin, 'gh'), 0o755);
-    const path = process.env.PATH;
-    process.env.PATH = `${ghBin}:${path}`;
-    try {
-      const big = check([flow('pr-images')], { ...sctx, gh: undefined, uploads: () => [] }, T25)[0];
-      t('DS-1821 AC2 an open-PR list with bodies over 1 MiB is still read, not left unread',
-        [big.state, big.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)], ['never', ['SV-1682 #1700: PR #1700\'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them']]);
-    } finally { process.env.PATH = path; }
+    const out = JSON.stringify([{ ...svPr, body: 'none' }, ...filler]);
+    const spawn = (cmd, args, opts) => {
+      const max = opts?.maxBuffer ?? 1024 * 1024;
+      if (cmd !== 'gh' || args[1] !== 'list') return { status: 1, stdout: '' };
+      return out.length > max ? { status: null, stdout: out.slice(0, max), error: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }) } : { status: 0, stdout: out };
+    };
+    t('DS-1821 AC2 the list the reader is given is over 1 MiB', out.length > 1024 * 1024, true);
+    t('DS-1821 AC2 Node\'s default buffer would cut it off', spawn('gh', ['pr', 'list'], {}).status, null);
+    const big = check([flow('pr-images')], { ...sctx, gh: (a) => ghJson(a, spawn), uploads: () => [] }, T25)[0];
+    t('DS-1821 AC2 an open-PR list with bodies over 1 MiB is still read, not left unread',
+      [big.state, big.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)], ['never', ['SV-1682 #1700: PR #1700\'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them']]);
   }
   // DS-1821 AC2, no PR: a ticket a queue holds live with no PR recorded, and none open, is named with why.
   {
