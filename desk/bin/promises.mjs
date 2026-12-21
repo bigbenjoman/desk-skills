@@ -145,6 +145,9 @@ const MACHINE_LOGS = ['<autopilot>/*/supervisor.log', '<autopilot>/*/batches/*/s
 const INSTALLED = { kind: 'file', path: '<desk>/installed.json' };
 // A session's loop record, the standing batch's and each named batch's (loop-tick.mjs TICK_FILE).
 const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'];
+// The findings log and its runs log, the standing batch's and each named batch's (findings-log.mjs).
+const FINDINGS_LOGS = ['<state>/findings.jsonl', '<state>/batches/*/findings.jsonl'];
+const FINDINGS_RUNS = ['<state>/findings-runs.jsonl', '<state>/batches/*/findings-runs.jsonl'];
 // The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
 // throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
@@ -172,7 +175,10 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"free_slot":true', repeats: true },
     when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE] } },
   { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md "filing its own findings"',
-    window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
+    // A run is due only while a finding waits (findings-log.mjs due), so it is owed from the first finding
+    // since the last run; an admit retry also writes the runs log, so only a run's own line is evidence.
+    window: '2d', evidence: { kind: 'log', path: FINDINGS_RUNS, pattern: '"kind":"run"', words: 'a filing run recorded in findings-runs.jsonl' },
+    trigger: { kind: 'log', path: FINDINGS_LOGS, pattern: '^\\{"id":"', repeats: true, words: 'a finding recorded in findings.jsonl' }, when: { perm: 'desk-file-findings' } },
   { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/references/check-in-digest.md "Questions and taken calls reach the person at the config §3b"',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
   { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md "The auto-release installs only a commit the macOS"',
