@@ -5408,17 +5408,17 @@ const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join('
 const heldSegs = (t) => { const held = holdText(t); return held ? [[` · ${held}`, YOU]] : []; };
 function prSegs(r, t, now) {
   const lead = [[`#${t.result.pr}`, PR_SGR], [' · ', null]];
-  // That only a person merges it leads, so a narrow cell still says it; a later change's new holds follow, after no driver (desk-q-no-driver.mjs).
+  // That only a person merges it leads, else that no driver runs, so a narrow cell still says it; a later change's new holds follow.
   const own = personMerge(t), later = nowNeedsText(t), m = prNeed(r.q, t, r.ctx, r.live ? now : null), none = noDriverSegs(r.ctx, groupOf(m.k), WARN);
-  const front = own ? [[own, YOU], [' · ', null]] : [];
+  const front = [...(own ? [[own, YOU], [' · ', null]] : []), ...none];
   const tail = later ? [[` · ${later}`, YOU]] : [];
   if (r.live) {
     // A Merging PR with no change for STALL_MS keeps its first reason and says so, which a 52-column
     // row has room for; the rest is moving nothing.
     const stall = groupOf(m.k) === 'merging' ? stalledFor(t, now) : null;
-    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...none, ...tail];
+    return [...lead, ...front, ...(stall != null ? [m.segs[0], [` · no change for ${span(stall)}`, null]] : m.segs), ...tail];
   }
-  return [...lead, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(m.segs)}${segText(heldSegs(t))}`, GREY], ...none];
+  return [...lead, ...none, [`as of ${clock(Date.parse(prStatusOf(t).at))}: ${segText(m.segs)}${segText(heldSegs(t))}`, GREY]];
 }
 
 // A ticket on a fix try: its PR, what is wrong with it, and that a worker repairs it, running or next.

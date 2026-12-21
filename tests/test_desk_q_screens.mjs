@@ -235,7 +235,7 @@ t('comment 19:10: and the key no longer promises that every Merging row merges b
   [bq.some((l) => l.includes('▸ merging: merges by itself once green, unless it says only a person merges it')), bq.some((l) => /▸ merging: merges by itself once green(?!,)/.test(l))], [true, false]);
 const bshown = Q.loadRepos(NOW).filter((r) => r.name === 'borrow');
 t('comment 19:10: its ticket page says the merge is the person\'s',
-  Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · draft'), true);
+  Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · no merge driver is running · draft'), true);
 t('comment 18:44: no header line wraps with the longer workers text at 175', headOf(bq).every((l) => l.length <= 175) && headOf(bq).length === headOf(borrow[1000].Queue).length, true);
 
 // ---- AC3, AC8: a cloud-able ready ticket with every cloud session §3b allows busy waits for a cloud
@@ -309,7 +309,7 @@ for (const w of WIDTHS) {
   t(`comment 19:52 at ${w}: no header line wraps`, rh.every((l) => l.length <= w) && rh.length === headOf(red[1000].Queue).length, true);
   t(`comment 19:52 at ${w}: only the PR with its tries spent counts as needing you`, /^◆ 1 ticket needs you/.test(rh[0]), true);
   if (w < 175) continue;
-  t(`comment 19:52 at ${w}: the red PR with a try left is merging, a worker repairs it next`, /▸ merging\s+#501 · 1 check failed · a worker repairs it next/.test(rowOf(rq, 'D-1')), true);
+  t(`comment 19:52 at ${w}: the red PR with a try left is merging, saying no driver runs`, /▸ merging\s+#501 · no merge driver is running · 1 check failed/.test(rowOf(rq, 'D-1')), true);
   t(`comment 19:52 at ${w}: the one with its tries spent needs you to fix or re-run it`, /◆ needs you\s+#502 · 1 check failed · fix or re-run it/.test(rowOf(rq, 'D-2')), true);
 }
 const rshown = Q.loadRepos(NOW).filter((r) => r.name === 'redpr');
