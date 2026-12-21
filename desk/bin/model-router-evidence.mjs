@@ -42,6 +42,8 @@ export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
 export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
 export const UNOBSERVED = 'unobserved';
 export const NO_FALLBACK = 'none';
+// Whether a read fallback is one: `{ from, reason }`, or an older line's bare reason code; never `none` or `unknown`.
+export const fellBack = (f) => f != null && f !== NO_FALLBACK && f !== UNKNOWN;
 export const OUTCOMES = Object.freeze(['spawned', 'no_login', 'usage_limit', 'preflight_failed', 'memory_held', 'not_recorded', 'spawn_refused']);
 const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused', limit: 'usage_limit' });
 

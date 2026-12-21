@@ -293,7 +293,7 @@ const spawnCtx = (state, extra = {}) => {
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
-// DS-1831 AC2: a handoff the usage-limit fallback order started on another vendor says so on its line.
+// A handoff the usage-limit fallback order started on another vendor says so on its line.
 {
   const { state, wt } = dirs();
   mkdirSync(join(state, 'handoffs'), { recursive: true });

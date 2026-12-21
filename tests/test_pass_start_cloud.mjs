@@ -167,7 +167,7 @@ calls();
   t('DS-1831 AC4 read back, its effective model is unobserved', launchEvidence(state, 'K-1').launches.map((l) => l.effective).join(), 'unobserved');
 }
 
-// DS-1831 AC4: a cloud start the CLI refuses records that outcome, still unobserved.
+// A cloud start the CLI refuses records that outcome, still unobserved.
 {
   const state = stateDir();
   writeFileSync(join(state, 'tickets', 'K-16.md'), '# K-16\n');

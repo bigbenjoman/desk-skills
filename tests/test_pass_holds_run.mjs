@@ -49,7 +49,7 @@ const fakeCtx = ({ view, log = '', present = true }) => {
   t('an unread PR, no audit', auditMergeCommit(fakeCtx({ view: '' }).ctx, { pr: 8 }), null);
 }
 
-// DS-1831 AC1: an audit started from the held tickets and releases section records a launch line, as a
+// An audit started from the held tickets and releases section records a launch line, as a
 // spawn loop start does, with its path named; one its preflight refuses records that outcome.
 {
   const T = scratch('desk-holds-run-');

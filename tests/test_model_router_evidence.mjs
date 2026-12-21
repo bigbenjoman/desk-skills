@@ -105,7 +105,7 @@ t('and refuses a key that is not one', spawnSync(process.execPath, [CLI, '../x']
 writeFileSync(join(S, 'workers', 'EV-4.launch.jsonl'), `${JSON.stringify({ type: 'launch', v: 99, attempt: 'x', kind: 'fresh' })}\nnot json\n`);
 t('AC3 a line of another version, or not JSON, is not read', launchEvidence(S, 'EV-4'), { launches: [], historical: [] });
 
-// ---- DS-1831: every start path, the fallback order, and cloud starts ---------------------------------
+// ---- every start path, the fallback order, and cloud starts ------------------------------------------
 const go = { chain: true, go: { label: 'OpenCode Go' } };
 launchAttempt(S, { key: 'EV-10' }, { kind: 'fresh', configured: 'opus', drawn: 'opencode-go/kimi-k3.1-pro', now }).end('spawned', { preflight: 'opencode-go/kimi-k3.1-pro', pre: {}, pick: go, session: 'go-1' });
 launchAttempt(S, { key: 'EV-10' }, { kind: 'fresh', configured: 'opus', drawn: '', now }).end('spawned', { preflight: '', pre: { fellBack: 'sonnet' }, pick: { chain: true, codex: {} }, session: 'cx-1' });
