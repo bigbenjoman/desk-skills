@@ -37,7 +37,8 @@ const [l1] = ev('EV-1');
 t('AC1 the line is versioned and names the attempt, ticket, session and case revision',
   [l1.type, l1.v, l1.attempt === a.attempt, l1.ticket, l1.session, l1.case_revision, l1.kind], ['launch', EVIDENCE_VERSION, true, 'EV-1', 'sess-1', '5e0759695b73a3a6', 'fresh']);
 t('AC1 it records the configured, drawn and preflight-selected routes ("" is the CLI default)', l1.routes, { configured: 'default', drawn: 'sonnet', preflight: 'sonnet' });
-t('AC1 the outcome and elapsed time, and no fallback where none was observed', [l1.outcome, l1.elapsed_ms, l1.fallback], ['spawned', 2500, null]);
+t('AC1 the outcome and elapsed time, and fallback none where none was observed', [l1.outcome, l1.elapsed_ms, l1.fallback], ['spawned', 2500, 'none']);
+t('DS-1831 a start with no path named is the spawn loop\'s', l1.path, 'main');
 
 // Forced fallback: the CLI rejected the drawn model, so the preflight selected the row's.
 const b = launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: '', drawn: 'sonnet', now });
@@ -48,8 +49,8 @@ c.end('preflight_failed', { preflight: 'opus', pre: { fellBack: 'opencode-go/kim
 // Stopped before any preflight ran: its preflight route is not known.
 launchAttempt(S, { key: 'EV-1' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now }).end('usage_limit');
 const [, l2, l3, l4] = ev('EV-1');
-t('AC1 a forced fallback records the drawn route, the one preflight selected and why as a code', [l2.routes.drawn, l2.routes.preflight, l2.fallback], ['sonnet', 'default', 'model_rejected']);
-t('AC1 an endpoint refusal is a code too, and a failed preflight is an outcome', [l3.fallback, l3.outcome, l3.session], ['endpoint_refused', 'preflight_failed', null]);
+t('AC1 a forced fallback records the drawn route, the one preflight selected, and what it fell back from and why as a code', [l2.routes.drawn, l2.routes.preflight, l2.fallback], ['sonnet', 'default', { from: 'sonnet', reason: 'model_rejected' }]);
+t('AC1 an endpoint refusal is a code too, and a failed preflight is an outcome', [l3.fallback, l3.outcome, l3.session], [{ from: 'opencode-go/kimi-k3.1-pro', reason: 'endpoint_refused' }, 'preflight_failed', null]);
 t('AC1 an attempt stopped before its preflight has no preflight route', [l4.outcome, l4.routes.preflight], ['usage_limit', null]);
 t('AC1 each attempt has its own id', new Set(ev('EV-1').map((l) => l.attempt)).size, 4);
 
@@ -103,6 +104,32 @@ t('AC2 run by hand it prints the ticket\'s evidence as read', [cli.status, JSON.
 t('and refuses a key that is not one', spawnSync(process.execPath, [CLI, '../x'], { encoding: 'utf8' }).status, 2);
 writeFileSync(join(S, 'workers', 'EV-4.launch.jsonl'), `${JSON.stringify({ type: 'launch', v: 99, attempt: 'x', kind: 'fresh' })}\nnot json\n`);
 t('AC3 a line of another version, or not JSON, is not read', launchEvidence(S, 'EV-4'), { launches: [], historical: [] });
+
+// ---- every start path, the fallback order, and cloud starts ------------------------------------------
+const go = { chain: true, go: { label: 'OpenCode Go' } };
+launchAttempt(S, { key: 'EV-10' }, { kind: 'fresh', configured: 'opus', drawn: 'opencode-go/kimi-k3.1-pro', now }).end('spawned', { preflight: 'opencode-go/kimi-k3.1-pro', pre: {}, pick: go, session: 'go-1' });
+launchAttempt(S, { key: 'EV-10' }, { kind: 'fresh', configured: 'opus', drawn: '', now }).end('spawned', { preflight: '', pre: { fellBack: 'sonnet' }, pick: { chain: true, codex: {} }, session: 'cx-1' });
+launchAttempt(S, { key: 'EV-10' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now }).end('spawned', { preflight: 'opus', pre: {}, pick: { go: {} }, session: 'own-go-1' });
+const [lg, lc, lo] = ev('EV-10');
+t('AC2 a start the usage-limit fallback order chose names the vendor fallen back from and why', lg.fallback, { from: 'claude', reason: 'usage_limit' });
+t('AC2 the fallback order wins over a preflight fallback in the same start', lc.fallback, { from: 'claude', reason: 'usage_limit' });
+t('AC3 a start on a subscription the repo codes on, not chosen by the fallback order, is none', lo.fallback, 'none');
+for (const path of ['handoff', 'hold_release', 'base_fix']) {
+  launchAttempt(S, { key: 'EV-11' }, { kind: path === 'base_fix' ? 'fix' : 'fresh', path, configured: 'opus', drawn: 'opus', now }).end('spawned', { preflight: 'opus', pre: {}, session: `${path}-1` });
+}
+launchAttempt(S, { key: 'EV-11' }, { kind: 'fresh', path: 'cloud', configured: '', drawn: '', effective: 'unobserved', now }).end('spawned', { session: 'cloud-1' });
+const l11 = ev('EV-11');
+t('AC1 each start path is named on its line, with the main loop\'s fields', l11.map((l) => [l.path, l.outcome, l.fallback, Object.keys(l).length]),
+  [['handoff', 'spawned', 'none', 14], ['hold_release', 'spawned', 'none', 14], ['base_fix', 'spawned', 'none', 14], ['cloud', 'spawned', 'none', 15]]);
+t('AC1 a path not one of the start paths is recorded as unknown',
+  [launchAttempt(S, { key: 'EV-12' }, { kind: 'fresh', path: '../x', configured: '', drawn: '', now }).end('spawned'), ev('EV-12')[0].path], [true, 'unknown']);
+t('AC4 a cloud start is written with its effective model unobserved, and no other start is', l11.map((l) => l.effective_model ?? null), [null, null, null, 'unobserved']);
+const r11 = launchEvidence(S, 'EV-11').launches;
+t('AC4 read back, a cloud start\'s effective model is unobserved', [r11[3].effective, r11[3].init], ['unobserved', 'unknown']);
+t('DS-1831 only the spawn loop\'s fresh starts read as fresh local builds, whatever kind another path records', r11.map((l) => [l.path, l.fresh_local]),
+  [['handoff', false], ['hold_release', false], ['base_fix', false], ['cloud', false]]);
+writeFileSync(evidencePath(S, 'EV-13'), `${JSON.stringify({ type: 'launch', v: EVIDENCE_VERSION, attempt: 'old', kind: 'fresh', session: null, fallback: null })}\n`);
+t('DS-1831 a line from before every start named its fallback reads as unknown, and as the spawn loop\'s', launchEvidence(S, 'EV-13').launches.map((l) => [l.fallback, l.path, l.fresh_local]), [['unknown', 'main', true]]);
 
 // ---- AC4: capture off, and a sink that cannot be written --------------------------------------------
 process.env.DESK_LAUNCH_EVIDENCE = 'off';

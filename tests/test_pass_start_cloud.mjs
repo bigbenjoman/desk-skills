@@ -11,6 +11,7 @@ import {
   relayFor,
   shotsRef,
 } from '../desk/bin/cloud-worker.mjs';
+import { launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
   abandonCloud,
@@ -161,6 +162,21 @@ calls();
     started1.flat().some((a) => a.includes('Smoke-test this cloud environment') || a.includes('refs/desk-usage/') || a === '--model' || a === '--effort'), false);
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-1 in a cloud session on ada@example.com (login main): ${URL}`]));
   t('AC2 it counts as a cloud session started, running in the cloud', `${ctx.cloudSpawned} ${ctx.runningKeys.has('K-1')} ${ctx.cloudKeys.has('K-1')} ${rec.acted}`, '1 true true K-1');
+  t('DS-1831 AC4 a cloud start records one launch line, its effective model unobserved', j(launchLines(state, 'K-1').map((l) => [l.path, l.kind, l.outcome, l.session, l.effective_model, l.fallback])),
+    j([['cloud', 'fresh', 'spawned', SESSION, 'unobserved', 'none']]));
+  t('DS-1831 AC4 read back, its effective model is unobserved', launchEvidence(state, 'K-1').launches.map((l) => l.effective).join(), 'unobserved');
+}
+
+// A cloud start the CLI refuses records that outcome, still unobserved.
+{
+  const state = stateDir();
+  writeFileSync(join(state, 'tickets', 'K-16.md'), '# K-16\n');
+  const { ctx } = cloudCtx(state);
+  process.env.FAKE_CLAUDE = 'refuse';
+  spawnCloud(ctx, { key: 'K-16', branch: 'task/K-16-x' }, pick);
+  delete process.env.FAKE_CLAUDE;
+  calls();
+  t('DS-1831 AC4 a refused cloud start is recorded as one', j(launchLines(state, 'K-16').map((l) => [l.path, l.outcome, l.session, l.effective_model])), j([['cloud', 'spawn_refused', null, 'unobserved']]));
 }
 
 // AC2: a dry run records nothing and starts nothing, but counts the start.
