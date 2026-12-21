@@ -5725,7 +5725,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   health('hold1462', 12);
   const h = items('hold1462');
   t('DS-1462 AC2 held 10 minutes: one item, naming the check, what desk tried and the fix', h.length === 1
-    && /^acme__hold1462: the local database health check has failed since \S+ \(docker not found\), so no new worker starts there\. Desk tried: docker did not answer \(docker not found\), and Docker Desktop\.exe was not found under \/win\/c\/ to start it\. Fix: start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers$/.test(h[0].need), true);
+    && /^acme__hold1462: the local database health check has failed since \S+ \(docker not found\), so no new worker has started there for \d+(m|h \d+m)\. Desk tried: docker did not answer \(docker not found\), and Docker Desktop\.exe was not found under \/win\/c\/ to start it\. Fix: start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers$/.test(h[0].need), true);
   t('DS-1462 AC2 its contract recommends the fix', h[0]?.recommendation, 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers');
   t('DS-1462 AC5 another repo\'s listing names it too', N.collect().items.some((i) => i.kind === 'repo-stalled' && i.r.slug === 'acme__hold1462'), true);
   t('DS-1462 a repo with no hold has none', items('calm1462').length, 0);

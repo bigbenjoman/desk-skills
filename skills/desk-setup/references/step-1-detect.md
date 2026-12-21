@@ -559,6 +559,13 @@ How to turn what you find into rows:
   files hold a database URL, warn plainly**: that URL is shared (often staging or production), and
   autopilot workers will get every §4 Database URL variable **blanked**, so they cannot run
   database-backed tests or migrations at all.
+- **Health fixes.** For each machine health check this repo can fail on that one plain command
+  fixes, a span `` `<check id>: <command>` ``: with a `postgres container <name>` Local database,
+  propose `` `database: docker start <name>` `` (or the engine's own start, `` `database: orb start` ``
+  under OrbStack); otherwise `none`. A pass runs it once per failure, unattended, so write it
+  through `desk-env row set health-fixes …`, which refuses a check id desk does not have, a check
+  named twice and any command that raises privileges (`sudo`, `doas`, `su`, `pkexec`). Never offer
+  a sudo form, or a way around that refusal: say the check is left to the person instead.
 - **Local review command.** Offer what the repo ships first (a review skill in `.agents/skills` or
   `.claude/skills`), then `/desk-review`, then `/code-review`, then `none`. With `/desk-review`,
   propose §4 Clean review verdict `p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0`.
