@@ -127,6 +127,10 @@ function logRead(path, st) {
 }
 
 const sessionKey = (r) => `${r.repo}\u0000${r.ticket}\u0000${r.session}`;
+// Whether reading `a` of a session shows more spent than `b`: a result where `b` has none, or, both
+// with one or both without, a larger cost, its preflights' included.
+const spent = (r) => (Number(r.usd) || 0) + (Number(r.preflight_usd) || 0);
+const spentMore = (a, b) => (a.tokens && !b.tokens) || (Boolean(a.tokens) === Boolean(b.tokens) && spent(a) > spent(b));
 
 // The rounds repo `repo`'s worker logs in `states` (its batches' state folders) hold that `rounds` lack,
 // each log last written in [since, until), for one `ticket` or all: the line its exit would have
@@ -160,7 +164,7 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
       }
       // Only preflights: the spawn after them was refused, so no session ran.
       if (!read.line) continue;
-      if (got && !(read.line.tokens && (!got.tokens || read.line.usd > got.usd))) continue;
+      if (got && !spentMore(read.line, got)) continue;
       have.set(key, read.line);
       out.set(key, read.line);
     }

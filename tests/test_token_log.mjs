@@ -172,6 +172,10 @@ t('a session read from its log counts its tokens and notional',TL.tokensView({ r
 t('a session the token log holds is not read again from its log', TL.unrecorded(TL.readTokenLog(), { repo: SLUG, states: [STATE] }).map((r) => [r.ticket, r.session, r.round]).sort(),
   [['DS-700', 's-700-1', 1], ['DS-701', 's-701-1', 1], ['DS-703', 's-703-1', 1]]);
 t('a log outside the window is left out', TL.unrecorded([], { repo: SLUG, states: [STATE], since: NOW2 }).length, 0);
+// A preflight logged after the line was written (a resume held back), the session's own cost unchanged.
+writeFileSync(join(STATE, 'logs', 'DS-676.log'), readFileSync(join(STATE, 'logs', 'DS-676.log'), 'utf8') + j({ type: 'desk_preflight', total_cost_usd: 0.2, num_turns: 2, at: new Date().toISOString() }));
+t('a preflight logged after a session\'s line was written is counted, the session once', TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: Date.now() + 1000, statesOf }).top
+  .filter((x) => x.ticket === 'DS-676').map((x) => [x.rounds, x.usd.toFixed(2)]), [[1, '1.70']]);
 
 // ---- AC5: top tickets by tokens, highest first; an unrecorded run reads unknown
 t('AC5 tickets by tokens, highest first, with notional and rounds, unknown last', view.top.map((x) => [x.ticket, x.total, x.usd == null ? null : x.usd.toFixed(2), x.rounds]),
