@@ -197,7 +197,7 @@ t('a ticket in two designs: the second run writes nothing', `${jt.calls.length -
 ask.length = 0;
 const jb = fakeJira({ 'DS-111': { description: withDesign(['Figma: https://figma.com/f/1', 'Figma: https://figma.com/f/1']) } });
 const rb = await run({ designs: [design('BAD', { tickets: [{ key: 'DS-111', boards: [] }] })], jira: jb });
-t('AC3: a repeated line off the allow-list parks, naming it, without a write', `${jb.calls.length} ${rb.failed[0]?.why} ${ask.length}`, '0 its Design section repeats Figma, which is not on the repair allow-list 1');
+t('AC3: a repeated line off the allow-list parks, naming it, without a write', `${jb.calls.length} ${rb.failed[0]?.why} ${ask.length}`, '0 its Design section repeats Figma, which is not on the repair allow-list (Status, Priority, Size, Claude Design, Design ref) 1');
 ask.length = 0;
 const jnote = fakeJira({ 'DS-114': { description: `Note: a\nNote: a\n${withDesign(['Figma: https://figma.com/f/1', 'Figma: https://figma.com/f/2'])}` } });
 const rn = await run({ designs: [design('NOTE', { tickets: [{ key: 'DS-114', boards: [] }] })], jira: jnote });

@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { attachName, attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
 import { projectOf } from './link-requests.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { repairDuplicateFieldLines } from './jira-field-repairs.mjs';
+import { REPAIRABLE_FIELD_LINES, repairDuplicateFieldLines } from './jira-field-repairs.mjs';
 
 const firstLine = (e) => String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'unknown failure';
 
@@ -112,7 +112,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     let pending = null;
     if (some && !want.link && !want.ref) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
     if (!edits && !want.screens) { skip('already handed off'); return; }
-    if (edits && repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list`); return; }
+    if (edits && repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list (${REPAIRABLE_FIELD_LINES.join(', ')})`); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
     const who = fields.assignee?.accountId ?? null;
     if ((!me || who !== me) && perms.others !== 'yes') {
