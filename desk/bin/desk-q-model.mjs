@@ -242,7 +242,12 @@ import {
   limitJson,
   prRepoOf,
 } from './desk-q-json.mjs';
-import { NO_DRIVER, noDriver, noDriverSegs, personMergeSegs } from './desk-q-no-driver.mjs';
+import {
+  NO_DRIVER,
+  noDriver,
+  noDriverSegs,
+  personMergeSegs,
+} from './desk-q-no-driver.mjs';
 import {
   couldNotOpen,
   systemOpener,
