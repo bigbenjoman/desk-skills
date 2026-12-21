@@ -318,6 +318,7 @@ import {
   deniedQuestion,
   deniedShown,
   emptyQuestion,
+  envRows,
   fixCommitMessage,
   gitConfigDigest,
   movedQuestion,
@@ -907,6 +908,7 @@ import {
   lockHeldLine,
   mergeGapLine,
   mergeGaps,
+  migrationLines,
   rebuiltLine,
   recordLine,
   unexplainedFinding,
@@ -1797,12 +1799,11 @@ const leverFor = (name, t) => {
 const REGISTER = readRegister(STATE, { write: !DRY });
 if (!REGISTER.ok) sayWait('step',`not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
 // A migration of the register is reported once, by the first pass to read it written, whichever reader wrote it.
-const entriesWord = (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`;
-if (DRY && REGISTER.migrated) report.advanced.push(`not-now register (dry run): would move ${entriesWord(REGISTER.migrated)} keyed by question alone to keys by ticket, cause and subject`);
-if (!DRY) {
+if (DRY) report.advanced.push(...migrationLines({ entries: REGISTER.migrated, merged: REGISTER.merged }, true));
+else {
   for (const m of REGISTER.unreported ?? []) {
     try { markMigrationReported(m, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: its migration's report not recorded (${err.message})`); continue; }
-    report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+    report.advanced.push(...migrationLines(m));
   }
 }
 // A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
@@ -2935,7 +2936,7 @@ PASS_CLOCK.mark('crashed uploads'); // -----------------------------------------
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody),
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody, STATE),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,
@@ -4010,9 +4011,8 @@ function publishCodexPatch(t) {
   // off for time returns before the check below), not from Codex: it parks rather than being scanned
   // alone and committed on top, which would push what the checks committed unread.
   const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
-  let envFiles = [];
-  try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
-  const fromTicket = ticketShown(wt, t.key, rec, { envFiles });
+  const { envFiles, placeholders } = envRows(E);
+  const fromTicket = ticketShown(wt, t.key, rec, { envFiles, placeholders });
   // The untracked files worktree setup put here before the attempt (codex-worker.mjs `setup`): an env file
   // among them, unchanged, is no part of the patch, nor a change to its worktree after the commit.
   const keep = Array.isArray(rec.setup) ? rec.setup.filter((k) => k && typeof k.path === 'string' && typeof k.sha256 === 'string') : [];
@@ -4023,9 +4023,9 @@ function publishCodexPatch(t) {
   if (!committed) {
     let check;
     try { check = checkPatch(wt, { envFiles, keep }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
-    if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final, { withheld: secretsIn(wt, { envFiles, final }).length > 0 }), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
+    if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final, { withheld: secretsIn(wt, { envFiles, placeholders, final }).length > 0 }), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
     if (check.kind === 'denied') {
-      const denied = deniedShown(wt, check.denied, { envFiles });
+      const denied = deniedShown(wt, check.denied, { envFiles, placeholders });
       return parkAgain(deniedQuestion(t.key, denied), `its Codex patch touches ${denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
     }
     // Setup's untouched env files stay out of the commit, as out of the patch.
@@ -4038,7 +4038,7 @@ function publishCodexPatch(t) {
       const names = shOut('git', ['-C', wt, ...SAFE_GIT, 'diff', '--cached', '--name-only', '-z', '--no-renames'], { maxBuffer: 64 * 1024 * 1024 });
       const added = [...diff.out.split('\n').filter((l) => l.startsWith('+')), ...names.out.split('\0').filter(Boolean)].join('\n');
       const unread = !diff.ok ? diff : !names.ok ? names : null;
-      const hits = unread ? [{ where: 'the patch', what: `its diff could not be read (${lastLine(unread.out)})` }] : secretsIn(wt, { envFiles, added, final });
+      const hits = unread ? [{ where: 'the patch', what: `its diff could not be read (${lastLine(unread.out)})` }] : secretsIn(wt, { envFiles, placeholders, added, final });
       if (hits.length) {
         shOut('git', ['-C', wt, ...SAFE_GIT, 'reset', '-q']);
         return parkAgain(secretQuestion(t.key, hits), `its Codex patch or final message holds what looks like a key: parked, nothing committed or pushed`);
@@ -7741,14 +7741,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
-  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
+  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);

@@ -562,6 +562,12 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const control = spawned.length;
   // A Codex login's sessions folder (codex-usage.mjs rolloutLogs) or a batch's logs (usage-pace.mjs newestReading).
   const sessionsOf = (dirs) => dirs.filter((d) => ['sessions', 'logs'].includes(d.split(sep).pop()));
+  // Home's build above listed the same logs folders through usageOf, and log-listings.mjs keeps an
+  // unchanged folder's listing for the life of the process: add and remove a name in each, so its stamp
+  // moves and the next read lists it again.
+  const logDirs = [...new Set(sessionsOf(listed))];
+  const touchLogDirs = () => { for (const d of logDirs) { const f = join(d, '.desk-test-touch'); writeFileSync(f, ''); fs.unlinkSync(f); } };
+  touchLogDirs();
   listed.length = 0;
   Q.usageViewJson(Q.loadRepos(Date.now()), { now: Date.now() });
   const usageControl = sessionsOf(listed).length;  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
@@ -589,6 +595,8 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const [repos, queue, none, ticket, queued, noTicket, install] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody',
     '/api/repos/acme__widgets/tickets/WID-1', '/api/repos/acme__widgets/tickets/WID-3', '/api/repos/acme__widgets/tickets/WID-99', '/api/settings/install']
     .map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  // Empty this thread's folder memo too, so a subscriptions read moved back onto it would list here.
+  touchLogDirs();
   listed.length = 0;
   const subscriptions = await callPort(VIEW_PORT, 'GET', '/api/settings/subscriptions', { headers: heads });
   const walked = sessionsOf(listed);

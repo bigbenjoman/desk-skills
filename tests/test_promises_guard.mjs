@@ -84,6 +84,12 @@ t('DS-1570 AC1 an unregistered clause the base already says is not new when its 
   addedPromises(said('The supervisor runs a pass every 3 minutes, and the driver reruns red runs.'), said('The supervisor still runs a pass every 3 minutes, and the driver reruns red runs.'), quotes), []);
 t('a page that is not a promise adds none', addedPromises(BASE, { ...BASE, 'docs/guide/c.md': 'The pass reads the queue.\n' }, quotes), []);
 t('NO_ROW holds only quotes with a why', NO_ROW.filter((n) => !n.quote || !n.why), []);
+// The guide's own words on a batch's live driver, against a page that says only what the tick stops.
+const guide = sentences(readFileSync(join(R, 'docs/guide/autopilot.md'), 'utf8')).filter((s) => /loses that stop|always has a live merge driver/.test(s));
+const stopOnly = said('A merge driver still running for such a batch has nothing left to merge, so the tick stops it (one mid-merge finishes that merge first) and a later tick archives the batch.');
+const held = [...rowPhrases(FLOWS), ...NO_ROW.map((n) => n.quote)];
+t('DS-1797 the guide\'s live-driver promises are each registered or in NO_ROW', [guide.length, addedPromises(stopOnly, said(guide.join(' ')), held)], [2, []]);
+t('DS-1797 without them, both are named', addedPromises(stopOnly, said(guide.join(' ')), held.filter((q) => !/loses that stop|always has a live merge driver/.test(q))).length, 2);
 
 // ---- AC2: a promise removed from the docs takes its row with it -------------------------------------
 const rows = [{ id: 'tick', source: 'docs/guide/a.md "runs a pass every 3 minutes"' }, { id: 'gone', source: 'docs/guide/gone.md "x"' }];

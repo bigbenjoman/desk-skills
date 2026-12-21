@@ -5,7 +5,7 @@
 # run.sh clears every DESK_* variable but CI's DESK_REQUIRE_SHELLCHECK, DESK_REQUIRE_PLAYWRIGHT (both of
 # which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_REQUIRE_CFN_LINT, and DESK_COMPOSER_SMOKE
 # (an opt-in), and DATABASE_URL and DIRECT_DATABASE_URL, and every AUTOPILOT_* variable
-# (AUTOPILOT_TASK, ...) but the three it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
+# (AUTOPILOT_TASK, ...) but the four it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
 # the caller's is not. A copy of both runners in a scratch repo runs a probe suite that records its
 # environment.
@@ -57,10 +57,11 @@ check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "the suite sees CI's three DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
 
-# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off, and its
+# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's four switches, off, and its
 # every-pass base sync.
 AP_ENV="AUTOPILOT_BASE_SYNC_HOURS=0
 AUTOPILOT_LOCK_QUEUE=off
+AUTOPILOT_MACHINE_LOAD=off
 AUTOPILOT_PERSON_USE=off
 AUTOPILOT_WORKER_CAP=off"
 out=$(cat "$PROBE_AP")

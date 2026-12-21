@@ -124,7 +124,10 @@ Screenshots a worker saved in its briefed directory (`<state>/images/<TICKET>/`)
 `AUTOPILOT_IMAGES:` are still uploaded where §3 `pr-images` is `yes`: a finished round with no marker
 uploads that directory while the PR body still has a `_drag <file>_` cell naming one of its files,
 and a draft whose cells all have files there, with no upload tried (`images_uploaded` unset or
-`none`), is uploaded by the undraft step (`undraft.mjs` `cellCall` `upload`). After a `true` or
+`none`), is uploaded by the undraft step (`undraft.mjs` `cellCall` `upload`). A ticket parked after
+its worker opened its PR is uploaded the same way, from that directory, by a later pass's crashed
+uploads step (`desk/bin/pass/crashed-uploads.mjs`), while the PR body still has a cell naming one of its
+files and no upload is recorded. After a `true` or
 `partial` upload it is not: those assets already exist on GitHub, and the uploader sends the whole
 directory, so the cells left are the person's. To put them in by hand:
 `node ~/.claude/desk/bin/upload-images.mjs <pr> <state>/images/<TICKET>`. Once no open PR names the
@@ -262,8 +265,8 @@ re-running a ticket from scratch.
   worker still running there finishes its stage first.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
-  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
-  own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
+  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model the
+  repo's §3 `opencode-go` row names and its own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.

@@ -10,7 +10,7 @@ import * as E from './desk-env.mjs';
 //   since: ISO | null,               // when active was set
 //   claude_back_at: ISO | null,      // when Claude's limit resets, if known
 //   hold: null | { first_back: { vendor: 'claude'|'go'|'codex', at: ISO | null } },  // every vendor in the order is full
-//   skipped: [{ vendor: 'go'|'codex', why: string }],  // vendors in the order passed over, and why
+//   skipped: [{ vendor: 'go'|'codex', why: string, kind?: 'config' }],  // vendors in the order passed over, and why; 'config': the repo's §3 row
 //   updated_at: ISO
 // }
 export const EMPTY = Object.freeze({ active: null, since: null, claude_back_at: null, hold: null, skipped: [], updated_at: null });

@@ -16,6 +16,10 @@
 //             supervisor report's header), else the file's mtime
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
 //             and from `event` where each is given, however many newer runs ended otherwise
+//   live      what holds right now, read by the context's `live[check]()`: { gaps: [{ name, why, since }] },
+//             each a place the promise is not kept, `since` when it stopped being kept (ms, or null when
+//             unknown). No gap is ok; a gap older than the window, or of unknown age, is broken, its row
+//             naming each (liveRow). `words` say what is promised.
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
 // checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
@@ -75,11 +79,14 @@
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
 import { isHeld } from './batch-state.mjs';
+import { driverOwed, listBatches } from './batches.mjs';
 import {
   BATCHES_DIR,
+  REPO_DRIVER_LOCK,
   SCREENSHOT_FILE,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
+import { dragFiles } from './evidence.mjs';
 import {
   lock,
   tryLock,
@@ -111,6 +118,7 @@ import {
   skippedShas,
   tagsPath,
 } from './upload-batches.mjs';
+import { readUploadQueue } from './upload-queue.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -127,7 +135,7 @@ import {
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
-const KINDS = ['file', 'log', 'workflow'];
+const KINDS = ['file', 'log', 'workflow', 'live'];
 const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'lever', 'last'];
 const TRIGGER_KINDS = ['file', 'log'];
 
@@ -165,6 +173,11 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // The row above is owed only while a driver is recorded running, so it misses one that died or was
+  // stopped for an archive: this one reads each batch. Only PRs the repo's driver is meant to merge count
+  // (driverOwed), and the window leaves the tick that restarts a driver time to do so.
+  { id: 'merge-driver-live', what: 'a batch with ticket PRs still to merge has a live merge driver', source: 'docs/guide/autopilot.md "A batch with ticket PRs still to merge always has a live merge driver: a tick starts the repo\'s driver whenever none runs"',
+    window: '15m', evidence: { kind: 'live', check: 'unownedBatches', words: 'a live merge driver for each batch with ticket PRs still to merge' }, when: SUPERVISED },
   // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
     window: '1d', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
@@ -372,6 +385,8 @@ export function rowErrors(f) {
   if (f?.spawns && !(f.trigger?.kind === 'log' && String(f.trigger.pattern).includes('(?<key>'))) out.push(`${f?.id}: a flow that spawns needs a log trigger naming each call's ticket, (?<key>...)`);
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
+  if (ev.kind === 'live' && (!ev.check || !ev.words)) out.push(`${f?.id}: live evidence needs a check and its words`);
+  if (ev.kind === 'live' && f?.trigger != null) out.push(`${f?.id}: live evidence takes no trigger`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
   for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
   for (const l of f?.when?.last ?? []) if (!Array.isArray(l) || l.length !== 3 || !l[0] || !l[1]) out.push(`${f?.id}: when last ${JSON.stringify(l)} is not [path, field, value]`);
@@ -502,22 +517,86 @@ function owedShots(ev, ctx) {
 // The most open PRs read: every one a repo holds open at once.
 const OPEN_PRS = 1000;
 
-// The newest owed screenshot an open PR can still take, as { at } (null when no open PR names the
-// ticket of any, so there is nothing left to upload it to), or { error }. A PR is the ticket's when its
-// branch or title names it (prNames).
+// The newest owed screenshot, as { at, owed } (at null when none is owed), or { error }. A ticket's
+// screenshots are owed while an open PR names it (prNames: its branch or title), or while a queue holds
+// it live and unfinished with no PR recorded (awaitsPr), so nothing can take them until one opens. A
+// ticket whose recorded PR is no longer open, or that no queue holds live, owes nothing: its PR merged
+// or closed. Nor does a done one with no PR. `owed` is each owed ticket, newest first, as
+// { key, pr, body, at, shots }: its PR (null with none) and that PR's body (null where unread), its
+// newest owed screenshot's time and those screenshots' file names. The body comes in the one list read,
+// so saying why an upload is held back (owedWhy) costs no GitHub read of its own (tests/test_gh_reads.mjs).
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
-  if (!byKey.size) return { at: null };
+  if (!byKey.size) return { at: null, owed: [] };
   if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
-  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName,body']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
+  const noPr = new Set();
+  for (const { key, t, live } of queueRecords(ctx.dirs?.queue)) if (live && awaitsPr(t)) noPr.add(key);
   let at = null;
+  const owed = [];
   for (const [key, shots] of byKey) {
-    if (!prs.some(prNames(key))) continue;
-    for (const t of shots.map(mtime)) if (t != null) at = Math.max(at ?? t, t);
+    const pr = prs.find(prNames(key));
+    if (!pr && !noPr.has(key)) continue;
+    const times = shots.map(mtime).filter((x) => x != null);
+    if (!times.length) continue;
+    owed.push({ key, pr: pr?.number ?? null, body: typeof pr?.body === 'string' ? pr.body : null, at: Math.max(...times), shots: shots.map((p) => basename(p)) });
+    at = Math.max(at ?? -Infinity, ...times);
   }
-  return { at };
+  return { at, owed: owed.sort((a, b) => b.at - a.at) };
+}
+
+// Whether queue record `t` has no PR recorded (draft_pr or result.pr) and may still open one: any state
+// but done. A done ticket with none never opens one: another ticket's PR shipped its work (done_by,
+// pass/parks.mjs doneByFields, which clears both fields) or it finished with nothing to merge. Its queue
+// keeps it live for good (queue-store.mjs archivable moves only a ticket with a PR), so screenshots owed
+// to it would be an ask nothing could ever answer. The pass's sweep draws the same line: it keeps the
+// screenshots of an unfinished ticket with no PR and removes a done one's (pass/image-sweep.mjs).
+const awaitsPr = (t) => (t?.draft_pr ?? t?.result?.pr) == null && t?.state !== 'done';
+
+// Every ticket record in every queue in `queueDir` (standing or a batch's), archived copies included,
+// as { key, t, live }: `live` where the queue holds it live rather than in its archive.
+function* queueRecords(queueDir) {
+  if (!queueDir) return;
+  for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
+    const q = attachArchive(readQueueAt(file), file);
+    for (const [key, t] of Object.entries(everyTicket(q))) yield { key, t, live: Object.hasOwn(q?.tickets ?? {}, key) };
+  }
+}
+
+// Each queued ticket's record by key, a live copy winning over an archived one.
+function queuedTickets(queueDir) {
+  const recs = new Map();
+  for (const { key, t, live } of queueRecords(queueDir)) if (live || !recs.has(key)) recs.set(key, t);
+  return recs;
+}
+
+// Why owed ticket `o` (liveShot's) is not uploaded yet, in words for its needs-you item: what its queue
+// record, the machine's upload queue and its PR's body say keeps the pass from uploading it.
+function owedWhy(o, ctx, recs, jobs) {
+  const t = recs.get(o.key);
+  if (!t) return `no queue holds ${o.key}, so no pass uploads them`;
+  if (o.pr == null) {
+    const state = t.state === 'running' ? 'its worker is still running' : `it is ${t.state ?? 'in its queue'}`;
+    return `${state} and no PR is open for it, so there is nowhere to upload them`;
+  }
+  if (jobs.some((j) => j?.key === o.key && (!ctx.ghRepo || !j.repo || j.repo === ctx.ghRepo))) return 'they wait in the machine\'s upload queue';
+  const c = t.upload_crash;
+  if (c) return `its upload to PR #${c.pr} crashed (${c.tries ?? 1} of its tries spent), its output kept in <state>/images/${o.key}.upload.log`;
+  if (t.state === 'running') return 'its worker is still running';
+  if (o.body != null && !dragFiles(o.body).some((f) => o.shots.includes(f))) {
+    return `PR #${o.pr}'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them`;
+  }
+  return `it is ${t.state ?? 'in its queue'}, and no upload of them is recorded`;
+}
+
+// The owed tickets' calls for a broken pr-images row: { key, pr, at, why } each.
+function owedCalls(owed, ctx) {
+  let jobs = [];
+  try { jobs = (ctx.uploads ?? (() => readUploadQueue().jobs))() ?? []; } catch { /* unread: not named as waiting */ }
+  const recs = queuedTickets(ctx.dirs.queue);
+  return owed.map((o) => ({ key: o.key, pr: o.pr, at: o.at, why: owedWhy(o, ctx, recs, jobs) }));
 }
 
 // The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's,
@@ -526,16 +605,12 @@ function liveShot(ev, ctx) {
 // over its archived one, and a live copy with none set in any queue (a ticket admitted again, its new
 // round's screenshots in the same folder) leaves it owed.
 function settledShots(queueDir) {
-  const settled = new Set(), live = new Set();
-  if (!queueDir) return settled;
-  for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
-    const q = attachArchive(readQueueAt(file), file);
-    for (const [key, t] of Object.entries(everyTicket(q))) {
-      if (t?.images_uploaded) settled.add(key);
-      else if (Object.hasOwn(q?.tickets ?? {}, key)) live.add(key);
-    }
+  const settled = new Set(), unsettled = new Set();
+  for (const { key, t, live } of queueRecords(queueDir)) {
+    if (t?.images_uploaded) settled.add(key);
+    else if (live) unsettled.add(key);
   }
-  for (const key of live) settled.delete(key);
+  for (const key of unsettled) settled.delete(key);
   return settled;
 }
 
@@ -648,8 +723,11 @@ function everyCallRefused(calls, held) {
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
-function ghJson(args) {
-  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
+// The buffer is raised past Node's 1 MiB default: the open-PR list carries each PR's body (liveShot),
+// and a list cut off there would read as GitHub not answering, leaving the pr-images row unread.
+// `spawn` is spawnSync's stand-in for a test that keeps to its own process.
+export function ghJson(args, spawn = spawnSync) {
+  const r = spawn('gh', args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 << 20 });
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout); } catch { return null; }
 }
@@ -665,6 +743,12 @@ function evidenceTime(f, ctx) {
       return { at: newest((ev.uploaded ? owedShots(ev, ctx) : filesOf(expand(ev.path, ctx.dirs))).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
+    case 'live': {
+      const read = ctx.live?.[ev.check];
+      if (typeof read !== 'function') return { error: `no ${ev.check} check is read here` };
+      const r = read();
+      return r?.error ? { error: r.error } : { gaps: Array.isArray(r?.gaps) ? r.gaps : [] };
+    }
     case 'workflow': {
       // GitHub filters by conclusion, so a stretch of failed, cancelled or queued runs cannot hide an older one that passed.
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : []), ...(ev.conclusion ? ['--status', ev.conclusion] : [])];
@@ -748,6 +832,7 @@ function rowsOf(flows, ctx, now) {
     const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
     if (not) return { ...base, ...seen, state: 'n/a', why: not.why, passing: true };
     if (e.error) return { ...base, state: 'unread', why: e.error };
+    if (f.evidence.kind === 'live') return liveRow(f, base, e.gaps, now);
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
       let called = evidenceTime({ evidence: f.trigger }, ctx).at;
@@ -790,6 +875,7 @@ function rowsOf(flows, ctx, now) {
         if (waiting) return { ...base, ...seen, state: 'ok', why: waiting };
         hold = everyCallRefused(open, spawnWait);
       }
+      let shotCalls = null;
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
@@ -798,17 +884,34 @@ function rowsOf(flows, ctx, now) {
         const liveWait = dueYet(live.at);
         if (liveWait) return { ...base, ...seen, state: 'ok', why: liveWait };
         called = live.at;
+        // Each ticket still owed past the window, named with its PR and what keeps its upload back.
+        shotCalls = owedCalls(live.owed.filter((o) => !dueYet(o.at) && (e.at == null || o.at > e.at)), ctx);
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
-      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
+      const calls = (shotCalls ?? unanswered ?? [{ at: called }]).map((c) => ({ ...(c.key ? { key: c.key } : {}), ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}), ...(c.why ? { why: c.why } : {}) }));
+      const owedBy = shotCalls?.length ? `: ${shotCalls.map((c) => `${c.key}'s ${c.pr != null ? `for PR #${c.pr}` : 'with no PR'} (${c.why})`).join('; ')}` : '';
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}${owedBy}`, calls };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
     return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });
+}
+
+// A live row from the gaps its check read: ok with none, or only ones younger than the window; else
+// broken, naming each gap past it (`gaps`), its `last` and `age` the oldest one's, `never` where no
+// gap's start is known.
+function liveRow(f, base, gaps, now) {
+  const win = parseSpan(f.window);
+  const past = gaps.filter((g) => !Number.isFinite(g.since) || now - g.since > win);
+  if (!past.length) return { ...base, state: 'ok', why: gaps.length ? `${gaps.map((g) => g.why).join('; ')}, for under ${f.window}` : null };
+  const starts = past.map((g) => g.since).filter(Number.isFinite);
+  const at = starts.length === past.length ? Math.min(...starts) : null;
+  return { ...base, ...(at == null ? {} : { last: new Date(at).toISOString(), age: Math.max(0, now - at) }), state: at == null ? 'never' : 'late',
+    why: past.map((g) => `${g.why}${Number.isFinite(g.since) ? ` since ${new Date(g.since).toISOString()}` : ''}`).join('; '),
+    due: `${past.map((g) => g.name).join(', ')}: ${f.evidence.words}`, gaps: past.map((g) => g.name) };
 }
 
 // The `when` conditions a flow with no trigger is owed under, met wherever check() reads it broken, in words.
@@ -822,6 +925,7 @@ const owing = (r) => broken(r) && !!r.due;
 function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
+  if (ev.kind === 'live') return ev.words;
   const paths = [ev.path].flat().join(' or ');
   if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : paths;
   return `${paths} /${ev.pattern}/`;
@@ -868,7 +972,7 @@ function raisedWords(r) {
   const x = r.raised_in;
   const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
   if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
-  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at)).join(', ')}`);
+  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => `${c.key ? `${c.key} ` : ''}${c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at}${c.why ? ` (${c.why})` : ''}`).join(', ')}`);
   return out;
 }
 
@@ -883,7 +987,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
       id: `promise-${r.id}-${raised ? `raised-${raised}` : r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
       source: 'promises', at,
       finding: {
-        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
+        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : f.evidence.kind === 'live' ? r.why : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source, ...raisedWords(r)],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
         label: 'serious',
@@ -935,6 +1039,7 @@ export function readWatch(dir) {
 // What is missing, in words: the trigger's why, none found, or the last evidence and the window.
 function missingWords(r, f) {
   if (f.trigger) return `it was ${r.why}`;
+  if (f.evidence.kind === 'live') return r.why;
   return r.state === 'never' ? `no ${evidenceWords(f)} was ever found` : `its evidence (${evidenceWords(f)}) last appeared ${r.last}, outside its ${f.window} window`;
 }
 
@@ -1187,6 +1292,34 @@ export async function liveWatchDeps(E, dir) {
 }
 
 // The machine and repo the checker reads, built from desk-env: what desk-env promises passes check().
+// The merge-driver-live row's check: each batch whose ticket PRs wait on the repo's merge driver as its
+// queue records them (batches.mjs driverOwed) while no live driver owns it, as { gaps: [{ name, why,
+// since }] }. A driver owns a batch while it holds the batch's lock, which the repo's driver points for
+// each batch it covers; while the repo's own lock is held, its driver covers every such batch from its
+// next sweep, so none is a gap. A batch its last pass found idle is left out: that pass read its PRs
+// merged or closed, which its queue may not record yet. `since`: when the supervisor last found the
+// repo's driver stopped (supervisor.json driver.stopped_at), else the last write to its log, else null.
+// `batches` [{ name, queue, state }], the standing batch first; `read(queue)`; `grant(q)` (mergeGrant);
+// `holder(state, lock?)` (mergeDriverHolder).
+export function unownedBatches({ batches, read, grant, holder }) {
+  const standing = batches[0]?.state;
+  if (!standing || holder(standing, REPO_DRIVER_LOCK) != null) return { gaps: [] };
+  const stopped = Date.parse(lastField(join(standing, 'supervisor.json'), 'driver.stopped_at') ?? '');
+  let logged = null;
+  try { logged = statSync(join(standing, 'merge-driver.log')).mtimeMs; } catch { /* no driver has written one */ }
+  const since = Number.isFinite(stopped) ? stopped : logged;
+  const gaps = [];
+  for (const b of batches) {
+    let q;
+    try { q = read(b.queue); } catch { continue; /* its own tick says the queue is unreadable */ }
+    if (lastField(join(b.state, 'supervisor.json'), 'idle') != null) continue;
+    const prs = driverOwed(b, q, grant(q));
+    const name = b.name ? `batch ${b.name}` : 'the standing batch';
+    if (prs.length && holder(b.state) == null) gaps.push({ name, why: `${name} has ${prs.join(', ')} to merge and no live merge driver`, since });
+  }
+  return { gaps };
+}
+
 export function liveContext(E) {
   const home = homedir(), src = E.sourceCheckout();
   const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
@@ -1218,5 +1351,11 @@ export function liveContext(E) {
     // The words for the hold set on purpose that keeps ticket `key`'s spawn from starting in batch `b`
     // (null: the standing batch), else null.
     spawnHeld: (b, key) => quiet(() => spawnHeld(readQueueAt(E.batchPaths(E.repoSlug(), b).queue), key), null),
+    live: {
+      unownedBatches: () => {
+        try { return unownedBatches({ batches: listBatches(), read: readQueueAt, grant: (q) => E.mergeGrant(q), holder: E.mergeDriverHolder }); }
+        catch (e) { return { error: `the batches could not be read: ${String(e?.message ?? e).split('\n')[0]}` }; }
+      },
+    },
   };
 }

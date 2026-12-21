@@ -21,7 +21,8 @@
 // or queue write holds it. A batch with no open promotion PR is archived the same way once its base on
 // origin holds no commit the default branch lacks, no ticket runs or waits to run (queued, triaged or
 // parked), and it started EMPTY_BASE_DAYS ago or more. A merge driver still running then has nothing left to merge, so the check
-// stops it, and a later tick archives the batch once it has exited. A ticket PR still open then is the person's to merge or close, never desk's:
+// stops it, and a later tick archives the batch once it has exited; one that has work again before then (a
+// ticket running or waiting to run, a ticket PR open) loses that stop, so the repo's driver covers it again. A ticket PR still open then is the person's to merge or close, never desk's:
 // it goes to the check-in digest, handed on as kind `archive` until it is merged or closed. A ticket left
 // in the batch, not done and not running, is moved to the standing batch first when a merged last
 // promotion leaves it ready to run, and otherwise parked and handed on the same way, holding the
@@ -31,7 +32,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, leftPark, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
@@ -188,7 +189,7 @@ function moveDone(dir, at) {
 // The archive check for one named batch {name, queue, state}. -> {archived, lines, log}: `lines` go in
 // the batch's own log, `log` in the standing batch's, since an archived batch's own log moves with it.
 // `stopped` is set when the check told the batch's merge driver to stop, and the batch waits for it to exit.
-export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = new Date(), move = moveToStanding, park = parkIn, mark = markIn, stop = (pid) => process.kill(pid, 'SIGTERM'), ahead = commitsAhead } = {}) {
+export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = new Date(), move = moveToStanding, park = parkIn, mark = markIn, stop = (pid) => process.kill(pid, 'SIGTERM'), ahead = commitsAhead, wake = wakeRepoDriver } = {}) {
   const none = { archived: false, lines: [], log: [] };
   if (!b?.name) return none;
   let q;
@@ -233,10 +234,30 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   if (!(shut || empty) || rows.some((t) => t.state === 'running')) {
     // An unread promotion PR says nothing either way, so the mark keeps its time.
     if (p == null || ps != null) markReady(b.state, false, now);
+    // A batch with work again keeps no stop told for its archive (liftStop). Only work read for certain
+    // lifts it: a read that failed (an unread PR, git) keeps it, so a flaky read never lifts a stop the
+    // next tick tells again, stopping the repo's driver each time. A running ticket is work whatever the
+    // promotion reads; anything else counts only once the promotion read for certain, and a ticket the
+    // archive parked (leftPark) never waits to run here.
+    const promotionRead = p == null || (ps != null && (ps !== 'MERGED' || pAt() != null));
+    lines.push(...liftStop(b, () => {
+      const at = (s) => rows.filter((t) => t.state === s && !leftPark(t)).map((t) => t.key);
+      if (at('running').length) return `${at('running').join(', ')} runs in it`;
+      if (!promotionRead) return null;
+      const waiting = WAITING.filter((s) => s !== 'running').flatMap(at);
+      if (waiting.length) return `${waiting.join(', ')} waits to run in it`;
+      if (ps === 'OPEN') return `its promotion PR #${p} is open`;
+      const open = rows.filter((t) => t.result?.pr != null && !recordedState(t) && state(t.result.pr) === 'OPEN').map((t) => `#${t.result.pr}`);
+      return open.length ? `ticket PR${open.length === 1 ? '' : 's'} ${open.join(', ')} open in it` : null;
+    }, wake));
     return { ...none, lines };
   }
   if (items.length) {
     markReady(b.state, false, now);
+    lines.push(...liftStop(b, () => {
+      const open = items.filter((i) => state(i.pr) === 'OPEN').map((i) => `#${i.pr}`);
+      return open.length ? `ticket PR${open.length === 1 ? '' : 's'} ${open.join(', ')} open in it` : null;
+    }, wake));
     const added = existsSync(b.state) ? handItems(b.state, items, now) : [];
     if (added.length) lines.push(`archive: batch ${b.name} waits on ${added.map((x) => `${x.item.ticket} (PR #${x.pr})`).join(', ')}, handed to the digest`);
     return { ...none, lines };
@@ -377,6 +398,24 @@ function startedAt(b, q) {
 const STOPPED = 'archive-driver-stopped.json';
 function readStopped(state) {
   try { const v = JSON.parse(readFileSync(join(state, STOPPED), 'utf8')); return Number.isInteger(v?.pid) ? v : null; } catch { return null; }
+}
+// The repo's driver skips a batch while that stop stands (batches.mjs sweepSkip), so a batch that has work
+// again after it (a ticket admitted or run, a PR opened into its base) would wait on no driver for good.
+// The stop goes, and the repo's driver is woken through the standing batch's wake, which its
+// pause watches, so it covers the batch from its next sweep. `workAgain()`: what the batch has to do
+// again, or null when nothing is read for certain; read only where a stop stands. -> report lines.
+function liftStop(b, workAgain, wake) {
+  const file = join(b.state, STOPPED);
+  if (!existsSync(file)) return [];
+  const why = workAgain();
+  if (!why) return [];
+  const told = readStopped(b.state);
+  rmSync(file, { force: true });
+  wake();
+  return [`archive: batch ${b.name} is not finished after all (${why}), so the stop its merge driver${told ? ` (pid ${told.pid})` : ''} was told for the archive is lifted; the repo's merge driver covers it again from its next sweep`];
+}
+function wakeRepoDriver() {
+  try { E.wakeMergeDriver(E.batchPaths(E.repoSlug()).state); } catch { /* it covers the batch once its own pause ends */ }
 }
 
 // <state>/archive-ready.json: the batch is ready to archive, its mtime since when (promises.mjs

@@ -864,6 +864,13 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
+# The key variables each env file in the worktree is without, by name and never with a value, in the
+# worker's log: an app that fails for want of one can then be read back to it.
+LEFT_OUT="$(printf '%s\n' "$ENV_OUT" | sed -n 's/^\[copy-env\] \(.*\) already there (left out, as keys: \(.*\))$/\1: \2/p')"
+if [ -n "$LEFT_OUT" ]; then
+  LEFT_OUT="$LEFT_OUT" node -e 'console.log(JSON.stringify({ type: "desk_env_left_out", files: process.env.LEFT_OUT.split("\n"), at: new Date().toISOString() }))' \
+    >> "$LOG" 2>/dev/null </dev/null || true
+fi
 
 cd "$WT"
 # Marks the worker as headless for desk-jira, which then refuses config §4 Priorities only you set.
@@ -941,7 +948,9 @@ mkdir -p "$DESK_EXITS_DIR" 2>/dev/null || true
 # log has no result event. A line that cannot be written never holds the exit up. A stop (queue stop's
 # worker-stop.mjs) signals the wrapper's whole group: the trap records the round once claude has gone,
 # inside the stop's grace, and leaves the exit record to the stop.
-export DESK_TOKEN_LOG_MJS="$BIN/token-log.mjs" DESK_TOKEN_STATE="$STATE"
+# A worker can outlive its release (install.sh keeps the newest three), so the live release's copy
+# records the round where its own is gone.
+export DESK_TOKEN_LOG_MJS="$BIN/token-log.mjs" DESK_TOKEN_LOG_LIVE="$DESK_BIN/token-log.mjs" DESK_TOKEN_STATE="$STATE"
 # On an endpoint, the session's own config folder: a resume runs in the folder its first start made.
 endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
@@ -961,7 +970,7 @@ n="${DESK_WORKER_NPROC:-0}"; h="$(ulimit -Hu)"; case "$h" in unlimited) ;; *) [ 
 if [ "$n" -gt 0 ] 2>/dev/null; then r="$(ulimit -u "$n" 2>/dev/null && ulimit -u)"; if ulimit -u "$n" 2>/dev/null; then capped=true; else capped=false; fi
 case "$r" in ""|*[!0-9]*) ;; *) n="$r" ;; esac
 printf "{\"type\":\"desk_proc_cap\",\"cap\":%d,\"set\":%s}\n" "$n" "$capped"; fi
-round() { node "$DESK_TOKEN_LOG_MJS" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
+round() { t="$DESK_TOKEN_LOG_MJS"; [ -f "$t" ] || t="$DESK_TOKEN_LOG_LIVE"; node "$t" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
 trap "round; exit 143" TERM HUP INT
 "$@"; rc=$?; trap - TERM HUP INT; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
 round

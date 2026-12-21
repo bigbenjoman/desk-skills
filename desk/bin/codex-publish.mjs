@@ -26,7 +26,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
 import { cutText } from './cut-text.mjs';
 import { envFileRels } from './desk-lines.mjs';
-import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
+import { isEnvFileName, isPlaceholder, isSecret, keyPrefixesIn } from './env-secrets.mjs';
 import { criteria } from './ticket-refresh.mjs';
 
 // The only variables a Codex worker inherits (codex-worker.mjs workerEnv): none holds a key, and a test
@@ -208,8 +208,9 @@ export function checkPatch(wt, { envFiles = [], keep = [] } = {}) {
 }
 
 // The values of the worktree's env files a key could be copied from: each one isSecret names, 8
-// characters or more, and each line of 16 or more of a value that runs over several.
-function envValues(wt, envFiles) {
+// characters or more, and each line of 16 or more of a value that runs over several. A placeholder
+// (`placeholders`, §4 Env placeholder prefixes) is no key, and a patch may well hold the same one.
+function envValues(wt, { envFiles = [], placeholders } = {}) {
   let root = [];
   try { root = readdirSync(wt).filter(isEnvFileName); } catch { /* none */ }
   const out = [];
@@ -225,7 +226,7 @@ function envValues(wt, envFiles) {
     } catch { continue; } finally { if (fd != null) closeSync(fd); }
     for (const { name, raw } of envEntries(text, { dotted: true })) {
       const v = raw.trim().replace(/^(["'`])([\s\S]*)\1$/, '$2');
-      if (v.length < 8 || !isSecret(name, v)) continue;
+      if (v.length < 8 || !isSecret(name, v) || isPlaceholder(v, placeholders)) continue;
       out.push(v, ...v.split('\n').map((l) => l.trim()).filter((l) => l.length >= 16 && l !== v));
     }
   }
@@ -235,8 +236,8 @@ function envValues(wt, envFiles) {
 // What looks like a key in the patch's added lines or codex's final message: a provider's key shape
 // (keyPrefixesIn) or a value of one of the worktree's env files. Never the value itself.
 //   -> [{ where, what }]
-export function secretsIn(wt, { envFiles = [], added = '', final = '' } = {}) {
-  const values = envValues(wt, envFiles);
+export function secretsIn(wt, { envFiles = [], placeholders, added = '', final = '' } = {}) {
+  const values = envValues(wt, { envFiles, placeholders });
   return [['the patch', added], ["codex's final message", final]]
     .map(([where, text]) => ({ where, what: keyKinds(text, values).join(', ') })).filter((h) => h.what);
 }
@@ -244,9 +245,20 @@ export function secretsIn(wt, { envFiles = [], added = '', final = '' } = {}) {
 // What in `text` looks like a key: each provider's key shape, and any of `values` (envValues).
 const keyKinds = (text, values) => [...keyPrefixesIn(text), ...(values.some((v) => text.includes(v)) ? ['a value from an env file'] : [])];
 
+// The env-files and env-placeholders rows, read through desk-env (`E`) as secretsIn and its kin take them.
+// No env-files row is none. Placeholders as copy-env.sh reads them: unset is the default prefixes
+// (undefined), and a row that cannot be read is none.
+export function envRows(E) {
+  let envFiles = [];
+  try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
+  let placeholders;
+  try { const v = E.configValues('env-placeholders'); placeholders = v == null ? undefined : E.isNone(v) ? [] : v; } catch { placeholders = []; }
+  return { envFiles, placeholders };
+}
+
 // `texts`, each one that holds what looks like a key replaced by `as`.
-function keysWithheld(wt, texts, as, { envFiles = [] } = {}) {
-  const values = envValues(wt, envFiles);
+function keysWithheld(wt, texts, as, opts) {
+  const values = envValues(wt, opts);
   return texts.map((x) => (keyKinds(x, values).length ? as : x));
 }
 

@@ -119,6 +119,20 @@ t('AC3 and that the review runs the same way', /the review runs exactly as it do
 const contract = flat(readFileSync(join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3.md'), 'utf8'));
 t('AC3 the worker contract does not read an absent .claude/agents as a fault', /come through `--agents`, so no `\.claude\/agents\/` is expected/.test(contract), true);
 
+// ---- DS-1801 AC3: the worker's log names each key variable its env files are without, never a value,
+// whether this start took it out or the worktree's setup did.
+{
+  const wt = join(T, 'env-wt');
+  git('worktree', 'add', '-q', '-b', 'fix/env-wt', wt);
+  writeFileSync(join(wt, '.env'), 'PAY_SECRET=not-for-the-log\nMAPS_API_KEY=dummy-maps\n# MAIL_TOKEN left out by desk: workers hold no keys\n');
+  const s = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'env-thing', wt, SID],
+    { cwd: wt, env: { ...env(), AUTOPILOT_BRANCH: 'fix/env-wt', STUB_LOG: join(T, 'env-run') }, encoding: 'utf8', timeout: 60000 });
+  const log = readFileSync(join(T, 'state', 'logs', 'env-thing.log'), 'utf8');
+  const said = log.split('\n').filter((l) => l.startsWith('{"type":"desk_env_left_out"')).map((l) => JSON.parse(l).files);
+  t('DS-1801 AC3 the worker\'s log names the keys left out', [s.status, said], [0, [['.env: MAIL_TOKEN PAY_SECRET']]]);
+  t('DS-1801 AC3 and never a value', `${log}${s.stdout}${s.stderr}`.includes('not-for-the-log'), false);
+}
+
 // ---- DS-1437: the start-text lever. A resumed start on the diet arm is pointed at its stage's file and the
 // Stage 3 command forms alone; on the config arm, or with no value, its prompt is today's. The preflight's
 // agent check names exactly the agents the --agents file holds.

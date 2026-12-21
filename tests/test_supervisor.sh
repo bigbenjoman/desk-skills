@@ -1113,6 +1113,22 @@ mkdir -p "$SS/merge-driver.lock.d"; echo "$HOLDER" > "$SS/merge-driver.lock.d/pi
 out=$(mtick); waitlines "$T/driver.batches" 1
 check "DS-972: a session's driver on the standing batch does not stop the repo's one driver starting for X-1" '[ "$(cat "$T/driver.batches")" = "- --all-batches --log" ]'
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
+# ---- DS-1797 AC2: no driver running while a batch has PRs to merge starts one, whatever the passes asked --
+# X-1's pass is held by a run still going, so it asks for no driver, and the standing batch has nothing to
+# merge. With X-1's PR recorded merged nothing starts; with it open on X-1's record, the tick starts the
+# repo's driver for it and says why.
+mstarted(){ grep -c "^merge driver: started" "$SS/supervisor.log"; }
+bq "$SQ" s1 true '{}'
+bq "$XQ" X-1 true '{"X7":{"key":"X7","state":"done","result":{"pr":77},"merged_at":"2026-12-01T10:00:00Z","pr_status":{"pr":77,"state":"MERGED"}}}' feat/x
+sleep 30 & HOLDER=$!
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$XS/orchestrator.lock"
+rm -f "$SS/supervisor.json" "$XS/supervisor.json"; n=$(mstarted)
+out=$(mtick); sleep 0.5
+check "DS-1797 AC2: a batch whose PR is recorded merged starts no driver while its pass is held" '[ "$(mstarted)" = "$n" ] && tail -3 "$XS/supervisor.log" | grep -q "skipped: a pass is still running (pid $HOLDER)"'
+bq "$XQ" X-1 true '{"X7":{"key":"X7","state":"done","result":{"pr":77}}}' feat/x; : > "$T/driver.batches"
+out=$(mtick); waitlines "$T/driver.batches" 1
+check "DS-1797 AC2: one whose PR is open on its record starts the repo's driver for it, the log saying why" '[ "$(mstarted)" = $((n + 1)) ] && [ "$(cat "$T/driver.batches")" = "- --all-batches --log" ] && grep -q "^merge driver: started (pid [0-9]*) for the repo.s batches, since none ran while batch X-1 has #77 to merge; " "$SS/supervisor.log"'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$XS/orchestrator.lock"
 # ---- A round passes what can start first, and skips a batch nothing changed in -------------
 READY='{"R1":{"key":"R1","state":"triaged"}}'
 HELD='{"H1":{"key":"H1","state":"parked","held_by":"H0","park":{"question":"held by orchestrator: blocked by H0"}}}'
@@ -1727,7 +1743,7 @@ printf '{"supervised":true,"tickets":{"O-1":{"state":"triaged","lane":"A"}}}\n' 
 node -e 'const ago = (m) => new Date(Date.now() - m * 60000).toISOString(); require("fs").writeFileSync(process.argv[1], JSON.stringify({ at: ago(0), failing: ["database"], holding: ["database"], since: { database: ago(20) }, results: { database: { ok: false, why: "docker not found" } }, fixes: { database: "start Docker" } }))' "$HOME/.desk-autopilot/acme__other/health.json"
 n0=$(grep -c "acme__other" "$T/notify-send.calls")
 out=$(PATH="$NOPATH" tick)
-check "DS-1462 AC5: another repo held on its health check is pushed by this tick" '[ "$(grep -c "acme__other: the local database health check has failed since .* (docker not found), so no new worker starts there.*Fix: start Docker" "$T/notify-send.calls")" = $((n0 + 1)) ] && grep -q "stalled repos: notification: sent for health:acme__other:database" "$LLOG"'
+check "DS-1462 AC5: another repo held on its health check is pushed by this tick" '[ "$(grep -c "acme__other: the local database health check has failed since .* (docker not found), so no new worker has started there for [0-9]*m.*Fix: start Docker" "$T/notify-send.calls")" = $((n0 + 1)) ] && grep -q "stalled repos: notification: sent for health:acme__other:database" "$LLOG"'
 out=$(PATH="$NOPATH" tick)
 check "DS-1462 AC5: and only once" '[ "$(grep -c "acme__other" "$T/notify-send.calls")" = $((n0 + 1)) ]'
 rm -rf "$DESK_HOME/repos/acme__other" "$HOME/.desk-autopilot/acme__other"
