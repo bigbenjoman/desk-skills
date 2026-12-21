@@ -6,9 +6,10 @@
 // question, so two tickets parked on the same words are two entries. One whose inputs are unchanged is
 // not asked again before its deadline (the digest lists it under "Put off"); one whose inputs changed,
 // or whose deadline has passed, is asked, saying why. "not now 30d" (or 2w) sets a longer deadline.
-// The register holds one line per entry: one put off again keeps the earliest date in `at`, has the
-// latest in `renewed`, and takes its inputs and deadline from the latest (mergeLines). The lines it
-// replaced are kept in not-now.history.jsonl.
+// The register holds one line per entry: one put off again takes its date (`at`), inputs and deadline
+// from the latest, and keeps the earliest date in `first_at` (mergeLines). `at` stays the latest because
+// older releases compare it with a legacy line's date. The lines it replaced are kept in
+// not-now.history.jsonl.
 //
 //   not-now.mjs check <TICKET> "<question>" [--inputs '<json>']  exit 0: ask (prints why); 3: put off
 //   not-now.mjs add <TICKET> "<question>" [--inputs '<json>'] [--for 30d]  record a "not now" answer
@@ -115,16 +116,16 @@ function legacyParts(e) {
 }
 
 const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t : -Infinity; };
-// When an entry was last put off; its `at` is when it first was.
-export const lastPutOff = (e) => e.renewed ?? e.at;
+// When an entry was first put off; its `at` is when it last was.
+const firstPutOff = (e) => e.first_at ?? e.at;
 
 // `lines` with one line per entry (or per claim), all or just the one keyed `only`: { kept, superseded,
-// merged }. An entry's last line stands where it is, with the earliest `at` of the put-offs it follows
-// and, where that is not its own, its own as `renewed`. A clear between two put-offs starts the date
-// again, and so does dropping the item (`dismissed`). A claim keeps its latest date: it lapses by it.
+// merged }. An entry's last line stands where it is, with the earliest date of the put-offs it follows
+// as `first_at` where that is not its own. A clear between two put-offs starts the date again, and so
+// does dropping the item (`dismissed`). A claim has its latest date alone: it lapses by it.
 // `superseded` are the lines left out, clears before a later put-off included, and `merged` counts the
 // duplicates among them. Legacy lines are no entries, so each stays where an older reader finds it.
-export function mergeLines(lines, only = null) {
+function mergeLines(lines, only = null) {
   const isEntry = (e) => !!e.key && !e.cleared && !e.migrated && !e.moved_to && !isLegacy(e);
   const last = new Map();
   lines.forEach((e, i) => { if (isEntry(e) && (only == null || e.key === only)) last.set(e.key, i); });
@@ -135,11 +136,11 @@ export function mergeLines(lines, only = null) {
     const end = last.get(e.key);
     if (end === undefined || i > end || !(e.cleared || isEntry(e))) { kept.push(e); return; }
     if (e.cleared) { runs.delete(e.key); superseded.push(e); return; }
-    const was = runs.get(e.key);
-    const earlier = was && !e.claim && !was.dismissed === !e.dismissed && Number.isFinite(when(was.at)) && when(was.at) < when(e.at);
-    const at = earlier ? was.at : e.at;
-    runs.set(e.key, { at, dismissed: e.dismissed });
-    if (i < end) { superseded.push(e); merged++; } else kept.push(at === e.at ? e : { ...e, at, renewed: lastPutOff(e) });
+    const was = runs.get(e.key), own = firstPutOff(e);
+    const earlier = was && !e.claim && !was.dismissed === !e.dismissed && Number.isFinite(when(was.first)) && when(was.first) < when(own);
+    const first = earlier ? was.first : own;
+    runs.set(e.key, { first, dismissed: e.dismissed });
+    if (i < end) { superseded.push(e); merged++; } else kept.push(first === own ? e : { ...e, first_at: first });
   });
   return { kept, superseded, merged };
 }
@@ -147,18 +148,17 @@ export function mergeLines(lines, only = null) {
 // The migration's record line. It has a key no entry has and reads as cleared, as an older reader
 // refuses a line with no key and would otherwise hold it as an entry. `merged`, where any were, is how
 // many duplicate lines the same run merged.
-export const migrationRecord = (at, entries, merged = 0) => ({ key: `migration:${at}`, cleared: at, migrated: at, entries, ...(entries ? { legacy: 'not-now.legacy.json' } : {}), ...(merged ? { merged, unmerged: 'not-now.unmerged.jsonl' } : {}) });
+const migrationRecord = (at, entries, merged) => ({ key: `migration:${at}`, cleared: at, migrated: at, entries, ...(entries ? { legacy: 'not-now.legacy.json' } : {}), ...(merged ? { merged, unmerged: 'not-now.unmerged.jsonl' } : {}) });
 
-// What migrating the register's parsed lines adds: { add, record }. Each legacy put-off not cleared
+// The entries migrating the register's parsed lines adds. Each legacy put-off not cleared
 // since (an older release keyed every ticket's park on the same words by one entry, so each line still
 // puts its own ticket off) that no line has migrated yet becomes an entry
 // re-keyed by its ticket, cause and subject, keeping its `at`, with a deadline the default after it (or
-// after `at`, the migration's, where it recorded none) and `migrated_from` its old key. `record` is the
-// line recording the migration, or null with nothing to add.
+// after `at`, the migration's, where it recorded none) and `migrated_from` its old key.
 // Each legacy line stays where an older reader, which knows an entry only by its question's key, finds
 // it, and an older release's later put-off is migrated by the next read that sees it.
 // A legacy line no newer than what this release already holds under its new key (a put-off, renewal or
-// lift, by its lastPutOff or `cleared`) is left: that line has superseded it, wherever in the file it sits, and
+// lift, by its `at` or `cleared`) is left: that line has superseded it, wherever in the file it sits, and
 // a copy appended after it would otherwise win as the last line for the key.
 // A clear this release wrote under an old key for one entry (`by_key`) leaves every other ticket's legacy
 // line under that key alone: one an older release appended before it is still migrated.
@@ -168,9 +168,9 @@ export function pendingMigration(parsed, at = new Date().toISOString()) {
   const newest = new Map();
   parsed.forEach((e, i) => {
     if (e.cleared && e.key) lastClear.set(e.by_key ? `${e.key}\0${e.by_key}` : e.key, i);
-    if (e.migrated_from) done.add(legacyId(e.migrated_from, lastPutOff(e)));
+    if (e.migrated_from) done.add(legacyId(e.migrated_from, e.at));
     if (e.key && !e.claim && !e.migrated && !e.by_key && !e.moved_to && !isLegacy(e)) {
-      const t = when(e.cleared ?? lastPutOff(e));
+      const t = when(e.cleared ?? e.at);
       if (t > (newest.get(e.key) ?? -Infinity)) newest.set(e.key, t);
     }
   });
@@ -184,7 +184,7 @@ export function pendingMigration(parsed, at = new Date().toISOString()) {
     const from = Number.isFinite(Date.parse(e.at)) ? e.at : at;
     add.push({ ...e, key, ...parts, deadline: deadlineOf(from), migrated_from: e.key });
   }
-  return { add, record: add.length ? migrationRecord(at, add.length) : null };
+  return add;
 }
 
 // The register's lines from its text: {ok, parsed} or {ok: false, why}. A line that does not parse, or
@@ -229,7 +229,7 @@ function writeMigration(dir, at) {
     const text = readFileSync(path, 'utf8');
     const p = parseRegister(text, path);
     if (!p.ok) return { migrated: 0, merged: 0 };
-    const { add } = pendingMigration(p.parsed, at);
+    const add = pendingMigration(p.parsed, at);
     const { kept, superseded, merged } = mergeLines([...p.parsed, ...add]);
     if (!add.length && !merged) return { migrated: 0, merged: 0 };
     const record = migrationRecord(at, add.length, merged);
@@ -262,9 +262,9 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
   let parsed = first.parsed;
   const at = new Date(now).toISOString();
   let pending = pendingMigration(parsed, at);
-  let { merged } = mergeLines([...parsed, ...pending.add]);
+  let { merged } = mergeLines([...parsed, ...pending]);
   let migrated = 0, written = false;
-  if ((pending.add.length || merged) && write) {
+  if ((pending.length || merged) && write) {
     try {
       const wrote = writeMigration(dir, at);
       written = wrote.migrated + wrote.merged > 0;
@@ -276,9 +276,9 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
   // Migrations written to the file that no pass has reported yet (markMigrationReported), whoever wrote them.
   const reported = new Set(parsed.filter((l) => l.migrated && l.reported).map((l) => l.migrated));
   const unreported = parsed.filter((l) => l.migrated && !l.reported && !reported.has(l.migrated));
-  if (pending.add.length) {
-    if (!written) migrated = pending.add.length;
-    parsed = [...parsed, ...pending.add, pending.record];
+  if (pending.length) {
+    if (!written) migrated = pending.length;
+    parsed = [...parsed, ...pending];
   }
   return { ok: true, entries: entriesOf(parsed), migrated, merged, written, unreported };
 }
@@ -303,7 +303,7 @@ function entriesOf(lines) {
     if (!e.key || e.moved_to || isLegacy(e)) return;
     if (e.cleared) { entries.delete(e.key); return; }
     entries.set(e.key, e);
-    if (e.migrated_from) from.set(e.key, legacyAt.get(legacyId(e.migrated_from, lastPutOff(e))) ?? i);
+    if (e.migrated_from) from.set(e.key, legacyAt.get(legacyId(e.migrated_from, e.at)) ?? i);
   });
   for (const [k, e] of entries) {
     if (e.migrated_from && (oldClears.get(e.migrated_from) ?? -1) > from.get(k)) entries.delete(k);
@@ -320,14 +320,13 @@ export function registerLines(dir = stateDir()) {
   try { const p = parseRegister(readFileSync(path, 'utf8'), path); return p.ok ? { ok: true, lines: [...jsonlRows(historyPath(dir)), ...p.parsed] } : p; } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
 }
 // When a register line was written: the last time it records.
-export const lineAt = (e) => when(e.resurfaced_at ?? e.reported ?? e.cleared ?? e.migrated ?? lastPutOff(e));
+export const lineAt = (e) => when(e.resurfaced_at ?? e.reported ?? e.cleared ?? e.migrated ?? e.at);
 // The entries the register's `lines` left as it stood at `cutoff` (ms): only the lines written by then,
 // migrated as a reader then would have, so a closed window reads the same after later passes have
 // shown, cleared or renewed what it held.
 export function entriesAsOf(lines, cutoff) {
   const then = lines.filter((e) => lineAt(e) <= cutoff);
-  const { add, record } = pendingMigration(then, new Date(cutoff).toISOString());
-  return entriesOf(add.length ? [...then, ...add, record] : then);
+  return entriesOf([...then, ...pendingMigration(then, new Date(cutoff).toISOString())]);
 }
 // Records that a pass reported the migration `rec` (a line readRegister's `unreported` gave). A record
 // written without a key by an earlier build of this release is given one here, as an older reader
@@ -363,15 +362,15 @@ export function lookup(register, of, now = Date.now()) {
 }
 
 // The line a question asked again carries: who put it off and when, then what changed since.
-export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(lastPutOff(entry))}: ${what.join('; ') || 'its inputs'}.`;
+export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(entry.at)}: ${what.join('; ') || 'its inputs'}.`;
 // The line one asked again at its deadline carries.
 export const expiredLine = (entry) => `${entry.by ?? 'It was'} put ${entry.by ? 'it ' : ''}off${entry.at ? ` on ${day(entry.at)}` : ''} until ${day(entry.deadline)}, which has passed.`;
 // Whole days from `at` to `now` (ms), NaN where `at` is not a date.
 export const daysSince = (at, now = Date.now()) => Math.floor((now - Date.parse(at)) / DAY_MS);
-// The line a pass says once when a put-off resurfaces: expiredLine, then its age and how many tickets
-// wait behind what it hid (`held`).
+// The line a pass says once when a put-off resurfaces: expiredLine, then its age since it was first put
+// off and how many tickets wait behind what it hid (`held`).
 export function resurfacedLine(entry, held, now = Date.now()) {
-  const days = daysSince(entry.at, now);
+  const days = daysSince(firstPutOff(entry), now);
   const age = Number.isFinite(days) && days >= 0 ? `${days} day${days === 1 ? '' : 's'} old` : 'of unknown age';
   return `${expiredLine(entry)} It is ${age} and holds ${held === 1 ? '1 ticket' : `${held} tickets`}.`;
 }
@@ -390,7 +389,7 @@ export function markResurfaced(entry, dir = stateDir(), at = new Date().toISOStr
   return locked(dir, () => {
     const reg = readRegister(dir, { write: false });
     const cur = reg.ok ? reg.entries.get(entry.key) : null;
-    if (!cur || cur.resurfaced_at || lastPutOff(cur) !== lastPutOff(entry) || cur.deadline !== entry.deadline) return null;
+    if (!cur || cur.resurfaced_at || cur.at !== entry.at || cur.deadline !== entry.deadline) return null;
     return putLine(dir, { ...cur, resurfaced_at: at });
   });
 }

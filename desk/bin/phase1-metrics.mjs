@@ -30,7 +30,7 @@ import { readDeciderLog, runTime, settleCounts } from './decider.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { readDecisions } from './decisions.mjs';
 import { fixed, flagVerdict, inside, MIN_WAITS, pct, repoRecordsOf, stopRows, verdictOf } from './gate-report.mjs';
-import { entriesAsOf, lastPutOff, registerLines } from './not-now.mjs';
+import { entriesAsOf, registerLines } from './not-now.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
 
 export const CODE_SHARE = 0.5;
@@ -103,7 +103,7 @@ export function figuresOf(r, w, graceMs = 0) {
   const held = r.putOffs.flatMap((lines) => [...entriesAsOf(lines, w.to - 1).values()]);
   const unshown = held.filter((e) => !e.claim && !e.dismissed && Date.parse(e.deadline ?? '') <= w.to - graceMs && !e.resurfaced_at);
   const records = sessions + s.code + r.log.filter((x) => inside(Date.parse(x.at), w)).length + restarts.length + admits.length
-    + r.putOffs.flat().filter((e) => e.deadline && inside(Date.parse(lastPutOff(e) ?? ''), w)).length;
+    + r.putOffs.flat().filter((e) => e.deadline && inside(Date.parse(e.at ?? ''), w)).length;
   return {
     days, records,
     settles: { code: s.code, decider: s.deciderChanged },

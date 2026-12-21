@@ -62,7 +62,7 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   const after = r2.entries.get(before.key);
   t('DS-1110 AC2 put off again, the one entry keeps its key', `${r2.entries.size} ${after?.key === before.key}`, '2 true');
   t('DS-1110 AC2 and its deadline moves a day on', Date.parse(after.deadline) - Date.parse(before.deadline), 86400000);
-  t('DS-1110 the deadline is 7 days after it was last put off', Date.parse(after.deadline) - Date.parse(after.renewed), 7 * 86400000);
+  t('DS-1110 the deadline is 7 days after it was put off', Date.parse(after.deadline) - Date.parse(after.at), 7 * 86400000);
   rmSync(d, { recursive: true, force: true });
 }
 
@@ -211,8 +211,8 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 and the older reader reads it cleared', readRegisterBeforeDs1110(notNowPath(d)).entries.has(questionKey('Ship it?')), false);
   rmSync(d, { recursive: true, force: true });
 }
-// DS-1110 round 4 F1: an older release appends without the register's lock. The migration never rewrites
-// the file, so an older release's line written between this reader's read and its append is kept, and
+// DS-1110 round 4 F1: an older release appends without the register's lock. With no duplicates to
+// merge the migration only appends, so an older release's line written between this reader's read and its append is kept, and
 // is migrated by the next read.
 {
   const d = scratch('desk-not-now-race-');
@@ -312,7 +312,7 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1110 C4 an expiry still in force is recorded once', `${!!markResurfaced(fresh, d, new Date(now).toISOString())} ${markResurfaced(fresh, d, new Date(now).toISOString())}`, 'true null');
   rmSync(d, { recursive: true, force: true });
 }
-// DS-1802: the register holds one line per put-off, whatever writes it.
+// The register holds one line per put-off, whatever writes it.
 const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 {
   const d = scratch('desk-not-now-once-');
@@ -322,29 +322,30 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   const back = addPutOff(putOffEntry({ ...of, inputs: { 'pr-head': 'b2' }, by: 'Bea', at: second }), d);
   const [line, ...rest] = linesOf(d);
   t('DS-1802 AC1 put off again, the register keeps one line', rest.length, 0);
-  t('DS-1802 AC1 with the latest inputs and owner, and the earliest date', `${line.inputs['pr-head']} ${line.hash === inputsHash({ 'pr-head': 'b2' })} ${line.by} ${line.at}`, `b2 true Bea ${first}`);
-  t('DS-1802 AC1 its deadline runs from the latest put-off, which it records', `${line.deadline} ${line.renewed}`, `2026-12-12T09:00:00.000Z ${second}`);
+  t('DS-1802 AC1 with the latest inputs and owner, and the earliest date', `${line.inputs['pr-head']} ${line.hash === inputsHash({ 'pr-head': 'b2' })} ${line.by} ${line.first_at}`, `b2 true Bea ${first}`);
+  t('DS-1802 AC1 its deadline runs from the latest put-off, the date older releases read', `${line.deadline} ${line.at}`, `2026-12-12T09:00:00.000Z ${second}`);
   t('DS-1802 AC1 and the caller is given that entry', JSON.stringify(back), JSON.stringify(line));
   t('DS-1802 what changed is said since the latest put-off, whose inputs it compares', lookup(readRegister(d), { ...of, inputs: { 'pr-head': 'c3' } }, Date.parse(second)).line, 'Changed since Bea put it off on 2026-12-05: pr-head b2 → c3.');
   // A pass saying it resurfaced replaces its line too, and a renewal after that is put off afresh.
   const now = Date.parse('2026-12-12T10:00:00.000Z');
   markResurfaced(expiredUnsurfaced(readRegister(d), now)[0], d, new Date(now).toISOString());
-  t('DS-1802 a resurfacing is recorded on the one line', `${linesOf(d).length} ${!!linesOf(d)[0].resurfaced_at} ${linesOf(d)[0].at}`, `1 true ${first}`);
+  t('DS-1802 a resurfacing is recorded on the one line', `${linesOf(d).length} ${!!linesOf(d)[0].resurfaced_at} ${linesOf(d)[0].first_at}`, `1 true ${first}`);
+  t('DS-1802 and its age said then runs from its first put-off', resurfacedLine(linesOf(d)[0], 0, now), 'Bea put it off on 2026-12-05 until 2026-12-12, which has passed. It is 11 days old and holds 0 tickets.');
   // The history gives the register as it stood: at each cutoff, the entry as it was then.
   const asOf = (iso) => { const e = [...entriesAsOf(registerLines(d).lines, Date.parse(iso)).values()][0]; return e ? `${e.inputs['pr-head']} ${e.deadline.slice(0, 10)} ${!!e.resurfaced_at}` : 'none'; };
   t('DS-1802 the register as it stood before the renewal, after it, and once resurfaced', [first, second, new Date(now).toISOString()].map(asOf).join(' | '), 'a1 2026-12-08 false | b2 2026-12-12 false | b2 2026-12-12 true');
   // Cleared, then put off again: a new put-off, dated from itself.
   clearPutOff(of, d, '2026-12-09T09:00:00.000Z');
   addPutOff(putOffEntry({ ...of, at: third }), d);
-  t('DS-1802 put off after a clear, its date starts again, in one line', `${linesOf(d).length} ${linesOf(d)[0].at} ${linesOf(d)[0].renewed}`, `1 ${third} undefined`);
+  t('DS-1802 put off after a clear, its date starts again, in one line', `${linesOf(d).length} ${linesOf(d)[0].at} ${linesOf(d)[0].first_at}`, `1 ${third} undefined`);
   addPutOff({ ...putOffEntry({ ...of, at: '2026-12-11T09:00:00.000Z' }), dismissed: true }, d);
-  t('DS-1802 dropped, it is dated from the drop', `${linesOf(d).length} ${linesOf(d)[0].at}`, '1 2026-12-11T09:00:00.000Z');
+  t('DS-1802 dropped, it is dated from the drop', `${linesOf(d).length} ${linesOf(d)[0].at} ${linesOf(d)[0].first_at}`, '1 2026-12-11T09:00:00.000Z undefined');
   // A claim made again is the later one: it lapses by its date.
   for (const at of [first, second]) addClaim({ item: 'follow:O-1', session: `s-${at.slice(9, 10)}`, at }, d);
   t('DS-1802 a claim made again is one line with its own date', `${linesOf(d).filter((l) => l.claim).length} ${JSON.stringify(claimOf(readRegister(d), 'follow:O-1'))}`, `1 {"item":"follow:O-1","session":"s-5","at":"${second}"}`);
   rmSync(d, { recursive: true, force: true });
 }
-// DS-1802 AC2: a register with duplicates, as releases before this one appended them, is merged by the
+// A register with duplicates, as releases before this one appended them, is merged by the
 // migration, which says how many.
 {
   const d = scratch('desk-not-now-merge-');
@@ -366,7 +367,7 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   const ro = readRegister(d, { write: false, now });
   const r = readRegister(d, { now });
   t('DS-1802 AC2 the migration merges them and reports how many', `${r.migrated} ${r.merged} ${r.written} ${r.unreported.map((l) => `${l.entries}/${l.merged}`).join()}`, '0 3 true 0/3');
-  t('DS-1802 AC2 leaving one line per item and question', linesOf(d).filter((l) => l.deadline).map((l) => `${l.ticket} ${l.inputs['pr-head']} ${l.at.slice(0, 10)} ${l.deadline.slice(0, 10)}`).join(' | '),
+  t('DS-1802 AC2 leaving one line per item and question', linesOf(d).filter((l) => l.deadline).map((l) => `${l.ticket} ${l.inputs['pr-head']} ${(l.first_at ?? l.at).slice(0, 10)} ${l.deadline.slice(0, 10)}`).join(' | '),
     'G-1 b1 2026-12-01 2026-12-10 | G-3 a3 2026-12-03 2026-12-10 | G-2 b2 2026-12-02 2026-12-12');
   t('DS-1802 AC2 the latest line\'s own fields are kept, and a cleared put-off stays cleared', `${r.entries.get(entryKey({ ticket: 'G-1', question: 'Ship G-1?' }))?.actions} ${r.entries.size}`, 'answer 2');
   t('DS-1802 AC2 a reader that does not write reads the same entries', JSON.stringify([...ro.entries.values()]), JSON.stringify([...r.entries.values()]));
@@ -377,8 +378,8 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   t('DS-1802 AC2 once reported it is not reported again', readRegister(d, { now }).unreported.length, 0);
   rmSync(d, { recursive: true, force: true });
 }
-// DS-1802: two legacy lines for one item migrate to one entry, which a renewal by an older release's
-// later line, its clear and this release's migration all still find.
+// Two legacy lines for one item migrate to one entry, which an older release's clear and later put-off
+// still reach. Renewed here, neither legacy line is migrated over it: the renewal's `at` is the newest.
 {
   const d = scratch('desk-not-now-merge-legacy-');
   const legacy = (at) => ({ key: questionKey('Merge me?'), question: 'Merge me?', ticket: 'Y-1', at, by: null, inputs: {}, hash: inputsHash({}) });
@@ -387,12 +388,14 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   const now = Date.parse('2026-11-30T12:00:00.000Z');
   const e = () => readRegister(d, { now }).entries.get(entryKey({ ticket: 'Y-1', question: 'Merge me?' }));
   const r = readRegister(d, { now });
-  t('DS-1802 legacy duplicates migrate to one entry, its first date and last deadline', `${r.migrated} ${r.merged} ${e()?.at.slice(0, 10)} ${e()?.deadline.slice(0, 10)}`, '2 1 2026-11-20 2026-12-05');
+  t('DS-1802 legacy duplicates migrate to one entry, its first date and last deadline', `${r.migrated} ${r.merged} ${e()?.first_at.slice(0, 10)} ${e()?.deadline.slice(0, 10)}`, '2 1 2026-11-20 2026-12-05');
   t('DS-1802 the legacy lines stay for an older reader, and nothing is migrated twice', `${readFileSync(notNowPath(d), 'utf8').startsWith(text)} ${readRegister(d, { now }).migrated}`, 'true 0');
   appendFileSync(notNowPath(d), `${JSON.stringify({ key: questionKey('Merge me?'), cleared: '2026-11-30T11:00:00.000Z' })}\n`);
   t('DS-1802 an older release\'s clear still clears the merged entry', e(), undefined);
   appendFileSync(notNowPath(d), `${JSON.stringify(legacy('2026-11-30T11:30:00.000Z'))}\n`);
   t('DS-1802 and its later put-off still puts it off', e()?.deadline, '2026-12-07T11:30:00.000Z');
+  addPutOff(putOffEntry({ question: 'Merge me?', ticket: 'Y-1', at: '2026-11-30T11:45:00.000Z', days: 30 }), d);
+  t('DS-1802 renewed, its date is the renewal\'s and no legacy line is migrated over it', `${readRegister(d, { now }).migrated} ${e()?.at} ${e()?.deadline.slice(0, 10)}`, '0 2026-11-30T11:45:00.000Z 2026-12-30');
   rmSync(d, { recursive: true, force: true });
 }
 
