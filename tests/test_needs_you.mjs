@@ -3399,13 +3399,42 @@ if (PART === 2) {
   t('DS-685 a step never hides another blocker that needs you: the ticket keeps its own item for it', mu.some((i) => i.t.key === 'H-4' && /#99 was closed unmerged: let it start/.test(i.need)), true);
   t('DS-685 the step item names only the ticket its held_by still holds behind it', mu.find((i) => i.kind === 'step')?.waiting.join(), 'H-4');
   // The ticket the step holds is drawn behind the step: under Waiting while the step needs the person
-  // (DS-1376: Needs you lists the step, counted once), and under Put off once the step is put off with not-now.
+  // (DS-1376: Needs you lists the step, counted once), and behind what was put off once the step is put off with not-now.
   put('xi685', { port: 5688, beat: 1, supervised: true, inputLabels: 'ben-input', tickets: { 'H-6': held('OPS-7') }, triage: { 'H-6': { blockers: [input] } } });
   const xi = () => loadRepos().find((r) => r.name === 'xi685');
-  const xiGroup = () => { let g = null; for (const l of strip(repoScreen(xi())).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}H-6 /.test(l)) return g; } return null; };
+  const xiGroup = () => { let g = null; for (const l of strip(repoScreen(xi())).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Behind what you put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}H-6 /.test(l)) return g; } return null; };
   t('DS-685 AC5 DS-1376 AC3 the held ticket is a step row, drawn under Waiting', `${N.needsCount(xi()).stepRows.map((x) => x.t.key).join()} ${xiGroup()}`, 'H-6 Waiting');
   const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now', text: 'Ben Lavender' });
-  t('DS-685 AC5 the step put off, the ticket it holds is drawn under Put off and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Put off');
+  t('DS-685 AC5 the step put off, the ticket it holds is drawn behind it and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Behind what you put off');
+  // Put off counts one per put-off, however many lines the register held for it, and a ticket held
+  // behind one is headed apart.
+  {
+    const dir = join(env.HOME, '.desk-autopilot', 'acme__xi685');
+    const line = `${JSON.stringify([...NN.readRegister(dir).entries.values()][0])}\n`;
+    writeFileSync(NN.notNowPath(dir), line.repeat(3));
+    const lines = strip(repoScreen(xi())).split('\n');
+    const headed = (name) => Number(lines.find((l) => l.startsWith(`  ${name} · `))?.split(' · ')[1] ?? 0);
+    const unique = NN.readRegister(dir).entries.size;
+    const { repoJson } = await import('../desk/bin/desk-q-json.mjs');
+    t('DS-1802 AC3 desk-q\'s Put off heading and count equal the register\'s unique entries', `${unique} ${headed('Put off')} ${N.needsCount(xi()).putOff}`, '1 1 1');
+    t('DS-1802 AC3 the ticket held behind it is under a heading of its own', headed('Behind what you put off'), 1);
+    t('DS-1802 the ticket\'s group in the JSON is still putoff', repoJson(loadRepos(), xi()).tickets.map((x) => `${x.key} ${x.group}`).join(), 'H-6 putoff');
+    // The entries that hide nothing are not put off: a claim, the step's own entry once the item is
+    // dropped (neither counted nor listed), and one past its deadline or whose inputs changed, which
+    // Needs you lists again.
+    const own = JSON.parse(line);
+    const others = [{ key: NN.questionKey('follow:H-6 claim'), question: 'follow:H-6 claim', ticket: 'H-6', at: own.at, claim: { item: 'follow:H-6', session: 's1' } }];
+    const seen = (e) => {
+      writeFileSync(NN.notNowPath(dir), [e, e, ...others].map((l) => `${JSON.stringify(l)}\n`).join(''));
+      const nc = N.needsCount(xi());
+      return `${NN.readRegister(dir).entries.size} ${nc.putOff} ${nc.shown}`;
+    };
+    t('DS-1802 AC3 of two entries, only the one in force counts as put off', seen(own), '2 1 0');
+    t('DS-1802 AC3 dropped, the step\'s entry is neither counted as put off nor listed', seen({ ...own, dismissed: true }), '2 0 0');
+    t('DS-1802 AC3 past its deadline it is asked again, not counted', seen({ ...own, deadline: '2026-01-08T09:00:00.000Z' }), '2 0 1');
+    t('DS-1802 AC3 and so is one whose inputs changed', seen({ ...own, inputs: { was: 'other' }, hash: NN.inputsHash({ was: 'other' }) }), '2 0 1');
+    writeFileSync(NN.notNowPath(dir), line);
+  }
   // DS-1113 AC1: the digest lists it from putOffItems, with who put it off, when, and what it holds.
   t('DS-1113 AC1 putOffItems lists the put-off step with its key, kind, owner, date and held count',
     N.putOffItems(xi()).map((i) => `${i.key} ${i.kind} ${i.by} ${typeof i.at} ${i.held}`).join(' | '), 'OPS-7 step Ben Lavender string 1');
