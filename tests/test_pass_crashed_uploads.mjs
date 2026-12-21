@@ -55,6 +55,42 @@ t('a body that could not be read waits for the next pass, naming why',
   j(decideCrashedUploads(snap([ticket('A', { result: { pr: 1 }, upload_crash: crash(1) })], { bodies: { 1: { body: null, why: 'HTTP 502' } } }))),
   j([{ type: 'report', key: 'A', list: 'failed', line: 'A: the crashed upload to PR #1 waits for the next pass, since its body could not be read (HTTP 502)' }]));
 
+// DS-1821: a parked ticket's screenshots go to the PR its worker opened (SV-1451: four shots, parked on
+// a question, draft PR #4490 whose body still has their cells).
+{
+  const SV = ['before-profile.png', 'after-profile.png', 'before-profile-mobile.png', 'after-profile-mobile.png'];
+  const cells = SV.map((f) => `_drag ${f}_`).join('\n');
+  const parked = (fields = {}) => ticket('SV-1451', { state: 'parked', draft_pr: 4490, ...fields });
+  const dir = '/state/images/SV-1451';
+  const read = (body) => (pr) => ({ body: pr === 4490 || pr === '4490' ? body : null, why: 'x' });
+  const shotsFor = (tk) => ({ dir, shots: tk.key === 'SV-1451' ? SV : [] });
+  const run = (tk, body, opts = {}) => decideCrashedUploads(withCrashedBodies({ ...snap([tk], opts), bodies: undefined }, read(body), shotsFor));
+  t('DS-1821 AC1 a parked ticket\'s screenshots are uploaded to its draft PR from its directory', j(run(parked(), cells)), j([{ type: 'upload', key: 'SV-1451', pr: '4490', dir }]));
+  t('DS-1821 AC1 and to its recorded PR where it has one', j(run(parked({ draft_pr: null, result: { pr: 4490 } }), cells).map((a) => a.pr)), '["4490"]');
+  t('DS-1821 AC3 a body with no cell naming them is not uploaded to again', j(run(parked(), 'before <img src="https://github.com/user-attachments/assets/1">')), '[]');
+  t('DS-1821 AC3 a cell for another file is not one of its screenshots', j(run(parked(), '_drag other.png_')), '[]');
+  for (const v of [true, 'partial', 'none']) t(`DS-1821 AC3 an upload recorded as images_uploaded=${v} is not repeated`, j(run(parked({ images_uploaded: v }), cells)), '[]');
+  t('DS-1821 AC3 one already run this pass is not repeated', j(run(parked(), cells, { uploaded: ['SV-1451'] })), '[]');
+  t('DS-1821 a parked ticket with no PR, or no screenshot, reads no body and uploads nothing',
+    j([run(parked({ draft_pr: null }), cells), crashedUploadBodies({ ...snap([parked()]), shots: { 'SV-1451': [] } })]), '[[],[]]');
+  t('DS-1821 a parked ticket\'s crash is the crash step\'s, tried once', j(run(parked({ upload_crash: crash(4490) }), cells).map((a) => a.type)), '["upload"]');
+  t('DS-1821 a ticket that is not parked is left to its own step', j(run(parked({ state: 'triaged' }), cells)), '[]');
+  t('DS-1821 without §3 pr-images or the person\'s approval, nothing is read or tried', j(run(parked(), cells, { allowed: false })), '[]');
+  {
+    // Replayed from a state folder on disk, as the pass reads it: <state>/images/SV-1451/ with its four shots.
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const state = mkdtempSync(join(tmpdir(), 'ds1821-'));
+    mkdirSync(join(state, 'images', 'SV-1451'), { recursive: true });
+    for (const f of [...SV, 'after-profile.txt']) writeFileSync(join(state, 'images', 'SV-1451', f), f);
+    const acts = decideCrashedUploads(withCrashedBodies({ ...snap([parked()]), bodies: undefined }, read(cells), state));
+    t('DS-1821 AC1 replayed from the state folder, an upload of its directory is attempted', j(acts), j([{ type: 'upload', key: 'SV-1451', pr: '4490', dir: join(state, 'images', 'SV-1451') }]));
+  }
+  t('DS-1821 its body unread waits for the next pass, naming why',
+    j(run(parked(), null)), j([{ type: 'report', key: 'SV-1451', list: 'failed', line: 'SV-1451: the screenshots for parked PR #4490 wait for the next pass, since its body could not be read (x)' }]));
+}
+
 // AC5: the decision starts no process, calls no git, gh or Jira, and writes nothing, the queue included.
 {
   const { out, threw, calls } = withNoIo(() => {
