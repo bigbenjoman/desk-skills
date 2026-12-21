@@ -548,9 +548,9 @@ check "DS-1036 the drawn model's preflight tells spawn-worker.sh it was drawn, s
 # DS-1259: each start attempt leaves one launch evidence line (model-router-evidence.mjs).
 launch(){ jq -c "$2" "$T/state-wm/workers/$1.launch.jsonl"; }
 check "DS-1259 AC1 a fresh start that drew sonnet records its attempt, session, routes and outcome" \
-  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",null,true,$(field WM-1 session_id)]" ]'
+  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",\"none\",true,$(field WM-1 session_id)]" ]'
 check "DS-1259 AC1 a forced fallback records the drawn route, the preflight-selected one and why" \
-  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"default\"},\"spawned\",\"model_rejected\"]" ]'
+  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"default\"},\"spawned\",{\"from\":\"sonnet\",\"reason\":\"model_rejected\"}]" ]'
 # AC4: the same three starts again with capture off, then with a sink that cannot be written: the
 # preflights and spawns they make are the same as with capture on.
 wm_trace(){ cat "$T/wm-preflights" "$T/wm-spawns" "$T/wm-whys"; }
@@ -591,7 +591,7 @@ out=$(DESK_CONFIG="$T/config-wm6.md" node "$B/pass.mjs" 2>&1)
 check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
   'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
-  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",\"endpoint_refused\"]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
+  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",{\"from\":\"opencode-go/kimi-k3.1-pro\",\"reason\":\"endpoint_refused\"}]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
 # A ticket with a draft PR behind it that starts at Stage 0 again is no fresh local build.
 q set WM-6 state=done session_id=null
 q add WM-7; q set WM-7 state=triaged lane=A branch=feat/WM-7 draft_pr=97
