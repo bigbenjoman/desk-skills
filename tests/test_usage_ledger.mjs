@@ -104,6 +104,14 @@ t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ 
 t('DS-1446 each model\'s tokens by type, which the quota figures weigh', j(a.model_tokens), j({ [OPUS]: { input: 100, output: 200, cache_read: 3000, cache_write: 700 } }));
 t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
 t('AC2: a session with no finders and no reading says so as null', j([l1[1].finders, l1[1].windows.start, l1[1].effort, l1[1].start_stage]), j([null, null, 'medium', '5']));
+// DS-1830 AC1: s-a (08:00-09:00) overlaps DS-2's s-c (08:00-08:30) on the same login, written in the same call.
+t('DS-1830 AC1: the line carries each window\'s points and the other runs live on its login', j([a.spent, l1[1].spent, l1[2].spent.others]),
+  j([{ five_hour: 10, seven_day: 2, others: 1 }, { five_hour: null, seven_day: null, others: 0 }, 1]));
+t('DS-1830 AC1: a run of another login is not live on this one', U.othersLive(a, [...l1.slice(1), { ...l1[2], run: 'x', login: 'other', account: 'other@example.com' }]), 1);
+const tried = { fix: { kind: 'rereview', at: at('12', '10:00') }, fix_tries: [{ kind: 'checks', at: at('11', '10:00') }] };
+t('DS-1830 AC2: a launch kind from the start kind, and for a task the try queued by its start', j([U.launchOf('fresh', tried, at('12', '11:00')), U.launchOf('resume', tried, at('12', '11:00')),
+  U.launchOf('task', tried, at('12', '11:00')), U.launchOf('task', tried, at('11', '11:00')), U.launchOf('task', {}, at('11', '11:00'))]), j(['fresh', 'resume', 'review', 'fix', 'task']));
+t('DS-1830 AC2: the line names its launch kind', j([a.launch, l1[1].launch]), j(['fresh', 'fresh']));
 // DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no
 // 5-hour or 7-day reading, so it never stands as a run's start or end window.
 const overageEv = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day_overage_included: { utilization: 0.5, resetsAt: 1795500000 } } } };
@@ -453,8 +461,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // ledger figure. Only the pass, the follow steps, the supervisor and triage, which write the lines, the levers
   // evaluation, whose rows stay in the repo's state folder and whose printed lines, in the pass report, give shares
   // of tickets and the spend in no arm, never a ticket's cost, the Levers view, whose Trends page renders on this
-  // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the weekly cohort score,
-  // which prints to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
+  // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the weekly cohort score
+  // and the allowance per run report, which print to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
   // and which only its replay, as local, imports or runs, import or run the usage ledger, and only the ticket
   // ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
@@ -464,8 +472,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score and the fix-try inventory import or run the usage ledger', j(importers.sort()),
-    j(['desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report and the fix-try inventory import or run the usage ledger', j(importers.sort()),
+    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
