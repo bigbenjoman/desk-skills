@@ -15,6 +15,8 @@ import { ticketAt } from './routes.js';
 export const PRELOAD_HEADER = 'X-Desk-Preload';
 // How long the pointer rests on a row before its screen is preloaded.
 export const HOVER_MS = 80;
+// How long a screen's list of preloads must stay put before its reads start.
+export const SETTLE_MS = 30;
 // How long preloading pauses once the server says its CPU budget for the hour is spent.
 export const BUDGET_PAUSE_MS = 5 * 60 * 1000;
 
@@ -123,8 +125,9 @@ export function usePreload(get, paths, snapshot) {
   useEffect(() => {
     if (!key || !now.current || !preloading()) return undefined;
     const ctrl = new AbortController();
-    preloadPaths((u, o) => now.current(u, o), key.split('\n'), snap.current, ctrl.signal);
-    return () => ctrl.abort();
+    // A list that moves on within SETTLE_MS (j held down) starts nothing.
+    const timer = setTimeout(() => preloadPaths((u, o) => now.current(u, o), key.split('\n'), snap.current, ctrl.signal), SETTLE_MS);
+    return () => { clearTimeout(timer); ctrl.abort(); };
   }, [key]);
 }
 
