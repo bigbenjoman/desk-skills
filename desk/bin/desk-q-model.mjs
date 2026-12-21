@@ -16,6 +16,7 @@ import {
   bareHold,
   bareHoldText,
   batchConcurrency,
+  bindRepoQueues,
   blockerThrough,
   capacityHold,
   capacityText,
@@ -1439,7 +1440,7 @@ function loadAll(now, word) {
   for (const r of all) if (!r.error) cloud.set(r.slug, (cloud.get(r.slug) ?? 0) + cloudRunning(r));
   for (const r of all) { r.machine = machine; r.repoCloud = cloud.get(r.slug) ?? 0; }
   setRepoCaps(all);
-  return all;
+  return bindRepoQueues(all);
 }
 
 // loadRepos's listing as JSON, which desk-ui serves (GET /api/model) and desk-q reads back with
@@ -1463,15 +1464,13 @@ export function modelWire(repos, at) {
 export function modelRepos(wire) {
   if (wire?.v !== MODEL_VERSION || !Array.isArray(wire.repos) || !wire.repos.length) return null;
   const machine = wire.machine ?? { running: 0, cap: machineCap(), others: [] };
-  return wire.repos.map((w) => {
+  return bindRepoQueues(wire.repos.map((w) => {
     const r = { ...w, machine, sids: sessionsFrom(w.sids) };
     if (r.q) attachArchive(r.q, r.queuePath);
-    const tie = (rows) => rows.map(({ key, ...x }) => ({ t: r.q.tickets[key], ...x }));
+    const tie = (rows) => (rows ?? []).map(({ key, ...x }) => ({ t: r.q.tickets[key], ...x }));
     r.ctx = r.q ? holdContext(r) : NOBODY;
-    r.rows = tie(w.rows ?? []);
-    r.prs = tie(w.prs ?? []);
-    return r;
-  });
+    return Object.assign(r, { rows: tie(w.rows), prs: tie(w.prs) });
+  }));
 }
 
 // What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only once it

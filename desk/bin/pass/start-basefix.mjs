@@ -180,7 +180,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const fixCtx = { base: BASE, source: SOURCE, epic: fresh.epic, fix };
   mkdirSync(join(STATE, 'tickets'), { recursive: true });
   writeFileSync(join(STATE, 'tickets', `${key}.md`), texts.ticket({ key, ...fixCtx }));
-  const made = [...(ctx.bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), at: PASS_AT }
+  const made = [...(ctx.bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), ...(fix.accepted ? { accepted: fix.accepted.at } : {}), at: PASS_AT }
     : { try: fix.try, head: fix.head, source: fix.source, files: fix.files, check: fix.check, ...start, at: PASS_AT }];
   // A review or check try keeps the merge try's start; a merge try that starts drops it.
   const kept = review && ctx.bf?.start ? { start: ctx.bf.start } : {};

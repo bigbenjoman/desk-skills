@@ -26,13 +26,16 @@
 //   {kind: 'kept', ref, sha, url, tickets, why, at}      every ticket qualified, but Jira kept it
 //   {kind: 'scan', at}                                    the pass's sweep, due SCAN_EVERY_MS after it;
 //       none for a sweep the deadline cut short, so the next pass finishes it
+//   {kind: 'shadow', repo, path, ref, sha, tree, base, at}   a copy <base> tracks at <path> (its tree
+//       `tree`) differs from design ref <ref> (at `sha`), so a worker's worktree setup unpacked the ref
+//       over it (design-refs-log.mjs recordShadows); once per mismatch
 //
 //   node design-refs.mjs cleanup                                desk-cleanup's plan: one line per ref no
 //                                                               queue owns
 //   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
 //                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -42,9 +45,9 @@ import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
 import { mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
+import { append, readLog } from './design-refs-log.mjs';
 import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, gitErr, gitOut, treeOf } from './desk-design.mjs';
 
-export const FILE = 'design-refs.jsonl';
 const DAY_MS = 86_400_000;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // Enough to know one open ticket links the artifact: a page with more behind it keeps the ref as well.
@@ -252,13 +255,6 @@ export function deleteDesignRef(root, r, { dir, perm, allowed }) {
   }
   try { git(root, ['update-ref', '-d', r.ref, r.sha]); } catch { /* already gone */ }
   return { deleted: true, removed };
-}
-
-const append = (state, recs) => { if (!recs.length) return; mkdirSync(state, { recursive: true }); appendFileSync(join(state, FILE), recs.map((x) => `${JSON.stringify(x)}\n`).join('')); };
-
-export function readLog(state) {
-  try { return readFileSync(join(state, FILE), 'utf8').split('\n').flatMap((l) => { try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } }); }
-  catch { return []; }
 }
 
 // Whether the pass's daily sweep is due in repo state folder <state>.
