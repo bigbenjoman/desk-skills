@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { postMergeScan, readPostMerge, ghRunsBulk, ghLatest, SCAN_BUDGET_MS, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
-import { ghDeploys } from '../desk/bin/ship-times.mjs';
+import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
 import { graphqlDeploys } from './lib/gh_deploys.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -41,6 +41,8 @@ const contains = (shas, head) => shas.some((s) => mergedAt(parseInt(s, 16)) <= d
 // than 1,000 results of the filtered list however many there are.
 const runList = (all, u) => {
   if (u.searchParams.get('branch') !== 'main' || u.searchParams.get('event') !== 'push') throw new Error('not the default branch\'s push runs');
+  const head = u.searchParams.get('head_sha');
+  if (head) { const on = all.filter((r) => r.head_sha === head); return JSON.stringify({ total_count: on.length, workflow_runs: on }); }
   const created = u.searchParams.get('created');
   const [from, to] = created.startsWith('>=') ? [created.slice(2), null] : created.split('..');
   const hit = all.filter((r) => Date.parse(r.created_at) >= Date.parse(from) && (!to || Date.parse(r.created_at) <= Date.parse(to)))
@@ -50,14 +52,17 @@ const runList = (all, u) => {
   return JSON.stringify({ total_count: hit.length, workflow_runs: hit.slice((page - 1) * per, page * per) });
 };
 // gh over that world. `calls` takes each call's kind, and `onCall` runs before each is answered.
-const ghOf = ({ all = runs, deps = deployments, calls = [], onCall = () => {}, statusPage } = {}) => (args) => {
-  if (args[1] === 'graphql') { calls.push('deployments'); onCall('deployments'); return graphqlDeploys(args, deps, { statusPage }); }
+const ghOf = ({ all = runs, deps = deployments, calls = [], onCall = () => {} } = {}) => (args) => {
+  if (args[1] === 'graphql') { calls.push('deployments'); onCall('deployments'); return graphqlDeploys(args, deps); }
   const u = new URL(`https://api.github.com/${args[1]}`);
   const st = /\/deployments\/(\d+)\/statuses$/.exec(u.pathname);
   const kind = st ? `statuses ${st[1]}` : u.pathname.endsWith('/environments') ? 'environments' : /\/workflows\/\d+\/runs$/.test(u.pathname) ? 'latest' : 'runs';
   calls.push(kind);
   onCall(kind, u);
-  if (st) return JSON.stringify([...deps.find((d) => d.id === Number(st[1])).statuses].reverse().map((s, j) => ({ ...s, id: 100 - j })));
+  if (st) {
+    const per = Number(u.searchParams.get('per_page')), page = Number(u.searchParams.get('page'));
+    return JSON.stringify([...deps.find((d) => d.id === Number(st[1])).statuses].reverse().map((s, j) => ({ ...s, id: 1000 - j })).slice((page - 1) * per, page * per));
+  }
   if (kind === 'environments') return JSON.stringify({ environments: [...new Set(deps.map((d) => d.environment))].map((name) => ({ name })) });
   if (kind === 'latest') return JSON.stringify({ workflow_runs: [] });
   return runList(all, u);
@@ -105,6 +110,27 @@ const scanWith = (name, gh, opts = {}) => {
   d.statuses(3001);
   t('AC4 only the deployment with more statuses than the page is read on its own', calls.filter((c) => c.startsWith('statuses')).join(), 'statuses 3000');
   t('AC4 and all of its statuses are read, newest first', `${got.length} ${got[0].state} ${got.at(-1).state}`, '12 failure queued');
+  // One with more statuses than a REST page holds: no second page starts past the budget.
+  const many = dep(3002, 'production', NOW - 3 * H, Array.from({ length: 150 }, (_, j) => (j % 2 ? 'success' : 'in_progress')));
+  const paged = [];
+  const m = ghDeploys('o/r', null, ghOf({ deps: [many], calls: paged }));
+  m.list('production', iso(NOW - 10 * H));
+  let threw = null;
+  try { m.statuses(3002, () => true); } catch (e) { threw = e; }
+  t('AC4 a status read stops between pages at the budget', `${threw instanceof PastBudget} ${paged.filter((c) => c.startsWith('statuses')).length}`, 'true 1');
+  t('AC4 and inside it reads every page', m.statuses(3002).length, 150);
+}
+
+// A reworked ticket, first merged 200 days back: its runs are read on their own, and the list of the
+// rest starts no earlier than it would without it.
+{
+  const asked = [];
+  const tickets = { ...queue.tickets, 'T-900': { merged_at: iso(NOW - 200 * 24 * H), pr_status: { pr: 900, merge_commit: sha(900), merged_at: iso(NOW - 2 * H) } } };
+  const r = scanWith('reworked', ghOf({ onCall: (kind, u) => { if (kind === 'runs') asked.push(u.searchParams.get('head_sha') ? 'own' : u.searchParams.get('created')); } }),
+    { targets: [], queue: { tickets }, log: () => [...commits, { sha: sha(900), at: iso(NOW - 2 * H), subject: 'fix: rework (#900)', first: true }] });
+  t('a merge that landed before the watch is read by its own commit', asked.filter((a) => a === 'own').length, 1);
+  t('and the run list starts an hour before the earliest merge inside the watch', asked.find((a) => a !== 'own'), `>=${iso(mergedAt(N) - H).replace('.000Z', 'Z')}`);
+  t('and every merge is read', `${r.scan.complete} ${asked.length}`, 'true 5');
 }
 
 // The answers recorded from GitHub: a listing read through GraphQL gives the rows and statuses the REST

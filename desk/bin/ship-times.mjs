@@ -104,7 +104,7 @@ const stateKey = (r) =>`${r.ticket}|${r.pr}|${r.target}`;
 const from = (m) => m.from ?? m.merged_at;
 
 // The records a scan adds for `merges` ([{ticket, pr, merged_at, from?, shas}]), given those already kept.
-// `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
+// `deploys` reads GitHub: environments(), list(name, sinceIso, over), statuses(id, over), and contains(shas, sha),
 // true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread, final }
 // The records are given one merge at a time, so a scan can stop between two: `judge(m)` answers merge m
 // (one of `merges`) on every target, and `done()` gives the records for every merge judged. Once `over()`
@@ -120,7 +120,7 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
   const read = (f) => (...a) => { if (over()) throw new PastBudget(); return f(...a); };
   const memo = new Map();
   const statuses = (id) => {
-    if (!memo.has(id)) memo.set(id, Object.hasOwn(final, id) ? final[id].statuses : read(deploys.statuses)(id));
+    if (!memo.has(id)) memo.set(id, Object.hasOwn(final, id) ? final[id].statuses : read(deploys.statuses)(id, over));
     return memo.get(id);
   };
   const contains = read(deploys.contains);
@@ -220,10 +220,11 @@ export function shipTimes(records, ticket, pr) {
 // A read not started because the scan's time budget had run out.
 export class PastBudget extends Error { constructor() { super('past the time budget'); } }
 
-// Every page of a GitHub list, until a short page.
-function pages(gh, path, rowsOf) {
+// Every page of a GitHub list, until a short page; no page after the first is started once `over()` is true.
+function pages(gh, path, rowsOf, over = () => false) {
   const all = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1 && over()) throw new PastBudget();
     const rows = rowsOf(JSON.parse(gh(['api', `${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`])));
     all.push(...rows);
     if (rows.length < PAGE) return all;
@@ -303,7 +304,7 @@ export function ghDeploys(repo, cwd, gh = ghRead, { production = null } = {}) {
       }
       throw new Error(`more than ${MAX_PAGES} pages of repos/${repo}/deployments`);
     },
-    statuses: (id) => listed.get(id) ?? pages(gh, `repos/${repo}/deployments/${id}/statuses`, (r) => r)
+    statuses: (id, over) => listed.get(id) ?? pages(gh, `repos/${repo}/deployments/${id}/statuses`, (r) => r, over)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id),
     contains: (shas, head) => gitContains(cwd, shas, head),
   };

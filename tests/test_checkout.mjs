@@ -9,6 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { graphqlDeploys } from './lib/gh_deploys.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const has = (name, text, part) => t(name, text.includes(part), true);
@@ -1084,15 +1085,15 @@ t('#1666 and a label', themed['9'], 'label: bug');
   // the merge, and a staging environment are passed over.
   side({ Production: 'https://example.com, deployed by Vercel from main' });
   put('repos_acme_side_environments_per_page_100_page_1', { environments: [{ name: 'Production' }, { name: 'staging' }] });
-  // The deployments come with their statuses, newest first, in one GraphQL answer.
-  const ok = (h, m) => [{ state: 'SUCCESS', createdAt: relAt(h, m), logUrl: 'https://example.com' }];
-  const deployed = (databaseId, commitOid, createdAt, statuses) => ({ databaseId, commitOid, createdAt, environment: 'Production', creator: null, statuses: { totalCount: statuses.length, nodes: statuses } });
-  put('graphql', { data: { repository: { deployments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
-    deployed(3, 'ccc3333aaaa', relAt(16, 50), ok(16, 53)),
-    deployed(2, 'bbb2222aaaa', relAt(15, 30), [...ok(15, 35), { state: 'IN_PROGRESS', createdAt: relAt(15, 31), logUrl: null }]),
-    deployed(1, 'aaa1111aaaa', relAt(15, 10), [{ state: 'FAILURE', createdAt: relAt(15, 12), logUrl: null }]),
+  // The deployments come with their statuses in one GraphQL answer.
+  const ok = (h, m) => ({ state: 'success', created_at: relAt(h, m), target_url: 'https://example.com' });
+  const deployed = (id, sha, created_at, statuses) => ({ id, sha, environment: 'Production', created_at, statuses });
+  put('graphql', JSON.parse(graphqlDeploys(['api', 'graphql', 'env=Production'], [
+    deployed(3, 'ccc3333aaaa', relAt(16, 50), [ok(16, 53)]),
+    deployed(2, 'bbb2222aaaa', relAt(15, 30), [{ state: 'in_progress', created_at: relAt(15, 31) }, ok(15, 35)]),
+    deployed(1, 'aaa1111aaaa', relAt(15, 10), [{ state: 'failure', created_at: relAt(15, 12) }]),
     deployed(0, 'old0000aaaa', relAt(9, 0), []),
-  ] } } } });
+  ])));
   put('repos_acme_side_compare_m40_bbb2222aaaa', { status: 'ahead' });
   put('repos_acme_side_compare_m40_ccc3333aaaa', { status: 'ahead' });
   const prod = runFrom();

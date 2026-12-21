@@ -280,7 +280,11 @@ function scan({ state, queue, have, at, now, append, log, runs, latest = () => n
     const unread = [];
     // Where each merge landed: undefined for one not on the default branch yet, null for one with no commit there.
     const lands = merges.map((m) => (branch && m.base && m.base !== branch && !m.promotion ? undefined : logged ? landing(m, commits) : null));
-    const ask = { wanted: merges.flatMap((m, i) => (lands[i]?.sha && !runsDone.has(`${mergeKey(m)}@${lands[i].sha}`) ? [{ sha: lands[i].sha, at: lands[i].at }] : [])),
+    // A reworked ticket's first merge can be months back: its runs are read on their own, so the list of
+    // the rest never reaches back past the watch.
+    const listFrom = now - (WATCH_DAYS + 1) * DAY_MS;
+    const ask = { wanted: merges.flatMap((m, i) => (lands[i]?.sha && Date.parse(lands[i].at) >= listFrom && !runsDone.has(runsKey({ ...m, sha: lands[i].sha }))
+      ? [{ sha: lands[i].sha, at: lands[i].at }] : [])),
       over: () => clock() >= stopAt };
     merges.forEach((m, i) => {
       if (clock() >= stopAt) { left.push(m); return; }

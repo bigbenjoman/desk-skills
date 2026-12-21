@@ -2,8 +2,9 @@
 // `after` variables), over deployments written as the REST API gives them: [{id, sha, environment,
 // created_at, creator?, statuses: [oldest first]}]. Shaped as the answers recorded from a real repo
 // (fixtures/github-deployments): a bot's login without REST's `[bot]`, states in upper case, one link a
-// status, statuses newest first and no more than `statusPage` of them, and `per` deployments a page.
-export function graphqlDeploys(args, deployments, { per = 100, statusPage = 10 } = {}) {
+// status, the newest ten statuses newest first, and a hundred deployments a page.
+export function graphqlDeploys(args, deployments) {
+  const per = 100, statusPage = 10;
   const v = Object.fromEntries(args.filter((a) => /^(env|after)=/.test(a)).map((a) => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
   const list = deployments.filter((d) => d.environment === v.env).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const from = Number(v.after ?? 0);
