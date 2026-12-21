@@ -528,17 +528,20 @@ function liveShot(ev, ctx) {
   return { at, owed: owed.sort((a, b) => b.at - a.at) };
 }
 
-// Each queued ticket's record by key, from every queue in `queueDir` (standing or a batch's), a live
-// copy winning over an archived one.
-function queuedTickets(queueDir) {
-  const recs = new Map();
-  if (!queueDir) return recs;
+// Every ticket record in every queue in `queueDir` (standing or a batch's), archived copies included,
+// as { key, t, live }: `live` where the queue holds it live rather than in its archive.
+function* queueRecords(queueDir) {
+  if (!queueDir) return;
   for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
     const q = attachArchive(readQueueAt(file), file);
-    for (const [key, t] of Object.entries(everyTicket(q))) {
-      if (Object.hasOwn(q?.tickets ?? {}, key) || !recs.has(key)) recs.set(key, t);
-    }
+    for (const [key, t] of Object.entries(everyTicket(q))) yield { key, t, live: Object.hasOwn(q?.tickets ?? {}, key) };
   }
+}
+
+// Each queued ticket's record by key, a live copy winning over an archived one.
+function queuedTickets(queueDir) {
+  const recs = new Map();
+  for (const { key, t, live } of queueRecords(queueDir)) if (live || !recs.has(key)) recs.set(key, t);
   return recs;
 }
 
@@ -572,16 +575,12 @@ function owedCalls(owed, ctx) {
 // over its archived one, and a live copy with none set in any queue (a ticket admitted again, its new
 // round's screenshots in the same folder) leaves it owed.
 function settledShots(queueDir) {
-  const settled = new Set(), live = new Set();
-  if (!queueDir) return settled;
-  for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
-    const q = attachArchive(readQueueAt(file), file);
-    for (const [key, t] of Object.entries(everyTicket(q))) {
-      if (t?.images_uploaded) settled.add(key);
-      else if (Object.hasOwn(q?.tickets ?? {}, key)) live.add(key);
-    }
+  const settled = new Set(), unsettled = new Set();
+  for (const { key, t, live } of queueRecords(queueDir)) {
+    if (t?.images_uploaded) settled.add(key);
+    else if (live) unsettled.add(key);
   }
-  for (const key of live) settled.delete(key);
+  for (const key of unsettled) settled.delete(key);
   return settled;
 }
 
