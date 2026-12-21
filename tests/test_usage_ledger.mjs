@@ -108,9 +108,20 @@ t('AC2: a session with no finders and no reading says so as null', j([l1[1].find
 t('DS-1830 AC1: the line carries each window\'s points and the other runs live on its login', j([a.spent, l1[1].spent, l1[2].spent.others]),
   j([{ five_hour: 10, seven_day: 2, others: 1 }, { five_hour: null, seven_day: null, others: 0 }, 1]));
 t('DS-1830 AC1: a run of another login is not live on this one', U.othersLive(a, [...l1.slice(1), { ...l1[2], run: 'x', login: 'other', account: 'other@example.com' }]), 1);
-const tried = { fix: { kind: 'rereview', at: at('12', '10:00') }, fix_tries: [{ kind: 'checks', at: at('11', '10:00') }] };
-t('DS-1830 AC2: a launch kind from the start kind, and for a task the try queued by its start', j([U.launchOf('fresh', tried, at('12', '11:00')), U.launchOf('resume', tried, at('12', '11:00')),
-  U.launchOf('task', tried, at('12', '11:00')), U.launchOf('task', tried, at('11', '11:00')), U.launchOf('task', {}, at('11', '11:00'))]), j(['fresh', 'resume', 'review', 'fix', 'task']));
+t('DS-1830 AC1: a Codex run on the same login spends another subscription, so is not live on this one, nor has others itself',
+  j([U.othersLive(a, [...l1.slice(1, 2), { ...l1[2], runner: 'codex' }]), U.othersLive({ ...a, runner: 'codex' }, l1)]), j([0, 0]));
+// A login-only line overlapping `a`, and an earlier line naming that login's account.
+const loginOnly = { ...l1[2], run: 'y', login: 'second', account: null };
+const named = { ...loginOnly, run: 'z', started_at: at('01', '00:00'), ended_at: at('01', '01:00'), account: a.account };
+t('DS-1830 AC1: a line naming only its login is on the account another line names for that login',
+  j([U.othersLive(a, [loginOnly, named]), U.othersLive(a, [loginOnly])]), j([1, 0]));
+const matched = [{ fix: { kind: 'rereview' }, start: { at: at('12', '11:00') }, carried: [] }, { fix: { kind: 'checks' }, start: { at: at('11', '11:00') }, carried: [{ at: at('11', '12:00') }] }];
+t('DS-1830 AC2: a launch kind from the start kind, and for a task the try it ran or carried on', j([U.launchOf('fresh', matched, at('12', '11:00')), U.launchOf('resume', matched, at('12', '11:00')),
+  U.launchOf('task', matched, at('12', '11:00')), U.launchOf('task', matched, at('11', '11:00')), U.launchOf('task', matched, at('11', '12:00')), U.launchOf('task', matched, at('13', '11:00'))]),
+  j(['fresh', 'resume', 'review', 'fix', 'fix', 'task']));
+const { ticketTries } = await import('../desk/bin/rework.mjs');
+const taskStart = { at: at('12', '11:00'), stage: 'task', first: true, opened: { at: at('12', '11:00'), stage: 'task' } };
+t('DS-1830 AC2: a review try withdrawn before the task start ran none of it', U.launchOf('task', ticketTries([taskStart], { fix_tries: [{ kind: 'rereview', at: at('12', '10:00'), withdrawn: at('12', '10:30') }] }), taskStart.at), 'task');
 t('DS-1830 AC2: the line names its launch kind', j([a.launch, l1[1].launch]), j(['fresh', 'fresh']));
 // DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no
 // 5-hour or 7-day reading, so it never stands as a run's start or end window.

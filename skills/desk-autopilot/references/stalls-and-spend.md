@@ -64,9 +64,11 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 **Allowance per run, by stage and launch kind** (`allowance-runs.mjs`).
 `node ~/.claude/desk/bin/allowance-runs.mjs [--days <n>]` reads the usage ledger's runs that ended in
 the last 14 days (or n). For each run it takes the rise in its login's 5-hour and 7-day readings and
-splits it evenly with the other runs live on that login. It prints the points per run and per merged
-ticket, by the stage each run started at and by launch kind (fresh, fix, review, resume), with the
-list-price dollars of the same runs beside them. Two kinds of run count as unknown, never as 0: a run
+splits it evenly with the other Claude runs live on that account (a Codex or endpoint run spends
+another subscription). It prints the points per run and per merged ticket (a ticket requeued since its
+merge does not count as merged), by the stage each run started at and by launch kind (fresh, fix,
+review, resume). Beside each window's figure it prints the list-price dollars of that figure's own
+runs. Two kinds of run count as unknown, never as 0: a run
 with no reading, and a run on an account the machine profile's `shared-accounts` row names
 (`<account>[ until <YYYY-MM-DD>]`, comma-separated) before that date. A figure behind fewer than 20
 runs prints as too few to estimate.

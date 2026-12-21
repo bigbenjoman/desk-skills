@@ -92,6 +92,8 @@ import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs'
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
+import { lineAccount } from './quota-per-ticket.mjs';
+import { ticketStarts, ticketTries } from './rework.mjs';
 import {
   STANDING,
   ledgerTarget,
@@ -243,15 +245,15 @@ export function runFacts(logText, { experts = [] } = {}) {
 // The start kind of a run's first start, from its stage as spawn-worker.sh records it: `task` for a
 // fix or base try, `resume` for a resumed session, otherwise a fresh one at that stage.
 export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fresh');
-// A run's launch kind: fresh or resume as its start kind says, and for a task start the try it ran, the
-// latest of ticket `t`'s tries (`fix`, `fix_tries`) queued by `startedAt`: review for a review try
-// (kind rereview), fix for any other; task where no try was queued by then.
-export function launchOf(start, t, startedAt) {
+// A run's launch kind: fresh or resume as its start kind says, and for a task start opened at `startedAt`
+// the fix try it ran or carried on, among its ticket's matches `tries` (rework.mjs ticketTries): review for
+// a review try (kind rereview), fix for any other; task where it ran none.
+export function launchOf(start, tries, startedAt) {
   if (start !== 'task') return start;
   const at = Date.parse(startedAt ?? '');
-  const tries = [t?.fix, ...(t?.fix_tries ?? [])].filter((x) => x && Date.parse(x.at ?? '') <= at + START_SLACK_MS)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  return !tries.length ? 'task' : tries[0].kind === 'rereview' ? 'review' : 'fix';
+  const near = (s) => Math.abs(Date.parse(s?.at ?? '') - at) <= START_SLACK_MS;
+  const m = (tries ?? []).find((x) => near(x.start) || x.carried.some(near));
+  return !m ? 'task' : m.fix.kind === 'rereview' ? 'review' : 'fix';
 }
 
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
@@ -309,15 +311,17 @@ export function allowanceOf({ runner, subscription, reviews = [], goSub = null }
 }
 
 // One ended run's line. `f` is its runFacts, `file` its worker log, `t` its ticket's queue entry, `rec` its
-// start record, `login` its login ({ name, account }), `readers` the allowance readers (allowanceOf).
-export function sessionLine({ repo, batch, t, f, file, round = null, rec, login, endedAt, readers }) {
+// start record, `login` its login ({ name, account }), `readers` the allowance readers (allowanceOf),
+// `triesOf()` its ticket's fix tries matched to their starts (launchOf).
+export function sessionLine({ repo, batch, t, f, file, round = null, rec, login, endedAt, readers, triesOf = () => [] }) {
   const session = f.session ?? basename(file);
   const startStage = text(rec?.stage) ?? f.start_stage;
+  const start = startKind(startStage);
   const runner = runnerOf(rec);
   const arm = armOf(t, rec, { startStage });
   return {
     v: 1, at: endedAt, repo, batch: batch === STANDING ? null : batch, ticket: t.key, round, pr: t.result?.pr ?? null, session, run: runId(f, file), started_at: f.started, ended_at: endedAt,
-    caller: CALLER, start: startKind(startStage), launch: launchOf(startKind(startStage), t, f.started), start_stage: startStage, stage: f.stage, finders: f.finders,
+    caller: CALLER, start, launch: launchOf(start, start === 'task' ? triesOf() : [], f.started), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
     tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.tokens ? null : NO_RESULT_WHY,
@@ -450,6 +454,8 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
       // A cloud session leaves no log here and records no usage (its capture is its own ticket).
       if (ranInCloud(t) && !workerLogs(stateDir, t.key, t.added_at).length) continue;
       const logs = workerLogs(stateDir, t.key, t.added_at);
+      let tries = null;
+      const triesOf = () => (tries ??= ticketTries(ticketStarts(logs), t));
       for (const file of logs) {
         if (!ended(file, t)) continue;
         // Taken before the read, so a log written to between the two is read again next time.
@@ -485,7 +491,7 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         try { endedAt = new Date(statSync(file).mtimeMs).toISOString(); } catch { /* moved since */ }
         // Its round as the token log numbers it: a moved-aside log's own, the current one's one past them.
         const round = logRound(file) !== Infinity ? logRound(file) : logs.filter((x) => logRound(x) !== Infinity).length + 1;
-        const line = sessionLine({ repo, batch, t, f, file, round, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy });
+        const line = sessionLine({ repo, batch, t, f, file, round, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy, triesOf });
         out.push({ id: lineId(t.key, run, line), ...line });
       }
     }
@@ -677,17 +683,29 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
   return { cost, by_stage: [...stages.values()] };
 }
 
-// The other runs among ledger lines `lines` live on run `l`'s account (its login where it names none)
-// while it ran: each repo, ticket and run once, its own left out. A line with no times overlaps none.
-const spenderOf = (l) => (typeof l?.account === 'string' && l.account ? `account:${l.account.toLowerCase()}` : l?.login ? `login:${l.login}` : null);
+// The account each login among ledger lines `lines` spends, as a line naming both gives it, for
+// quota-per-ticket.mjs lineAccount: (name) -> account | null.
+export function accountsOf(lines) {
+  const m = new Map();
+  for (const o of lines ?? []) if (o?.login && typeof o.account === 'string' && o.account.trim()) m.set(o.login, o.account.trim().toLowerCase());
+  return (name) => m.get(name) ?? null;
+}
+// Whether a run spends its Claude login's allowance: a Codex or endpoint run spends another subscription,
+// though its line names the Claude login it was given.
+export const onClaude = (l) => (l?.runner ?? 'claude') === 'claude';
+// The other Claude runs among ledger lines `lines` live on run `l`'s account (lineAccount, a login-only line
+// taking its login's account) while it ran: each repo, ticket and run once, its own left out. A line with
+// no times, or naming neither login nor account, overlaps none.
 export function othersLive(l, lines) {
-  const who = spenderOf(l), from = timeOf(l?.started_at), to = timeOf(l?.ended_at ?? l?.at);
-  if (!who || !Number.isFinite(from) || !Number.isFinite(to)) return 0;
+  const accountOf = accountsOf(lines);
+  const keyOf = (x) => (x?.login || (typeof x?.account === 'string' && x.account.trim()) ? lineAccount(x, accountOf).key : null);
+  const who = keyOf(l), from = timeOf(l?.started_at), to = timeOf(l?.ended_at ?? l?.at);
+  if (!who || !onClaude(l) || !Number.isFinite(from) || !Number.isFinite(to)) return 0;
   const seen = new Set([`${l.repo}\0${l.ticket}\0${l.run}`]);
   let n = 0;
   for (const o of lines) {
     const k = `${o.repo}\0${o.ticket}\0${o.run}`;
-    if (o.location === 'cloud' || typeof o.run !== 'string' || seen.has(k) || spenderOf(o) !== who) continue;
+    if (o.location === 'cloud' || !onClaude(o) || typeof o.run !== 'string' || seen.has(k) || keyOf(o) !== who) continue;
     if (timeOf(o.started_at) < to && timeOf(o.ended_at ?? o.at) > from) { seen.add(k); n += 1; }
   }
   return n;
