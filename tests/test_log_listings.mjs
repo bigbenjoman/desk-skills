@@ -48,6 +48,10 @@ try {
   put(join(logs, '0.log'), worker(0.9), -hour);
   t('AC3 a log rotated aside and rewritten under its old name is read', counted(read), [0.9, 201, 1]);
   t('AC3 the rewritten log stays read in the next build', counted(read), [0.9, 2, 0]);
+  put(join(logs, '1.log'), worker(0.99), -2 * hour);
+  t('a build skips an aged-out log written in place while the folder\'s stamp holds', counted(read), [0.9, 2, 0]);
+  t('a read outside a build stats every log, so it sees that write', read(), 0.99);
+  t('and the next build keeps it', counted(read), [0.99, 3, 0]);
   const codex = join(T, 'codex'), day = join(codex, 'sessions', '2026', '12', '18');
   const rollout = (used) => JSON.stringify({ timestamp: new Date(now).toISOString(), payload: { type: 'token_count', rate_limits: { primary: { used_percent: used, window_minutes: 10080, resets_at: now / 1000 + 86400 } } } });
   for (let i = 0; i < 200; i++) put(join(day, `rollout-${i}.jsonl`), rollout(1), 240 * hour);

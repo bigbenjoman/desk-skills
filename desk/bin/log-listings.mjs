@@ -3,10 +3,11 @@
 // recent window are not stat'd again while the folder's stamp holds: the memo does not follow the parse
 // cache's periodic reset, so an unchanged folder is never listed again and its old files never checked
 // again. When the stamp moves, every name is stat'd again, as a name can be reused by a new file (a
-// round log rotated aside and its worker's fresh log written under the old name). A write to a log
-// that had aged out of the window is therefore seen once the folder's stamp moves or a new process
-// starts.
-import { remember } from './build-memo.mjs';
+// round log rotated aside and its worker's fresh log written under the old name). Skipping old files is
+// a build's saving only: a read outside a build stats every name, so a direct reading (a pass, a CLI)
+// sees a write to a log that had aged out of the window, as it always did. Inside builds such a write
+// is seen once the folder's stamp moves, a read outside a build refreshes it, or a new process starts.
+import { inBuild, remember } from './build-memo.mjs';
 import { fileStamp } from './parse-cache.mjs';
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
     if (moved) {
       try { entries = readdirSync(root, { withFileTypes: true }); } catch { folders.delete(root); return null; }
     }
-    const files = new Map(), logs = [];
+    const files = new Map(), logs = [], every = moved || !inBuild();
     for (const entry of entries) {
       const path = join(root, entry.name);
       if (entry.isDirectory()) {
@@ -35,7 +36,7 @@ export function logListing(root, { now = Date.now(), recent = LOG_RECENT_MS, rec
         continue;
       }
       let st = had?.files.get(entry.name);
-      if (moved || !st || had.now - st.mtimeMs <= recent || recent > had.recent) {
+      if (every || !st || had.now - st.mtimeMs <= recent || recent > had.recent) {
         st = remember(['log stat', path], () => { try { return statSync(path); } catch { return null; } });
       }
       if (st) { files.set(entry.name, st); if (st.isFile()) logs.push({ path, st }); }
