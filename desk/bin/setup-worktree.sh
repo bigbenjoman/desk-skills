@@ -667,14 +667,18 @@ $stashed"
 # origin does not have fails setup, naming the branch, rather than be moved or lost.
 to_origin_tip(){ # to_origin_tip <worktree>
   [ -n "${DESK_BRANCH_FROM_ORIGIN:-}" ] || return 0
-  local rc=0
+  local rc=0 out held=""
   desk_timeout "$FETCH_LIMIT" git -C "$MAIN" fetch origin --quiet || rc=$?
   [ "$rc" -eq 0 ] || fail "git fetch origin failed ($rc), so $BRANCH could not be brought to origin's tip"
   git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$BRANCH" || return 0
   # A design an earlier prepare shadowed here would make git refuse the move; prepare shadows it again.
-  ( cd "$1" && node "$DESK_ENV_DIR/desk-design.mjs" unshadow >/dev/null 2>&1 ) || say "WARNING: desk-design unshadow failed in $1"
+  # One holding a save is left as it is (exit 3, `held:` naming it), so the move may still be refused.
+  if ! out="$(cd "$1" && node "$DESK_ENV_DIR/desk-design.mjs" unshadow 2>&1)"; then
+    say "WARNING: desk-design unshadow in $1: $out"
+    held=", or a design left shadowed there is in the way: $out"
+  fi
   git -C "$1" merge --ff-only --quiet "origin/$BRANCH" 2>/dev/null \
-    || fail "$BRANCH in $1 cannot fast-forward to origin/$BRANCH (it has commits origin does not) — refusing to hand out a copy behind the PR"
+    || fail "$BRANCH in $1 cannot fast-forward to origin/$BRANCH (it has commits origin does not$held) — refusing to hand out a copy behind the PR"
   say "brought $BRANCH to origin's tip $(git -C "$1" rev-parse --short=12 HEAD)"
 }
 

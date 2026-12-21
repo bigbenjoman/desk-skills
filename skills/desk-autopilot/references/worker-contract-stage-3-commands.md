@@ -91,10 +91,15 @@ Your settings are an **allow-list**: anything not named here is refused.
   It works only while origin's branch is still at that SHA. `git rebase origin/<default>` is allowed
   only while your branch is not on origin, or §3 `git-force-with-lease` is `yes`; otherwise bring the
   base in with `git merge origin/<default>`.
-- **Before any rebase, merge or checkout that moves your branch**, run
-  `node ~/.claude/desk/bin/desk-design.mjs unshadow`. Where your worktree's setup unpacked a design
-  ref over a stale copy the branch tracks, git refuses a move that changes those files; this restores
-  them, and prints `none:` when nothing was shadowed.
+- **Around any rebase, merge or checkout that moves your branch**, run
+  `node ~/.claude/desk/bin/desk-design.mjs unshadow` before it, and
+  `node ~/.claude/desk/bin/desk-design.mjs shadow <TICKET>` once it is finished (committed, or the
+  rebase done), before you read, render or compare a design again. Where your worktree's setup
+  unpacked a design ref over a stale copy the branch tracks, git refuses a move that changes those
+  files: `unshadow` puts the stale copy back, and `shadow` puts the ref back over it. Render each copy
+  `shadow` prints as `not rendered:`. `unshadow` exits 3 with a `held:` line for a folder holding a
+  save or edit no design ref has, and leaves it alone: make the move anyway, and only if git refuses
+  it, park naming the files. Never discard them.
 - **After the base comes in**, by a merge or a rebase, and before you push: run each item
   `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a
   format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd`

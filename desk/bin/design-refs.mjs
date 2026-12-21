@@ -28,14 +28,14 @@
 //       none for a sweep the deadline cut short, so the next pass finishes it
 //   {kind: 'shadow', repo, path, ref, sha, tree, base, at}   a copy <base> tracks at <path> (its tree
 //       `tree`) differs from design ref <ref> (at `sha`), so a worker's worktree setup unpacked the ref
-//       over it (recordShadows); once per mismatch
+//       over it (design-refs-log.mjs recordShadows); once per mismatch
 //
 //   node design-refs.mjs cleanup                                desk-cleanup's plan: one line per ref no
 //                                                               queue owns
 //   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
 //                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -45,9 +45,10 @@ import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
 import { mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
+import { FILE, append, readLog } from './design-refs-log.mjs';
 import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, gitErr, gitOut, treeOf } from './desk-design.mjs';
 
-export const FILE = 'design-refs.jsonl';
+export { FILE, readLog };
 const DAY_MS = 86_400_000;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // Enough to know one open ticket links the artifact: a page with more behind it keeps the ref as well.
@@ -255,32 +256,6 @@ export function deleteDesignRef(root, r, { dir, perm, allowed }) {
   }
   try { git(root, ['update-ref', '-d', r.ref, r.sha]); } catch { /* already gone */ }
   return { deleted: true, removed };
-}
-
-const append = (state, recs) => { if (!recs.length) return; mkdirSync(state, { recursive: true }); appendFileSync(join(state, FILE), recs.map((x) => `${JSON.stringify(x)}\n`).join('')); };
-
-export function readLog(state) {
-  try { return readFileSync(join(state, FILE), 'utf8').split('\n').flatMap((l) => { try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } }); }
-  catch { return []; }
-}
-
-// The copies a worker's worktree setup found the base tracking where a design ref differs from them
-// (desk-design.mjs prepare's `shadowed`: [{path, ref, sha, tree}]), each logged in <state>/FILE once per
-// mismatch: one repo, folder, ref and tracked copy (its tree) is one line, however many workers meet it.
-// -> the records written now.
-export function recordShadows(state, { repo, base, shadows, now = Date.now() }) {
-  const id = (x) => [x.repo, x.path, x.ref, x.tree].join('\t');
-  const seen = new Set(readLog(state).filter((r) => r.kind === 'shadow').map(id));
-  const at = new Date(now).toISOString();
-  const recs = [];
-  for (const s of shadows) {
-    const r = { kind: 'shadow', repo, path: s.path, ref: s.ref, sha: s.sha, tree: s.tree, base, at };
-    if (seen.has(id(r))) continue;
-    seen.add(id(r));
-    recs.push(r);
-  }
-  append(state, recs);
-  return recs;
 }
 
 // Whether the pass's daily sweep is due in repo state folder <state>.
