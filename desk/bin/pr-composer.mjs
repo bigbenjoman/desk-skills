@@ -107,6 +107,9 @@ function dropOrPaste(textarea, wait, tried) {
 // How long a check on the held textarea may take: it only reads elements already on the page, and a
 // renderer that stalls must not hold the upload past the focus wait.
 const PROBE_MS = 1000;
+// The same for the last check, once neither a click nor a direct focus took: a page stalled past
+// PROBE_MS gets time to answer, as no answer there is read as a page change.
+const LAST_PROBE_MS = 5000;
 const NO_ANSWER = Symbol('no answer');
 // -> what `p` gives within `ms`, or NO_ANSWER where it fails or takes longer.
 async function within(p, ms) {
@@ -120,11 +123,16 @@ async function within(p, ms) {
 // replacement. -> the timeout as a replacement error, else e unchanged (a composer removed with none
 // in its place, or a page gone, stays a timeout, so it still reads as a page change).
 async function replacedDuring(e, held, textarea) {
-  if (!held || !isTimeout(e)) return e;
-  if (await within(held.evaluate((el) => el.isConnected), PROBE_MS) !== false) return e;
-  const fresh = await within(textarea.count(), PROBE_MS);
-  if (fresh === NO_ANSWER || fresh < 1) return e;
+  if (!isTimeout(e) || !await wasReplaced(held, textarea, PROBE_MS)) return e;
   return new Error(`Element is not attached to the DOM: the textarea was replaced during a try that timed out\n${e.message}`);
+}
+
+// -> whether `held` is gone from the page with a fresh textarea in its place, each read given `ms`;
+// false where the page does not answer.
+async function wasReplaced(held, textarea, ms) {
+  if (!held || await within(held.evaluate((el) => el.isConnected), ms) !== false) return false;
+  const fresh = await within(textarea.count(), ms);
+  return fresh !== NO_ANSWER && fresh >= 1;
 }
 
 // Runs act() again while the textarea it acts on is replaced under it, starting no new try once `wait`
@@ -151,8 +159,20 @@ async function whileReplaced(act, wait, textarea) {
 // The textarea focused for an upload: a click, else (a click that cannot reach it) a direct focus.
 // -> 'click', 'focus', or null where neither took. Where neither took and it was being replaced, it
 // throws Playwright's error: a crash of this one upload, which a later pass tries again, never a page
-// change, which pauses every repo's uploads until desk is installed again.
+// change, which pauses every repo's uploads until desk is installed again. A try can miss the
+// replacement (the page stalled past its check, or a direct focus met the fresh textarea and did not
+// hold), so the first textarea is kept and checked once both have failed.
 async function focusOn(textarea, focus, tried) {
+  const handle = await within(textarea.elementHandle({ timeout: LAST_PROBE_MS }), LAST_PROBE_MS);
+  const first = handle === NO_ANSWER ? null : handle;
+  try { return await focusFrom(first, textarea, focus, tried); } finally {
+    if (first) await within(first.dispose(), PROBE_MS);
+  }
+}
+
+// focusOn's two tries, with `first` the textarea as it stood before them (null where the page did not
+// give it).
+async function focusFrom(first, textarea, focus, tried) {
   let replaced = null;
   try {
     await whileReplaced(async () => {
@@ -178,6 +198,7 @@ async function focusOn(textarea, focus, tried) {
     else if (!isTimeout(e)) throw e;
     tried.push({ looked: 'a direct focus on the textarea', found: isReplaced(e) ? 'kept being replaced' : 'timed out' });
   }
+  if (!replaced && await wasReplaced(first, textarea, LAST_PROBE_MS)) replaced = new Error('Element is not attached to the DOM: the textarea was replaced while it was being focused');
   if (replaced) throw replaced;
   return null;
 }
