@@ -122,6 +122,17 @@ t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get
   t('DS-1290 a set cloud-design-fetch row reads as set', [fetchRow('yes'), fetchRow('no'), fetchRow('unknown')].join(' '), 'yes no unknown');
   t('DS-1290 a cloud-design-fetch value other than yes or no reads unknown', [fetchRow('TODO'), fetchRow('maybe')].join(' '), 'unknown unknown');
 }
+{
+  const roundRow = (v) => {
+    const c = join(T, 'review-round.md');
+    writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Review tries: only on a change | \`report\` | \`${v}\` |\n`);
+    return execFileSync('node', [BIN, 'get', 'review-round-change'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
+  };
+  t('DS-1834 AC5 a config with no review-round-change row reads report', run('get', 'review-round-change'), 'report');
+  t('DS-1834 AC5 a set review-round-change row reads as set', ['off', 'report', 'on'].map(roundRow).join(' '), 'off report on');
+  const tpl = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').find((l) => l.startsWith('| Review tries: only on a change |'));
+  t('DS-1834 AC5 /desk-setup offers report first', tpl?.split('|')[2].trim(), '`report`');
+}
 
 // `none` stands alone: beside another item it is a note in backticks, refused rather than run.
 const tool = join(T, 'tool.md');
@@ -1377,6 +1388,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
+    'review-round-change|3b|Review tries: only on a change', // DS-1834
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
     'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
@@ -1429,6 +1441,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['yes-no', 'no', 'maybe', false], ['yes-no-unknown', 'unknown', 'maybe', false],['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['full-lint', 'ci', 'remote', false],['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
+    ['off-report-on', 'report', 'shadow', false], // DS-1834
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
