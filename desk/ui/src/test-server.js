@@ -12,7 +12,7 @@ export function memoryStore() {
     s,
     all: async () => [...s].map(([hash, json]) => ({ hash, json })),
     meta: async () => [...m].map(([hash, x]) => ({ hash, ...x })),
-    put: async (rows) => { for (const r of rows) { s.set(r.hash, r.json); m.set(r.hash, { at: r.at, size: r.size }); } },
+    put: async (rows) => { for (const r of rows) { if ((m.get(r.hash)?.at ?? -1) > r.at) continue; s.set(r.hash, r.json); m.set(r.hash, { at: r.at, size: r.size }); } },
     del: async (hashes) => { for (const h of hashes) { s.delete(h); m.delete(h); } },
     clear: async () => { s.clear(); m.clear(); },
   };
