@@ -101,7 +101,9 @@
 #                                            PR the loop reaches, BEHIND, running checks or past every hold before
 #                                            its merge, that is not red, wants no approving review, has no
 #                                            merge_after or merge_order hold and is under the day's cap;
-#                                            the rest wait their turn. A red one is updated where it is
+#                                            the rest wait their turn. One that has held the turn at one
+#                                            head for MERGE_DRIVER_HEAD_TURN_SECS without merging is passed
+#                                            over (turn_passed). A red one is updated where it is
 #                                            red only where the base was (as below); red only on checks
 #                                            the written waiver covers, it takes its turn; else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
@@ -331,6 +333,9 @@
 #   MERGE_DRIVER_UPDATE_MAX=<n>  the most `gh pr update-branch` calls for one PR in a UTC day, on every
 #                                path that updates a branch (default 3), plus one for a PR first in
 #                                order with no ready PR ahead of it
+#   MERGE_DRIVER_HEAD_TURN_SECS=<n>  how long one PR may hold the next-in-order turn at one head without
+#                                merging before it is passed over, HELD as blocking, until it gets a new
+#                                head or no other PR takes the turn (default 1800)
 #
 # Exit codes: 2 bad arguments · 1 not permitted, missing tool or config row, another driver running, or
 # gh signed out (a PR list it refuses for that is logged and stops the driver, never read as empty).
@@ -1227,7 +1232,39 @@ next_in_order(){
   [ "${6:-}" = update ] && update_capped "$1" && ! cap_lift "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   [ "${5:-}" != reviewed ] && unreviewed "$1" "$2" "$3" && return 1
+  turn_passed "$1" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="$TURN_WHY"; return 1; }
   NEXT_PR="$1"; NEXT_KEY="$2"
+}
+# turn_passed <n> <sha> -> 0 when #n has held the next-in-order turn at <sha> for HEAD_TURN_SECS without
+# merging, so the turn goes to the next ready PR, with TURN_WHY saying why. `turn-<n>` keeps the head and
+# when it first claimed the turn there, and `passed` once it is passed over; a new head starts it again, and
+# turn_settle drops it once #n no longer holds the turn, or nothing else took it.
+HEAD_TURN_SECS="${MERGE_DRIVER_HEAD_TURN_SECS:-1800}"
+case "$HEAD_TURN_SECS" in ''|*[!0-9]*) HEAD_TURN_SECS=1800 ;; esac
+turn_passed(){
+  local f="$SD/turn-$1" head="" since="" passed="" now
+  [ -n "$2" ] || return 1
+  if [ -f "$f" ]; then read -r head since passed < "$f" || true; fi
+  now=$(date +%s)
+  case "$since" in ''|*[!0-9]*) head="" ;; esac
+  if [ "$head" != "$2" ]; then printf '%s %s\n' "$2" "$now" > "$f"; return 1; fi
+  [ -n "$passed" ] || [ $((now - since)) -ge "$HEAD_TURN_SECS" ] || return 1
+  [ -n "$passed" ] || printf '%s %s passed\n' "$2" "$since" > "$f"
+  TURN_WHY="it has been first in order at ${2:0:9} since $(date -u -d "@$since" +%H:%MZ 2>/dev/null || date -u -r "$since" +%H:%MZ) without merging or a new head, past MERGE_DRIVER_HEAD_TURN_SECS=$HEAD_TURN_SECS, so it is passed over until it gets one"
+  log "#$1 HELD as blocking: $TURN_WHY — the next ready PR takes its turn"
+}
+# turn_settle, as a loop ends: a PR that no longer holds the turn drops its `turn-` record, but one passed over
+# keeps it while another PR holds the turn. With none holding it, each passed over gets it back afresh.
+turn_settle(){
+  local f n passed
+  for f in "$SD"/turn-*; do
+    [ -f "$f" ] || continue
+    n=${f##*/turn-}; passed=""
+    read -r _ _ passed < "$f" || true
+    [ "$n" = "$NEXT_PR" ] && [ "$n" != "${1:-}" ] && continue
+    [ -n "$passed" ] && [ -n "$NEXT_PR" ] && [ "$n" != "${1:-}" ] && continue
+    rm -f "$f"
+  done
 }
 # unreviewed <n> <key> <gate json> -> 0 when the merge waits on a clean review at #n's head, with NOT_NEXT
 # saying why: such a PR cannot merge this loop, so it takes no turn. An outside reviewer's check that
@@ -3013,7 +3050,7 @@ $ready
 EOF_READY
   # The PRs after a merge wait for the next loop, which reads them at the new base.
   [ -z "$merged" ] || untried "#$n merged first; it is read again on the next loop" "$(printf '%s\n' "$ready" | awk -F'\t' -v m="$n" 'after; $1 == m { after = 1 }')"
-  sync_turns
+  sync_turns; turn_settle "${merged:+$n}"
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
   # either adds what it read to the record rather than replacing it.
   if [ -n "$merged" ]; then offline_record --keep --drop "$n"

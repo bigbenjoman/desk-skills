@@ -78,8 +78,8 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  redSigField,
   repairAfter,
+  repairFields,
   repairTicket,
   repairTriage,
   setupOnly,
@@ -771,6 +771,7 @@ import {
   decideEligibility,
   decideSlots,
   expediteLine,
+  machineWait,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -828,6 +829,7 @@ import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
   stallFinding,
+  stallLine,
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
@@ -2655,12 +2657,12 @@ function onBranchPr(t, fields, decide) {
 // and reviews count as the user's own (E.verdictLogins), or null unread.
 const conflictHandle = E.verdictLogins();
 // What a finished ticket's done line says of its review, read from its PR at its head (doneVerdictLine).
-// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle):
-// on a cloud ticket's PR, its opener's too.
+// `t`, the ticket, reads its verdict by the logins the pass's own reads count on that PR (verdictHandle).
 function prVerdict(pr, t = null) {
   if (!conflictHandle) return 'review read from the PR: unread, no GitHub handle to read verdicts by (§1)';
   try {
-    return doneVerdictLine(JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true })), verdictHandle(t, pr, conflictHandle));
+    const view = JSON.parse(readOrThrow(`gh pr view ${pr}`, 'gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews'], { fresh: true }));
+    return doneVerdictLine(view, verdictHandle(t, pr, conflictHandle, view?.reviews));
   } catch (e) { return `review read from the PR: unread (${String(e?.message ?? e)})`; }
 }
 // The ticket a phase's `pr-verdict` step names, from the phase's own snapshot.
@@ -2696,7 +2698,7 @@ function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   const verdict = (pr) => {
     if (!localReviewSet(E.configValue('local-review')) || !conflictHandle) return null;
     const fb = readFeedback(CTX, pr.number, false, t);
-    return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
+    return fb ? readVerdict(fb.payload, { handle: verdictHandle(t, pr.number, conflictHandle, fb.payload?.data?.repository?.pullRequest?.reviews?.nodes), clean: E.configValue('clean-verdict'), cloudHead: cloudHead(t) }) : null;
   };
   return FACTS.onBranch(t, 'number,headRefOid,statusCheckRollup', (read) => mergePark(cond, readPr(read), { ...gateLists(), verdict, ready, merge }), { clear: grantedOnly, before: onBranchPr });
 }
@@ -5137,8 +5139,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
-  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
-  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
+  // The failure it repairs, for the cap (repairAfter), and its failed runs, which it holds while parked (sameRun).
+  if (r.ok) qTry(['set', key, ...repairFields(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
@@ -5147,7 +5149,7 @@ function admitRepairAs(key, note, after = null) {
 // this red's line here, and `{ live }` leaves it to the caller. A dry run writes nothing.
 function replaceStalled(repair, second) {
   const d = stalledRepair({ repair, second, red: BASE_RED, now: Date.now(), openPrs: readOpenPrs, contains: redIn, unpushed: willPushFix, redOnFix,
-    prClosed: closedForGood });
+    prClosed: closedForGood, state: STATE });
   if (!DRY) writeFollow(d.follow ? { repair_key: BASE_RED.repair_key, pr: d.follow.number, key: d.follow.key ?? null } : null);
   const checks = BASE_RED.checks.map((c) => c.name).join(', ');
   if (d.live && second) baseRedRepair = { key: second.key, state: `${second.state}, the second repair of this red, admitted when ${repair.key} stalled` };
@@ -6409,17 +6411,16 @@ if (PERSON.on) {
   sayWait('slot', `${PERSON_LINE} — ${PERSON.next.why}; ${PERSON.cap.why ? `${PERSON.cap.why}; ${PERSON_BUSY} local worker(s) on it, ` : ''}this batch's ${PERSON_USED} local worker(s) hold it`);
 }
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && PRIORITY_ROOM > 0 && CAP_ROOM > 0 && !repoUnlocked;
-// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
-// floor too, a higher Batch priority claim and the room the §3b cap leaves, against the starts this pass
-// has made by the time it asks; null from the reason: it may.
+// A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the floor
+// too, a higher Batch priority claim and the §3b cap's room, against this pass's starts so far; null: it may.
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM;
 const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
-// Why no base worker may start this pass, the first of the holds baseFixRoom tests.
+// Why no base worker may start this pass, the first of the holds baseFixRoom tests (machineWait: whose next slot).
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
   : LOCK_QUEUE?.holds ? LOCK_QUEUE.line
   : running.length >= concurrency ? `the batch's ${running.length} running worker(s) fill its number of ${concurrency}`
-  : MACHINE.room <= 0 ? MACHINE.line
+  : MACHINE.room <= 0 ? machineWait(SLOTS)
   : repoUnlocked ? repoLine
   : PRIORITY_ROOM <= 0 ? PRIORITY_LINE : CAP_ROOM <= 0 ? `no room left under the §3b cap of ${LIMITS.cap}`
   : BASE_REPO.line);
@@ -7550,7 +7551,7 @@ const loopFrom = { attempts, running: localKeys().length };
 // or shut off), those refused a local slot (a deferred retry's too), and those stopped at the login step.
 const cloudFull = [];
 const slotFull = [];
-const loginRefused = [];
+const loginRefused = CTX.loginRefused;
 // The memory share a local start was refused: no later local ticket starts this pass, though a cloud one may.
 let memStop = false;
 // The pending handoffs whose own memory share was refused this pass, with why (spawnHandoff).
@@ -7743,7 +7744,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { launch.end('usage_limit', refusedAt); break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -8450,7 +8451,7 @@ function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
-  return statusOfView(v, n, { handle: conflictHandle });
+  return statusOfView(v, n, { handle: conflictHandle, cleanRow: () => E.configValue('clean-verdict') });
 }
 // The workflows at a ref (a head sha or a branch), read once a pass, and once per commit across passes
 // (gate.mjs workflowsCache).
@@ -9013,7 +9014,7 @@ const UNDRAFT_HANDLERS = {
   'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
-  'pr-view': (a) => FACTS.draft(a.pr, PR_TICK),
+  'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
   'gate-hold': (a) => markGateHold(CTX, a.t, a.s, a.on),
   'pr-files': (a) => prFiles(a.pr, a.head),
   'conflict-files': (a) => conflictFiles(CTX, a.branch),
@@ -10029,7 +10030,7 @@ runSteps({
   decide: decideEpicPr,
   handlers: {
     ...OUT_HANDLERS,
-    feedback: (a) => readFeedback(CTX, a.pr),
+    feedback: (a) => readFeedback(CTX, a.pr, false, null, a.fresh),
     verdict: ({ fb }) => {
       const git = (args) => shOut('git', ['-C', MAIN, ...args]);
       // The epic PR is no ticket, so it reads the review-reuse lever from the row, not a pin.
@@ -10518,13 +10519,12 @@ if (!DRY) {
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
-    let logged;
+    let logged = 'logged as a desk finding already';
     try {
-      const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE);
-      logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
+      if (addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE).length) logged = 'logged as a serious desk finding';
     } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
     E.wakeMergeDriver(STATE);
-    lines.push(`merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`);
+    lines.push(stallLine(x, mins, logged));
   }
 }
 
@@ -10589,9 +10589,9 @@ if (!DRY) {
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
       // One in a blocker cycle counts too, as desk-q shows its wait.
       archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
-    // The suite-bound tickets the test-lock queue held, which held_by counts under slots, and whether a run
-    // was waiting on it, not only this pass's own suite starts ahead.
+    // The suite-bound tickets the test-lock queue held (held_by counts them under slots), and whether a run was waiting on it, not only this pass's own suite starts ahead.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld], test_lock_waiting: LOCK_HELD?.stall !== false } : {}),
+    ...(lockWhy ? { borrow_lock: lockWhy } : {}), // why the pass could not take the borrow lock, naming its holder where it recorded itself (borrow.mjs takeSlotLocks)
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
     ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
@@ -10668,7 +10668,7 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   // time later than the previous pass's start would count again a merge that pass already recorded.
   const merged = merges.length > 0 || (Array.isArray(prev.merged_tickets) && mergedEnd.some((k) => !prev.merged_tickets.includes(k)));
   const moved = report.spawned.length > 0 || merged || released;
-  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
+  return { held: heldWhy, hold: HOLD ?? (REPAIR_THROUGH ? holdOf({ ...HOLD_OF, spawned: 0 }) : null), login_held: CTX.loginHeldRec(), errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
 // desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
 // the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an

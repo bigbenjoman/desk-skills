@@ -252,6 +252,7 @@ import {
   readJsonSeen,
   triageEnd,
 } from './desk-q-seen.mjs';
+import { stateFolderStamp } from './desk-q-stamp.mjs';
 import {
   readsKey,
   saveReads,
@@ -321,10 +322,10 @@ import {
   LeaseStoreError,
   RESET_COMMAND,
   forceReleaseCommand,
+  heldLog,
   kindMode,
   overdue,
   peek,
-  readLog,
   trialOf,
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -1467,12 +1468,11 @@ export function modelRepos(wire) {
   });
 }
 
-// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
-// folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
-// *.log) and the read-only clones (ref/) are left out (quietStateName): workers write them all the time.
-// The stamp's walk, written once: it yields each ['stat' | 'readdir', path] it needs and is sent the
-// answer, or an Error, so stateStamp answers it synchronously and stateStampAsync without blocking.
+// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only once it
+// changes: the repos' configs, the upload queue, the machine profile, each batch's queue folder with every entry in it,
+// and its state folder as desk-q-stamp.mjs stamps it. Logs and ref/ are left out (quietStateName): workers write them all the
+// time. The walk, written once, yields each ['stat' | 'readdir', path] and is sent the answer, or an Error, so stateStamp
+// answers it synchronously and stateStampAsync without blocking.
 function* stampOf(path, depth, out) {
   const st = yield ['stat', path];
   if (st instanceof Error) { out.push(`${path} -`); return; }
@@ -1487,7 +1487,7 @@ function* stampWalk() {
   yield* stampOf(repos, 2, out);
   const slugs = yield ['readdir', repos];
   for (const slug of slugs instanceof Error ? [] : slugs.sort()) {
-    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stampOf(b.state, 1, out); }
+    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stateFolderStamp(b.state, out, stampOf); }
   }
   yield* stampOf(uploadQueueFile(), 0, out);
   yield* stampOf(machineProfilePath(), 0, out);
@@ -5001,7 +5001,7 @@ function leaseNotes(repos, now) {
     for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
-  try { log = heldFile(['lease log'], () => readLog()); } catch (e) { broken(e, false); return { warn, trial }; }
+  try { log = heldLog(); } catch (e) { broken(e, false); return { warn, trial }; }
   const t = trialOf(log);
   for (const k of LEASE_KINDS) {
     let mode;
@@ -5286,9 +5286,9 @@ export function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
-  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
-  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
+  const busy = workersRunning(r), { n: slots, yielded, firstBy } = slotPlan(r), turn = firstBy === 'turn';
+  // A batch of higher Batch priority, or another repo that has waited longer, taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (${turn ? 'another repo that has waited longer for one takes the next first' : 'a batch of higher Batch priority takes the free ones first'}${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -5332,17 +5332,17 @@ const othersOf = (r) => {
   const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
   return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
-// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
-// takes the free machine slots first, as the pass's plan yields them (`yielded`).
-//   -> { n, yielded }
+// With borrowing off too, a live batch below its own number with ready tickets, of higher Batch priority or
+// another repo's with an older last start, takes the free machine slots first, as the pass's plan yields
+// them (`yielded`; `firstBy` says which). -> { n, yielded, firstBy }
 export const slotPlan = (r) => {
   const on = borrows(r) && r.cap != null;
   const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug, last: r.q?.last_start ?? null });
   const yielded = ('yielded' in plan ? plan.yielded : 0) ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
-  return { n: Math.min(n, capNow(r) ?? Infinity), yielded };
+  return { n: Math.min(n, capNow(r) ?? Infinity), yielded, ...(yielded > 0 && 'firstBy' in plan && plan.firstBy ? { firstBy: plan.firstBy } : {}) };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);

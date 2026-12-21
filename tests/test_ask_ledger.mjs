@@ -4,11 +4,20 @@
 // covers: desk/bin/ask-ledger.mjs desk/bin/ticket-ledger.mjs desk/bin/queue-ledger.mjs desk/bin/answer.mjs
 // The writers in process against fixture queues whose ledgers sit beside them, with the ledger lever on
 // and off; queue.mjs rebuild and answer.mjs as processes in the same scratch state.
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const B = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('desk-askledger-');
@@ -334,7 +343,7 @@ t('an ask is its ticket and its park\'s since', A.askId('P-1', SINCE), `P-1:${SI
   const FIX = { state: 'done', result: { pr: 9 }, fix: { kind: 'ci', at: SINCE } };
   const hint = run('H-1', FIX, (k) => [k, HINT]);
   t('issue-1801 AC1 AC2 a fix try\'s hint naming AC8 stays out of the Decisions', j([hint.r.status, hint.entries().length]), j([0, 1]));
-  t('issue-1801 AC1 and it says it is in the briefing only', /answers no parked or triage question and was not sent with --decision, so it is in the briefing only/.test(hint.r.stdout), true);
+  t('issue-1801 AC1 and it says it is in the briefing only', /answers no parked or triage question, accepts no gap by its label and was not sent with --decision, so it is in the briefing only/.test(hint.r.stdout), true);
   const marked = run('H-2', FIX, (k) => [k, '--decision', 'AC8: two open runs is right']);
   t('issue-1801 AC1 the same note sent with --decision goes in', j([marked.r.status, marked.entries().length, /AC8: two open runs is right$/.test(marked.entries()[1] ?? '')]), j([0, 2, true]));
   const parked = run('H-3', { state: 'parked', park: { kind: 'question', question: 'does AC8 count finishing runs?', since: SINCE } }, (k) => [k, 'AC8: no, only running ones']);

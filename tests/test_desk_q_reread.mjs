@@ -5,13 +5,20 @@
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT. Its batch is handed to the supervisor, so every
 // reread runs launchctl once (a fake one on PATH): rereads are counted by those starts and by reads of
 // the queue file, never by milliseconds.
+import { scratch } from './scratch.mjs';
 import cp from 'node:child_process';
-import fs, { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import fs, {
+  appendFileSync,
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -87,11 +94,11 @@ forgetParsed();
 Q.loadRepos(now);
 t('a reread runs launchctl once and reads the queue', `${rereads()} ${seen.reads > 0}`, '1 true');
 
-// ---- AC1: nothing changed, so the timer redraws and rereads nothing
+// ---- AC1: nothing changed, so the timer rereads nothing and writes nothing to the terminal
 reset();
-const f1 = frames();
+const f1 = output.buf.length;
 await sleep(250);
-t('AC1 the timer keeps redrawing', frames() - f1 >= 3, true);
+t('AC1 an idle tick with an unchanged model writes nothing to the terminal', output.buf.length - f1, 0);
 t('AC1 and rereads no queue', seen.reads, 0);
 t('AC1 and starts no process', seen.spawns.length, 0);
 
@@ -135,6 +142,16 @@ reset();
 await sleep(250);
 t('AC1 Home is shown with its free memory', frame().some((l) => l.includes('GiB free')), true);
 t('AC1 and an idle Home starts no process', seen.spawns.length, 0);
+const f6 = output.buf.length;
+await sleep(250);
+t('AC1 and an idle Home writes nothing to the terminal', output.buf.length - f6, 0);
+
+// ---- A new minute on the clock is written by the next tick, once, with its time
+const f7 = frames();
+now += 60 * 1000;
+await sleep(250);
+t('a new minute writes one frame', frames() - f7, 1);
+t('and it shows the new time', frame()[0].includes(Q.hhmm(now)), true);
 
 ui.finish(0);
 console.log(fails ? `${fails} FAILED` : 'all desk-q reread checks passed');

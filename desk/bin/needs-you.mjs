@@ -328,7 +328,6 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  repoVerdictLogins,
   subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
@@ -415,6 +414,7 @@ import {
   gapsFix,
   instructionFix,
   lastTrySaid,
+  notQueued,
   personGapLines,
   personGapsIn,
   personReviewFix,
@@ -423,7 +423,6 @@ import {
   reviewGapsHeld,
   stuckFindings,
   treeConflicting,
-  verdictReviewAt,
 } from './fix-tries.mjs';
 import {
   followGit,
@@ -467,8 +466,8 @@ import {
 } from './health.mjs';
 import {
   TRIAL_DAYS,
+  heldLog,
   kindMode,
-  readLog,
   restartTrial,
   trialOf,
 } from './leases.mjs';
@@ -505,6 +504,12 @@ import {
   savedOnBase,
   uncopied,
 } from './needs-you-copies.mjs';
+import {
+  draftReviewOf,
+  offHeadNeed,
+  offHeadNow,
+  offHeadResume,
+} from './needs-you-draft.mjs';
 import {
   claimAfter,
   dropHold,
@@ -710,16 +715,6 @@ const STEP_WHY = "a worker can't run the step you approved, so it needs you: run
 const STEP_DONE = ['done', null, 'once you have run the step, done sends the ticket back to a worker with it recorded as done'];
 const STEP_ANSWER = ['answer', null, 'if you did not mean to approve running it, answer again: an answer approving no step makes it an ordinary park you can resume'];
 const digestList = (r) => [{ slug: r.slug, batch: r.batch ?? null, state: r.stateDir, queue: r.queuePath }];
-// A draft's review, read from GitHub: the latest of desk's own reviews whose verdict is the one its
-// undraft record names (`verdict at <sha>`). null when there are no reads, or the PR or that review
-// cannot be read.
-function draftReviewOf(r, t, reads) {
-  const at = /\bverdict at ([0-9a-f]{7,40})\b/.exec(String(t.undraft?.why ?? ''))?.[1];
-  const logins = repoVerdictLogins(r.slug);
-  if (!reads || t?.result?.pr == null || !at || !logins) return null;
-  const { v } = reads.pr(r, t.result.pr, ',reviews');
-  return verdictReviewAt(v?.reviews, logins, at);
-}
 // The requirement gaps a draft's review lists (fix-tries.mjs reviewGaps). null when the review, or a
 // gap under its gaps heading, cannot be read.
 function draftGapsOf(r, t, reads) {
@@ -1216,7 +1211,8 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'stuck': return `${stuckPlain(r, n, ask ? { ...w.stuck, checks: w.stuck.checks.filter((c) => !ask.names.has(c.name)) } : w.stuck, t, reads)}${also}`;
     case 'spine': return `${n} is the feature spine, still a draft. Approve its acceptance specs; desk then takes it out of draft.`;
     case 'skipped': return `${n} is a draft, and CI does not run on drafts, so its checks were skipped. Undraft it so they run; ${thenMerge(r)}.`;
-    case 'draft': return draftPlain(r, n, w.undraft, gapLines, t, reads);
+    // Held on a verdict off its head: read again, as a later review may be at the head (needs-you-draft.mjs).
+    case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
     case 'approval': return `${n} waits on a person's approval: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. Review and approve it on GitHub; desk then merges it.`;
@@ -2404,10 +2400,10 @@ export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWai
 const LEASE_TRIAL = 'lease-trial';
 const LEASE_ENV = { machineValue, psRows };
 // The trial's facts once it has ended with a kind still in shadow, else null (no log, a log or
-// profile that cannot be read, the trial still running, or no kind in shadow).
+// profile that cannot be read, the trial still running, or no kind in shadow), from the log as heldLog reads it.
 export function leaseTrialAsk(now = Date.now()) {
   let log, modes;
-  try { log = readLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
+  try { log = heldLog(); modes = Object.fromEntries(LEASE_KINDS.map((k) => [k, kindMode(k, LEASE_ENV).mode])); } catch { return null; }
   const trial = trialOf(log);
   const shadow = LEASE_KINDS.filter((k) => modes[k] === 'shadow');
   if (!trial || now < trial.ends || !shadow.length) return null;
@@ -3053,6 +3049,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     // A hold with no check whose step an agent can check waits on a config change, not on the person's step.
     const w = prWhy(r, t);
     if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
+    // A draft whose verdict at its head is not clean goes to a worker on the PR, never to another review.
+    const fixAt = w?.code === 'draft' ? offHeadResume(offHeadNow(r, t, w.undraft, reads)) : null;
+    if (fixAt) return { kind: 'pr', need, note, actions: [[...fixAt, SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     return openPr(['done', `only you can do this step; say done once you have, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }
   // A worktree the pass will not spawn into (desk-q worktreeBusy): only the person, or the session in
@@ -3922,7 +3921,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   if (['answer', 'resume'].includes(verb)) copiedNote = namedFixturesText(r, ticket, text);
   const putOff = () => addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: owner, at: new Date(now).toISOString(), days: offFor.days, actions: verbsOf(item) }), r.stateDir);
   // A fix for the ticket's next worker, then the requeue that spawns it: written first so the spawn
-  // reads it, and taken back if the requeue is refused. null once both are made, else what refused.
+  // reads it, and taken back if the requeue is refused. null once the queue reads both back, else why not.
   // The fix records its class first (failure-class.mjs); the person sent it, so a class that waits
   // does not hold it.
   const sendFix = (fix) => {
@@ -3930,8 +3929,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     const f = queueCmd(r, ['set', ticket, `fix=${JSON.stringify({ ...fix, ...classed, at: new Date(now).toISOString() })}`]);
     if (!f.ok) return `its fix was refused: ${f.out}`;
     const q = queueCmd(r, ['requeue', ticket]);
-    if (!q.ok) { queueCmd(r, ['set', ticket, 'fix=null']); return `the requeue was refused: ${q.out}`; }
-    return null;
+    if (!q.ok) return `the requeue was refused: ${q.out}${queueCmd(r, ['set', ticket, 'fix=null']).ok ? '' : '; its try could not be taken back either, so a pass closes it once it is five minutes old'}`;
+    try { return notQueued(JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket], fix); } catch { return notQueued(null, fix); }
   };
   // The person's call on a PR's review gaps: posted on the PR, kept in the briefing and as the fix
   // its next worker starts on, then requeued. Requeued whoever runs the batch: the next pass closes a
@@ -4062,7 +4061,6 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
     r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,
-    queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
     waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
     dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
   // answer.mjs and the handback leave a park claimed in the queue to its session, so that claim goes first:

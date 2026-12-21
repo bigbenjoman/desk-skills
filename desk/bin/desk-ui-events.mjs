@@ -19,13 +19,20 @@
 // rebuilds when a batch's heartbeat has aged past LIVE_MS (or come back) with no file written.
 // The last RING events are kept, so a window that reconnects with Last-Event-ID (or ?since=) gets only
 // those after it; a revision the ring no longer covers gets a snapshot first.
-import { watch } from 'node:fs';
-import { join, sep } from 'node:path';
-import * as E from './desk-env.mjs';
-import { lastBeat, liveBeat } from './borrow.mjs';
+import {
+  lastBeat,
+  liveBeat,
+} from './borrow.mjs';
 import { newBuild } from './build-memo.mjs';
+import * as E from './desk-env.mjs';
+import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
+import { watch } from 'node:fs';
+import {
+  join,
+  sep,
+} from 'node:path';
 
 const DEBOUNCE_MS = 250;
 const TICK_MS = 5000;
@@ -54,13 +61,8 @@ export function counts(file) {
   if (last >= at && segs.slice(at).some(scratch)) return false;
   return !(last >= at && E.quietStateName(segs[last]));
 }
-// Files desk writes many times a second that no view reads: a lock (file or folder, and anything in
-// it), a write's temporary copy, a command's captured stderr, and the merge driver's said.<pid> notes.
-// Counted, they kept the model dirty with every worker running, so the feed rebuilt back to back.
-// The merge driver's own locks are the exception: whether a driver holds one decides a held ticket's
-// state and the Health row (desk-env.mjs mergeDriverHolder, installed.mjs lockVersion).
-const DRIVER_LOCKS = new Set(['merge-driver.lock.d', 'repo.lock.d']);
-const scratch = (n) => (/\.lock(\.d)?$/.test(n) && !DRIVER_LOCKS.has(n)) || /\.part$/.test(n) || /\.tmp(\.|$)/.test(n) || /\.err$/.test(n) || /^said\.\d+$/.test(n);
+// desk-q-stamp.mjs `scratch`, files desk writes many times a second that no view reads: counted, they
+// kept the model dirty with every worker running, so the feed rebuilt back to back.
 
 // The read model: desk-q's home view for every repo with a batch, each repo's ticket rows as its
 // repo view lists them (their figures and stage, not the screen's line, which carries ages that move
@@ -100,7 +102,8 @@ function readAll(Q, H, now, memory) {
     const stage = new Map([...(r.rows ?? []), ...(r.prs ?? [])].map((x) => [x.t.key, x.t.stage ?? null]));
     tickets[s.slug] = Q.repoJson(repos, r, { now }).tickets.map(({ line, ...row }) => ({ ...row, stage: stage.get(row.key) ?? null }));
   }
-  const batches = repos.filter((r) => r.queuePath).map((r) => ({ stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
+  // `slug` is the repo whose panes a change in this batch's liveness invalidates (clockMoved).
+  const batches = repos.filter((r) => r.queuePath).map((r) => ({ slug: r.slug ?? null, stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
   try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
@@ -174,10 +177,34 @@ export function queueView(Q, repos, id, now) {
   const page = Q.queuePageJson(r, { now });
   return JSON.parse(JSON.stringify({ page, controls: queueControls(Q, repos.find((b) => b.id === id), r, page, now) }));
 }
-// Whether the clock alone has moved the model since it was read, with nothing written: a batch's
-// liveness, or a check-in passing, which starts the Decisions badge's count again.
-const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live)
-  || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
+// The repos whose panes moved: [] for none, [null] for every repo, else each slug once. A batch with no
+// slug, or a check-in passing (the Decisions badge's count, which every repo's answers carry), is every repo.
+const reposOf = (batches, checkinMoved) => {
+  if (checkinMoved || batches.some((b) => b.slug == null)) return [null];
+  return [...new Set(batches.map((b) => b.slug))];
+};
+// Whether the clock alone has moved the model since it was read, with nothing written: the repos of each
+// batch whose liveness moved, or a check-in passing, which starts the Decisions badge's count again (reposOf).
+// A batch's liveness is its own repo's: one batch starting never recomputes another repo's panes.
+export const livenessMoved = (model, now) => {
+  const moved = (model.batches ?? []).filter((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live);
+  const repos = reposOf(moved, !!model.checkin && model.checkin.of(now) !== model.checkin.id);
+  return repos.length ? repos : false;
+};
+// The repos (reposOf) whose panes a rebuild moved by carrying liveness or a check-in the held model did
+// not: the clock moved it, so no watched write invalidated them, whichever change scheduled the rebuild.
+// Only the repo of a batch whose liveness moved: a heartbeat write under one repo's state can flip its
+// batch live, and the other repos' panes stay held.
+const livenessKey = (b) => `${b.stateDir}\0${b.queuePath}`;
+export function clockMoved(prev, next) {
+  if (!prev) return [];
+  const was = new Map((prev.batches ?? []).map((b) => [livenessKey(b), b.live]));
+  const moved = (next.batches ?? []).filter((b) => was.has(livenessKey(b)) && was.get(livenessKey(b)) !== b.live);
+  return reposOf(moved, (prev.checkin?.id ?? null) !== (next.checkin?.id ?? null));
+}
+// What `stale` answered as the repos to invalidate: an array as livenessMoved gives, or any other truthy
+// answer (a test's `stale`) as every repo.
+const staleRepos = (answer) => (Array.isArray(answer) ? answer : answer ? [null] : []);
 
 // A rebuild whose listing says what the held one says keeps the held one, `at` included, so a reader
 // asking with that `at` (GET /api/model?at=) is told it is unchanged. Only while that `at` is under
@@ -233,10 +260,13 @@ export function openStream(res, headers = {}) {
 
 // The feed one server holds. `build(now)` reads the model (readModel), `stale(model, now)` says the clock
 // alone has changed it (livenessMoved), `now` is the clock both read, `onBuild(at)` hears when each
-// rebuild starts (the tests count them), and `onModel(model)` each model once it is held. Timers never
-// hold the process open.
-export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, debounceMs = DEBOUNCE_MS,
-  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
+// rebuild starts (the tests count them), and `onModel(model)` each model once it is held.
+// `onChange(repo)` hears, before the rebuild it schedules, each change: the repo slug a watched path
+// starts with, or the repo of a batch whose liveness the clock moved on the tick or in a rebuild
+// (livenessMoved, clockMoved), or null for one no path names (changed(), a check-in passing, a watcher
+// error). `stale` answers the repos as livenessMoved does, or any truthy value for every repo. `watchState` is fs.watch. Timers never hold the process open.
+export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.now, roots = stateRoots, watchState = watch, debounceMs = DEBOUNCE_MS,
+  memory = () => null, tickMs = TICK_MS, pingMs = PING_MS, ring = RING, onBuild = () => {}, onModel = () => {}, onChange = () => {}, onError = (e) => console.error(`desk-ui: events: ${e.message}`) } = {}) {
   // `lastBuild` is on the monotonic clock, so a wall-clock jump never stretches the debounce.
   let model = null, rev = 0, dirty = false, timer = null, building = null, lastBuild = -Infinity, lastEnd = -Infinity, rebuilds = 0, ticker = null, started = false, stopped = false;
   const held = []; // the last `ring` events: { id, event, data }
@@ -273,6 +303,9 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     try {
       const next = await build(now(), { memory: memory() });
       keepWire(model, next, (await import('./desk-q-model.mjs')).REREAD_MS);
+      // Before its events go out, so a window that reads again on them is not served the held answer.
+      // The tick sees this only on an idle feed; a rebuild a write in another repo scheduled sees it here.
+      for (const repo of clockMoved(model, next)) onChange(repo);
       if (!model) rev += 1; // the first model is a revision of its own, which only a snapshot carries
       else for (const c of diff(model, next)) publish(c.event, c.data);
       model = next;
@@ -312,8 +345,8 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     for (const root of roots()) {
       if (watchers.has(root)) continue;
       try {
-        const w = watch(root, { recursive: true }, (_type, file) => { if (counts(file)) schedule(); });
-        w.on('error', () => { w.close(); watchers.delete(root); schedule(); });
+        const w = watchState(root, { recursive: true }, (_type, file) => { if (counts(file)) { onChange(file == null ? null : String(file).split(/[\\/]/)[0]); schedule(); } });
+        w.on('error', () => { w.close(); watchers.delete(root); onChange(null); schedule(); });
         watchers.set(root, w);
       } catch { /* not there yet: the next tick tries again */ }
     }
@@ -322,7 +355,13 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
   function tick() {
     try {
       watchRoots();
-      if (model && !timer && !building && stale(model, now())) schedule();
+      // The clock alone moved it, with no write for the watcher to report: onChange says which repos'
+      // answers cannot be trusted (null for every repo), so the reads the new model prompts compute afresh.
+      if (model && !timer && !building) {
+        const repos = staleRepos(stale(model, now()));
+        for (const repo of repos) onChange(repo);
+        if (repos.length) schedule();
+      }
     } catch (e) { onError(e); }
   }
   function start() {
@@ -409,12 +448,13 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     started = false;
   }
 
-  // A change the watcher cannot see (a usage probe's .log): a rebuild, debounced as a write's is.
-  const changed = () => schedule();
+  // A change the watcher cannot see (a usage probe's .log, the memory warning, a logins check): a
+  // rebuild, debounced as a write's is, and onChange(null), since no path says which repo it moved.
+  const changed = () => { onChange(null); schedule(); };
   // An event that is not the model's (the server's own `server` event), sent to every open stream and
   // held in the ring like any other.
   const announce = (event, data) => { if (!stopped) publish(event, data); };
 
   // `held` is the model as it stands, never waiting on a rebuild: null before the first read.
-  return { current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
+  return { start, current, snapshot, subscribe, stop, tick, changed, announce, get held() { return model; }, get rev() { return rev; }, get clients() { return clients.size; } };
 }

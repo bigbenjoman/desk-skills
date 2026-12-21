@@ -5,20 +5,33 @@
 // repos under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT. One batch is handed to the supervisor, so a
 // read of the files runs launchctl (a fake one on PATH, which also stands in for git and systemctl and
 // notes each start in a log). Nothing touches your real ~/.claude, ~/.config/desk or state.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  call as callPort,
+  freePort,
+} from './local-http.mjs';
+import { scratch } from './scratch.mjs';
+import { spawn } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTcp } from 'node:net';
-import { spawn } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
-import { call as callPort, freePort } from './local-http.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(5); return ok(); };
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -129,7 +142,6 @@ t('AC1 --all reads the server too, and prints the same as the files', [upAll.sta
   const listing = modelRepos((await server.feed.current({ fresh: true })).wire);
   writeQueue('acme__widgets', [...WIDGETS, { key: 'WID-8', state: 'queued' }], bySupervisor);
   const { savedReads } = await import(join(BIN, 'desk-q-start.mjs'));
-  const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(5); return ok(); };
   let newer = null;
   // A screen on the listing. Its refresh stays out of the way unless `refreshMs` says otherwise, so a
   // frame after the first comes from a key or a landing.
@@ -250,7 +262,10 @@ const asked = asks.length;
 const f1 = frames();
 await sleep(200);
 t('AC4 once the server stops, the next refresh reads the files and shows the change', frame().some((l) => l.includes('WID-9')), true);
-t('AC4 the screen keeps going', frames() > f1, true);
+// An idle tick draws nothing (DS-1639), so "keeps going" is a later queue change reaching the screen.
+writeQueue('acme__widgets', [...WIDGETS, { key: 'WID-9', state: 'queued' }, { key: 'WID-10', state: 'queued' }], { supervised: true });
+t('AC4 the screen keeps going: a later queue change reaches it', await until(() => frame().some((l) => l.includes('WID-10'))), true);
+t('AC4 and draws it as a new frame', frames() > f1, true);
 t('AC4 and asks the server no more', asks.length, asked);
 ui.finish(0);
 

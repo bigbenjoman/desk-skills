@@ -83,6 +83,18 @@ check "DS-320 a gate conflict with a running sibling batch and no lock starts no
   '! grep -q "^base-" "$T/spawns" && [[ "$out" == *"repo workers: nothing starts this pass"*"cannot be made"* ]] && [[ "$out" == *"starts once a worker may"* ]]'
 rm -f "$SIB" "$T/not-a-dir"
 
+# A conflict the sync finds this pass with no ticket to start, on a machine another repo's worker fills:
+# the try waits, naming the repo the next free machine slot is held for, not the bare machine budget.
+: > "$T/spawns"; fresh bmachine; feature; fixrow yes; conflict; node "$B/queue.mjs" set T-1 state=done >/dev/null
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `1 / 1` | test |\n' > "$T/machine-full.md"
+OTHER="$DESK_HOME/repos/acme__other/queue.json"; mkdir -p "$(dirname "$OTHER")"
+printf '{"tickets":{"O-1":{"key":"O-1","state":"running","session_id":"o-live","running_at":"%s"}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$OTHER"
+echo '[{"sessionId":"o-live","pid":1}]' > "$T/agents.json"
+age_probes; out=$(DESK_MACHINE="$T/machine-full.md" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1774 AC3 a base conflict fix waiting on a full machine names the repo the next slot is held for" \
+  '! grep -q "^base-" "$T/spawns" && [[ "$out" == *"starts once a worker may (none may this pass: machine budget: "*"; the next free machine slot is held for this batch"* ]]'
+rm -f "$OTHER" "$T/agents.json" "$T/machine-full.md"
+
 # A worker whose session hangs on after its park has finished: it is stopped, and the base goes to the
 # person, rather than every later pass waiting on it.
 : > "$T/spawns"; : > "$T/kills"; fresh bhang; feature; fixrow yes; conflict; pass; live

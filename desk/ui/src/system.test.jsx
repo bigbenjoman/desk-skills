@@ -265,18 +265,19 @@ describe('DS-1009 the frame around the server-down card', () => {
   const nav = () => document.querySelector('nav[aria-label="Desk"]');
   const item = (name) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
 
-  it('AC1 the title bar and sidebar stay, the sidebar dimmed and still navigable to pages already loaded', async () => {
+  it('AC1 the title bar and sidebar stay, the sidebar kept at full contrast (DS-1732 AC5) and still navigable to pages already loaded', async () => {
     const s = stubServer();
     render(<App deps={{ ...s.deps, routes: PAGES }} />);
     await screen.findByText('As of 10:06');
     fireEvent.click(item('Inbox'));
     expect(await screen.findByText('Inbox page as of the copy')).toBeTruthy();
-    expect(nav().hasAttribute('data-dimmed')).toBe(false);
+    expect(nav().hasAttribute('data-kept')).toBe(false);
 
     s.stop();
     await screen.findByText(CARD);
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
-    expect(nav().hasAttribute('data-dimmed')).toBe(true);
+    expect(nav().hasAttribute('data-kept')).toBe(true);
+    expect(nav().className).not.toMatch(/opacity-/);
     expect(screen.queryByText('Inbox page as of the copy')).toBeNull();
     // Workers was never loaded: nothing is kept to show, so it stays shut, and saying so.
     expect([item('Workers').disabled, item('Workers').title]).toEqual([true, 'Opens once the server is back']);
@@ -296,19 +297,34 @@ describe('DS-1009 the frame around the server-down card', () => {
     s.mode = 'up';
     fireEvent.click(screen.getByRole('button', { name: 'Try now' }));
     expect(await screen.findByText('Reconnected. Showing live data.')).toBeTruthy();
-    expect(nav().hasAttribute('data-dimmed')).toBe(false);
+    expect(nav().hasAttribute('data-kept')).toBe(false);
     fireEvent.click(item('Workers'));
     expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
   });
 
-  it('AC1 in Compact the rail stays, dimmed, with the same pages open and shut', async () => {
+  it('Cmd-[ to a visit kept from before a reload, never loaded in this window, leaves the card and page where they are', async () => {
+    const visit = (path) => ({ path, values: {}, places: {} });
+    sessionStorage.setItem('desk:kept:history', JSON.stringify({ entries: [visit('/workers'), visit('/inbox')], index: 1 }));
+    const s = stubServer();
+    render(<App deps={{ ...s.deps, routes: PAGES }} />);
+    expect(await screen.findByText('Inbox page as of the copy')).toBeTruthy();
+    s.stop();
+    await screen.findByText(CARD);
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
+    expect(screen.getByRole('heading', { name: CARD })).toBeTruthy();
+    expect(screen.queryByText(/^Workers page/)).toBeNull();
+  });
+
+  it('AC1 in Compact the rail stays, at full contrast, with the same pages open and shut', async () => {
     window.innerWidth = 1024;
     const s = stubServer();
     s.mode = 'down';
     render(<App deps={{ ...s.deps, routes: PAGES }} />);
     await screen.findByText(CARD);
     expect(nav().hasAttribute('data-rail')).toBe(true);
-    expect(nav().hasAttribute('data-dimmed')).toBe(true);
+    expect(nav().hasAttribute('data-kept')).toBe(true);
+    expect(nav().className).not.toMatch(/opacity-/);
     // Nothing loaded yet this window: every page stays shut, and the card stays.
     expect(['Inbox', 'Workers'].map((n) => screen.getByRole('button', { name: n }).disabled)).toEqual([true, true]);
     fireEvent.keyDown(window, { key: '1', metaKey: true });
