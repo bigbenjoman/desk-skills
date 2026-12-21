@@ -90,9 +90,8 @@ import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
 import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
-import { GO } from './logins.mjs';
+import { GO, lineAccount } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
-import { lineAccount } from './quota-per-ticket.mjs';
 import { ticketStarts, ticketTries } from './rework.mjs';
 import {
   STANDING,
@@ -684,7 +683,7 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
 }
 
 // The account each login among ledger lines `lines` spends, as a line naming both gives it, for
-// quota-per-ticket.mjs lineAccount: (name) -> account | null.
+// logins.mjs lineAccount: (name) -> account | null.
 export function accountsOf(lines) {
   const m = new Map();
   for (const o of lines ?? []) if (o?.login && typeof o.account === 'string' && o.account.trim()) m.set(o.login, o.account.trim().toLowerCase());

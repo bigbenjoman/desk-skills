@@ -18,7 +18,7 @@
 //   node allowance-runs.mjs [--days <n>]   the last n days of ended runs, 14 without one
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { lineAccount } from './quota-per-ticket.mjs';
+import { lineAccount } from './logins.mjs';
 import { accountsOf, readLines, readUsageLog, runStage, runUsd, windowPoints, othersLive } from './usage-ledger.mjs';
 
 export const DAYS = 14;
