@@ -11,6 +11,7 @@ import {
   imageEntries,
   imageSweepStep,
 } from '../desk/bin/pass/image-sweep.mjs';
+import { doneByFields } from '../desk/bin/pass/parks.mjs';
 import {
   FLOWS,
   check,
@@ -888,6 +889,18 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     t('DS-1821 AC2 a running worker with no PR yet is named as still running',
       noPr({ state: 'running' }).calls?.[0]?.why, 'its worker is still running and no PR is open for it, so there is nowhere to upload them');
     t('DS-1821 AC2 a ticket whose recorded PR is no longer open owes nothing, its PR merged or closed', noPr({ draft_pr: 1700 }).state, 'n/a');
+    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): its
+    // queue never archives it, and no PR will open for it, so it owes nothing however old its shots are.
+    const doneBy = noPr({ state: 'done', result: { pr: null, summary: 'done by PR #1699, not its own' }, draft_pr: null, merged_at: '2026-12-10T18:30:00Z', done_by: { pr: 1699, why: 'its title names SV-1682' } });
+    t('DS-1821 a ticket done by another ticket\'s PR owes no screenshots and is named in no ask', [doneBy.state, doneBy.calls ?? null], ['n/a', null]);
+    t('DS-1821 nor does one that finished with no PR at all', noPr({ state: 'done' }).state, 'n/a');
+    t('DS-1821 a failed ticket with no PR may still open one, so it is still named',
+      noPr({ state: 'failed' }).calls?.[0]?.why, 'it is failed and no PR is open for it, so there is nowhere to upload them');
+    // The write itself, applied to a parked ticket's record as the pass's clears step would apply it.
+    const parked = { key: 'SV-1682', state: 'parked', draft_pr: 1699, park: { question: 'its PR #1699 is not its own' } };
+    const written = Object.fromEntries(doneByFields(parked, 1699, { why: 'its title names SV-1682', at: '2026-12-10T18:30:00Z' }, 'said').map((f) => [f.slice(0, f.indexOf('=')), f.slice(f.indexOf('=') + 1)]));
+    t('DS-1821 the done-by write leaves the ticket done with no PR', [written.state, written.draft_pr, 'images_uploaded' in written], ['done', 'null', false]);
+    t('DS-1821 and a ticket so written owes no screenshots', noPr({ state: written.state, draft_pr: null, done_by: JSON.parse(written.done_by) }).state, 'n/a');
     queue(join(SQ, 'queue.json'), {});
     queue(join(SQ, 'queue.archive.json'), sv({ state: 'parked' }));
     t('DS-1821 AC2 nor does one only the archive holds',

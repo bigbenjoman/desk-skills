@@ -506,10 +506,11 @@ const OPEN_PRS = 1000;
 
 // The newest owed screenshot, as { at, owed } (at null when none is owed), or { error }. A ticket's
 // screenshots are owed while an open PR names it (prNames: its branch or title), or while a queue holds
-// it live with no PR recorded (draft_pr or result.pr), so nothing can take them until one opens. A
+// it live and unfinished with no PR recorded (awaitsPr), so nothing can take them until one opens. A
 // ticket whose recorded PR is no longer open, or that no queue holds live, owes nothing: its PR merged
-// or closed. `owed` is each owed ticket, newest first, as { key, pr, at, shots }: its PR (null with
-// none), its newest owed screenshot's time and those screenshots' file names.
+// or closed. Nor does a done one with no PR. `owed` is each owed ticket, newest first, as
+// { key, pr, at, shots }: its PR (null with none), its newest owed screenshot's time and those
+// screenshots' file names.
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
@@ -518,7 +519,7 @@ function liveShot(ev, ctx) {
   const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
   const noPr = new Set();
-  for (const { key, t, live } of queueRecords(ctx.dirs?.queue)) if (live && (t?.draft_pr ?? t?.result?.pr) == null) noPr.add(key);
+  for (const { key, t, live } of queueRecords(ctx.dirs?.queue)) if (live && awaitsPr(t)) noPr.add(key);
   let at = null;
   const owed = [];
   for (const [key, shots] of byKey) {
@@ -531,6 +532,14 @@ function liveShot(ev, ctx) {
   }
   return { at, owed: owed.sort((a, b) => b.at - a.at) };
 }
+
+// Whether queue record `t` has no PR recorded (draft_pr or result.pr) and may still open one: any state
+// but done. A done ticket with none never opens one: another ticket's PR shipped its work (done_by,
+// pass/parks.mjs doneByFields, which clears both fields) or it finished with nothing to merge. Its queue
+// keeps it live for good (queue-store.mjs archivable moves only a ticket with a PR), so screenshots owed
+// to it would be an ask nothing could ever answer. The pass's sweep draws the same line: it keeps the
+// screenshots of an unfinished ticket with no PR and removes a done one's (pass/image-sweep.mjs).
+const awaitsPr = (t) => (t?.draft_pr ?? t?.result?.pr) == null && t?.state !== 'done';
 
 // Every ticket record in every queue in `queueDir` (standing or a batch's), archived copies included,
 // as { key, t, live }: `live` where the queue holds it live rather than in its archive.
