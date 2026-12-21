@@ -214,16 +214,29 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 //   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
 export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() }) {
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  let log = null;
+  let log = null, tokens = null;
   try {
     const logs = sessionLogs(dir, wt, since).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
     const own = logs.filter(({ text }) => userPrompts(eventsOf(text)).includes(String(prompt).trim()));
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
+      const t = own.length === 1 ? codexTokens(own[0].text) : null;
+      if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
+}
+
+// The session's tokens by kind from its last token_count event's running total, in the shape the
+// Claude runs record: input_tokens includes the cached input, so uncached is the rest.
+export function codexTokens(text) {
+  let total = null;
+  for (const e of eventsOf(text)) if (e?.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
+  if (!total) return null;
+  const n = (v) => Number(v) || 0;
+  return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
+    output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
 }
 // A session log's name, the same once Codex has compressed it.
 export const rolloutName = (path) => basename(path).replace(/\.zst$/, '');
@@ -242,9 +255,11 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
-  const { ran, log, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
+  const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
   const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
+  if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
   say(`allowance ${allowanceWords(allowance)}`);
   let state = null, slug = null;
   try { state = stateDir(); } catch { /* unlogged: stderr still says it */ }
