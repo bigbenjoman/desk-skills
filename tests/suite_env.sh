@@ -7,7 +7,7 @@
 # DESK_REQUIRE_PLAYWRIGHT CI's switch that makes test_stitch.mjs and test_design.mjs fail without desk's
 # Playwright, DESK_REQUIRE_CFN_LINT CI's switch that makes test_github_relay.mjs fail without cfn-lint,
 # and DESK_COMPOSER_SMOKE opts test_pr_composer.mjs in to its live smoke test.
-# Every AUTOPILOT_* (a worker's AUTOPILOT_TASK, ...) goes too; the three switches below are set again.
+# Every AUTOPILOT_* (a worker's AUTOPILOT_TASK, ...) goes too; the four switches below are set again.
 # An autopilot worker (DESK_AUTOPILOT_WORKER=1) gets CI's shellcheck and Playwright switches as well, so
 # its run fails where either is missing rather than skip and pass; a hand run keeps the skip. Neither
 # gets the cfn-lint switch: CI never takes test_github_relay.mjs as passed locally (NEVER_LOCAL).
@@ -29,6 +29,9 @@ export AUTOPILOT_PERSON_USE=off
 # And its worker-cap reading (worker-cap.mjs), which reads this machine's real memory and rewrites the
 # machine profile: test_worker_cap.mjs tests it on fixtures.
 export AUTOPILOT_WORKER_CAP=off
+# And the supervisor's machine load record (machine-load.mjs), which reads this machine and writes to its
+# shared machine folder: test_machine_load.mjs tests it on fixtures.
+export AUTOPILOT_MACHINE_LOAD=off
 # And a base that is only behind main syncs on every pass, as the suites' passes move main between
 # them: tests/test_pass_batch_base.mjs tests the sync interval on its decision.
 export AUTOPILOT_BASE_SYNC_HOURS=0
