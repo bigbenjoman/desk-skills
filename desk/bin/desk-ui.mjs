@@ -250,6 +250,7 @@ import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
+import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
@@ -715,7 +716,7 @@ const openFile = (file) => new Promise((resolve) => {
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
 // `memory` passes options to the server's memory watch (desk-ui-timing.mjs memoryWatch): the tests' `rss()`,
 // and `everyMs` between samples.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {} } = {}) {
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -728,7 +729,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Health badge counts its warning too, and rebuilds when the warning starts or clears.
   const mem = memoryWatch({ now: clock, ...memory });
   // Each model's needs-you count can start a refresh of the Inbox's held list.
-  const feed = makeFeed({ memory: () => mem.over(), ...events, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
+  const paneCache = makePaneCache({ now: clock, ...panes, inv: (data) => feed.announce('inv', data) });
+  const feed = makeFeed({ memory: () => mem.over(), ...events, onChange: (repo) => { paneCache.invalidate(repo === 'machine' ? null : repo); events.onChange?.(repo); }, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
   const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
@@ -767,8 +769,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
 
+  const mutations = new WeakMap();
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
     const text = Buffer.isBuffer(body) ? body : type.startsWith('application/json') ? JSON.stringify(body) : String(body);
+    // Invalidate before returning a write, independently of when its filesystem event arrives.
+    if (mutations.has(res)) { paneCache.invalidate(mutations.get(res)); mutations.delete(res); }
     res.writeHead(status, { ...BASE_HEADERS, 'X-Desk-Boot': boot, 'Content-Type': type, 'Content-Length': Buffer.byteLength(text), ...extra });
     res.end(text);
   };
@@ -2527,6 +2532,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const s = session(req);
     if (path.startsWith('/api/')) {
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
+      if (!reading) {
+        const repo = path.match(/^\/api\/(?:settings\/)?repos\/([^/]+)/)?.[1];
+        const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
+        mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
+      }
+      // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
+      // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS).
+      const pane = (read, repo = null, keep = PANE_TTL_MS) => paneCache.read(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2589,16 +2602,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
-      if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
-      if (path === '/api/repos') return reposRead(res);
+      if (tk) return !tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2]), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
-      if (qu) return queueRead(res, qu[1]);
-      if (path === '/api/workers') return workersList(res);
+      if (qu) return pane((out) => queueRead(out, qu[1]), queueId(qu[1])?.slug ?? null);
+      if (path === '/api/workers') return pane((out) => workersList(out), null, TICK_TTL_MS); // the codex registry and ps
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
       if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
-      if (path === '/api/health' || path === '/api/decisions') return healthRead(res, path, new URLSearchParams(query));
+      // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
+      // watched roots; Decisions reads only the state roots.
+      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
@@ -2657,6 +2672,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
+  feed.start();
+  server.panes = paneCache;
   server.feed = feed;
   server.sessions = broker;
   server.workers = streams;
