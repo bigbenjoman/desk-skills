@@ -232,8 +232,9 @@ exchanges = 0;
 f.completed().fn({ url: `${ORIGIN}/api/snapshot`, statusCode: 401 });
 await until(() => shell.view === 'signed-out');
 t('a sign-in the server refuses shows the not-signed-in card, once', [exchanges, win.loads.at(-1), shell.view, win.query?.checkout], [1, 'card:signed-out', 'signed-out', '~/src/desk-skills']);
+const cards = win.loads.length; // the refused token is not tried, but the server is probed: the card loads again
 watchers.forEach((w) => w());
-await settle();
+await until(() => win.loads.length > cards);
 t('the same refused token is not tried again', exchanges, 1);
 shellToken = TOKEN; // install.sh wrote the token again
 watchers.forEach((w) => w());
@@ -256,12 +257,13 @@ t('the card signs in to a restarted server', shell.view, 'app');
 await stopServer();
 await startServer();
 exchanges = 0;
+const reloads = win.loads.length;
 await windowLoads(f);
-await settle();
+await until(() => win.loads.length > reloads);
 t('a refusal straight after signing in, from a restarted server, signs in again with no card', [exchanges, shell.view, win.loads.at(-1)], [1, 'app', `${ORIGIN}/`]);
 exchanges = 0;
 shellToken = null;
-shell.connect();
+await shell.connect();
 await settle();
 t('no token file: the not-signed-in card, no exchange', [exchanges, shell.view], [0, 'signed-out']);
 shellToken = TOKEN;
