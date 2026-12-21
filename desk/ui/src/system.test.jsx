@@ -302,6 +302,20 @@ describe('DS-1009 the frame around the server-down card', () => {
     expect(await screen.findByText('Workers page as of the copy')).toBeTruthy();
   });
 
+  it('Cmd-[ to a visit kept from before a reload, never loaded in this window, leaves the card and page where they are', async () => {
+    const visit = (path) => ({ path, values: {}, places: {} });
+    sessionStorage.setItem('desk:kept:history', JSON.stringify({ entries: [visit('/workers'), visit('/inbox')], index: 1 }));
+    const s = stubServer();
+    render(<App deps={{ ...s.deps, routes: PAGES }} />);
+    expect(await screen.findByText('Inbox page as of the copy')).toBeTruthy();
+    s.stop();
+    await screen.findByText(CARD);
+    fireEvent.keyDown(window, { key: '[', metaKey: true });
+    expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
+    expect(screen.getByRole('heading', { name: CARD })).toBeTruthy();
+    expect(screen.queryByText(/^Workers page/)).toBeNull();
+  });
+
   it('AC1 in Compact the rail stays, at full contrast, with the same pages open and shut', async () => {
     window.innerWidth = 1024;
     const s = stubServer();

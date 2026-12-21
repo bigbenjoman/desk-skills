@@ -44,7 +44,9 @@ export function sweepSkip(b, q, grant) {
   if (!grant?.by) return `no merge grant: ${grant?.why}`;
   return null;
 }
-const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The marker `batch.mjs archive` leaves in state folder `state` once it has stopped the batch's driver.
+export const archiveMarker = (state) => join(state, 'archive-driver-stopped.json');
+const beingArchived = (b) => existsSync(archiveMarker(b.state));
 // The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
 // where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
 export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
