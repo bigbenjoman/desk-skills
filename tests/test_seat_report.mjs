@@ -1,5 +1,5 @@
 // suite: finder seat report (each review seat's tokens, findings and out-of-route input)
-// layer: L1
+// layer: L2
 // covers: desk/bin/seat-report.mjs desk/bin/seat-usage.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
