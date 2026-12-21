@@ -32,7 +32,6 @@ import {
 import { passCap } from './desk-q-cap.mjs';
 import {
   AFTER,
-  BEHIND_OFF,
   FAIL,
   FYI,
   GROUPS,
@@ -401,7 +400,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = 
   const usage = usageOf(repos, now, [r]);
   const nc = r.error ? null : needs ?? needsCount(r);
   const parts = repoParts(r, { now, usage, title: true, needs: nc });
-  const groupKey = new Map([...GROUPS.map(([name, k]) => [name, k]), [BEHIND_OFF, PUT_OFF]]);
+  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k === 'behindoff' ? PUT_OFF : k]));
   const all = [...(r.rows ?? []), ...(r.prs ?? [])];
   const tickets = [];
   let group = null;
