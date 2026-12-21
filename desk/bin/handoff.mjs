@@ -218,12 +218,18 @@ export function workerHeadRecord(wt, was, at = new Date().toISOString()) {
   return /^[0-9a-f]{40}$/.test(sha) && sha !== was?.sha ? { sha, at } : null;
 }
 
-export function handoffTarget({ worktree, branch }) {
+// `land(on)`, where given, is asked about a worktree on another branch `on` before it is refused: it
+// returns undefined where `on` is no branch it lands (refused as any other), null once it has moved the
+// worktree onto `branch`, or what it returns instead, a refusal or a { wait } (pass.mjs handoffRefusal).
+export function handoffTarget({ worktree, branch, land = null }) {
   if (!worktree || !existsSync(worktree)) return `its worktree ${worktree ?? '(none recorded)'} no longer exists`;
   if (!branch) return 'no branch is recorded for it';
   const git = (...a) => { try { return execFileSync('git', ['-C', worktree, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } };
   if (git('rev-parse', '--verify', '-q', `refs/heads/${branch}`) == null) return `its branch ${branch} no longer exists`;
-  const on = git('branch', '--show-current');
+  let on = git('branch', '--show-current');
+  const landed = on && on !== branch && land ? land(on) : undefined;
+  if (landed) return landed;
+  if (landed === null) on = git('branch', '--show-current');
   if (on !== branch) return `its worktree ${worktree} is on ${on || 'a detached HEAD'}, not its branch ${branch}`;
   return null;
 }

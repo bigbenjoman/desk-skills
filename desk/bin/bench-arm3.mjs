@@ -34,7 +34,7 @@ import { cutText } from './cut-text.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { usageDir } from './usage-probe.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
-import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { codexRanAt, codexTokens, sessionLog } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
@@ -112,17 +112,6 @@ export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), 
   const ran = log ? codexRanAt(text) : { model: null, effort: null, why: 'no Codex session log names the run\'s checkout' };
   return { ...codexVerdict(res, opts.timeout), cost: null, tokens: log ? codexTokens(text) : null, attempts: [], ranAt: ran,
     extra: { runner: 'codex', isolation: iso.record, refusals: log ? sandboxRefusals(text) : [], session_log: log } };
-}
-
-// The session's tokens by kind from its last token_count event's running total, in the shape the
-// Claude runs record: input_tokens includes the cached input, so uncached is the rest.
-export function codexTokens(text) {
-  let total = null;
-  for (const e of jsonEvents(text))if (e.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
-  if (!total) return null;
-  const n = (v) => Number(v) || 0;
-  return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
-    output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
 }
 
 const REFUSED = /operation not permitted|read-only file system|permission denied|sandbox(ed)? (denied|error|violation)|writing outside of the project|rejected by (user|the) approval/i;

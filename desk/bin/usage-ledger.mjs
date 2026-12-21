@@ -19,6 +19,10 @@
 //                  line is written again once the log has grown, the later read in place of the earlier
 //   pr             the ticket's PR when the line was written, null before one opened
 //   started_at, ended_at, start (fresh | resume | task), start_stage, stage (its last stage marker)
+//   launch         fresh, resume, or for a task start fix or review (launchOf), task where no try is recorded
+//   spent          { five_hour, seven_day, others }: the points of each window its readings saw used (null
+//                  where they cannot say), and how many other runs on its login were live meanwhile, as
+//                  the ledger stood when it was written (spentOf)
 //   finders        the desk-review finder seats it ran (runFacts), or null with none
 //   effort, runner (claude | codex | an endpoint's provider, opencode-go among them), subscription,
 //   login, account
@@ -86,8 +90,9 @@ import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
 import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
-import { GO } from './logins.mjs';
+import { GO, lineAccount } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
+import { ticketStarts, ticketTries } from './rework.mjs';
 import {
   STANDING,
   ledgerTarget,
@@ -239,6 +244,16 @@ export function runFacts(logText, { experts = [] } = {}) {
 // The start kind of a run's first start, from its stage as spawn-worker.sh records it: `task` for a
 // fix or base try, `resume` for a resumed session, otherwise a fresh one at that stage.
 export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fresh');
+// A run's launch kind: fresh or resume as its start kind says, and for a task start opened at `startedAt`
+// the fix try it ran or carried on, among its ticket's matches `tries` (rework.mjs ticketTries): review for
+// a review try (kind rereview), fix for any other; task where it ran none.
+export function launchOf(start, tries, startedAt) {
+  if (start !== 'task') return start;
+  const at = Date.parse(startedAt ?? '');
+  const near = (s) => Math.abs(Date.parse(s?.at ?? '') - at) <= START_SLACK_MS;
+  const m = (tries ?? []).find((x) => near(x.start) || x.carried.some(near));
+  return !m ? 'task' : m.fix.kind === 'rereview' ? 'review' : 'fix';
+}
 
 // Whether a start on a ticket drawn on lever arms ran on them, or why not, for ticket `t` (its queue
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
@@ -295,15 +310,17 @@ export function allowanceOf({ runner, subscription, reviews = [], goSub = null }
 }
 
 // One ended run's line. `f` is its runFacts, `file` its worker log, `t` its ticket's queue entry, `rec` its
-// start record, `login` its login ({ name, account }), `readers` the allowance readers (allowanceOf).
-export function sessionLine({ repo, batch, t, f, file, round = null, rec, login, endedAt, readers }) {
+// start record, `login` its login ({ name, account }), `readers` the allowance readers (allowanceOf),
+// `triesOf()` its ticket's fix tries matched to their starts (launchOf).
+export function sessionLine({ repo, batch, t, f, file, round = null, rec, login, endedAt, readers, triesOf = () => [] }) {
   const session = f.session ?? basename(file);
   const startStage = text(rec?.stage) ?? f.start_stage;
+  const start = startKind(startStage);
   const runner = runnerOf(rec);
   const arm = armOf(t, rec, { startStage });
   return {
     v: 1, at: endedAt, repo, batch: batch === STANDING ? null : batch, ticket: t.key, round, pr: t.result?.pr ?? null, session, run: runId(f, file), started_at: f.started, ended_at: endedAt,
-    caller: CALLER, start: startKind(startStage), start_stage: startStage, stage: f.stage, finders: f.finders,
+    caller: CALLER, start, launch: launchOf(start, start === 'task' ? triesOf() : [], f.started), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
     tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.tokens ? null : NO_RESULT_WHY,
@@ -404,7 +421,8 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const repo = basename(repoDir);
-    const held = new Map(readLines(readUsageLog(path)).filter((l) => l.repo === repo).map((l) => [`${l.ticket}\0${l.run}`, l]));
+    const all = readLines(readUsageLog(path));
+    const held = new Map(all.filter((l) => l.repo === repo).map((l) => [`${l.ticket}\0${l.run}`, l]));
     const heldCalls = new Map(readCallLog(path).map((l) => [l.call, l]));
     let projects = projectsFor;
     const q = readQueue(queue);
@@ -435,6 +453,8 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
       // A cloud session leaves no log here and records no usage (its capture is its own ticket).
       if (ranInCloud(t) && !workerLogs(stateDir, t.key, t.added_at).length) continue;
       const logs = workerLogs(stateDir, t.key, t.added_at);
+      let tries = null;
+      const triesOf = () => (tries ??= ticketTries(ticketStarts(logs), t));
       for (const file of logs) {
         if (!ended(file, t)) continue;
         // Taken before the read, so a log written to between the two is read again next time.
@@ -470,10 +490,13 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         try { endedAt = new Date(statSync(file).mtimeMs).toISOString(); } catch { /* moved since */ }
         // Its round as the token log numbers it: a moved-aside log's own, the current one's one past them.
         const round = logRound(file) !== Infinity ? logRound(file) : logs.filter((x) => logRound(x) !== Infinity).length + 1;
-        const line = sessionLine({ repo, batch, t, f, file, round, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy });
+        const line = sessionLine({ repo, batch, t, f, file, round, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy, triesOf });
         out.push({ id: lineId(t.key, run, line), ...line });
       }
     }
+    // Each run line's allowance, against every repo's runs on the ledger and those written now.
+    const runs = [...all, ...out.filter((l) => typeof l.run === 'string')];
+    for (const l of out) if (typeof l.run === 'string') l.spent = spentOf(l, runs);
     appendOnce(path, out, waitMs);
     // Only once the lines are in: a store kept for lines that were not would skip their logs.
     memo.save();
@@ -659,15 +682,46 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
   return { cost, by_stage: [...stages.values()] };
 }
 
+// The account each login among ledger lines `lines` spends, as a line naming both gives it, for
+// logins.mjs lineAccount: (name) -> account | null.
+export function accountsOf(lines) {
+  const m = new Map();
+  for (const o of lines ?? []) if (o?.login && typeof o.account === 'string' && o.account.trim()) m.set(o.login, o.account.trim().toLowerCase());
+  return (name) => m.get(name) ?? null;
+}
+// Whether a run spends its Claude login's allowance: a Codex or endpoint run spends another subscription,
+// though its line names the Claude login it was given.
+export const onClaude = (l) => (l?.runner ?? 'claude') === 'claude';
+// The other Claude runs among ledger lines `lines` live on run `l`'s account (lineAccount, a login-only line
+// taking its login's account) while it ran: each repo, ticket and run once, its own left out. A line with
+// no times, or naming neither login nor account, overlaps none.
+export function othersLive(l, lines) {
+  const accountOf = accountsOf(lines);
+  const keyOf = (x) => (x?.login || (typeof x?.account === 'string' && x.account.trim()) ? lineAccount(x, accountOf).key : null);
+  const who = keyOf(l), from = timeOf(l?.started_at), to = timeOf(l?.ended_at ?? l?.at);
+  if (!who || !onClaude(l) || !Number.isFinite(from) || !Number.isFinite(to)) return 0;
+  const seen = new Set([`${l.repo}\0${l.ticket}\0${l.run}`]);
+  let n = 0;
+  for (const o of lines) {
+    const k = `${o.repo}\0${o.ticket}\0${o.run}`;
+    if (o.location === 'cloud' || !onClaude(o) || typeof o.run !== 'string' || seen.has(k) || keyOf(o) !== who) continue;
+    if (timeOf(o.started_at) < to && timeOf(o.ended_at ?? o.at) > from) { seen.add(k); n += 1; }
+  }
+  return n;
+}
+// What a run's line records it spent of its login's allowance: each window's points (windowPoints, null
+// where unreadable) and how many other runs were live on the login meanwhile (othersLive).
+export const spentOf = (l, lines) => ({ five_hour: windowPoints(l, 'five_hour'), seven_day: windowPoints(l, 'seven_day'), others: othersLive(l, lines) });
+
 // The stage a run is costed under in ticketRunCost's `by_stage`.
-const runStage = (l) => (l.escalation === 'fable' ? 'escalation' : l.start_stage ?? 'not recorded');
-// The points of its login's 7-day window a run's own readings saw used, from its first reading to its last
-// (`windows`), or null where it holds no reading at either end, only one reading (both ends are that one;
-// a line written before `readings` was recorded counts as one where its ends are the same reading), or
-// they fall in different windows (bench-quota.mjs SAME_WINDOW_S). Any other session on the login in that
-// time is counted with it.
-export function windowPoints(l) {
-  const [a, b] = [l?.windows?.start?.seven_day, l?.windows?.end?.seven_day];
+export const runStage = (l) => (l.escalation === 'fable' ? 'escalation' : l.start_stage ?? 'not recorded');
+// The points of its login's 7-day window (or `window`, five_hour) a run's own readings saw used, from its
+// first reading to its last (`windows`), or null where it holds no reading at either end, only one reading
+// (both ends are that one; a line written before `readings` was recorded counts as one where its ends are
+// the same reading), or they fall in different windows (bench-quota.mjs SAME_WINDOW_S). Any other session
+// on the login in that time is counted with it.
+export function windowPoints(l, window = 'seven_day') {
+  const [a, b] = [l?.windows?.start?.[window], l?.windows?.end?.[window]];
   const one = l?.windows?.readings == null ? a?.utilization === b?.utilization && a?.resetsAt === b?.resetsAt : l.windows.readings < 2;
   if (one || !Number.isFinite(a?.utilization) || !Number.isFinite(b?.utilization)
     || !(Math.abs(a.resetsAt - b.resetsAt) <= SAME_WINDOW_S) || b.utilization < a.utilization) return null;

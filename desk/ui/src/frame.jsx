@@ -50,6 +50,8 @@ export function waited(iso, now = Date.now()) {
 
 // A repo's name as the sidebar draws it: at most NAME_MAX characters, the rest an ellipsis.
 export const shortName = (name) => (name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name);
+// A batch's name as its row under its repo draws it: without a leading `<repo>:`, which the repo's own row already says.
+const underName = (name, repo) => (name.startsWith(`${repo}:`) && name.length > repo.length + 1 ? name.slice(repo.length + 1) : name);
 // A repo's GitHub name from its desk slug: owner__repo is owner/repo.
 export const fullName = (slug) => slug.replace('__', '/');
 // Whether a key press is typing into a field, which a single-key shortcut leaves alone.
@@ -376,7 +378,7 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
         {repos.flatMap((r) => [
           <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={path === `/repos/${r.id}`} />,
           ...(r.batches ?? []).map((b) => (
-            <RepoRow key={b.id} under={r.id} name={b.name} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={path === `/repos/${b.id}`} />
+            <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={path === `/repos/${b.id}`} />
           )),
         ])}
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
