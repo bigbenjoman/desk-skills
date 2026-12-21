@@ -237,12 +237,14 @@ const heldLine = (o, label) => [`held by you${o.at ? ` at ${clock(o.at)}` : ''}`
 // When a worker last did anything: the newest of its log's mtime and the events read from it.
 const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.lastAt ?? 0) || null;
 // A worker paused at a usage limit (its `usage_paused`), as its card words it: { limit, resumes, by }.
-// "5-hour limit", "resumes 16:10", "at 16:10"; a reset on another day "resumes Sun 21:00", "on Sun 21:00";
-// with no reset time "resumes when the limit lifts", and a window Desk can't name is the "usage limit".
+// "5-hour limit", "resumes 16:10", "at 16:10"; a reset on another day "resumes Sun 21:00", "on Sun 21:00",
+// and a week or more away "resumes 05 Dec 21:00"; with no reset time "resumes when the limit lifts", and
+// a window Desk can't name is the "usage limit".
 function pauseWords(p, now) {
   const at = ms(p.resets_at);
-  // resetOf says a bare time for a reset today, and a day with it otherwise.
-  const text = at == null ? null : resetOf(at, now);
+  // resetOf says a bare time for a reset today, a weekday with it within the week, and then the date alone.
+  const day = at == null ? null : resetOf(at, now);
+  const text = day == null || day.includes(':') ? day : `${day} ${clock(at)}`;
   const when = text == null ? null : [text.includes(' ') ? 'on' : 'at', text];
   return { limit: `${windowWord(p.type) ?? 'usage'} limit`, resumes: `resumes ${when ? when[1] : 'when the limit lifts'}`, by: when ? when.join(' ') : 'when the limit lifts' };
 }

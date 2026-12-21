@@ -235,6 +235,13 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     expect(tileOf('DS-677').querySelector('[data-pause-note]').textContent).toBe('Paused on the usage limit of ben@studia.example. It resumes by itself when the limit lifts and picks up where it left off.');
   });
 
+  it('AC2: a reset a week or more away shows its date and still its time', async () => {
+    grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 11, 5, 21, 0).toISOString() })], ready: [], next_pass_at: null });
+    await screen.findByText('DS-676');
+    expect(stateLine('DS-676')).toBe('Paused · 7-day limit · resumes 05 Dec 21:00');
+    expect(tileOf('DS-676').querySelector('[data-pause-note]').textContent).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on 05 Dec 21:00 and picks up where it left off.');
+  });
+
   it('AC3: the header counts paused workers apart from running ones, from the snapshot or, without its figure, from the list', async () => {
     const s = server({ workers: [paused('DS-676'), paused('DS-677'), worker('DS-678')], ready: [], next_pass_at: null });
     const draw = (machine) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine }} get={s.get} Events={s.Events} />;
