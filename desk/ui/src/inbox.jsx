@@ -181,23 +181,29 @@ function Ring() {
 }
 const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: w, height: h }} />;
 
+// A row's accessible name: its key and the first line of its need. macOS reads a listbox option as
+// untitled static text, so each row is a named button that computer use and VoiceOver can press.
+export const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
+
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
 function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
   const h = hoursOf(item);
   return (
-    <li role="option" aria-selected={on} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
-      className={`relative flex shrink-0 cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact ? 'h-8' : 'h-9'}
-        ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
-        ${on && !item.production_broken ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : ''}`}>
-      <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{item.production_broken ? '!' : '◆'}</span>
-      <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
-      {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
-      {!compact && <Kind kind={item.kind} />}
-      <span className={`min-w-0 flex-1 truncate ${item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
-      {showRepo && !compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
-      {item.behind > 0 && !compact && <span className="shrink-0 font-mono text-[11.5px] font-medium text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
-      <span data-waited="" className={`w-[62px] shrink-0 text-right font-mono text-xs font-medium tabular-nums ${ageTone(h)}`}>{waitedText(item)}</span>
+    <li className="flex shrink-0 flex-col">
+      <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
+        className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact ? 'h-8' : 'h-9'}
+          ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
+          ${on && !item.production_broken ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : ''}`}>
+        <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{item.production_broken ? '!' : '◆'}</span>
+        <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
+        {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
+        {!compact && <Kind kind={item.kind} />}
+        <span className={`min-w-0 flex-1 truncate ${item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
+        {showRepo && !compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
+        {item.behind > 0 && !compact && <span className="shrink-0 font-mono text-[11.5px] font-medium text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
+        <span data-waited="" className={`w-[62px] shrink-0 text-right font-mono text-xs font-medium tabular-nums ${ageTone(h)}`}>{waitedText(item)}</span>
+      </div>
     </li>
   );
 }
@@ -869,20 +875,23 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
   );
 }
 
-// The list's entry for a group, a named group in the listbox: ▼ cause · 9 PRs · repo · oldest 1d, and
+// The list's entry for a group, a named group in the list: ▼ cause · 9 PRs · repo · oldest 1d, and
 // Apply to all 9, then its members' rows while it is open.
 function GroupRow({ cause, members, open, toggle, apply, showRepo, children }) {
   const oldest = oldestOf(members);
-  const line = `${String(groupQuestion(cause, members)).split('\n')[0]} · ${members.length} ${noun(members)}${showRepo ? ` · ${members[0].repo}` : ''} · oldest ${waitedText(oldest)}`;
+  const need = String(groupQuestion(cause, members)).split('\n')[0];
+  const line = `${need} · ${members.length} ${noun(members)}${showRepo ? ` · ${members[0].repo}` : ''} · oldest ${waitedText(oldest)}`;
   return (
-    <li role="group" aria-label={line} data-group={cause} className="flex shrink-0 flex-col">
-      <div className="flex h-9 items-center gap-2 border-b border-faint pr-3.5 pl-[22px] text-[13px]">
-        <button type="button" aria-expanded={open} onClick={toggle} aria-label={`${open ? 'Collapse' : 'Expand'} the group`}
-          className="flex w-3 items-center justify-center text-muted-fg">{open ? '▼' : '▶'}</button>
-        <span className="min-w-0 flex-1 truncate font-medium">{line}</span>
-        <Button variant="secondary" onClick={apply}>Apply to all {members.length}</Button>
+    <li data-group={cause} className="flex shrink-0 flex-col">
+      <div role="group" aria-label={line} className="flex flex-col">
+        <div className="flex h-9 items-center gap-2 border-b border-faint pr-3.5 pl-[22px] text-[13px]">
+          <button type="button" aria-expanded={open} onClick={toggle} aria-label={`${open ? 'Collapse' : 'Expand'} the group: ${need}`}
+            className="flex w-3 items-center justify-center text-muted-fg">{open ? '▼' : '▶'}</button>
+          <span className="min-w-0 flex-1 truncate font-medium">{line}</span>
+          <Button variant="secondary" onClick={apply} aria-label={`Apply to all ${members.length}: ${need}`}>Apply to all {members.length}</Button>
+        </div>
+        {open && <ul className="flex flex-col">{children}</ul>}
       </div>
-      {open && <ul role="none" className="flex flex-col">{children}</ul>}
     </li>
   );
 }
@@ -1363,7 +1372,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     );
   } else {
     list = (
-      <ul role="listbox" aria-label="Needs you" className="flex flex-col" onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
+      <ul aria-label="Needs you" className="flex flex-col" onMouseEnter={() => setPointer(true)} onMouseLeave={() => setPointer(false)}>
         {broken.length > 0 && <li role="presentation" className="flex h-[30px] items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-fail"><span aria-hidden="true">!</span>Production broken · {broken.length}</li>}
         {broken.map((i) => rowOf(i))}
         {restRows}
