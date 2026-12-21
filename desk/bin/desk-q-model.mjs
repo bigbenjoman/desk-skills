@@ -405,7 +405,6 @@ import {
   cloudArchiveWait,
   cloudFixRoute,
   keysOf,
-  pausedOnLimit,
   placedFront,
   runsInCloud,
   startsInCloud,
@@ -1769,10 +1768,6 @@ export const withOthers = (repos) => [...repos, ...(repos.find((r) => r.machine)
 const workersOf = (r) => (r.error ? r.cap ?? 0 : workersRunning(r));
 /** @type {(repos: any[]) => number} */
 export const machineRunning = (repos) => withOthers(repos).reduce((a, r) => a + workersOf(r), 0);
-// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
-// holds its slot, and resumes by itself when the limit lifts.
-/** @type {(repos: any[]) => number} */
-export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
 // The same workers weighed against the machine profile's memory ceiling, each at its repo's config §3b
 // "Worker memory weight (GB)" (borrow.mjs repoWeights). `weightOf` gives a repo's raw row by slug.
 //   -> { used, ceiling, light, heavy } in GB (light and heavy the least and most a repo's worker weighs),

@@ -70,7 +70,6 @@ import {
   loginLabel,
   machineLockHeld,
   machineMemory,
-  machinePaused,
   machineRunning,
   needSegs,
   needsGroups,
@@ -143,7 +142,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
-import { keysOf } from './pass/shared.mjs';
+import { keysOf, pausedOnLimit } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
@@ -337,6 +336,11 @@ const usageJson = (u, now) => {
   for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
   return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
+
+// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
+// holds its slot, and resumes by itself when the limit lifts.
+/** @type {(repos: any[]) => number} */
+export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
 
 /**
  * @param {Batch[]} repos
