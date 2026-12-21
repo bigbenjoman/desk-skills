@@ -2,8 +2,17 @@
 // owners' subscriptions its repos may draw on (the machine profile's login-owners row): what desk-env
 // subscription list, desk-q's Usage and needs-you show of them. No start picks a login by either.
 import { machineValue } from './desk-env.mjs';
-import { accountOf, numbered, ownerOf } from './logins.mjs';
-import { LOGIN_OWNERS_KEY, OWNERS, localDay, loginOwnersOf } from './machine.mjs';
+import {
+  accountOf,
+  numbered,
+  ownerOf,
+} from './logins.mjs';
+import {
+  LOGIN_OWNERS_KEY,
+  OWNERS,
+  localDay,
+  loginOwnersOf,
+} from './machine.mjs';
 
 // The rule `raw` as read at `now`: null where unset or off, { problem } where it does not read, else
 // { owner, owners, until, ended, permitted }: before `until` every owner it pools is permitted; on or

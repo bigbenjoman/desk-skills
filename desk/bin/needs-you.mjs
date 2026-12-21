@@ -477,6 +477,12 @@ import {
   saveNamedFixtures,
 } from './live-read.mjs';
 import {
+  ownerCommand,
+  ownerRule,
+  unowned,
+  unownedName,
+} from './login-owners.mjs';
+import {
   claudeAccount,
   readSubscriptions,
   repoSubscription,
@@ -486,7 +492,6 @@ import {
   lostAt,
   readRearm,
 } from './loop-tick.mjs';
-import { ownerCommand, ownerRule, unowned, unownedName } from './login-owners.mjs';
 import { LEASE_KINDS } from './machine.mjs';
 import {
   MACOS_WORKFLOW,

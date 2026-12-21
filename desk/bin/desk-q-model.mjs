@@ -281,7 +281,6 @@ import {
   triesMade,
 } from './fix-tries.mjs';
 import * as Full from './full-use.mjs';
-import * as Owners from './login-owners.mjs';
 import {
   readRecord as gateReviewerRecord,
   waitingOnDown,
@@ -336,6 +335,7 @@ import {
   refresh as refreshLevers,
   whereOf,
 } from './levers-refresh.mjs';
+import * as Owners from './login-owners.mjs';
 import {
   CODES_ON,
   GO,
