@@ -272,10 +272,8 @@ const brief6 = readFileSync(join(state, 'briefings', 'K-1.md'), 'utf8').split('a
 t('reject re-points as requeue does', `${rr6.status} ${queued().branch} ${git(rq6, 'branch', '--show-current')}`, '0 task/K-1-pr task/K-1-pr');
 t('reject\'s note names the PR\'s branch, not the old one', `${brief6.includes('PR #861 on task/K-1-pr stays open')} ${brief6.includes('task/K-1-old')}`, 'true false');
 
-// DS-1853: a rebuild try's worker that hands off from its rebuild branch, as DS-1821's did on PR #2872,
-// try 4. The worktree is on rebuild-2872-4, a commit past the PR's head; the ticket's branch is the PR's.
-// `land` stands in for pass.mjs landRebuild: `outcome` 'landed' moves the worktree as it does (rebuildPush's
-// reset and drop), else it says the cause given and lands nothing, true for a landing left to retry.
+// A rebuild try's worker hands off with its worktree on rebuild-2872-4, a commit past the PR's head.
+// `land` stands in for pass.mjs landRebuild: 'landed' resets and drops as it does, else it says `outcome`.
 const BR = 'task/K-1-pr';
 function rebuilt(branch = 'rebuild-2872-4') {
   const wt = fixture({ queued: false });

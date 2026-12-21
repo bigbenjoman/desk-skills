@@ -96,8 +96,7 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
 }
 
-// DS-1853: a rebuild try's hand-off whose landing waits (a busy preview slot) is queued as handed off,
-// not parked, and the wait is said: its spawn lands it first.
+// A rebuild try's hand-off whose landing waits (a busy preview slot) is queued, not parked, and says so.
 {
   const state = stateDir();
   brief(state);

@@ -757,13 +757,7 @@ export function landingRefusal(f, { perm, tip, behind }) {
 export const finishedTries = (t, at) => (t.fix.kind === 'conflict'
   ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: at } : x))
   : null);
-// A rebuild try's worker that hands off (AUTOPILOT_HANDOFF) before its try has finished leaves its
-// worktree on REBUILD_REF (DS-1853). Its hand-off (pass.mjs handoffRefusal, through handoffTarget's
-// `land`) lands the rebuild as a finished try's is landed (`land`: pass.mjs landRebuild, given where its
-// lines go), and the try is then finished (`set`: the queue fields, at `at`), so the next session starts
-// on the PR's branch. -> undefined where `on` is not this ticket's unfinished rebuild try's branch, or
-// nothing was tried (a dry run); null once landed; { wait, cause } for a landing left to retry
-// (landingRetries); else why it was not landed.
+// Lands a rebuild try handed off from REBUILD_REF, as a finished one: undefined (not ours), null (landed), { wait } or why not.
 export function landAtHandoff(t, on, { land, set, say, at }) {
   const f = t?.fix;
   if (!f || f.finished || on !== REBUILD_REF(f) || !rebuildPush(t)) return undefined;
