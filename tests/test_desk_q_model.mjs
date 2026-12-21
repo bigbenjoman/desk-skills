@@ -1,6 +1,6 @@
 // suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
-// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs desk/bin/desk-q-health.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, and it matches `desk-q --json home` for the same
 // state; and a resolve hook in that process sees every module it loads, through the build too, and
@@ -98,7 +98,7 @@ const NOW1800 = Date.parse('2026-12-09T12:00:00Z');
 writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: ['database'], holding: ['database'],
   since: { database: new Date(NOW1800 - (2 * 60 + 10) * 60000).toISOString() } }));
 const clock1800 = new Date(NOW1800 - (2 * 60 + 10) * 60000).toTimeString().slice(0, 5);
-const held1800 = (detail) => run(MODEL, `m.healthHeld({ cause: 'health', scope: 'repo', detail: ${JSON.stringify(detail)} }, m.loadRepos(${NOW1800})[0], ${NOW1800})`).out;
+const held1800 = (detail) => run(join(DESK_BIN, 'desk-q-health.mjs'), `m.healthHeld({ cause: 'health', scope: 'repo', detail: ${JSON.stringify(detail)} }, (await import(${JSON.stringify(pathToFileURL(MODEL).href)})).loadRepos(${NOW1800})[0], ${NOW1800})`).out;
 t('DS-1800 AC4 the hold names its check, since when and its age', held1800('a failing health check (database) holds every spawn'), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
 t('DS-1800 AC4 with no check in its words, the record names it', held1800(''), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
 writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: [] }));

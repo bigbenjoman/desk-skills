@@ -238,6 +238,7 @@ import {
   wquantile,
 } from './desk-q-eta.mjs';
 import * as FB from './desk-q-fallback.mjs';
+import * as Health from './desk-q-health.mjs';
 import {
   jsonCommand,
   limitJson,
@@ -307,10 +308,6 @@ import {
   tailText,
   workerSaidDone,
 } from './harvest.mjs';
-import {
-  checkName,
-  seenRecord as healthRecord,
-} from './health.mjs';
 import {
   agentVersion,
   lockVersion,
@@ -2307,7 +2304,7 @@ function etaScope(repos, slug, { now, checkin, epic = null, width = null, pinUsa
 // needs-you and machine lines.
 function tabHead(repos, r, now, solid, pinUsage, width = null) {
   if (!r) return overviewHead(repos, shownRepos(repos, false), { now, width, solid, pinUsage, count: homeNeeds(repos, now) });
-  return r.q ? [countsLine(r, now), ...healthHead(r.batches ?? [r], now, { width, named: false }), passHead(r, now)[0], ...(pinUsage ? [] : usageLines(usageOf(repos, now, [r]), { now, solid }))] : [];
+  return r.q ? [countsLine(r, now), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }), passHead(r, now)[0], ...(pinUsage ? [] : usageLines(usageOf(repos, now, [r]), { now, solid }))] : [];
 }
 
 // A ships view's forecast lines, labels grey and figures bright: from when, over how many runs and
@@ -4373,20 +4370,6 @@ const tildeOf = (s) => { const h = process.env.HOME || homedir(); return String(
 // batches, one repo's held for the same reason, and a fix to run names each of them.
 //   -> { what, grey, then }
 const NOTHING = 'Nothing to do: new workers start as running ones finish.';
-const HEALTH_FIX = 'Run /desk-needs-you in a Claude session.';
-// A health hold in words: the checks holding (from the hold's own words, else the batch's health
-// record) and, from that record, since when the oldest has held, e.g. "the local database health check
-// has held new workers since 14:02 (2h 10m)". With no record, only that one is failing.
-export function healthHeld(h, r, now) {
-  const named = /a failing health check \(([^)]+)\)/.exec(h?.detail ?? '')?.[1]?.split(/,\s*/).filter(Boolean);
-  let rec = null;
-  try { rec = r?.stateDir ? healthRecord(r.stateDir) : null; } catch { /* unread: no age */ }
-  const ids = named?.length ? named : Array.isArray(rec?.holding) ? rec.holding : [];
-  if (!ids.length) return 'a health check is failing';
-  const at = Math.min(...ids.map((id) => timeOf(rec?.since?.[id]) ?? Infinity));
-  const what = `the ${andList(ids.map(checkName))} health check${ids.length > 1 ? 's have' : ' has'}`;
-  return Number.isFinite(at) ? `${what} held new workers since ${clock(at)} (${since(Math.max(0, now - at))})` : `${what} failed, holding new workers`;
-}
 function holdCopy(h, g, now = Date.now()) {
   const r = g[0], each = (f) => g.map(f).join(', then ');
   const gb = (v) => (Number.isFinite(v) ? `${Math.round(v * 10) / 10} GB` : null);
@@ -4424,8 +4407,7 @@ function holdCopy(h, g, now = Date.now()) {
     case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
       then: `Run /desk-autopilot in ${r.repo} to raise ${g.length > 1 ? 'them' : `${batchName(r)}'s budget`}.` };
-    // While its record is current, healthHead names the check and its age above the table.
-    case 'health': return { what: healthHolding(r).length ? 'a failing health check holds new workers.' : `${healthHeld(h, r, now)}.`, grey: false, then: HEALTH_FIX };
+    case 'health': return Health.healthCopy(h, r, now);
     case 'config': return /"ask"$/.test(h.detail ?? '')
       ? { what: 'a config row asks for your approval before passes run.', grey: false, then: `Run /desk-autopilot in ${r.repo} to approve them.` }
       : { what: 'a config row stops new work.', grey: false, then: `Run /desk-setup in ${r.repo}.` };
@@ -4491,35 +4473,6 @@ function quietNotes(shown, now = Date.now()) {
     return [g[0], { text: c.grey ? text : `${text} `, grey: c.grey, fix: c.grey ? null : c.then, hide, detail: [...new Set(g.flatMap((r) => holdDetail(r.stall)))] }];
   }));
   return { notes, shared: throttled.length ? throttleNote(throttled, now) : null, marked: new Set(throttled.map((r) => r.slug)) };
-}
-
-// The checks a live batch's current health record has holding its spawns, by id. Every pass rewrites a
-// failing record, so one LIVE_MS older than the batch's last pass is from before the checks went off.
-function healthHolding(r) {
-  if (!r.live || !r.stateDir) return [];
-  let rec = null;
-  try { rec = healthRecord(r.stateDir); } catch { /* unread: none known */ }
-  if (!Array.isArray(rec?.holding) || (r.last ?? 0) - (timeOf(rec.at) ?? -Infinity) >= LIVE_MS) return [];
-  return rec.holding.filter((id) => typeof id === 'string');
-}
-// The head lines naming each health hold and its age, above the table on Home, a repo's screen and the
-// ships views, from the hold's first pass and whatever still merges: one per repo and set of checks,
-// timed from the batch held longest. A head line is no note, so h never hides it. `named` leads each
-// with its repo, as a screen of several needs. With a `width`, it wraps between words.
-function healthHead(batches, now, { width = null, named = true } = {}) {
-  const held = new Map();
-  for (const r of batches) {
-    const ids = r.error ? [] : healthHolding(r);
-    if (!ids.length) continue;
-    const k = `${r.slug}\n${[...ids].sort().join()}`;
-    held.set(k, [...(held.get(k) ?? []), r]);
-  }
-  const from = (r) => Math.min(...healthHolding(r).map((id) => timeOf(healthRecord(r.stateDir).since?.[id]) ?? Infinity));
-  return [...held.values()].flatMap((g) => {
-    const words = healthHeld(null, g.reduce((a, r) => (from(r) < from(a) ? r : a)), now);
-    const segs = [[`${named ? `${g[0].name}: ${words}` : capital(words)}. `, WARN], [HEALTH_FIX, BOLD]];
-    return (width == null ? [segs] : wrapSegs(segs, Math.max(12, width - 3))).map((l, i) => segLine([[i ? '   ' : ' ▲ ', WARN], ...l]));
-  });
 }
 
 // A run holding a test slot past OVERRUN times its usual time is called out in the test-lock note.
@@ -4839,7 +4792,7 @@ export function homeNeeds(repos, now) {
 function overviewHead(repos, list, { now = Date.now(), width = null, solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
   const running = machineRunning(repos);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), ...healthHead(list, now, { width }), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), ...Health.healthHead(list, now, { width }), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -5870,11 +5823,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now, nc),
-    ...healthHead(r.batches ?? [r], now, { width, named: false }),
+    countsLine(r, now, nc), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }),
     ...personHead(r),
-    ...capHead(),
-    ...cloudCapHead(r),
+    ...capHead(), ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
     ...epicHoldHead(r),
@@ -6885,8 +6836,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 /** @typedef {import('./desk-q-json.mjs').UsageView} UsageView @typedef {import('./desk-q-json.mjs').CostsView} CostsView @typedef {import('./desk-q-json.mjs').RowRef} RowRef */
 export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
-export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
-export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
+export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
 export { couldNotOpen, systemOpener };
 
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
