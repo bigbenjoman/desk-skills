@@ -101,9 +101,9 @@ PR is merged, or whose promotion PR is closed, with no ticket running and no tic
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
 still to delete holds the archive until it is settled. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
 (one mid-merge finishes that merge first) and a later tick archives the batch; a batch that has work again first (a ticket running or
-waiting to run, a ticket PR open) loses that stop, and the repo's driver covers it again. A batch with ticket PRs still to merge always has a live merge driver: a
-tick starts the repo's driver whenever none runs, whether or not a pass asked for it, desk-q's row for such a PR says when no driver
-is running, and `desk-env promises` reports the batch by name once it has waited 15 minutes on none. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
+waiting to run, a ticket PR open) loses that stop, and the repo's driver covers it again.
+A batch with ticket PRs still to merge always has a live merge driver: a tick starts the repo's driver whenever none runs,
+whether or not a pass asked for it, desk-q's row for such a PR says when no driver is running, and `desk-env promises` reports the batch by name once it has waited 15 minutes on none. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
 `batch.mjs discard <EPIC>` removes one no ticket has started in. An epic's start that fails discards
 its batch with `--keep-triage`, which keeps the children's triage records, so admitting the epic again
 on the same branch within six hours triages only the children with none; a child whose triage fails is

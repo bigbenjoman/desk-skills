@@ -171,7 +171,7 @@ export const FLOWS = Object.freeze([
   // The row above is owed only while a driver is recorded running, so it misses one that died or was
   // stopped for an archive: this one reads each batch. Only PRs the repo's driver is meant to merge count
   // (driverOwed), and the window leaves the tick that restarts a driver time to do so.
-  { id: 'merge-driver-live', what: 'a batch with ticket PRs still to merge has a live merge driver', source: 'docs/guide/autopilot.md "A batch with ticket PRs still to merge always has a live merge driver"',
+  { id: 'merge-driver-live', what: 'a batch with ticket PRs still to merge has a live merge driver', source: 'docs/guide/autopilot.md "A batch with ticket PRs still to merge always has a live merge driver: a tick starts the repo\'s driver whenever none runs"',
     window: '15m', evidence: { kind: 'live', check: 'unownedBatches', words: 'a live merge driver for each batch with ticket PRs still to merge' }, when: SUPERVISED },
   // One push names a key machine-wide (supervisor.mjs sentElsewhere), so its sent line is in whichever repo's log sent it first.
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
