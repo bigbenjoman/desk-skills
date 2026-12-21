@@ -363,6 +363,14 @@ export function createShell(electron, {
     n.on?.('click', () => { kept.delete(n); goTo(e.route); });
     n.on?.('close', () => kept.delete(n));
     n.show();
+    preloadRoute(e.route);
+  }
+  // A window alive on the server's page is told the route a notification shown names, checked as its
+  // click is, so it can preload that screen before the click (desk/ui/src/preload.js).
+  function preloadRoute(to) {
+    if (!listening || view !== 'app' || !win) return;
+    const r = deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`);
+    if (r) win.webContents.send('desk:preload', r);
   }
   if (notifierDir) {
     let read = null;

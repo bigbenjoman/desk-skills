@@ -1,5 +1,6 @@
 // Everything a page in Desk's window can ask of the main process, and nothing else: the Dock badge, a
-// notification, a GitHub or Jira link in the browser, deep links into the app, the unreachable
+// notification, a GitHub or Jira link in the browser, deep links into the app and the routes notifications
+// name (to preload), the unreachable
 // card's Try now, and the menu-bar popover's buttons. The main process checks who is asking. No
 // Electron object reaches the page.
 // CommonJS, because a sandboxed preload cannot be an ES module.
@@ -14,6 +15,11 @@ contextBridge.exposeInMainWorld('desk', {
     if (typeof fn !== 'function') return;
     ipcRenderer.on('desk:deep-link', (_e, route) => fn(route));
     Promise.resolve(ipcRenderer.invoke('desk:deep-link')).then((route) => { if (typeof route === 'string') fn(route); }, () => {});
+  },
+  // The route each notification shown names, as it shows, so the window can preload it before a click.
+  onPreload: (fn) => {
+    if (typeof fn !== 'function') return;
+    ipcRenderer.on('desk:preload', (_e, route) => { if (typeof route === 'string') fn(route); });
   },
   startServer: () => ipcRenderer.invoke('desk:start-server'),
   // Settings · App's theme and density, and Settings · Notifications, kept in the app's own preferences file.

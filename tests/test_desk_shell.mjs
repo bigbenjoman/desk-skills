@@ -370,8 +370,8 @@ runInNewContext(readFileSync(join(SHELL, 'preload.cjs'), 'utf8'), {
     ipcRenderer: { invoke: (ch, ...a) => { invoked.push([ch, ...a]); return null; }, on: (ch, fn) => { listeners[ch] = fn; } },
   } : null),
 });
-t('the preload exposes desk.badge, notify, openExternal, onDeepLink, startServer, prefs, setPref and the popover\'s three only',
-  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'startServer', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
+t('the preload exposes desk.badge, notify, openExternal, onDeepLink, onPreload, startServer, prefs, setPref and the popover\'s three only',
+  Object.fromEntries(Object.entries(exposed).map(([k, v]) => [k, Object.keys(v)])), { desk: ['badge', 'notify', 'openExternal', 'onDeepLink', 'onPreload', 'startServer', 'prefs', 'setPref', 'trayOpen', 'trayStart', 'trayClose'] });
 exposed.desk.badge(3); exposed.desk.notify({ title: 'T', body: 'B', extra: 1 }); exposed.desk.openExternal('https://github.com/x'); exposed.desk.startServer();
 exposed.desk.prefs(); exposed.desk.setPref('theme', 'dark');
 exposed.desk.trayOpen('/inbox/x'); exposed.desk.trayOpen({ route: '/inbox' }); exposed.desk.trayStart(); exposed.desk.trayClose();
@@ -385,6 +385,13 @@ await settle();
 listeners['desk:deep-link']({ sender: 'the IPC event' }, '/inbox/x');
 t('a deep link reaches the page as its route alone, never the IPC event', routes, [['/inbox/x']]);
 t('listening for deep links asks for the one waiting', invoked, [['desk:deep-link']]);
+// DS-1734: a notification's route, to preload, reaches the page as the route alone, and asks for nothing.
+const preloads = [];
+invoked.length = 0;
+exposed.desk.onPreload((...a) => preloads.push(a));
+listeners['desk:preload']({ sender: 'the IPC event' }, '/inbox/acme/DS-1/parked');
+listeners['desk:preload']({ sender: 'the IPC event' }, { route: '/inbox' });
+t('DS-1734 a notification\'s route reaches the page as its route alone, and only a string', [preloads, invoked], [[['/inbox/acme/DS-1/parked']], []]);
 t('the main process answers only those channels', Object.keys(f.ipc).sort(),
   ['desk:badge', 'desk:deep-link', 'desk:notify', 'desk:open-external', 'desk:prefs-get', 'desk:prefs-set', 'desk:start-server', 'desk:tray-close', 'desk:tray-open', 'desk:tray-start']);
 t('no webview tag', prefs.webviewTag, false);
@@ -626,6 +633,8 @@ t('DS-736 AC2: once the page asks for deep links, it opens on SV-4021\'s Inbox i
 writeFileSync(OUTBOX, `${readFileSync(OUTBOX, 'utf8')}"x"}\n${line({ route: 'https://evil.example/' })}`);
 poll();
 t('DS-736 the finished half line shows nothing, the line after it shows', nf.notes.length, 2);
+t('DS-1734 AC4 a notification shown to a page that listens is sent to it to preload, its route checked as a click\'s is',
+  nWin.sent.filter(([ch]) => ch === 'desk:preload'), [['desk:preload', '/inbox']]);
 nf.natives.at(-1).events.click();
 t('DS-736 a route that is not one of the app\'s opens the Inbox instead, straight away on a loaded page', nWin.sent.at(-1), ['desk:deep-link', '/inbox']);
 nf.natives.at(-2).events.click();

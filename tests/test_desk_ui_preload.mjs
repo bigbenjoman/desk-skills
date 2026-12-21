@@ -1,0 +1,156 @@
+// suite: desk-ui preloads (DS-1734): reads marked X-Desk-Preload touch no gh, Jira or needs-you child
+// layer: L1
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-preload.mjs desk/bin/desk-ui-ticket.mjs desk/bin/desk-ui-cache.mjs
+// The server in this process on a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT and mirror, with stubs in
+// place of gh, desk-jira and the needs-you list child that count their calls, and the preload's model
+// reads made in this process (the low-priority child is tested on its own at the end).
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { getPriority } from 'node:os';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
+import { call as callPort, freePort } from './local-http.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+const T = scratch('desk-ui-preload-');
+const HOME = join(T, 'home');
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_MIRROR_DIR: join(T, 'mirror') });
+mkdirSync(HOME, { recursive: true });
+const machine = (cache) => writeFileSync(process.env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`5 / 10\` | x |\n| desk-ui-cache | \`${cache}\` | x |\n`);
+machine('off');
+const TOKEN = ['tok', 'e7'.repeat(30)].join('');
+mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+
+const SLUG = 'acme__desk-skills', GH = 'acme/desk-skills';
+mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG), { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
+  `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${join(T, 'checkout')}\` |\n\n`
+  + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3900` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n\n'
+  + '## 4. Tools\n\n| Field | Value |\n|---|---|\n| Required checks | `install` `lint` |\n| Jira site | `jira.example.net` |\n');
+
+const at = (h, m) => new Date(2026, 11, 21, h, m).toISOString();
+const HEAD = '73ee8aca9b1d2c3e4f5a6b7c8d9e0f1a2b3c4d5e';
+const recorded = (pr, checks) => ({ pr, state: 'OPEN', isDraft: false, head: HEAD, at: at(10, 5), url: `https://github.com/${GH}/pull/${pr}`, checks });
+const passed = (name) => ({ name, status: 'completed', conclusion: 'success', started: at(9, 50), completed: at(9, 54) });
+mkdirSync(join(process.env.DESK_HOME, 'repos', SLUG), { recursive: true });
+writeFileSync(join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json'), JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: {
+  // In review, red: its PR is in the mirror.
+  'DS-564': { key: 'DS-564', state: 'done', result: { pr: 652 }, pr_status: recorded(652, ['install', 'lint'].map(passed)) },
+  // In review, with no mirror copy: the last pass's.
+  'DS-566': { key: 'DS-566', state: 'done', result: { pr: 653 }, pr_status: recorded(653, [{ name: 'lint', status: 'completed', conclusion: 'failure', started: at(10, 1), completed: at(10, 2), runId: 300, jobId: 301 }]) },
+  // A PR nobody has read: neither the mirror nor a pass holds it.
+  'DS-572': { key: 'DS-572', state: 'done', result: { pr: 658 } },
+  'DS-565': { key: 'DS-565', state: 'queued' },
+} }));
+
+// The mirror's copy of PR 652: install red, lint green (mirror.mjs prOf's shape).
+const ctx = (name, conclusion, job) => ({ kind: 'check', name, status: 'COMPLETED', conclusion, started_at: at(10, 0), completed_at: at(10, 3), url: `https://github.com/${GH}/actions/runs/100/job/${job}`, workflow: 'tests' });
+mkdirSync(join(process.env.DESK_MIRROR_DIR, SLUG), { recursive: true });
+writeFileSync(join(process.env.DESK_MIRROR_DIR, SLUG, 'prs.json'), JSON.stringify({ prs: { 652: { fetched_at: at(10, 4), fingerprint: 'f', source: 'snapshot', value: {
+  number: 652, title: 'fix: the mirror\'s title', url: `https://github.com/${GH}/pull/652`, state: 'OPEN', draft: false, head_sha: HEAD, head_ref: 'fix/x', base_ref: 'main',
+  merge_state: 'BLOCKED', mergeable: 'MERGEABLE', review_decision: '', reviews: [], checks: { complete: true, contexts: [ctx('install', 'FAILURE', 2009), ctx('lint', 'SUCCESS', 2010)] } } } } }));
+
+// The Inbox's list held from before a restart, old enough that a window's read refreshes it.
+mkdirSync(join(HOME, '.desk-autopilot', 'ui'), { recursive: true });
+writeFileSync(join(HOME, '.desk-autopilot', 'ui', 'inbox.json'), JSON.stringify({ v: 1, count: 1, list: { generated_at: at(8, 0), count: 1, items: [{ id: 'i1', key: 'DS-564', repo: 'desk-skills', kind: 'parked', ticket: 'DS-564' }] } }));
+
+const ghCalls = [], jiraCalls = [], lists = [], loads = [];
+let ghAnswer = () => ({ exit: 1, stdout: '', stderr: 'unset' });
+const gh = async (args) => { ghCalls.push(args); return ghAnswer(args); };
+const jira = async (...args) => { jiraCalls.push(args); return { exit: 1, stdout: '', stderr: 'unset' }; };
+const needsYou = { run: async () => { lists.push(1); return { exit: 0, stdout: JSON.stringify({ generated_at: new Date().toISOString(), count: 0, items: [] }), stderr: '' }; } };
+const { loadWire } = await import('../desk/bin/desk-ui-events.mjs');
+const loader = async (...args) => { loads.push(args); return { value: await loadWire(...args), cpu_ms: 2 }; };
+const P = await import('../desk/bin/desk-ui-preload.mjs');
+let bnow = Date.now();
+const budget = P.makeBudget({ now: () => bnow });
+const E = await import('../desk/bin/desk-env.mjs');
+
+const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const PORT = await freePort();
+const server = makeServer({ p: PORT, log: () => {}, pr: { gh }, jira: { jira }, needsYou, preload: { loader, budget }, panes: { ttl: 0 } });
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const call = (method, path, opts) => callPort(PORT, method, path, opts);
+const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: `http://127.0.0.1:${PORT}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+const signed = { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+const read = async (path, headers = {}) => { const r = await call('GET', path, { headers: { ...signed, ...headers } }); let body = null; try { body = JSON.parse(r.text); } catch { body = null; } return { status: r.status, body, text: r.text }; };
+const pre = (path) => read(path, { 'X-Desk-Preload': '1' });
+const api = (key, rest = '') => `/api/repos/${SLUG}/tickets/${key}${rest}`;
+const code = (r) => [r.status, r.body?.error?.code ?? null];
+
+// ---- AC8: with the machine's desk-ui-cache off, nothing is preloaded
+t('AC8 the setting off: a preload is refused and reads nothing', [code(await pre(api('DS-564'))), loads.length, ghCalls.length], [[403, 'preload_off'], 0, 0]);
+machine('on');
+E.forgetReads();
+
+// ---- AC5: only a ticket, its PR, a held job log, a Queue or the held Inbox list
+t('AC5 a Jira tab is no preload', [code(await pre(api('DS-564', '/jira'))), jiraCalls.length], [[403, 'preload'], 0]);
+t('AC5 the Inbox settle (a live GitHub read) is no preload', code(await pre('/api/inbox?settle=1')), [403, 'preload']);
+t('AC5 the callers report is no preload', code(await pre('/api/costs/callers?from=2026-12-01&to=2026-12-21')), [403, 'preload']);
+t('AC5 a write is no preload', (await call('POST', api('DS-564', '/record'), { headers: { ...signed, 'X-Desk-Preload': '1', 'Content-Type': 'application/json' }, body: '{}' })).status === 200, false);
+
+// ---- AC2: a ticket page and a Queue, their model read through the preloader
+const page = await pre(api('DS-564'));
+t('AC2 a ticket page preloads, its model read through the preloader', [page.status, page.body?.key, loads.length, loads[0]?.[2]?.ticket?.key], [200, 'DS-564', 1, 'DS-564']);
+const queue = await pre(`/api/repos/${SLUG}`);
+t('AC2 a Queue preloads', [queue.status, queue.body?.rows?.some((x) => x.key === 'DS-565'), loads.length], [200, true, 2]);
+t('AC2 the page a window reads then is the one preloaded', (await read(api('DS-564'))).body?.key, 'DS-564');
+
+// ---- AC3: a ticket in review: its PR's last-known checks from the mirror, with no gh
+const red = await pre(api('DS-564', '/pr'));
+t('AC3 the PR is the mirror\'s copy, read as of its fetch', [red.status, red.body?.source, red.body?.as_of, red.body?.pr?.title], [200, 'mirror', at(10, 4), 'fix: the mirror\'s title']);
+t('AC3 its checks are the mirror\'s, the red one first with its job', red.body?.checks?.map((c) => [c.name, c.status, c.job_id]), [['install', 'failed', '2009'], ['lint', 'passed', '2010']]);
+t('AC5 and no gh ran', ghCalls.length, 0);
+const pass = await pre(api('DS-566', '/pr'));
+t('AC3 with no mirror copy it is the last pass\'s', [pass.status, pass.body?.source, pass.body?.checks?.[0]?.status, pass.body?.note], [200, 'pass', 'failed', null]);
+t('a PR neither the mirror nor a pass holds is not held', code(await pre(api('DS-572', '/pr'))), [404, 'not_held']);
+t('a ticket with no PR says so, as its tab does', (await pre(api('DS-565', '/pr'))).body?.pr, null);
+
+// ---- AC3: the failing job's log, only one already read and held
+t('AC3 a log no read has held is not preloaded, and runs no gh', [code(await pre(api('DS-564', '/pr/jobs/2009/log'))), ghCalls.length], [[404, 'not_held'], 0]);
+const LOG = Array.from({ length: 5 }, (_, i) => `tests\tRun unit\t2026-12-21T10:05:0${i}.0Z line ${i + 1}`).join('\n');
+ghAnswer = (a) => (a[0] === 'run' ? { exit: 0, stdout: `${LOG}\n`, stderr: '' } : { exit: 1, stdout: '', stderr: '' });
+const live = await read(api('DS-566', '/pr/jobs/301/log'));
+const ran = ghCalls.length;
+const held = await pre(api('DS-566', '/pr/jobs/301/log'));
+t('AC3 a log read once is preloaded from the copy held, with no gh', [held.status, held.body?.lines, ghCalls.length - ran], [200, live.body?.lines, 0]);
+
+// ---- a PR read from GitHub since is the one a preload gives, at any age
+ghAnswer = () => ({ exit: 0, stdout: JSON.stringify({ number: 653, title: 'live', url: `https://github.com/${GH}/pull/653`, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+  reviewDecision: 'APPROVED', latestReviews: [], headRefOid: HEAD, headRefName: 'fix/y', baseRefName: 'main', mergedAt: null, statusCheckRollup: [] }), stderr: '' });
+await read(api('DS-566', '/pr'));
+const after = ghCalls.length;
+const got = await pre(api('DS-566', '/pr'));
+t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.title, ghCalls.length - after], ['github', 'live', 0]);
+
+// ---- AC4 and AC5: the Inbox's held list preloads, and starts no needs-you list
+const box = await pre('/api/inbox?settle=0');
+t('AC4 the Inbox list held is preloaded', [box.status, box.body?.items?.map((i) => i.id)], [200, ['i1']]);
+t('AC5 a preload of a list past its age starts no needs-you list', lists.length, 0);
+await read('/api/inbox?settle=0');
+await new Promise((r) => setTimeout(r, 50));
+t('a window\'s own read of it does (the stub counts them)', lists.length > 0, true);
+t('AC5 no preload here ran gh or Jira', [jiraCalls.length, ghCalls.filter((a) => a[0] === 'pr').length], [0, 1]);
+
+// ---- AC7: past 5% of one core in the hour, preloads are refused until the hour moves on
+budget.spend(budget.limit);
+t('AC7 past the hour\'s CPU budget a preload is refused', code(await pre(api('DS-564'))), [429, 'preload_budget']);
+bnow += P.BUDGET_WINDOW_MS + 1;
+t('AC7 and allowed again once that CPU is an hour old', (await pre(api('DS-564'))).status, 200);
+t('AC7 the budget is 5% of one core over an hour', budget.limit, 0.05 * 60 * 60 * 1000);
+t('AC7 the CPU a preload\'s model read took is charged', budget.spent() >= 2, true);
+
+server.close();
+
+// ---- AC7: the model reads run in a child at the lowest OS priority (nice 19)
+const child = P.lowPriorityLoader();
+const one = await child(Date.now(), null, { ticket: { slug: SLUG, key: 'DS-564', at: Date.now() } }).catch((e) => ({ error: e.message }));
+t('AC7 the child reads the model and the ticket', [one.error ?? null, one.value?.ticket?.page?.key], [null, 'DS-564']);
+t('AC7 and says what CPU it spent', typeof one.cpu_ms === 'number' && one.cpu_ms > 0, true);
+t('AC7 it runs at nice 19, the lowest priority', getPriority(child.pid()), 19);
+child.stop();
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);

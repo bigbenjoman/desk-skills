@@ -8,6 +8,7 @@ import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
 import { readAgain } from './resources.js';
+import { usePreload } from './preload.js';
 import { Icon } from './icons.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
@@ -418,6 +419,9 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
     window.addEventListener('keydown', press);
     return () => window.removeEventListener('keydown', press);
   }, [can, starting]);
+  // Once the page is here, its PR tab's last-known checks, and a red check's log, are preloaded from
+  // what the server holds and the GitHub mirror (preload.js), whichever tab is open.
+  usePreload(get, here ? [ticketPath(name, key)] : [], snapshot);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!p) return <div className="flex min-h-full flex-col">
     <Header api={api} t={{ key, repo: name, unread: true, pending: !t?.error }} tab={tab} go={go} base={ticketPath(name, key)} />

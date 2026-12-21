@@ -118,6 +118,9 @@
 // GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
+// A read with X-Desk-Preload: 1 is the window preloading (desk-ui-preload.mjs): only the ticket, its PR,
+// a job log already held, a Queue, or the Inbox list held (no needs-you run), with no gh; 403 preload_off
+// while desk-ui-cache is off, 429 past its CPU budget.
 //
 // Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra, budgets }: the token log's window
 // (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves), this month's charges (desk-q-model.mjs billsJson),
@@ -255,6 +258,7 @@ import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
 import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
+import { isPreload, makePreloader, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
@@ -710,7 +714,10 @@ const openFile = (file) => new Promise((resolve) => {
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
 // `memory` passes options to the server's memory watch (desk-ui-timing.mjs memoryWatch): the tests' `rss()`,
 // and `everyMs` between samples.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {} } = {}) {
+// `preload` passes options to the preloader (desk-ui-preload.mjs makePreloader): the tests' `loader` in
+// place of the low-priority child, and `budget`. `needsYou.run(file, args, opts, timeout)` stands in for
+// the needs-you list child, for a test that counts them.
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -738,6 +745,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return page === 'ops' ? l.ops() : l.page(page);
   };
   const prs = makePrReader(pr);
+  const preloader = makePreloader(preload);
   const streams = makeWorkerStreams({ tilde, ...workers });
   const jiras = makeJiraReader(jira);
   const seed = chat.seed ?? ticketSeed;
@@ -1428,8 +1436,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // repo's merged row are not the row's totals; null with no batch). Both are built in loadAll's worker
   // thread (desk-ui-events.mjs queueView), as their needs count asks git and their slots ask ps.
   // `home` also gives the Repos screen's part of home at the same time (homeView). -> { all, page, controls, home }
-  const queueNow = async (id, now = clock(), { home = false } = {}) => {
-    const got = await loadOffThread(now, { queue: { id, at: now }, home: home ? now : null });
+  const queueNow = async (id, now = clock(), { home = false, load = loadOffThread } = {}) => {
+    const got = await load(now, { queue: { id, at: now }, home: home ? now : null });
     return { all: got.all, page: got.queue?.page ?? null, controls: got.queue?.controls ?? null, home: got.home };
   };
 
@@ -1570,7 +1578,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return quotes;
   }
 
-  async function ticketRead(res, slugPart, keyPart, sub, job) {
+  // `preload`: a preload's read (desk-ui-preload.mjs), its model read in the low-priority child and its PR
+  // and job log only what is held or the mirror's, with no gh.
+  async function ticketRead(res, slugPart, keyPart, sub, job, { preload = false } = {}) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
@@ -1578,14 +1588,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let c;
     try {
       const now = Date.now();
-      const { Q, all, ticket } = await loadOffThread(now, { ticket: { slug, key, at: now } });
+      const { Q, all, ticket } = await (preload ? preloader.load : loadOffThread)(now, { ticket: { slug, key, at: now } });
       c = await ticketContext(Q, all, slug, key, ticket?.page ?? null);
       if (c.refuse) return refuse(res, ...c.refuse);
     } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const { t, recorded, verdict, repo } = c;
     if (!sub) return send(res, 200, t);
     const out = sub === 'jira' ? await jiras.read(t, repo)
-      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
+      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict, { preload }) : await prs.log(t, job, recorded, { preload });
     return send(res, out.status, out.body);
   }
 
@@ -1601,7 +1611,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
   // or one of its batches[].id (<slug>:<batch>).
-  async function queueRead(res, idPart) {
+  async function queueRead(res, idPart, { preload = false } = {}) {
     // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
     // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
     const id = queueId(idPart)?.id;
@@ -1609,7 +1619,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
-      const { page, controls } = await queueNow(id, clock());
+      const { page, controls } = await queueNow(id, clock(), { load: preload ? preloader.load : loadOffThread });
       if (!page) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
       return send(res, 200, { ...page, controls });
     } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
@@ -1634,7 +1644,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   let lists = Promise.resolve();
   async function needsYouList(settle) {
     const args = ['list', '--json', ...(settle ? [] : ['--mirror'])];
-    const ran = lists.then(() => run(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
+    const ran = lists.then(() => (needsYou.run ?? run)(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
     lists = ran.then(() => {}, () => {});
     const listed = await ran;
     if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
@@ -1727,11 +1737,17 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     })().finally(() => { inboxState.settling = null; });
     return inboxState.settling;
   }
-  async function inbox(res, query) {
+  // `preload`: only the list already held, starting no needs-you list, its model read in the low-priority
+  // child (desk-ui-preload.mjs); with no list held, not_held.
+  async function inbox(res, query, { preload = false } = {}) {
     try {
       const want = query.get('settle') === '1';
       let list;
-      if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
+      if (preload) {
+        const h = heldInbox();
+        if (!h) return refuse(res, 404, 'not_held', 'Nothing is held to preload this from.');
+        list = { ...h.list, settled: false, settled_lines: [] };
+      } else if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
       else {
         const h = heldInbox();
         if (!h) list = await refreshInbox();
@@ -1741,7 +1757,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
         }
       }
-      const { all } = await loadAll();
+      const { all } = await (preload ? preloader.load(clock()) : loadAll());
       const now = clock();
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
       const { readRecords } = await import('./needs-you.mjs');
@@ -2510,9 +2526,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
         mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
       }
+      // A preload (desk-ui-preload.mjs) reads only a ticket, its PR and a job log held, or a Queue; only
+      // while this machine's desk-ui-cache setting is on and preloads are inside their CPU budget.
+      const pre = isPreload(req);
+      if (pre) {
+        if (!preloadable(path, method, query)) return refuse(res, 403, 'preload', 'A preload reads only a ticket, its PR, a job log already held, a Queue, or the Inbox list held.');
+        if (!preloadOn()) return refuse(res, 403, 'preload_off', "Preloading is off on this computer: its desk-ui-cache setting isn't on.");
+        if (preloader.over()) return refuse(res, 429, 'preload_budget', "Preloading has used this hour's CPU budget.");
+      }
       // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
-      // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS).
-      const pane = (read, repo = null, keep = PANE_TTL_MS) => paneCache.read(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
+      // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
+      // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
+      const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
       const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
@@ -2574,15 +2599,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
-      if (tk) return !tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2]), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
+      if (tk) return !tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2], undefined, undefined, { preload: pre }), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4], { preload: pre });
       if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
-      if (qu) return pane((out) => queueRead(out, qu[1]), queueId(qu[1])?.slug ?? null);
+      if (qu) return pane((out) => queueRead(out, qu[1], { preload: pre }), queueId(qu[1])?.slug ?? null);
       if (path === '/api/workers') return pane((out) => workersList(out), null, TICK_TTL_MS); // the codex registry and ps
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
-      if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
+      if (path === '/api/inbox') return inbox(res, new URLSearchParams(query), { preload: pre });
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
       if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
@@ -2641,7 +2666,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${cutText(String(req.url ?? '').split('?')[0], 200)} ${cutText(status, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
+  server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); preloader.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
   feed.start();

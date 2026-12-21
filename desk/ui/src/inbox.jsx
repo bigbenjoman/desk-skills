@@ -15,6 +15,8 @@ import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } 
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
+import { usePreload } from './preload.js';
+import { ticketPath } from './routes.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -1045,6 +1047,15 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [shown]);
   const isOpen = (cause) => folded[cause] ?? groups.get(cause).length <= 5;
   const visible = shown.filter((i) => !(groups.has(i.cause) && !isOpen(i.cause)));
+  // The items either side of the open one, two each way, the nearest first: each one's ticket page and
+  // PR are preloaded (preload.js), so j or k lands on an item whose ticket is already held. The detail
+  // itself draws from the list, which is held already.
+  const near = useMemo(() => {
+    const at = shown.findIndex((i) => i.id === sel);
+    if (at < 0) return [];
+    return [shown[at + 1], shown[at - 1], shown[at + 2], shown[at - 2]].filter((i) => i?.ticket && i.repo).map((i) => ticketPath(i.repo, i.ticket));
+  }, [shown, sel]);
+  usePreload(get, near, snapshot);
 
   // The detail opens by itself on a production-broken item, or on the only item; otherwise Ben picks.
   // A refresh that drops the open item Desk did not record: it was answered elsewhere (or settled by
