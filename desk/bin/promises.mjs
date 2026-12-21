@@ -509,14 +509,15 @@ const OPEN_PRS = 1000;
 // it live and unfinished with no PR recorded (awaitsPr), so nothing can take them until one opens. A
 // ticket whose recorded PR is no longer open, or that no queue holds live, owes nothing: its PR merged
 // or closed. Nor does a done one with no PR. `owed` is each owed ticket, newest first, as
-// { key, pr, at, shots }: its PR (null with none), its newest owed screenshot's time and those
-// screenshots' file names.
+// { key, pr, body, at, shots }: its PR (null with none) and that PR's body (null where unread), its
+// newest owed screenshot's time and those screenshots' file names. The body comes in the one list read,
+// so saying why an upload is held back (owedWhy) costs no GitHub read of its own (tests/test_gh_reads.mjs).
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
   if (!byKey.size) return { at: null, owed: [] };
   if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
-  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
+  const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName,body']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
   const noPr = new Set();
   for (const { key, t, live } of queueRecords(ctx.dirs?.queue)) if (live && awaitsPr(t)) noPr.add(key);
@@ -527,7 +528,7 @@ function liveShot(ev, ctx) {
     if (!pr && !noPr.has(key)) continue;
     const times = shots.map(mtime).filter((x) => x != null);
     if (!times.length) continue;
-    owed.push({ key, pr: pr?.number ?? null, at:Math.max(...times), shots: shots.map((p) => basename(p)) });
+    owed.push({ key, pr: pr?.number ?? null, body: typeof pr?.body === 'string' ? pr.body : null, at: Math.max(...times), shots: shots.map((p) => basename(p)) });
     at = Math.max(at ?? -Infinity, ...times);
   }
   return { at, owed: owed.sort((a, b) => b.at - a.at) };
@@ -571,8 +572,7 @@ function owedWhy(o, ctx, recs, jobs) {
   const c = t.upload_crash;
   if (c) return `its upload to PR #${c.pr} crashed (${c.tries ?? 1} of its tries spent), its output kept in <state>/images/${o.key}.upload.log`;
   if (t.state === 'running') return 'its worker is still running';
-  const v = (ctx.gh ?? ghJson)(['pr', 'view', String(o.pr), '--repo', ctx.ghRepo, '--json', 'body']);
-  if (typeof v?.body === 'string' && !dragFiles(v.body).some((f) => o.shots.includes(f))) {
+  if (o.body != null && !dragFiles(o.body).some((f) => o.shots.includes(f))) {
     return `PR #${o.pr}'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them`;
   }
   return `it is ${t.state ?? 'in its queue'}, and no upload of them is recorded`;

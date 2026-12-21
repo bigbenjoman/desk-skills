@@ -857,7 +857,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   // DS-1821 AC2: the owed call names its ticket, its PR and what keeps the upload back.
   const owedFor = (fields, { body = null, jobs = [] } = {}) => {
     queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700, ...fields }));
-    const gh = (a) => (a[1] === 'list' ? [svPr] : a[1] === 'view' && body != null ? { body } : null);
+    // The body comes in the open-PR list read: no read of its own (test_gh_reads.mjs counts each one).
+    const gh = (a) => (a[1] === 'list' ? [{ ...svPr, ...(body != null ? { body } : {}) }] : null);
     const r = check([flow('pr-images')], { ...sctx, gh, uploads: () => jobs }, T25)[0];
     return [r.state, r.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)];
   };
@@ -871,9 +872,12 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
     owedFor({}, { jobs: [{ key: 'SV-1682', repo: 'o/r', pr: 1700 }] }), ['never', ['SV-1682 #1700: they wait in the machine\'s upload queue']]);
   {
     queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700 }));
-    const r = check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [svPr] : { body: 'none' }), uploads: () => [] }, T25)[0];
+    const r = check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [{ ...svPr, body: 'none' }] : null), uploads: () => [] }, T25)[0];
     t('DS-1821 AC2 the needs-you item names the ticket, its PR and the reason, not only the glob',
       watchAskText(r, flow('pr-images'), 'f').includes('called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (PR #1700\'s body has no _drag <file>_ cell naming them'), true);
+    const reads = [];
+    check([flow('pr-images')], { ...sctx, gh: (a) => { reads.push(a.slice(0, 2).join(' ')); return a[1] === 'list' ? [{ ...svPr, body: 'none' }] : null; }, uploads: () => [] }, T25);
+    t('DS-1821 AC2 naming why reads each PR body from the one open-PR list, with no read per PR', reads, ['pr list']);
   }
   // DS-1821 AC2, no PR: a ticket a queue holds live with no PR recorded, and none open, is named with why.
   {
