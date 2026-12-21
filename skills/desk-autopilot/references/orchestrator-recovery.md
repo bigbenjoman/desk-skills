@@ -258,8 +258,9 @@ re-running a ticket from scratch.
   <name> is no longer a fallback`, and clears a switch an older pass recorded on the queue
   (`login_fallback`). A worker paused at a limit on any login other than the repo's, that one
   included, is never moved to another Claude login (DS-1838: it would circumvent the usage limit under
-  Anthropic's terms): it waits for its own login's reset and resumes its own session there, or goes to
-  OpenCode Go through the fallback order below. The `paused-login-move` machine row is ignored.
+  Anthropic's terms): it waits for its own login's reset and resumes its own session there. Only a
+  worker paused on the repo's own login goes to OpenCode Go, through the fallback order below. The
+  `paused-login-move` machine row is ignored.
 - **The Claude default does not change while it is at a usage limit.** `desk-env logins default
   claude <name>` and `desk-env subscription default coding <n>` (and desk-q's and the Desk app's
   same writes) refuse to make another Claude login the default while the current one's noted limit

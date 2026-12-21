@@ -808,7 +808,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('and once a probe succeeds, spawns go ahead', j(lines(us({ stored, preLogin: repo }, { lifted: true }))), j(['the weekly usage limit lifted (a probe call succeeded): spawns and resumes go ahead']));
   t('one on another login no longer holds the batch', j(lines(us({ stored, preLogin: other }))), j(['the weekly usage limit on login work no longer holds the batch, as this repo\'s subscription is another: spawns go ahead']));
   const moved = us({ tickets: { M: { key: 'M', state: 'triaged', session_id: 's', login_move: { from: 'work' } }, N: { key: 'N', state: 'parked', login_move: {} } } });
-  // DS-1838 AC1: a started worker at a limit on a login that is not the repo's subscription is never moved
+  // AC1: a started worker at a limit on a login that is not the repo's subscription is never moved
   // to another Claude login: it waits for its own login's reset, without holding the batch. One on the
   // default stays paused at the default's limit, holding the batch.
   const asked = [];
@@ -823,9 +823,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1838 AC1 one waiting to resume on a non-default login resumes its own session there, as does one on the default', j(waited), '[]');
   const bothFull = us({ tickets: { ...tickets, C: { key: 'C', state: 'running' } }, holds: [holds[0], { ...holds[0], key: 'C', login: other }], waiting: [] }, { 'move-login': () => 'moved' });
   t('with both logins at a limit each worker waits on its own, and the default\'s holds the batch', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
-  // A snapshot from before DS-1838 that still carries paused-login-move (moves) moves nothing either.
+  // A snapshot that still carries the removed paused-login-move (moves) moves nothing either.
   t('DS-1838 AC3 a stale moves flag in the snapshot moves nothing', types(us({ tickets, holds: [{ ...holds[0], login: other }], moves: true }, { 'move-login': () => 'placed' })).includes('move-login'), false);
-  // DS-1838 AC2: a worker paused on a Claude login an older desk used as the fallback waits there too,
+  // AC2: a worker paused on a Claude login an older desk used as the fallback waits there too,
   // whether the login is retired by its stored `fallback` row or by the ticket's row (login.fallback).
   const spare = { dir: '/home/.claude-logins/spare', name: 'spare' };
   const toDefault = [];
@@ -1041,8 +1041,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const holds = [{ key: 'A', limit, was: null, login: repo }];
   const waiting = [{ key: 'W', login: repo }];
   const moved = [];
-  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push([a.key, a.to ?? null]); return 'at Stage 4'; } });
-  t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j([['A', 'go'], ['W', 'go']]));
+  const go = us({ tickets, holds, waiting, chainGo: '#3 OpenCode Go' }, { 'move-login': (a) => { moved.push(a.key); return 'at Stage 4'; } });
+  t('DS-1724 AC5 a worker paused on Claude moves to OpenCode Go, as does one waiting to resume there', j(moved), j(['A', 'W']));
   t('DS-1724 AC5 its line names Go as the fallback', lines(go, 'advanced').some((l) => /A: paused on .* moved to a fresh session on #3 OpenCode Go, the fallback while Claude is at its limit \(at Stage 4\)/.test(l)), true);
   t('DS-1724 AC5 the batch still holds on Claude for everything else', go.some((a) => a.type === 'usage-hold'), true);
   t('DS-1724 AC5 each move is marked as the order\'s, for Go alone', sets(go).filter((f) => f === 'login_moved.to=go').length, 2);

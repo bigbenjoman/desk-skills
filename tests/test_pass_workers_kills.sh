@@ -305,7 +305,7 @@ check "its resumed session starts its progress clock again: no earlier progress 
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
 
-# DS-1838: a started worker paused at a limit on a login that is not the repo's subscription is never
+# A started worker paused at a limit on a login that is not the repo's subscription is never
 # moved to another Claude login, whatever the machine profile's removed paused-login-move row says: it
 # waits on its own login. One paused on the default itself stays paused at the default's limit. The
 # repo's subscription is `own` (~/.claude), with login b beside it.

@@ -869,7 +869,7 @@ export function demotedBy(logins, { tool, name, rule }) {
 // The file's text, in default and unused, with `who` as its tool's one default and its previous
 // default unused; a login set off stays off. `who` is a login's name or, for Claude, the account its
 // folder is signed in to (any case). A login the file does not list is added as setRule adds one.
-// Another Claude login is never made the default while the current one is at a usage limit (DS-1838):
+// Another Claude login is never made the default while the current one is at a usage limit:
 // that would carry work around the limit. `limitOf(login)` is the limit the current default is at now,
 // { type, resetsAt }, or null (usage-probe.mjs loginLimit); a caller that reads none passes nothing.
 //   -> { text, login, was: the tool's previous default, or null }, or throws with the reason

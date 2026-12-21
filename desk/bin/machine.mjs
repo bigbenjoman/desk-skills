@@ -127,7 +127,7 @@ export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 // Rows desk once read and no longer does, each with why: a profile still holding one is ignored, and
 // `desk-env machine` says so rather than storing it again.
 export const REMOVED_KEYS = Object.freeze({
-  'paused-login-move': 'removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or goes to OpenCode Go or Codex through vendor-fallback where that is on',
+  'paused-login-move': 'removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or, paused on the repo\'s own login, goes to OpenCode Go through vendor-fallback where that is on',
 });
 // A removed row's line, or null for a key desk still reads.
 export const removedLine = (key) => (Object.hasOwn(REMOVED_KEYS, key) ? `\`${key}\` was ${REMOVED_KEYS[key]}` : null);

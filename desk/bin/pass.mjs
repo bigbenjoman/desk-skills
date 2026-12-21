@@ -2958,7 +2958,7 @@ runSteps({
     ...PHASE_HANDLERS,
     // queue.mjs requeue's own path for a paused worker the fallback order moves to OpenCode Go: its
     // process ended if it still runs, its worktree committed, and the ticket queued for a fresh session
-    // from its handoff stage. Never onto another Claude login (DS-1838).
+    // from its handoff stage. Never onto another Claude login.
     'move-login': (a) => {
       if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session on OpenCode Go (dry run)`); return null; }
       return requeueMoved(a, { qRun, report, noteLimit });

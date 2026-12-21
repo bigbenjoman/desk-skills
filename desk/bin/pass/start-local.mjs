@@ -122,9 +122,6 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  // A session an older desk started on a Claude fallback login resumes there, on its own login, as any
-  // other does: moving it to this repo's subscription would carry its work off a login at its limit
-  // (DS-1838), so it waits for that login's reset instead.
   // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
   // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
   const go = t.login?.go ?? null;

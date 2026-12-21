@@ -1464,7 +1464,7 @@ try {
       }
       if (sub === 'default' && rest.length === 2) {
         const [tool, who] = rest;
-        // The Claude default at a usage limit stays the default until it resets (DS-1838).
+        // The Claude default at a usage limit stays the default until it resets.
         const { loginLimit } = await import('./usage-probe.mjs');
         const r = L.setDefault(subs, { tool, who, limitOf: (login) => loginLimit({ login }) });
         console.log(writeWithBackup(path, r.text));
@@ -1560,7 +1560,7 @@ try {
         const target = said(() => L.subscriptionAt(read, rest[1]));
         const why = L.takeRefusal(target, role);
         if (why) throw nothing(why);
-        // The Claude default at a usage limit stays the default until it resets (DS-1838).
+        // The Claude default at a usage limit stays the default until it resets.
         const { loginLimit } = await import('./usage-probe.mjs');
         const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target, { limitOf: (login) => loginLimit({ login }) }) : L.setReviewsDefault(read, target)));
         console.log(writeWithBackup(path, r.text));

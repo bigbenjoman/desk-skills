@@ -870,8 +870,8 @@ function* linksOnDone(t, pr) {
 // preflight the limit refused holds it through the queue's usage_hold, kept across passes until the
 // limit lifts. A hold whose limit has lifted holds nothing, and spawns and resumes go ahead as normal.
 // A started worker paused at a limit, or waiting to resume after one, never moves to another Claude login
-// (DS-1838: moving work off a Claude subscription at its cap circumvents its usage limit, under
-// Anthropic's terms): one on a login other than the one new sessions start on (repoLogin, the repo's
+// (moving work off a Claude subscription at its cap circumvents its usage limit, under Anthropic's
+// terms): one on a login other than the one new sessions start on (repoLogin, the repo's
 // subscription), a Claude login an older desk stored as `fallback` included, waits for its own login's
 // reset without holding the batch. One on repoLogin waits for its limit, and the batch with it. The one
 // move is the fallback order's, to OpenCode Go (chainGo below): its worktree is committed and a fresh
@@ -898,7 +898,7 @@ function* linksOnDone(t, pr) {
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   move-login {key, from, limit, to: 'go'}  -> requeue's line when the worker went to a fresh session on
+//   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session on
 //              OpenCode Go, the fallback order's, else null;
 //              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
@@ -919,7 +919,7 @@ export function* decideUsageLimit(s) {
   function* move(key, from, was, paused, limit, go) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from, limit, to: 'go' };
+    const out = yield { type: 'move-login', key, from, limit };
     if (out == null) return false;
     // Marked as the order's move, so only OpenCode Go takes its next start (pass/limit-chain.mjs chainTakes).
     yield set(key, 'login_moved.to=go');

@@ -253,7 +253,7 @@ t('DS-1724 the pass says once that c is no longer a fallback', out.split(RETIRED
 t('DS-1724 an older pass\'s switch record is cleared, and the line is recorded as said', `${batchOf().login_fallback ?? null} ${batchOf().fallback_retired_said}`, 'null true');
 out = pass(env);
 t('DS-1724 the next pass of the batch does not say it again', out.includes(RETIRED_LINE), false);
-// DS-1838 AC2: a ticket whose session is paused on the retired fallback login is never moved to the
+// AC2: a ticket whose session is paused on the retired fallback login is never moved to the
 // default: once its own login's limit lifts it resumes its own session there.
 const ON_C = { key: 'K-3', state: 'running', lane: 'A', open_questions: 0, session_id: 'sess-3', branch: 'fix/K-3', worktree: join(W, 'wt', 'K-3'), stage: '4/9', login: { name: 'c', config_dir: dirOf('c'), fallback: true } };
 spawnSync('git', ['init', '-q', '-b', 'fix/K-3', join(W, 'wt', 'K-3')], { env: gitEnv });

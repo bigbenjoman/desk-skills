@@ -5,7 +5,7 @@
 // signed-in and signed-out; no fixture token in anything shown; rule changes through the CLI. A
 // scratch HOME only; nothing reads this computer's logins.
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -734,7 +734,7 @@ const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~
   '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
 t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
-// DS-1838 AC4 AC5: another Claude login is never made the default while the current one is at a usage
+// AC4 AC5: another Claude login is never made the default while the current one is at a usage
 // limit (its newest reading at 100% with the reset ahead, or the limit the pass noted for it), through
 // setDefault and setCodingDefault, with usage-probe.mjs loginLimit reading fixture usage. Once nothing
 // shows a limit, the change goes through as before.
@@ -760,6 +760,11 @@ t('DS-1275 the bench key takes a free name where its own and bench are taken', `
   reset();
   noteLimit({ tool: 'claude', name: 'own', configDir: null }, { type: 'seven_day', resetsAt: ahead }, U);
   t('DS-1838 AC4 a limit the pass noted for the default refuses it too, with no reading', refusal.test(tryDefault('b')), true);
+  reset();
+  reading(1, ahead);
+  const sevenHoursAgo = (Date.now() - 7 * 3600 * 1000) / 1000;
+  utimesSync(join(U, 'probe.log'), sevenHoursAgo, sevenHoursAgo);
+  t('DS-1838 AC4 a full reading in a log over six hours old, its reset still ahead, refuses it too', refusal.test(tryDefault('b')), true);
   reset();
   reading(0.4, ahead);
   t('DS-1838 AC5 with the default under its limit, the change goes through as before', tryDefault('b'), 'b was own');

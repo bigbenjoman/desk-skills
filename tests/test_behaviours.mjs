@@ -133,10 +133,10 @@ const typo = run(['machine', 'set', 'release-channel=beta'], { config: blank, ma
 t('machine set refuses a channel that is not stable or early, writing nothing', [typo.code, typo.err, run(['machine', 'get', 'release-channel'], { config: blank, machine: setMachine }).out],
   [1, 'nothing written: `release-channel` is "beta": want stable or early', 'early']);
 
-// DS-1838 AC3: paused-login-move is ignored where a profile still holds it, and desk-env machine says it
+// AC3: paused-login-move is ignored where a profile still holds it, and desk-env machine says it
 // was removed and why.
 const moveOn = profile('| `paused-login-move` | `on` | set by hand |');
-const removedWhy = '`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or goes to OpenCode Go or Codex through vendor-fallback where that is on';
+const removedWhy = '`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or, paused on the repo\'s own login, goes to OpenCode Go through vendor-fallback where that is on';
 const gotMove = run(['machine', 'get', 'paused-login-move'], { config: blank, machine: moveOn });
 t('DS-1838 AC3 machine get reads no value for the removed row, and says why', [gotMove.code, gotMove.out, gotMove.err], [3, '', removedWhy]);
 t('DS-1838 AC3 machine why says it was removed and why', run(['machine', 'why', 'paused-login-move'], { config: blank, machine: moveOn }).out, removedWhy);
