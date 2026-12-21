@@ -556,6 +556,9 @@ const VALUE = /^(?:(["'`])((?:(?!\1).)*)\1|([^"'`#\r\n]*))[ \t]*(?:#.*)?$/;
 // comment, what would go on a line of its own (holdsKey).
 const RUN_MAX = 24;
 const CODED_MAX = 12;
+// Each place a name may start on the line, and what it is set to: a lookahead consumes nothing, so an
+// earlier value (`lang=en&API_KEY=hunter2`) never takes a later assignment, or a name's tail, with it.
+const SETS_AT_EVERY_NAME = /(?<![A-Za-z0-9_])(?=([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S*))/g;
 export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
   const line = String(value ?? '').trim();
   const m = VALUE.exec(line);
@@ -564,7 +567,7 @@ export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
   const parts = cutFiller(line).split(/[^A-Za-z0-9]+/);
   return !SECRET_ANYWHERE.test(line) && !holdsKey(line.replace(/^[^\s#]+/, '')) && !keyPrefixesIn(line).length && parts.every((p) => p.length < RUN_MAX)
     && parts.filter((p) => /[0-9]/.test(p)).join('').length < CODED_MAX
-    && ![...line.matchAll(/([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S*)/g)].some(([, name, set]) => isSecret(name, set));
+    && ![...line.matchAll(SETS_AT_EVERY_NAME)].some(([, name, set]) => isSecret(name, set));
 }
 
 // The comment that stands where a variable was left out, and the names such comments in a file give.

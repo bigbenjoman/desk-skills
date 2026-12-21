@@ -231,6 +231,9 @@ t('DS-1801 AC1 with a comment after it, or of several words',
   ['dummy # not a real key', '"dummy" # set me, see README', 'dummy#note', '"dummy key"', "'placeholder value'", 'dummy key'].filter((v) => !kept(v)), []);
 t('DS-1801 AC2 a key set in the comment after a placeholder takes the line out',
   ['dummy # API_KEY=hunter2', 'dummy # OLD_KEY=', 'dummy # was DB_PASSWORD = hunter2', '"dummy" # sk-ant-' + random].filter((v) => kept(v)), []);
+t('DS-1801 AC2 a key set after another setting in the comment takes the line out',
+  ['dummy # https://example.org/?lang=en&API_KEY=hunter2', 'dummy # a=b;API_KEY=hunter2', 'dummy # a=b,API_KEY=hunter2', 'dummy # a=API_KEY=hunter2',
+    'dummy # x-API_KEY=hunter2', '"dummy" # ?mode=x&DB_PASSWORD=hunter2'].filter((v) => kept(v)), []);
 // A key of short lower-case words, which only the check a comment on its own line gets (holdsKey) reads as one.
 const wordKey = ['sk', 'red', 'blue', 'green'].join('-');
 t('DS-1801 AC2 a key after a placeholder takes the line out, whatever quotes the value and the key are in',
