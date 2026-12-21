@@ -226,7 +226,7 @@ jq --arg d "$HOME/.claude/desk" '.permissions.additionalDirectories = [.permissi
 cp "$T/otd-tmp.json" "$T/otd/.claude/settings.local.json"
 jq --arg d "$HOME/.claude/desk" '.rules = [.rules[] | select(.rule != $d)]' "$T/otd-ledger.json" > "$T/otd-tmp.json"; cp "$T/otd-tmp.json" "$T/otd-ledger.json"
 run --ledger "$T/otd-ledger.json" --settings "$T/otd/.claude/settings.local.json" remove orchestrator-tools
-check "DS-192 AC3: revoking orchestrator-tools removes the folders and rules setup added" '[ $rc -eq 0 ] && [[ "$out" == *"REMOVED  additionalDirectories $HOME/.desk-autopilot"* ]] && [[ "$out" == *"REMOVED  ask   Edit(~/.config/desk/**)"* ]] && ! grep -qF "desk-autopilot" "$T/otd/.claude/settings.local.json" && ! grep -qF ".config/desk" "$T/otd/.claude/settings.local.json" && ! grep -qF "orchestrator-tools" "$T/otd-ledger.json"'
+check "DS-192 AC3: revoking orchestrator-tools removes the folders and rules setup added" '[ $rc -eq 0 ] && [[ "$out" == *"REMOVED  additionalDirectories $HOME/.desk-autopilot"* ]] && [[ "$out" == *"REMOVED  ask   Edit(~/.config/desk/**)"* ]] && ! grep -qF -e "$HOME/.desk-autopilot" -e "~/.desk-autopilot" "$T/otd/.claude/settings.local.json" && ! grep -qF ".config/desk" "$T/otd/.claude/settings.local.json" && ! grep -qF "orchestrator-tools" "$T/otd-ledger.json"'
 check "  … and one the user added themselves is kept and reported" '[[ "$out" == *"kept     additionalDirectories $HOME/.claude/desk  (yours"* ]] && jq -e --arg d "$HOME/.claude/desk" ".permissions.additionalDirectories == [\"/srv/mine\", \$d]" "$T/otd/.claude/settings.local.json" >/dev/null && grep -qF "Read(/srv/mine/**)" "$T/otd/.claude/settings.local.json"'
 mkrepo otp; printf '.claude/settings.local.json\n' > "$T/otp/.gitignore"
 jq -n --arg m "${MEM//-ot\//-otp/}" '{permissions:{allow:["Monitor","mcp__claude-in-chrome__*","ArtifactComments","ArtifactData",$m]}}' > "$T/otp/.claude/settings.local.json"
@@ -440,7 +440,7 @@ E
 )
 check "with this repo's *--auto* guard removed, --auto on a swept repo whose pr-auto-merge is not yes still prompts" '! jq -e ".permissions.ask | index(\"Bash(gh pr merge *--auto*)\")" "$SA" >/dev/null && [ -z "$out" ]'
 check "  … and a swept repo that grants pr-auto-merge gets no such ask" '! grep -qF -- "--repo acme/ops*--auto" "$SA" && grep -qF -- "--repo acme/api*--auto*" "$SA"'
-out=$(jq -r '[.rules[] | select(.rule | test("--repo acme/|needs-you|intake|install.sh|desk-skills|desk-jira"))] | (length > 20) and (map(.rows == ["orchestrator-sweep"]) | all)' "$T/sw.json")
+out=$(jq -r --arg src "$SRC" '[.rules[] | select(.rule | test("--repo acme/|needs-you|intake|install.sh|desk-jira") or contains($src))] | (length > 20) and (map(.rows == ["orchestrator-sweep"]) | all)' "$T/sw.json")
 check "each sweep rule is recorded under orchestrator-sweep" '[ "$out" = true ]'
 run --ledger "$T/sw.json" list --markdown
 check "  … and the §3c table lists them under that row" '[[ "$out" == *"| \`Bash(gh pr merge * --repo acme/api --merge --match-head-commit *)\` | allow | \`orchestrator-sweep\` |"* ]] && [[ "$out" == *"| \`Bash(git -C $SRC pull --ff-only)\` | allow | \`orchestrator-sweep\` |"* ]]'
@@ -452,7 +452,7 @@ cat > "$T/green.json" <<'J'
 J
 run --ledger "$T/sw.json" --settings "$SW" add "$T/green.json"
 run --ledger "$T/sw.json" --settings "$SW" remove orchestrator-sweep
-check "revoking orchestrator-sweep removes every sweep rule" '[ $rc -eq 0 ] && ! grep -qE -- "--repo acme/|needs-you|intake|install.sh|desk-skills|desk-jira" "$SW" && ! grep -q orchestrator-sweep "$T/sw.json" && grep -q "Monitor" "$SW"'
+check "revoking orchestrator-sweep removes every sweep rule" '[ $rc -eq 0 ] && ! grep -qE -- "--repo acme/|needs-you|intake|install.sh|desk-jira" "$SW" && ! grep -qF -- "$SRC" "$SW" && ! grep -q orchestrator-sweep "$T/sw.json" && grep -q "Monitor" "$SW"'
 check "  … but keeps a guard this repo's own merge rule still needs" 'jq -e ".permissions.ask | index(\"Bash(gh pr merge *--auto*)\")" "$SW" >/dev/null && jq -e ".rules[] | select(.rule == \"Bash(gh pr merge *--auto*)\" and .rows == [\"pr-merge-green\"])" "$T/sw.json" >/dev/null && ! jq -e ".permissions.ask | index(\"Bash(gh pr merge *--repo*--repo*)\")" "$SW" >/dev/null'
 chmod 000 "$CR/acme__ops/config.md"
 run --ledger "$T/sa.json" --settings "$SA" add "$T/empty.json"
