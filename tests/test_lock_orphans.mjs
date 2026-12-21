@@ -242,22 +242,24 @@ try {
       if (caller) { try { process.kill(-caller.pid, 'SIGKILL'); } catch { /* gone */ } }
     }
   }
-  // The stop never waits on bash's record of the child it ends: a flock(1) that outlives its TERM stands
-  // in for one whose exit bash missed (either way bash's `wait` blocks), and the run still exits, having
-  // ended it with SIGKILL after about 2 s.
-  {
+  // The stop never waits on bash's record of the child it ends. A flock(1) that outlives its TERM stands
+  // in for one whose exit bash missed (either way bash's `wait` blocks): the run still exits, having
+  // ended it with SIGKILL after about 2 s. And one that dies as the TERM arrives, the run's whole group
+  // being signalled at once, is found already gone: the run exits within 3 s.
+  for (const [what, ignore, group, ms] of [['does not end on its own TERM', "trap '' TERM\n", false, 10000], ['dies as the TERM arrives', '', true, 3000]]) {
     const bin = W.fresh('stub');
     const { d, env } = caseEnv(profile('off'), { PATH: `${bin}:${process.env.PATH}` });
     const pidFile = join(d, 'flock-pid');
-    writeFileSync(join(bin, 'flock'), `#!/bin/sh\n[ "$1" = -n ] && exit 1\ntrap '' TERM\necho $$ > '${pidFile}'\nexec sleep 60\n`, { mode: 0o755 });
-    const stuck = spawn('bash', [script, 'test', '--', 'true'], { env, stdio: 'ignore' });
+    writeFileSync(join(bin, 'flock'), `#!/bin/sh\n[ "$1" = -n ] && exit 1\n${ignore}echo $$ > '${pidFile}'\nexec sleep 60\n`, { mode: 0o755 });
+    const stuck = spawn('bash', [script, 'test', '--', 'true'], { env, detached: group, stdio: 'ignore' });
     const ended = new Promise((r) => stuck.on('exit', (code, sig) => r(code ?? sig)));
     const pid = await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, 'utf8')));
     try {
-      stuck.kill('SIGTERM');
-      t('a TERM ends a run whose wait does not end on its own TERM', await Promise.race([ended, sleep(10000).then(() => 'still waiting')]), 143);
+      t(`a wait that ${what} is running`, pid > 0 && alive(pid), true);
+      process.kill(group ? -stuck.pid : stuck.pid, 'SIGTERM');
+      t(`a TERM ends a run whose wait ${what}, within ${ms / 1000} s`, await Promise.race([ended, sleep(ms).then(() => 'still waiting')]), 143);
       t('and ends that wait', await until(() => !alive(pid), 2000), true);
-    } finally { for (const p of [stuck.pid, pid]) if (p) try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+    } finally { for (const p of [group ? -stuck.pid : stuck.pid, pid]) if (p) try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
   }
   // AC3: a run inside another locked run starts no watch, so it ends with its outer run, not its caller:
   // with its caller killed it still runs its command to the end.
