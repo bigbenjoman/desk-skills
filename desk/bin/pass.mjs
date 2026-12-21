@@ -790,10 +790,12 @@ import {
   fixReads,
   humanSeen,
   liveNamed,
+  logRepeat,
   readFeedback,
   scopeOutside,
   settleWorked,
   triageTitle,
+  triesUsd,
 } from './pass/fix-tries-run.mjs';
 import {
   decideBaseRelease,
@@ -1369,6 +1371,7 @@ import {
   mergePark,
   mergedOnly,
   movedByBase,
+  ownCommitsOnly,
   parkOnlyNames,
   personHold,
   reviewCarries,
@@ -8962,6 +8965,8 @@ const baseMoves = (t, head) => {
     baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // Whether merges from the base alone moved the head since `from`, with no commit of its own.
     mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
+    // Whether the PR's own commits alone moved the head since `from`, with no merge.
+    ownOnly: (from) => fetched() && ownCommitsOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
     // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
     behind: () => {
       if (!fetched()) return null;
@@ -9291,6 +9296,8 @@ const cleanNow = new Set();
       },
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
+      'tries-usd': (a) => triesUsd(STATE, fixTicket(a.key).t),
+      'repeat-log': (a) => logRepeat(STATE, a.entry),
       judge: judgeDispute,
       'pr-body': (a) => prBody(a.pr, { fresh: true }).body, // live: its sweep marker decides a rebuild and its push
       // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so

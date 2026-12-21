@@ -15,6 +15,7 @@ import {
   keptHold,
 } from '../failure-class.mjs';
 import {
+  REPEAT_STOP,
   acceptedGaps,
   adoptedCall,
   awaitsAcceptance,
@@ -22,11 +23,14 @@ import {
   feedbackReply,
   personGapsIn,
   queuedSince,
+  repeatStopMode,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
 import { recordWait } from '../levers-trips.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { ticketStarts, ticketTries } from '../rework.mjs';
+import { workerLogs } from '../worker-cost.mjs';
 import {
   THREADS_QUERY,
   cachedThreads,
@@ -58,6 +62,8 @@ import {
   updateBranch,
 } from './undraft-run.mjs';
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
@@ -112,7 +118,8 @@ export function recordPosted(ctx, t, s, payload) {
 export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const { E } = ctx;
   const n = s.pr;
-  const { baseMerge, behind } = ctx.baseMoves(t, s.head);
+  const moves = ctx.baseMoves(t, s.head);
+  const { baseMerge, behind } = moves;
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -130,6 +137,9 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     waived: (names) => ctx.waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(ctx, t.branch)),
     baseAt: () => ctx.baseReader.baseAtOf(s.head),
+    // A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf), under config §3b.
+    repeatStop: repeatStopMode(E.configValue(REPEAT_STOP)),
+    ownOnly: (from) => !!moves.ownOnly?.(from),
     ...ctx.baseReads(s.head),
   };
   return {
@@ -345,4 +355,20 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
+}
+
+// What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a
+// try: each matched start's dollars and those of the starts that carried it on. -> dollars, or null where
+// no try was matched to a start or the logs cannot be read.
+export function triesUsd(state, t) {
+  try {
+    const matched = ticketTries(ticketStarts(workerLogs(state, t.key)), t);
+    return matched.length ? matched.reduce((n, m) => n + m.start.cost + m.carried.reduce((k, x) => k + x.cost, 0), 0) : null;
+  } catch { return null; }
+}
+// A repeated fix try (fix-tries.mjs repeatOf), one line each in fix-repeat.jsonl: what the comparison of
+// report mode against on reads.
+export const REPEAT_LOG = 'fix-repeat.jsonl';
+export function logRepeat(state, entry) {
+  try { appendFileSync(join(state, REPEAT_LOG), `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its report line is still said */ }
 }
