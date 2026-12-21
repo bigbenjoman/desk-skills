@@ -3391,18 +3391,20 @@ if (PART === 2) {
     t('DS-1802 AC3 desk-q\'s Put off heading and count equal the register\'s unique entries', `${unique} ${headed('Put off')} ${N.needsCount(xi()).putOff}`, '1 1 1');
     t('DS-1802 AC3 the ticket held behind it is under a heading of its own', headed('Behind what you put off'), 1);
     t('DS-1802 the ticket\'s group in the JSON is still putoff', repoJson(loadRepos(), xi()).tickets.map((x) => `${x.key} ${x.group}`).join(), 'H-6 putoff');
-    // The entries that hide nothing are not put off: a claim, a dropped item, and one past its deadline
-    // or whose inputs changed, which Needs you lists again.
+    // The entries that hide nothing are not put off: a claim, the step's own entry once the item is
+    // dropped (neither counted nor listed), and one past its deadline or whose inputs changed, which
+    // Needs you lists again.
     const own = JSON.parse(line);
-    const others = [{ ...NN.putOffEntry({ ticket: 'H-6', question: 'Gone?' }), dismissed: true }, { key: NN.questionKey('follow:H-6 claim'), question: 'follow:H-6 claim', ticket: 'H-6', at: own.at, claim: { item: 'follow:H-6', session: 's1' } }];
+    const others = [{ key: NN.questionKey('follow:H-6 claim'), question: 'follow:H-6 claim', ticket: 'H-6', at: own.at, claim: { item: 'follow:H-6', session: 's1' } }];
     const seen = (e) => {
       writeFileSync(NN.notNowPath(dir), [e, e, ...others].map((l) => `${JSON.stringify(l)}\n`).join(''));
       const nc = N.needsCount(xi());
       return `${NN.readRegister(dir).entries.size} ${nc.putOff} ${nc.shown}`;
     };
-    t('DS-1802 AC3 of three entries, only the one in force counts as put off', seen(own), '3 1 0');
-    t('DS-1802 AC3 past its deadline it is asked again, not counted', seen({ ...own, deadline: '2026-01-08T09:00:00.000Z' }), '3 0 1');
-    t('DS-1802 AC3 and so is one whose inputs changed', seen({ ...own, inputs: { was: 'other' }, hash: NN.inputsHash({ was: 'other' }) }), '3 0 1');
+    t('DS-1802 AC3 of two entries, only the one in force counts as put off', seen(own), '2 1 0');
+    t('DS-1802 AC3 dropped, the step\'s entry is neither counted as put off nor listed', seen({ ...own, dismissed: true }), '2 0 0');
+    t('DS-1802 AC3 past its deadline it is asked again, not counted', seen({ ...own, deadline: '2026-01-08T09:00:00.000Z' }), '2 0 1');
+    t('DS-1802 AC3 and so is one whose inputs changed', seen({ ...own, inputs: { was: 'other' }, hash: NN.inputsHash({ was: 'other' }) }), '2 0 1');
     writeFileSync(NN.notNowPath(dir), line);
   }
   // DS-1113 AC1: the digest lists it from putOffItems, with who put it off, when, and what it holds.
