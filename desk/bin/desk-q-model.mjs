@@ -6836,7 +6836,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
 /** @typedef {import('./desk-q-json.mjs').UsageView} UsageView @typedef {import('./desk-q-json.mjs').CostsView} CostsView @typedef {import('./desk-q-json.mjs').RowRef} RowRef */
 export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson, inputAge, isoOrNull, jiraBrowseOf, leversJson, mtimeOf, prVerdictJson, queuePageJson, repoJson, repoSubJson,
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
-export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
+export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
+export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
 export { couldNotOpen, systemOpener };
 
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic

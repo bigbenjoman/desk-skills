@@ -1,4 +1,4 @@
-// desk-q's words for a failing health check holding new workers (DS-1800): the hold note's copy
+// desk-q's words for a failing health check holding new workers: the hold note's copy
 // (healthCopy, from healthHeld's words) and the head lines above the table naming each check and its age
 // (healthHead), from the checks a live batch's current record holds on (healthHolding). desk-q-model.mjs
 // reads them as its Health namespace.
