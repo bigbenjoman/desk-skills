@@ -211,10 +211,12 @@
 // is stopped through the stop write above.
 //   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
 //        (a ticket in a cloud session is not one), and each batch's running base conflict fix
-//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
-//        log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix true and
-//        is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that never
-//        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
+//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, usage_paused,
+//        fix_try, log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix
+//        true and is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that
+//        never reads the log. `usage_paused` is { type, resets_at } for a worker paused at a usage limit
+//        (resets_at an ISO time, null where the limit gives none), else null. `ready` is each repo's
+//        ready tickets ({ slug, repo, count }).
 //   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
 //        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
 //   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
@@ -2388,8 +2390,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
-      const { runsInCloud } = await import('./pass/shared.mjs');
+      const { pausedOnLimit, runsInCloud } = await import('./pass/shared.mjs');
       const now = clock();
+      // A worker paused at a usage limit: which limit, and when it lifts where the limit says (epoch seconds).
+      const pauseOf = (t) => {
+        if (!pausedOnLimit(t)) return null;
+        const s = Number(t.usage_paused.resets_at);
+        return { type: t.usage_paused.type ?? null, resets_at: t.usage_paused.resets_at != null && Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : null };
+      };
       const list = [];
       const ready = new Map();
       const logAtOf = (r, key) => { try { return statSync(logOf(r, key)).mtime.toISOString(); } catch { return null; } };
@@ -2405,7 +2413,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
             stage: x.st?.label ? { label: x.st.label, at: Q.isoOrNull(x.st.at) } : null, spawned_at: Q.isoOrNull(t.spawned_at),
             model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
-            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0, usage_paused: pauseOf(t),
             fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
             log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null, base_fix: false });
         }

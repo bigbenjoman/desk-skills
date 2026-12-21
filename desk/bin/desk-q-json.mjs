@@ -70,6 +70,7 @@ import {
   loginLabel,
   machineLockHeld,
   machineMemory,
+  machinePaused,
   machineRunning,
   needSegs,
   needsGroups,
@@ -201,7 +202,7 @@ import {
 /**
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
  *   needs_you: { count: number, put_off: number, for_session: number, oldest_at: string | null },
- *   machine: { running: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
+ *   machine: { running: number, paused: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
  *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[],
  *   fallback_chain: ReturnType<typeof fallbackChain> | null }} HomeView
@@ -359,7 +360,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     machine: (() => {
       const mem = machineMemory(repos, { cap });
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
-      return { running, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
+      return { running, paused: machinePaused(repos), cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     health: healthJson(ok),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),

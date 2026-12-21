@@ -67,6 +67,11 @@ export function usageLimit(text) {
   return { limits, unrecognised, last };
 }
 
+// One parsed log event, for a reader that shows the log line by line: the message Claude Code puts in
+// the model's place at a usage limit, and the result that ends the session there.
+export const limitSaid = (ev) => ev?.type === 'assistant' && ev.is_api_error_message === true && ev.error === 'rate_limit';
+export const limitEnded = (ev) => ev?.type === 'result' && ev.api_error_status === 429;
+
 // A call the API refused outright, read from a stream-json log: the `result` that ends the session with
 // HTTP 401 or 403 (a login the API no longer takes, or a Cloudflare block page in front of it). It is
 // not a usage limit and does not lift at a reset time. Only a top-level result counts, as above.

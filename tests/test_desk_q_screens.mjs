@@ -401,5 +401,16 @@ t('issue-1783 AC1 a put-off lease trial is shown beside the cell and never added
   [T2.cell('oneoff'), /^◆ 1 ticket needs you\b/.test(T2.header), T2.key, T2.json, T2.audit], ['1 (+2 put off)', true, 'the 1 ticket', 1, '']);
 t('issue-1783 AC1 and the ships tabs\' header leaves it out', /^◆ 1 ticket needs you\b.*│ oneoff 1$/.test(tabNeeds()), true);
 
+// ---- DS-1850: home's machine figures count the workers paused at a usage limit, among its running ones.
+// One paused in a cloud session holds no worker here, so it is in neither count.
+{
+  const limit = { type: 'five_hour', resets_at: null };
+  repo('limited', { conc: '2 / 3', tickets: { 'U-1': { state: 'running', session_id: 's-u1', usage_paused: limit }, 'U-2': { state: 'running' },
+    'U-3': { state: 'running', location: 'cloud', session_id: 's-u3', usage_paused: limit } } });
+  const before = Q.homeJson(Q.loadRepos(NOW).filter((r) => r.name !== 'limited'), { now: NOW, avail: 30 }).machine;
+  const m = Q.homeJson(Q.loadRepos(NOW), { now: NOW, avail: 30 }).machine;
+  t('DS-1850 AC3 home counts a worker paused at a usage limit apart, among the running ones', [before.paused, m.paused, m.running >= 2], [0, 1, true]);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
 process.exit(fails ? 1 : 0);
