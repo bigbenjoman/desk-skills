@@ -333,7 +333,7 @@ out = pass(env);
 t('a resume refused on its own login waits for it, and the batch goes on', `${row('K-1').state} ${row('K-1').resume} ${row('Y-1').state} ${on('Y-1')} ${batchOf().usage_hold ?? null}`, 'triaged pending running c null');
 t('and the report says it waits for that login', out.includes('K-1: its preflight was refused at the usage limit on its own login b, so it waits for that login'), true);
 
-// DS-1848: the fallback order recorded Claude at its limit while b was the default, and the batch's
+// The fallback order recorded Claude at its limit while b was the default, and the batch's
 // stored hold names b. With the default now c, neither holds the batch: the record is written lifted,
 // the stored hold cleared, new work starts on c, and the worker paused on b waits there alone.
 {

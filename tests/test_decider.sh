@@ -634,7 +634,7 @@ out=$(tick)
 at=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets.R3.park.clears_when.at)' "$DESK_QUEUE")
 check "DS-563 AC3: on a usage hold no decider starts, and the restate's hour starts again" \
   '[ "$(calls)" = "$n" ] && [ "$(cw R3)" = unreadable ] && [ "$at" != 2026-01-01T00:00:00Z ] && node -e "process.exit(Date.now() - Date.parse(process.argv[1]) < 600000 ? 0 : 1)" "$at" && grep -q "^decider: the hour to restate an unreadable clears-when starts again once one runs: R3$" "$LOG"'
-# DS-1848 AC6: the same hold naming a login that is not the repo's, left from before its subscription
+# The same hold naming a login that is not the repo's, left from before its subscription
 # changed, holds no decider.
 held "$RQ" ",\"login_dir\":\"$T/old-login\""
 out=$(tick); settle

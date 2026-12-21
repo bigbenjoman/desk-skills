@@ -830,7 +830,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // With paused-login-move off (moves: false) a worker paused on another login waits there.
   const stay = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
   t('with paused-login-move off the worker waits on its own login', j([types(stay).includes('move-login'), lines(stay, 'paused').length]), '[false,1]');
-  // DS-1848 AC4: the default is login-6 now, and workers are paused on login-5 at its limit, with a stored
+  // The default is login-6 now, and workers are paused on login-5 at its limit, with a stored
   // hold left on login-5. None holds the batch, whatever paused-login-move says; with it off none moves
   // either, each staying paused on login-5.
   {

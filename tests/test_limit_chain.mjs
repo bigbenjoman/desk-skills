@@ -197,7 +197,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('an older reading keeps it', (await before(() => ({ ...free, at: Date.parse(since) - 60_000 }))).still?.type, 'unknown');
   t('no reading keeps it', (await before(() => null)).still?.type, 'unknown');
 
-  // DS-1848: the record names the login its limit is on. Once the repo's subscription is another login,
+  // The record names the login its limit is on. Once the repo's subscription is another login,
   // the record is stale: it holds nothing, starts no walk, and is written lifted.
   const path = join(dir, 'fallback-state.json');
   const login5 = { tool: 'claude', name: 'login-5', dir: '/login-5', configDir: '/login-5' };
