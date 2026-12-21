@@ -2185,7 +2185,7 @@ t('DS-279 (DS-280 AC2) a red PR the merge driver reruns is merging, and names th
 // it needs you only once the tries are spent.
 t('issue-1747 a red PR nothing reruns, with a fix try left, waits on a worker, with no merge grant or with §3 ci-rerun not yes',
   `${/F-1 +▸ merging/.test(fxRow(qNo, 'F-1'))} ${rail279('F-1', rNo)} | ${/F-1 +▸ merging/.test(fxRow(qRr, 'F-1'))} ${rail279('F-1', rRr)}`,
-  'true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2. | true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2.');
+  'true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2 · no merge driver is running. | true Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2.');
 t('DS-279 a red PR nothing reruns needs you once its fix tries are spent: fix or re-run it',
   `${/F-2 +◆ needs you/.test(fxRow(qNo, 'F-2'))} ${rail279('F-2', rNo)} | ${/F-2 +◆ needs you/.test(fxRow(qRr, 'F-2'))} ${rail279('F-2', rRr)}`,
   'true Needs you: PR #802, 1 check failed · fix or re-run it. | true Needs you: PR #802, 1 check failed · fix or re-run it.');
@@ -2205,7 +2205,7 @@ put(I.T, I.env, 'fixpb', { port: 5650, conc: '3 / 5', beat: 1, levers: 'progress
 const reposPb = Q.loadRepos(NOW), rPb = reposPb.find((r) => r.name === 'fixpb'), rNoPb = reposPb.find((r) => r.name === 'fixno');
 t('DS-1211 AC1 a red PR in a repo with the progress budget on counts its tries of 6, beside one with it off still of 2',
   `${rail279('F-1', rPb)} | ${rail279('F-2', rPb)} | ${rail279('F-1', rNoPb)}`,
-  'Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 6. | Moves without you: PR #802, 1 check failed · a worker repairs it next, try 3 of 6. | Moves without you: PR #801, 1 check failed · a worker repairs it next, try 1 of 2.');
+  ['PR #801, 1 check failed · a worker repairs it next, try 1 of 6', 'PR #802, 1 check failed · a worker repairs it next, try 3 of 6', 'PR #801, 1 check failed · a worker repairs it next, try 1 of 2'].map((s) => `Moves without you: ${s} · no merge driver is running.`).join(' | '));
 // DS-1015: granted, a session running the passes and no merge driver: a green or running PR waits on
 // whoever merges for the batch, not on the person, and is in Merging.
 put(I.T, I.env, 'mergeby1015', { port: 5650, conc: '3 / 5', beat: 1, runBy: 'session', perms: grant, queue: { batch: 'mergeby1015', concurrency: 3, tickets: {
@@ -2213,7 +2213,8 @@ put(I.T, I.env, 'mergeby1015', { port: 5650, conc: '3 / 5', beat: 1, runBy: 'ses
 const rMb = Q.loadRepos(NOW).find((r) => r.name === 'mergeby1015'), qMb = lines(Q.repoScreen(rMb, { now: NOW }));
 t('DS-1015 AC1 AC3 a green PR in a granted session-run batch with no merge driver is merging and waits on whoever merges for the batch',
   `${/M-1 +▸ merging/.test(fxRow(qMb, 'M-1'))} ${/M-2 +▸ merging/.test(fxRow(qMb, 'M-2'))} ${Q.needsRows(rMb).length} | ${rail279('M-1', rMb)}`,
-  'true true 0 | Moves without you: PR #830, all 2 checks passed · waits on whoever merges for the batch.');
+  'true true 0 | Moves without you: PR #830, all 2 checks passed · waits on whoever merges for the batch · no merge driver is running.');
+t('DS-1797 AC3 one with a check still running in that session-run batch says no driver runs too', Q.needText(rMb, rMb.prs.find((p) => p.t.key === 'M-2')).endsWith(' · 1 of 2 done · no merge driver is running'), true);
 t('DS-1015 AC3 batchMerging gives needs-you the green PR in the Merging row\'s words, and not one still running',
   JSON.stringify(Q.batchMerging(rMb)), '[{"key":"M-1","pr":830,"text":"all 2 checks passed · waits on whoever merges for the batch"}]');
 // The same batch with ci-rerun granted, so only the missing driver, not a missing rerun grant, keeps a red PR the person's.
@@ -2221,7 +2222,7 @@ put(I.T, I.env, 'mergeby1015red', { port: 5652, conc: '3 / 5', beat: 1, runBy: '
   'M-3': prOn(832, [okCheck('build'), red]) } } });
 const rMbRed = Q.loadRepos(NOW).find((r) => r.name === 'mergeby1015red');
 t('issue-1747 (19:52) a red PR in a granted session-run batch with no merge driver and a fix try left is no need of yours: a worker repairs it next',
-  `${Q.prWhy(rMbRed, rMbRed.q.tickets['M-3'])?.code ?? null} ${Q.needsRows(rMbRed).length} | ${rail279('M-3', rMbRed)}`, 'null 0 | Moves without you: PR #832, 1 check failed · a worker repairs it next, try 1 of 2.');
+  `${Q.prWhy(rMbRed, rMbRed.q.tickets['M-3'])?.code ?? null} ${Q.needsRows(rMbRed).length} | ${rail279('M-3', rMbRed)}`, 'null 0 | Moves without you: PR #832, 1 check failed · a worker repairs it next, try 1 of 2 · no merge driver is running.');
 const advQ = { tickets: { 'A-1': { key: 'A-1', ...prOn(810, [okCheck('build'), { ...red, name: 'lint' }]) }, 'A-2': { key: 'A-2', ...heldBy('A-1') } } };
 const advCtx = (advisory, required = []) => ({ releases: true, merges: true, reruns: true, rerunsRun: true, stage: () => null, base: 'main', required, advisory });
 t('DS-279 a failed advisory check is no repair: the PR merges past it, as the fix tries read it',
