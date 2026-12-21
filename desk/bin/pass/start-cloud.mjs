@@ -31,23 +31,37 @@ import {
   writerId,
 } from '../cloud-worker.mjs';
 import {
+  canonicalUrl,
+  claudeDesignLinks,
+  copiesOf,
+  designDir as deskDesignDir,
+  designSection,
+  plainText,
+  refsFor,
+  trackedIn,
+  tracksOn,
+  usesNoBoard,
+} from '../desk-design.mjs';
+import {
   branchCommits,
   readHandoff,
   renderHandoff,
 } from '../handoff.mjs';
+import { readInstalled } from '../installed.mjs';
+import { lfsInUse } from '../lfs.mjs';
 import {
   cloudStartPark,
   loginEnv,
   offRetiredFallback,
   retiredFallbacks,
 } from '../logins.mjs';
-import { canonicalUrl, claudeDesignLinks, copiesOf, designDir as deskDesignDir, designSection, plainText, refsFor, trackedIn, tracksOn, usesNoBoard } from '../desk-design.mjs';
-import { lfsInUse } from '../lfs.mjs';
-import { UNOBSERVED, launchAttempt } from '../model-router-evidence.mjs';
+import {
+  UNOBSERVED,
+  launchAttempt,
+} from '../model-router-evidence.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
-import { readInstalled } from '../installed.mjs';
 import {
   toHandoff,
   toResume,
@@ -70,7 +84,10 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join, posix } from 'node:path';
+import {
+  join,
+  posix,
+} from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so

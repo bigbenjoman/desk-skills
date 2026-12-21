@@ -53,9 +53,12 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
-import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
-import { parseSetupSteps } from '../pass-metrics.mjs';
+import {
+  offRetiredFallback,
+  retiredFallbacks,
+} from '../logins.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
+import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
   issueChanged,

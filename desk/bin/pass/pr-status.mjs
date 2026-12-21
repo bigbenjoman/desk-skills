@@ -71,7 +71,10 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
-import { finishedTries, personSending } from '../fix-tries.mjs';
+import {
+  finishedTries,
+  personSending,
+} from '../fix-tries.mjs';
 import {
   FAILED,
   PREVIEW_CHECK,

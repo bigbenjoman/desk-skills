@@ -1,5 +1,6 @@
 // suite: pass liveness: a running worker's exit, its handoff to a fresh session, and its done record
 // layer: L1
+import { addFindings } from '../desk/bin/findings-log.mjs';
 import {
   HANDOFF_STAGES,
   handoffPath,
@@ -14,9 +15,8 @@ import {
   settleUploadFaults,
   uploadShots,
 } from '../desk/bin/pass/liveness.mjs';
-import { readUploadFault } from '../desk/bin/upload-queue.mjs';
-import { addFindings } from '../desk/bin/findings-log.mjs';
 import { RESUME_OR_ZERO } from '../desk/bin/pass/shared.mjs';
+import { readUploadFault } from '../desk/bin/upload-queue.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,

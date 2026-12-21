@@ -3,13 +3,26 @@
 // covers: desk/bin/handoff.mjs desk/bin/queue.mjs desk/bin/fix-tries.mjs
 // Each case is a throwaway origin and worktree, a queue under a throwaway DESK_HOME, and a fake gh whose
 // `pr list` answers with $T/prs.json. Nothing touches your real ~/.claude, state or GitHub.
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
+import {
+  landAtHandoff,
+  rebuildPush,
+} from '../desk/bin/fix-tries.mjs';
 import { handoffTarget } from '../desk/bin/handoff.mjs';
-import { landAtHandoff, rebuildPush } from '../desk/bin/fix-tries.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
