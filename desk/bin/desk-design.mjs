@@ -68,8 +68,19 @@
 //       batch, the repo state's; the folder it is saved under on the base or published to
 //   node desk-design.mjs prepare <KEY | ticket file> [--key <K>]
 //       readies a worker's worktree: unpacks each published design the ticket links and renders each
-//       copy's boards at their drawn widths (under the browser lock). Exit 5, with a `park:` line,
-//       when a linked design has no copy anywhere or a copy does not render (no browser, among others)
+//       copy's boards at their drawn widths (under the browser lock). A copy the branch tracks that
+//       differs from its design ref is overwritten with the ref in this worktree alone (unpackDesign's
+//       shadow), printed as a `shadowed:` line and logged once in the repo state's design-refs.jsonl.
+//       Exit 5, with a `park:` line, when a linked design has no copy anywhere or a copy does not render
+//       (no browser, among others)
+//   node desk-design.mjs unshadow
+//       undoes prepare's shadow in this worktree (unshadowDesigns), before a merge, rebase or checkout
+//       that git would otherwise refuse; a no-op where nothing is shadowed. Exit 3, with a `held:` line,
+//       when a shadowed folder holds a file no version of the ref has (a save): that folder is untouched
+//   node desk-design.mjs shadow <KEY | ticket file> [--key <K>]
+//       puts the ref back once that merge, rebase or checkout is done: prepare, but rendering nothing
+//       (a `not rendered:` line names each copy with no render of its version). Exit 5, with a
+//       `missing:` line, when a linked design has no copy
 //   node desk-design.mjs render <saved dir> [--widths <w,w>]
 //       renders each board once, at the width it was drawn for, and at each --widths width (labelled
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
@@ -1603,18 +1614,62 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
 // its renders aside (the keep rule's, as publish leaves them off). The design directory goes into the
 // clone's info/exclude, shared by every worktree, so what is unpacked stays out of `git status`
 // whatever .gitignore says.
-export function unpackDesign(root, dir, name) {
+//
+// With `shadow` (a worker's worktree, prepare's), a tracked design that differs from the ref's newest
+// version is shadowing it: its tracked files are marked skip-worktree in this worktree's index alone,
+// so neither git status nor a commit sees them change, and the ref is unpacked over them as over an
+// untracked copy. The result then carries `shadowed`, the tracked copy's tree on HEAD, which names the
+// mismatch. A tracked copy the same as the ref's newest version, one with a change in this worktree, or
+// one beside a file the branch does not track (a save not yet published), is left as it is; the last two
+// carry `differs`, what kept the ref from being read. In a folder
+// tracking no source.json, only the files that would change the render (staleTracked) are marked and
+// replaced; its other tracked files stay in `kept`. git still
+// compares a marked file on disk with the index when a merge, rebase or checkout changes it, and refuses
+// the change, so unshadowDesigns comes first.
+export function unpackDesign(root, dir, name, { shadow = false } = {}) {
   if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
   const refName = `${DESIGN_REFS}${name}`;
   try { gitRaw(root, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]); } catch { fail(`no design ${name}: ${refName} is not published, or not fetched`, 4); }
   const rel = join(dir, name);
   const relGit = rel.split(sep).join('/');
-  const tracked = gitRaw(root, ['ls-files', '-z', '--full-name', '--', `${rel}/`]).split('\0').filter((p) => p.startsWith(`${relGit}/`)).map((p) => p.slice(relGit.length + 1));
-  if (tracked.includes('source.json')) return { state: 'tracked', path: `${rel}/`, ref: refName };
-  const keep = new Set(tracked);
-  const kept = keep.size ? { kept: [...keep].sort() } : {};
   const dest = join(root, rel);
   const exclude = () => excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
+  // -v marks a skip-worktree file with an S.
+  const listed = gitRaw(root, ['ls-files', '-z', '-v', '--full-name', '--', `${rel}/`]).split('\0').filter(Boolean).map((l) => ({ flag: l.slice(0, 1), path: l.slice(2) })) // cut-ok: git's one-letter tag before the path
+    .filter((e) => e.path.startsWith(`${relGit}/`));
+  let tracked = listed.map((e) => e.path.slice(relGit.length + 1));
+  let shadowed = null;
+  // Marked only once the ref is unpacked: a ref whose blobs cannot be read leaves the copy unmarked, so
+  // the next setup tries again rather than taking the stale files for the ref's.
+  const mark = (paths) => gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${paths.join('\0')}\0` });
+  if (tracked.includes('source.json')) {
+    const left = { state: 'tracked', path: `${rel}/`, ref: refName };
+    if (!shadow) return left;
+    const head = gitOut(root, ['rev-parse', `HEAD:${relGit}`]);
+    // Marked by an earlier setup of this worktree: read as an untracked copy, below.
+    if (!listed.some((e) => e.flag === 'S')) {
+      if (existsSync(dest) && treeOf(root, dest).tree === gitOut(root, ['rev-parse', `${refName}^{tree}`])) return left;
+      if (gitOut(root, ['status', '--porcelain', '--untracked-files=no', '--', `${rel}/`])) return { ...left, differs: 'tracked files changed in this worktree' };
+      const mine = new Set(tracked);
+      const beside = keptFiles(dest).files.filter((f) => !mine.has(f.split(sep).join('/')));
+      if (beside.length) return { ...left, differs: `files the branch does not track (${beside.join(', ')})` };
+      exclude();
+      const files = unpackTree(root, refName, dest);
+      mark(listed.map((e) => e.path));
+      return { state: 'fetched', path: `${rel}/`, ref: refName, files, shadowed: head, version: sourceAt(root, refName)?.version ?? null };
+    }
+    shadowed = head;
+    tracked = [];
+  }
+  const headTree = () => gitOut(root, ['rev-parse', `HEAD:${relGit}`]);
+  // Files an earlier setup of this worktree marked are read as untracked: they hold the ref's copy.
+  if (!shadowed && listed.some((e) => e.flag === 'S')) {
+    shadowed = headTree();
+    tracked = listed.filter((e) => e.flag !== 'S').map((e) => e.path.slice(relGit.length + 1));
+  }
+  const keep = new Set(tracked);
+  const stale = shadow ? staleTracked(root, refName, relGit, tracked) : [];
+  const kept = () => ({ ...(keep.size ? { kept: [...keep].sort() } : {}), ...(shadowed ? { shadowed } : {}) });
   if (existsSync(dest) && walkFiles(dest).some((f) => !keep.has(f.split(sep).join('/')))) {
     // Each version's tree without the tracked files, as the folder's is read without them.
     const versions = gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean).map((c) => treeWithout(root, c, keep));
@@ -1622,11 +1677,86 @@ export function unpackDesign(root, dir, name) {
     if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
     // Already the ref's newest version (a render's files are not part of the tree): left as it is, so
     // its render stays and a kept worktree is not rendered again.
-    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept, version: sourceAt(root, refName)?.version ?? null }; }
+    if (tree && tree === versions[0] && !stale.length) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept(), version: sourceAt(root, refName)?.version ?? null }; }
+  }
+  if (stale.length) {
+    shadowed = headTree();
+    for (const f of stale) keep.delete(f);
   }
   exclude();
   const files = unpackTree(root, refName, dest, keep);
-  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept, version: sourceAt(root, refName)?.version ?? null };
+  if (stale.length) mark(stale.map((f) => `${relGit}/${f}`));
+  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept(), version: sourceAt(root, refName)?.version ?? null };
+}
+
+// Each path any version of design ref <refName> holds, with every blob it has held there.
+function refBlobs(root, refName) {
+  const blobs = new Map();
+  for (const c of gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean)) {
+    for (const l of gitRaw(root, ['ls-tree', '-r', '-z', c]).split('\0').filter(Boolean)) {
+      const [head, path] = l.split('\t'); const [, type, sha] = head.split(' ');
+      if (type !== 'blob') continue;
+      if (!blobs.has(path)) blobs.set(path, new Set());
+      blobs.get(path).add(sha);
+    }
+  }
+  return blobs;
+}
+
+// Of the files <tracked> (relative to design folder <relGit>, which tracks no source.json), those that
+// would make a render differ from the ref: one at a path a version of the ref holds, or one a render
+// finds boards by (a canvas.json, deck.json or HTML page), that is not as the newest version has it. A
+// README.md is never one: a render does not read it. None where any of them has a change in this worktree.
+function staleTracked(root, refName, relGit, tracked) {
+  if (!tracked.length) return [];
+  const entries = (args) => gitRaw(root, args).split('\0').filter(Boolean).map((l) => { const [head, path] = l.split('\t'); return [path, head.split(' ')]; });
+  const newest = new Map(entries(['ls-tree', '-r', '-z', refName]).map(([path, head]) => [path, head[2]]));
+  const mine = new Map(entries(['ls-files', '-s', '-z', '--full-name', '--', `${relGit}/`]).map(([path, head]) => [path.slice(relGit.length + 1), head[1]]));
+  const held = refBlobs(root, refName);
+  const stale = tracked.filter((f) => f !== 'README.md' && (held.has(f) || kindOfFiles([f])) && mine.get(f) !== newest.get(f));
+  const changed = new Set(gitRaw(root, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', `${relGit}/`]).split('\0'));
+  return stale.some((f) => changed.has(`${relGit}/${f}`)) ? [] : stale;
+}
+
+// Undoes unpackDesign's shadow in this worktree: each file under <dir> marked skip-worktree is unmarked
+// and restored as the index has it, so a merge, rebase or checkout that changes it goes ahead. The
+// ref's other files beside them, still byte for byte as one of the ref's versions has them, go too, so
+// the folder is the branch's copy again and the next prepare or shadow shadows it afresh. Every version
+// counts, not just the newest: the design refs are shared by every worktree of the clone, so the ref may
+// have been republished since prepare unpacked the version on disk.
+//
+// A folder holding a design file that is neither the ref's (any version) nor as the index has it, whether
+// marked or beside the marked ones, holds a save or an edit nothing else has: it is left whole, still
+// marked, and named in `held`. Renders are not design files (keptFiles), so they never hold one.
+// -> {restored: [path], held: [{path, files}]}, a held folder's `files` relative to it.
+export function unshadowDesigns(root, dir) {
+  const relGit = dir.split(sep).join('/').replace(/\/+$/, '');
+  // -t -s: git's one-letter tag (S marks a skip-worktree file), the mode, the blob and the stage, then the path.
+  const listed = gitRaw(root, ['ls-files', '-z', '-t', '-s', '--full-name', '--', `${dir}/`]).split('\0').filter(Boolean)
+    .map((l) => { const [head, path] = l.split('\t'); const [flag, , sha] = head.split(' '); return { flag, sha, path }; })
+    .filter((e) => e.path.startsWith(`${relGit}/`));
+  const marked = listed.filter((e) => e.flag === 'S').map((e) => e.path);
+  const index = new Map(listed.map((e) => [e.path, e]));
+  const restored = []; const held = [];
+  for (const name of new Set(marked.map((p) => p.slice(relGit.length + 1).split('/')[0]))) {
+    const at = (f) => `${relGit}/${name}/${f}`;
+    const abs = join(root, dir, name);
+    let blobs = new Map();
+    try { blobs = refBlobs(root, `${DESIGN_REFS}${name}`); } catch { /* no such ref in this clone: only the index can vouch for a file */ }
+    // A tracked file the shadow left unmarked is git's to show, and is not touched here.
+    const disk = (existsSync(abs) ? keptFiles(abs).files : []).map((f) => f.split(sep).join('/')).filter((f) => !index.has(at(f)) || index.get(at(f)).flag === 'S');
+    const shas = disk.length ? gitOut(root, ['hash-object', '--no-filters', '--stdin-paths'], { input: `${disk.map((f) => join(abs, f)).join('\n')}\n` }).split('\n') : [];
+    const own = disk.filter((f, i) => !blobs.get(f)?.has(shas[i]) && index.get(at(f))?.sha !== shas[i]);
+    if (own.length) { held.push({ path: `${join(dir, name)}/`, files: own }); continue; }
+    for (const f of disk) if (!index.has(at(f))) rmSync(join(abs, f));
+    restored.push(...marked.filter((p) => p.startsWith(at(''))));
+  }
+  if (restored.length) {
+    const input = `${restored.join('\0')}\0`;
+    gitRaw(root, ['update-index', '-z', '--no-skip-worktree', '--stdin'], { input });
+    gitRaw(root, ['checkout', '--pathspec-from-file=-', '--pathspec-file-nul'], { input });
+  }
+  return { restored, held };
 }
 
 // Whether the Design section says ticket <key> uses no board from the artifact at <url>: "no board for
@@ -1686,18 +1816,20 @@ export function copiesOf(text, { root, dir, ref, state, refs }) {
 
 // copiesOf, with each published design unpacked to its folder at the ref's version. A ref that cannot
 // be unpacked is read from the copy copiesOf would otherwise pick, and <warn> says why; so is a folder
-// holding a save not on the ref.
-export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => console.error(m) }) {
+// holding a save not on the ref. With `shadow` (prepare's), a tracked copy that differs from the ref
+// is overwritten with it (unpackDesign), and its copy carries `shadowed`.
+export function readCopies(text, { root, dir, ref, state, refs, shadow = false, warn = (m) => console.error(m) }) {
   return copiesOf(text, { root, dir, ref, state, refs }).map((c) => {
     if (!c.ref) return c;
     let u;
-    try { u = unpackDesign(root, dir, c.ref.slice(DESIGN_REFS.length)); } catch (e) {
+    try { u = unpackDesign(root, dir, c.ref.slice(DESIGN_REFS.length), { shadow }); } catch (e) {
       warn(`design: could not unpack ${c.ref} (${e.message}), so this reads ${c.fallback ?? 'no other copy'}`);
       return { url: c.url, copy: c.fallback, ref: null };
     }
     if (u?.state === 'local') warn(`design: ${u.path} holds a save not on ${u.ref}, so this reads it as it is`);
+    if (u?.differs) warn(`design: ${u.path} is not as ${u.ref} has it and holds ${u.differs}, so this reads it as it is, not the ref`);
     if (u?.kept?.length) warn(`design: ${u.path} tracks ${u.kept.join(', ')}, so ${u.ref}'s own ${u.kept.length === 1 ? 'copy of it was' : 'copies of them were'} not unpacked over ${u.kept.length === 1 ? 'it' : 'them'}`);
-    return c;
+    return u?.shadowed ? { ...c, shadowed: u.shadowed } : c;
   });
 }
 
@@ -1754,7 +1886,9 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
 // screens are already of that version. -> {fetched, rendered, warnings, park}: `park` is the question
 // when a linked design has no copy anywhere, or a copy cannot be rendered (no browser is renderDir's
 // exit 6), and the worker must not build from a guess. A Design-section link the ticket uses no board
-// from (usesNoBoard) needs no copy and is not rendered.
+// from (usesNoBoard) needs no copy and is not rendered. A tracked copy that differs from its design ref
+// is overwritten with the ref in this worktree alone (readCopies's shadow), so the worker renders the
+// ref; each is in `shadowed` as {path, ref, sha, tree}, `tree` the tracked copy's on HEAD.
 export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
   const key = issue.key;
   const text = plainText(issue.text ?? issue.fields?.description);
@@ -1762,8 +1896,9 @@ export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
   const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
   const warnings = [];
   const unused = (url) => inSection.has(canonicalUrl(url)) && usesNoBoard(section, url, key);
-  const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) }).filter((c) => !unused(c.url));
-  const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, park: null };
+  const copies = readCopies(text, { root, dir, ref, state, refs, shadow: true, warn: (m) => warnings.push(m) }).filter((c) => !unused(c.url));
+  const shadowed = [...new Map(copies.filter((c) => c.shadowed).map((c) => [c.copy, { path: c.copy, ref: c.ref, sha: gitOut(root, ['rev-parse', c.ref]), tree: c.shadowed }])).values()];
+  const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, shadowed, park: null };
   const missing = copies.filter((c) => !c.copy);
   if (missing.length) {
     const looked = `${DESIGN_REFS}${designFolderOf(issue)}`;
@@ -2089,19 +2224,41 @@ if (isMain) {
         fact = designFact(text, { root, dir, ref: baseRef(root), state: E.stateDir(), key: issue.key, refs: refsFor(text, root, dir) });
       } catch { fact = designFact(text, { state: E.stateDir(), key: issue.key }); }
       for (const s of fact.canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}\t${s.saved ?? '-'}`);
-    } else if (cmd === 'prepare') {
-      if (!target) fail('usage: desk-design prepare <KEY | ticket file> [--key <K>]');
+    } else if (cmd === 'prepare' || cmd === 'shadow') {
+      if (!target) fail(`usage: desk-design ${cmd} <KEY | ticket file> [--key <K>]`);
       const root = toplevel(); let dir = null;
       try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
       if (!dir) { console.log('none: this repo saves no designs'); process.exit(0); }
       const issue = loadIssue(target, opt(rest, '--key'));
       const refs = refsFor(issue.text ?? issue.fields?.description, root, dir);
-      const r = prepare(issue, { root, dir, ref: baseRef(root), state: E.stateDir(), refs, renderDir: (abs) => renderUnderLock(abs) });
+      const base = baseRef(root);
+      // shadow is prepare with nothing rendered: a copy whose render is not of its version is named instead.
+      const renderDir = cmd === 'shadow' ? () => ({ code: 0, out: '' }) : (abs) => renderUnderLock(abs);
+      const r = prepare(issue, { root, dir, ref: base, state: E.stateDir(), refs, renderDir });
+      if (r.shadowed.length) {
+        const { recordShadows } = await import('./design-refs-log.mjs');
+        let logged = null;
+        try { logged = recordShadows(E.repoStateOf(E.stateDir()), { repo: E.repoSlug(), base, shadows: r.shadowed }); } catch (e) { console.log(`warning: design: the shadowing copies were not logged (${e.message})`); }
+        for (const s of r.shadowed) {
+          const said = !logged ? '' : logged.some((x) => x.path === s.path && x.ref === s.ref) ? '; finding logged' : '; finding already logged';
+          console.log(`shadowed: ${s.path} on ${base} differs from ${s.ref}, so this worktree reads the ref (its tracked files are skip-worktree here alone)${said}`);
+        }
+      }
       for (const f of r.fetched) console.log(`fetched: ${f}`);
-      for (const p of r.rendered) console.log(`rendered: ${p}`);
+      for (const p of r.rendered) console.log(cmd === 'shadow' ? `not rendered: ${p} has no render of its version yet (desk-design render)` : `rendered: ${p}`);
       for (const w of r.warnings) console.log(`warning: ${w}`);
+      // With nothing rendered, prepare parks only on a linked design with no copy: copies names it.
+      if (r.park && cmd === 'shadow') { console.log(`missing: a design ${issue.key} links has no copy here (desk-design copies ${target})`); process.exit(5); }
       if (r.park) { console.log(`park: ${r.park}`); process.exit(5); }
       if (!r.fetched.length && !r.rendered.length) console.log('ready: nothing to fetch or render');
+    } else if (cmd === 'unshadow') {
+      const root = toplevel(); let dir = null;
+      try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
+      const { restored, held } = dir ? unshadowDesigns(root, dir) : { restored: [], held: [] };
+      if (restored.length) console.log(`unshadowed: ${restored.length} tracked design file(s) restored as the branch has them`);
+      for (const h of held) console.log(`held: ${h.path} was left shadowed, as no version of its design ref has ${h.files.join(', ')}, such as a save not yet published: git refuses a move that changes its tracked files`);
+      if (!restored.length && !held.length) console.log('none: no design file is shadowed here');
+      if (held.length) process.exit(3);
     } else if (cmd === 'copies') {
       if (!target) fail('usage: desk-design copies <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
@@ -2151,7 +2308,7 @@ if (isMain) {
       const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs'), ...(target ? [target] : [])], { stdio: 'inherit' });
       process.exit(r.status ?? 2);
     } else {
-      fail('usage: desk-design.mjs write|save|import|publish|fetch|migrate|status|check|snapshots|prepare|copies|render|attach|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|publish|fetch|migrate|status|check|snapshots|prepare|unshadow|shadow|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

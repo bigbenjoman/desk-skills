@@ -39,7 +39,7 @@ import {
 import {
   FIX_TRIES_MAX,
   cleanedTry,
-  epicReviewCall,
+  epicTryDue,
   notStarted,
   promotionChecksCall,
   startDue,
@@ -451,6 +451,7 @@ import {
   fixStartStage,
   fixTask,
   frozenLine,
+  gapsAccepted,
   gapsFix,
   gapsOnOpenPr,
   grantedPost,
@@ -5977,9 +5978,7 @@ const baseWorkerMay = !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && run
 // gate conflict fix does, but only when this pass could start it: a claim it cannot use would keep the
 // slot from a sibling batch every pass. Only a clean review not yet acted on is counted wrongly, for
 // the one pass that takes the PR out of draft.
-const epicReviewDue = baseWorkerMay && epicPr?.state === 'OPEN' && epicPr.isDraft
-  && epicPr.head != null && epicDue(fresh) && !fresh.base_fix?.running
-  && epicReviewCall(fresh.base_fix, { pr: epicPr.pr, head: epicPr.head }, { alive: false }).call === 'spawn';
+const epicReviewDue = baseWorkerMay && epicDue(fresh) && epicTryDue(fresh.base_fix, epicPr, fresh.promotion?.review_stuck);
 // A red promotion PR's check try claims its one slot the same way, while no base gate holds the worktree.
 const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?.running && fresh.gate?.state !== 'running'
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
@@ -10018,7 +10017,7 @@ const epicNow = (() => {
     epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
     bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
-    readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
+    readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY, at: PASS_AT,
   };
 })();
 // The review try the step starts, awaited once it has run.
@@ -10042,6 +10041,7 @@ runSteps({
     'start-try': (a) => { epicTry = startBaseTry(a.fix); },
     merger: () => spineMerger(queue()),
     'driver-running': () => E.mergeDriverHolder(STATE) != null,
+    acceptance: ({ fb }) => gapsAccepted(fb.payload, conflictHandle),
   },
   report,
 });
