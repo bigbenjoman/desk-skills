@@ -401,7 +401,7 @@ t('issue-1783 AC1 a put-off lease trial is shown beside the cell and never added
   [T2.cell('oneoff'), /^◆ 1 ticket needs you\b/.test(T2.header), T2.key, T2.json, T2.audit], ['1 (+2 put off)', true, 'the 1 ticket', 1, '']);
 t('issue-1783 AC1 and the ships tabs\' header leaves it out', /^◆ 1 ticket needs you\b.*│ oneoff 1$/.test(tabNeeds()), true);
 
-// ---- DS-1850: home's machine figures count the workers paused at a usage limit, among its running ones.
+// ---- home's machine figures count the workers paused at a usage limit, among its running ones.
 // One paused in a cloud session holds no worker here, so it is in neither count.
 {
   const limit = { type: 'five_hour', resets_at: null };

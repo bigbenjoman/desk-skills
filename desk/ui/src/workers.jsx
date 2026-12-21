@@ -8,8 +8,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
-import { Button, WriteButton, clock, dayTime } from './system.jsx';
-import { windowWord } from './usage-figures.js';
+import { Button, WriteButton, clock } from './system.jsx';
+import { resetOf, windowWord } from './usage-figures.js';
 import { listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, useSaved } from './resources.js';
 
@@ -241,7 +241,9 @@ const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.la
 // with no reset time "resumes when the limit lifts", and a window Desk can't name is the "usage limit".
 function pauseWords(p, now) {
   const at = ms(p.resets_at);
-  const when = at == null ? null : new Date(at).toDateString() === new Date(now).toDateString() ? ['at', clock(at)] : ['on', dayTime(at)];
+  // resetOf says a bare time for a reset today, and a day with it otherwise.
+  const text = at == null ? null : resetOf(at, now);
+  const when = text == null ? null : [text.includes(' ') ? 'on' : 'at', text];
   return { limit: `${windowWord(p.type) ?? 'usage'} limit`, resumes: `resumes ${when ? when[1] : 'when the limit lifts'}`, by: when ? when.join(' ') : 'when the limit lifts' };
 }
 // "Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off."
