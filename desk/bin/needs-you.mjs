@@ -2378,7 +2378,7 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
 // command that sets it. It is listed in the first readable batch; done records nothing: the first read
 // that finds each with an owner, or no rule set, drops it.
 const OWNER_UNSET = 'login-owner';
-export function ownerItems(batches, now = Date.now()) {
+export function loginOwnerItems(batches, now = Date.now()) {
   const live = batches.filter((x) => !x.error && x.q);
   if (!live.length) return [];
   let list;
@@ -2387,10 +2387,10 @@ export function ownerItems(batches, now = Date.now()) {
     if (!pool || pool.problem) return [];
     list = unowned(readSubscriptions(subscriptionsPath()));
   } catch { return []; }
-  return list.length ? [ownerItem(live[0], list)] : [];
+  return list.length ? [loginOwnerItem(live[0], list)] : [];
 }
 // The item, in batch `r`, for the Claude subscriptions `list` (login-owners.mjs unowned's) with no owner.
-export const ownerItem = (r, list) => ({ r, dir: r.stateDir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
+export const loginOwnerItem = (r, list) => ({ r, dir: r.stateDir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
   need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule permits ${list.length === 1 ? 'it' : 'none of them'} for pooling. Only you know whose each account is: run ${ownerCommand()} for each`,
   actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
   since: null } });
@@ -3529,7 +3529,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of ownerItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of loginOwnerItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

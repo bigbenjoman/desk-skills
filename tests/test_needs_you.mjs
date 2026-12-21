@@ -6690,7 +6690,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // builder, as trustItems builds it for each login untrustedByLogin names.
   const kr = loadRepos(Date.now(), 'kinds1521').find((b) => b.q);
   if (kr) { const ti = NY.trustItem(kr, { name: 'work' }, [{ slug: 'acme__kinds1521', fix: 'claude --trust' }]); SEEN.push({ r: ti.r, t: ti.t, ...ti.item }); }
-  if (kr) { const oi = NY.ownerItem(kr, [{ n: 2, name: 'work', tool: 'claude', account: 'work@example.test' }]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
+  if (kr) { const oi = NY.loginOwnerItem(kr, [{ n: 2, name: 'work', tool: 'claude', account: 'work@example.test' }]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.

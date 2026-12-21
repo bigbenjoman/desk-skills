@@ -1,9 +1,10 @@
 // suite: each Claude account's owner and this computer's owner rule (DS-1837)
 // layer: L2
+// covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
 // The Owners table in subscriptions.md, the machine profile's login-owners row, and what desk-env
 // subscription list, desk-q's Usage and needs-you show of them, on a fixed clock, under a throwaway HOME,
 // DESK_CONFIG_ROOT, DESK_MACHINE and DESK_SUBSCRIPTIONS. One check or more per acceptance criterion.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,12 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const T = scratch('login-owners-');
 const H = join(T, 'home');
-const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+// The account check's claude and codex: every folder signed in.
+mkdirSync(join(T, 'bin'));
+writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\necho \'{"loggedIn": true}\'\n', { mode: 0o755 });
+writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\necho "Logged in"\n', { mode: 0o755 });
+writeFileSync(join(T, 'bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+const env = { PATH: `${join(T, 'bin')}:${process.env.PATH}`, HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_PLATFORM: 'darwin' };
 for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_WORKTREES_DIR', 'DESK_DEFAULT_BRANCH', 'DESK_BATCH',
   'DESK_QUEUE', 'DESK_AUTOPILOT_STATE', 'DESK_CONFIG', 'NO_COLOR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER', 'DESK_SUBSCRIPTION']) delete process.env[k];
@@ -27,11 +33,18 @@ account(WORK, 'work@example.test');
 // work2 is a second folder signed in to the work account.
 account(WORK2, 'work@example.test');
 account(HOMEL, 'me@example.test');
-writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'work@example.test' } }));
 const LOGINS = '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `work` | `~/.claude-logins/work` | `default` |\n'
   + '| `claude` | `work2` | `~/.claude-logins/work2` | `unused` |\n| `claude` | `home` | `~/.claude-logins/home` | `unused` |\n| `codex` | `default` | `~/.codex` | `default` |\n';
 writeFileSync(env.DESK_SUBSCRIPTIONS, LOGINS);
-const profile = (rule) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / 3\` | x |\n${rule ? `| login-owners | \`${rule}\` | set by hand |\n` : ''}`);
+// Each write stamped a minute on from the last, so this process's cached read of the profile sees it.
+let stamp = Date.now() / 1000;
+const profile = (rule) => {
+  writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / 3\` | x |\n${rule ? `| login-owners | \`${rule}\` | set by hand |\n` : ''}`);
+  stamp += 60;
+  utimesSync(env.DESK_MACHINE, stamp, stamp);
+  DE?.rereadChangedMachineProfile();
+};
+let DE = null;
 profile(null);
 const slug = 'acme__solo';
 mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
@@ -40,6 +53,7 @@ writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), '## 3b. Co
 const M = await import(join(BIN, 'machine.mjs'));
 const L = await import(join(BIN, 'logins.mjs'));
 const O = await import(join(BIN, 'login-owners.mjs'));
+DE = await import(join(BIN, 'desk-env.mjs'));
 const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), ...args], { encoding: 'utf8', env: process.env });
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 // Local days, so the rule's day boundary is this computer's.
@@ -101,13 +115,13 @@ t('AC4 and no subscription is left with no owner', O.unowned(subs).length, 0);
 const NY = await import(join(BIN, 'needs-you.mjs'));
 const batch = { slug, stateDir: join(T, 'state'), q: { tickets: {} } };
 profile(RULE);
-t('AC3 with every subscription owned there is no item', NY.ownerItems([batch], at(2027, 1, 2)).length, 0);
+t('AC3 with every subscription owned there is no item', NY.loginOwnerItems([batch], at(2027, 1, 2)).length, 0);
 deskEnv('subscription', 'owner', '3', '-');
-let items = NY.ownerItems([batch], at(2027, 1, 2));
+let items = NY.loginOwnerItems([batch], at(2027, 1, 2));
 t('AC3 one item names the subscription with no owner', items.length, 1);
 t('AC3 it names it and the command', /^#3 \(me@example\.test\) has no owner, .*desk-env subscription owner <n> work\|personal for each$/.test(items[0]?.item.need ?? ''), true);
 profile(null);
-t('AC3 with no rule set there is no item', NY.ownerItems([batch], at(2027, 1, 2)).length, 0);
+t('AC3 with no rule set there is no item', NY.loginOwnerItems([batch], at(2027, 1, 2)).length, 0);
 profile(RULE);
 r = deskEnv('subscription', 'list');
 t('AC3 subscription list names it as not permitted', r.stdout.includes('No owner, so not permitted for pooling: #3 (me@example.test).'), true);
@@ -118,15 +132,16 @@ const Q = await import(join(BIN, 'desk-q-model.mjs'));
 process.env.NO_COLOR = '1';
 const lines = (now) => { const p = Q.usageParts([], { now }); return [...p.rows, ...p.foot].map((x) => (typeof x === 'string' ? x : x.line ?? '')).map((s) => s.replace(/\x1b\[[0-9;]*m/g, '')); };
 let shown = lines(at(2027, 1, 2));
-const urow = (name) => shown.find((l) => /^ {2}\d/.test(l) && l.includes(name)) ?? '';
-t('AC1 Usage shows the owner beside the label', urow('me@example.test').includes('me@example.test · personal'), true);
-t('AC4 both work folders show the one owner', shown.filter((l) => l.includes('work@example.test · work')).length, 2);
+// A row's SUBSCRIPTION cell, 25 columns after its number: the label, cut to leave room for the owner.
+const cells = () => shown.filter((l) => /^ {2}[ \d]{3}\S/.test(l)).map((l) => l.slice(5, 30).trim());
+t('AC1 Usage shows the owner beside the label', cells().includes('me@example.t… · personal'), true);
+t('AC4 both work folders show the one owner', cells().filter((c) => c === 'work@example.test · work').length, 2);
 t('AC2 Usage says nothing of pooling before the day', shown.some((l) => /Pooling ended/.test(l)), false);
 shown = lines(at(2027, 1, 5));
 t('AC2 Usage shows one line saying the pooling ended', shown.filter((l) => /Pooling ended on Mon 4 Jan 2027/.test(l)).length, 1);
 deskEnv('subscription', 'owner', '3', '-');
 shown = lines(at(2027, 1, 5));
-t('AC3 Usage marks the subscription with no owner', urow('me@example.test').includes('me@example.test · no owner'), true);
+t('AC3 Usage marks the subscription with no owner', cells().includes('me@example.t… · no owner'), true);
 
 // ---- AC5: the login a start picks is the one it picks with no owners or rule ------------------------
 const pick = (s) => { const d = L.roleDefault(s, 'coding'); const c = L.repoSubscription(s, { value: 'default', source: 'default' }); return `${d?.name} ${c.login?.name}`; };
