@@ -344,12 +344,12 @@
         "path": "skills/api-security-best-practices"
       },
       "pin": {
-        "commit": "ff782b590",
-        "date": "2026-09-05"
+        "commit": "ff650ce44",
+        "date": "2026-12-21"
       },
-      "license": "MIT",
+      "license": "CC-BY-4.0",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 7 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 6). Installed via `npx ski",
-      "tree_sha256": "e5b5b0627900f87521e7d5199e23f97fc8ac2e8b9babf2bfbf88c8fab98bee19"
+      "tree_sha256": "40996e675c23a6d558f080c4e17f12140c0ac75b0af546c841f3031a56b479f7"
     },
     "backtesting-frameworks": {
       "source": {
@@ -386,12 +386,12 @@
         "path": "skills/data-engineer"
       },
       "pin": {
-        "commit": "df08c3f9c",
-        "date": "2026-07-29"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 8 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 7). Installed via `npx ski",
-      "tree_sha256": "b210573200571e0e63021ae82a8cbe3b8a9b922fd4ba26461b5690516fe9f0d0"
+      "tree_sha256": "68a8bc2f9a5927c86980b9abda7e304ec2b0b563163f14d3734a429babbc80b9"
     },
     "dbt-transformation-patterns": {
       "source": {
@@ -414,12 +414,12 @@
         "path": "skills/docker-expert"
       },
       "pin": {
-        "commit": "bbfc66fe6",
-        "date": "2026-10-23"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 8 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 7). Installed via `npx ski",
-      "tree_sha256": "7f96ee3d4a7e877c367d5171bdf772ca81b20296a5c6595811bb64746776d94a"
+      "tree_sha256": "5175bdafba2ebf43894eb28009f23df4281923c1179897bc2a0cef94a6142889"
     },
     "fastapi-pro": {
       "source": {
@@ -428,12 +428,12 @@
         "path": "skills/fastapi-pro"
       },
       "pin": {
-        "commit": "a9113a42c",
-        "date": "2026-12-01"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 8 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 7). Installed via `npx ski",
-      "tree_sha256": "7104d466879170ad098a3e8ac4bc015fa8a18271a3e7cd88da286e300ef5482e"
+      "tree_sha256": "4494a13e25931da73f43816b4d09448a5c02dbcdd1e339cb797dea02d1924c00"
     },
     "frontend-design": {
       "source": {
@@ -697,12 +697,12 @@
         "path": "skills/gcp-cloud-run/"
       },
       "pin": {
-        "commit": "dd8e9923c",
-        "date": "2026-10-24"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
-      "license": "MIT",
+      "license": "Apache-2.0",
       "notes": "Installed via `npx skills` 2026-02-13. Tree == lock skillFolderHash dd1788e; SKILL.md changed 9 times since (latest e69f4f0, 2026-09-05) - local behind. sickn33 is an aggregator repo; the skill may itself be copied from elsewhere, but it is the install source. Repo also has LICENSE-CONTENT.",
-      "tree_sha256": "60c1b8ccf9749e1b4a46391457d6d8e2614770c01d10cf08578abd05ee45ccbf"
+      "tree_sha256": "454f296f609ec52c2ca00e58e5711479c31448344de081b964e9af11dc999381"
     },
     "ml-pipeline-workflow": {
       "source": {
