@@ -139,6 +139,15 @@ t('AC3 on linux an unreadable /proc leaves load and memory null',
   utimesSync(sampleFile(dir), 0, 0);
   loadTick({ dir, now: now + 60 * MIN, sample: ({ now: n }) => ({ at: new Date(n).toISOString(), load_1m: 1 }) });
   t('AC4 a later rotation keeps the 30 days already rolled up and adds the next hour', [lines(hourlyFile(dir)).length, lines(hourlyFile(dir))[0].hour], [721, '2026-11-21T00']);
+  // An hourly file that is there but cannot be read is not an empty history: the tick fails and the rows stay.
+  utimesSync(sampleFile(dir), 0, 0);
+  const sample = ({ now: n }) => ({ at: new Date(n).toISOString(), load_1m: 1 });
+  const read = (f) => { if (f === hourlyFile(dir)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); return readFileSync(f, 'utf8'); };
+  let threw = null;
+  try { loadTick({ dir, now: now + 120 * MIN, sample, read }); } catch (e) { threw = e.code; }
+  t('AC4 an hourly file that cannot be read fails the tick and keeps every hour', [threw, lines(hourlyFile(dir)).length, lines(hourlyFile(dir))[0].hour], ['EACCES', 721, '2026-11-21T00']);
+  utimesSync(sampleFile(dir), 0, 0);
+  t('AC4 the next tick, with the file readable again, rolls up the hours since', [loadTick({ dir, now: now + 180 * MIN, sample }).rolled, lines(hourlyFile(dir)).length], [2, 723]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

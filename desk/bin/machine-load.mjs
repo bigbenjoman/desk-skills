@@ -72,9 +72,11 @@ export function takeSample({ now = Date.now(), platform = process.platform, run 
   };
 }
 
-const readLines = (file) => {
+// A file's rows; a file not there yet has none. Any other read failure throws, so a history that could
+// not be read is never taken as empty and written over.
+const readLines = (file, read) => {
   let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  try { text = read(file); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
   return text.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 };
 const hourOf = (at) => String(at).slice(0, 13);
@@ -103,8 +105,8 @@ export function rollup(samples, { afterHour = null, beforeHour = null } = {}) {
 // The tick's step, in machine folder `dir`: a sample when SAMPLE_EVERY_MS has passed since the last
 // (the sample file's mtime), then every finished hour not yet rolled up, then the raw file trimmed.
 // Another process holding the lock skips it. -> { sampled, rolled } (rolled: hours rolled up), or null
-// when it did nothing.
-export function loadTick({ dir = leaseDir(), now = Date.now(), sample = takeSample } = {}) {
+// when it did nothing. `read` is tests'.
+export function loadTick({ dir = leaseDir(), now = Date.now(), sample = takeSample, read = (f) => readFileSync(f, 'utf8') } = {}) {
   let last = 0;
   try { last = statSync(sampleFile(dir)).mtimeMs; } catch { /* no sample yet */ }
   if (now - last < SAMPLE_EVERY_MS) return null;
@@ -114,8 +116,8 @@ export function loadTick({ dir = leaseDir(), now = Date.now(), sample = takeSamp
     try { last = statSync(sampleFile(dir)).mtimeMs; } catch { last = 0; }
     if (now - last < SAMPLE_EVERY_MS) return null;
     appendFileSync(sampleFile(dir), `${JSON.stringify(sample({ now }))}\n`);
-    const samples = readLines(sampleFile(dir));
-    const hourly = readLines(hourlyFile(dir));
+    const samples = readLines(sampleFile(dir), read);
+    const hourly = readLines(hourlyFile(dir), read);
     const rolledTo = hourly.at(-1)?.hour ?? null;
     const fresh = rollup(samples, { afterHour: rolledTo, beforeHour: hourOf(new Date(now).toISOString()) });
     const kept = hourly.filter((h) => Date.parse(`${h.hour}:00:00Z`) >= now - HOURLY_KEEP_DAYS * DAY_MS);
