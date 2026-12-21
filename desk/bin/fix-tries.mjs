@@ -73,6 +73,8 @@ import {
   isNone,
   levers,
   pairs,
+  parseLevers,
+  repoConfigValues,
   repoRoot,
   ticketlessLabel,
 } from './desk-env.mjs';
@@ -568,6 +570,17 @@ export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || 
 // The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
+// Whether ticket `t` has a fix try left for a red check: under the progress budget (budgetOn, `row` its
+// repo's levers) fewer than PROGRESS_CEILING counted, else fewer than FIX_TRIES_MAX made.
+// Repo `slug`'s §3b Phase 0 levers, as parseLevers gives them; an unreadable row reads as every lever off.
+export const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, 'levers')); } catch { return { on: [], unknown: [] }; } };
+// What green means for repo `slug` and the levers it runs, as the fix tries read them: { required,
+// advisory, levers } (§4 Required and Advisory checks; a row that cannot be read is empty).
+export function repoGate(slug) {
+  const list = (id) => { try { const v = repoConfigValues(slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
+  return { required: list('required-checks'), advisory: list('advisory-checks'), levers: repoLevers(slug) };
+}
+export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
@@ -907,6 +920,8 @@ const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 function reviewTriesLeft(done) {
   return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade((done ?? []).filter((x) => !quoted(x))));
 }
+// Whether no review fix try is left (reviewTriesLeft).
+export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.
@@ -1066,8 +1081,9 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // has had its gap to report), rerunsRun (false: no merge driver the grant covers runs, nor a supervisor
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
-// gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
-// base was red, the base green since, gets its branch updated, staleBase), formatBase (§4 Format names
+// gives wherever it knows the head), behind() -> the base's name when the head lacks its commits,
+// refreshBase (§3 pr-update-branch is yes: a PR red only where its base was red, the base green since,
+// gets its branch updated, staleBase), formatBase (§4 Format names
 // a command: that update, and the driver's `base_sync`, go to a sync try instead), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
 // checks, or null where the pass builds none, setup(check) -> the runner's setup steps that alone failed
 // its run (base-red.mjs setupOnly) }. Besides the calls above it answers buildCall's `build`,
@@ -1180,6 +1196,8 @@ export function fixCall(t, s, ctx) {
     // A rate-limited check gets no try: past the driver's reruns it is the person's; with none to come, the pass re-runs it after a delay.
     const limited = rateLimitCall(base?.mine ?? mine, base?.notMine ?? notMine, s.checks, { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk }, ctx);
     if (limited) return waiting ? settling(s.head) : withRecord(limited.call === 'rerun' ? { ...limited, ready: true } : limited, base?.record);
+    const sync = redSync(t, s, ctx, base?.mine ?? mine);
+    if (sync) return waiting && sync.call === 'requeue' ? settling(s.head) : withRecord(sync, base?.record);
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base, s.checks, ctx);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }
@@ -2197,6 +2215,26 @@ function acceptancesAtHead(t, v, logins) {
   const all = acceptancesOn(gaps, items, opts);
   return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
+// The person's acceptance of what holds a PR with no ticket (the epic PR), read from its THREADS_QUERY
+// `payload`: desk's latest review with a verdict leaves only requirement gaps open, and comments or
+// reviews by the §1 GitHub handle (the first of `logins`) posted since it accept every one. That review
+// need not be at the head: once its review tries are spent the base sync still moves the head, and no
+// review follows it there. { by, at, url, gaps } (each gap by its name, the newest acceptance's author
+// and time), or null.
+export function gapsAccepted(payload, logins) {
+  const pr = payload?.data?.repository?.pullRequest;
+  const handle = String(logins ?? '').split(',')[0].trim();
+  if (!handle || !pr?.headRefOid) return null;
+  const reviews = pr.reviews?.nodes ?? [];
+  const review = reviews.filter((x) => loginIn(x.author?.login, logins) && markerOf(String(x.body ?? '').trim())).pop() ?? null;
+  const v = review && markerOf(String(review.body ?? '').trim());
+  const gaps = review ? reviewGaps(review.body) : [];
+  if (!v || !gaps.length || COUNTS.some((k) => k !== 'gaps' && Number(v[k]) > 0)) return null;
+  const all = acceptancesOn(gaps, [...(pr.comments?.nodes ?? []), ...reviews], { handle, since: review.submittedAt });
+  if (!gaps.every((g) => all.some((x) => x.gaps.includes(g)))) return null;
+  const newest = all.reduce((a, x) => (Date.parse(x.at) >= Date.parse(a.at) ? x : a));
+  return { by: newest.by, at: newest.at, url: newest.url, gaps: gaps.map(gapName) };
+}
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the
 // head: { gaps, body }, or null where there are none. `v` as acceptedFix reads it, with `body` (the PR's,
@@ -3006,6 +3044,8 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   if (limited) return withRecord(unstated(limited), base?.record);
   const classed = releasedIn(t, head, base) ? null : classedRerun(base?.mine ?? mine, checks, ctx);
   if (classed?.call) return withRecord(classed, base?.record);
+  const sync = redSync(t, { pr, head, draft: true }, ctx, base?.mine ?? mine);
+  if (sync) return withRecord(sync, base?.record);
   const fix = { ...checksFix(base?.mine ?? mine, notMine, ctx.repo, base, checks, ctx), draft: true };
   if (budgetOn(t)) {
     const failingNow = failingNames(failing);
@@ -3052,15 +3092,29 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
 // for an update gh would make at no cost, and the driver asks for one each time the base moves under a
 // green PR (§4 Re-check on a newer base), so it spends none of the PR's fix tries (`extra`, as ownCount
 // reads it): one per head, with the driver's day cap (MERGE_DRIVER_UPDATE_MAX) its only other bound.
-export function formatSyncFix(t, { pr, head, base, why, draft = false }) {
+// A red PR behind its base (redSync, `red`) takes the same extra try before its next red-check try, even
+// with tries already made at its head; only a sync try there already made makes it the person's.
+export function formatSyncFix(t, { pr, head, base, why, draft = false, red = false, format = true }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
   const lead = `still behind ${base} after a try at ${String(head).slice(0, 9)} that did not move it`;
-  if (fixedAt(done, head)) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
-  return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, merged by a worker so §4 Format runs on the merge`, base, format: true, behind: why } };
+  const tried = red ? done.some((x) => x.head === head && x.kind === 'sync' && x.extra && !x.withdrawn && !x.refunded) : fixedAt(done, head);
+  if (tried) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  const what = red ? 'merged by a worker before its red checks are fixed' : 'merged by a worker so §4 Format runs on the merge';
+  return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, ${what}`, base, format: red ? format : true, ...(red ? { red: true } : {}), behind: why } };
+}
+// A red PR whose head lacks base commits (ctx.behind) merges the base before its next red-check try, in
+// an extra sync try. Never two in a row at different heads: a base that keeps moving gets a red-check try
+// between, so the PR's fix tries still bound it.
+function redSync(t, { pr, head, draft = false }, ctx, mine) {
+  const behind = mine.length ? ctx.behind?.() : null;
+  if (!behind) return null;
+  const last = (t.fix_tries ?? []).filter((x) => !x.withdrawn && !x.refunded).at(-1);
+  if (last?.red && last.head !== head) return null;
+  return formatSyncFix(t, { pr, head, draft, base: ctx.base ?? behind, why: `its red checks are ${mine.map((f) => f.name).join(', ')}`, red: true, format: !!ctx.formatBase });
 }
 // A sync try formatSyncFix sent, which is not one of the PR's fix tries.
-const syncInPlace = (f) => f.kind === 'sync' && f.format && f.extra;
+const syncInPlace = (f) => f.kind === 'sync' && f.extra && (f.format || f.red);
 // A `refresh` answer (staleCall), or a branch GitHub reports BEHIND, where the pass would update it:
 // with §4 Format set, the sync try that merges the base instead. Anything else is left as it is.
 function formatRoute(t, s, ctx, c) {
@@ -3238,9 +3292,11 @@ export function fixBrief(t, review = null) {
     lines.push(`A conflicting file a generator writes is not resolved by hand where §4 Codegen is set: take ${f.base}'s version of it (\`git checkout --theirs <file>\` during the merge), run §4 Codegen (\`desk-env cmds codegen-cmd\`) once the other conflicts are resolved, and commit what it regenerates with the merge.`,
       `Where the branch is far behind ${f.base} and one merge leaves too much in conflict, merge ${f.base} in steps (an older commit of it first, then the next), pushing once the last merge is done.`,
       mergedTreeLine(f));
-  } else if (f.kind === 'sync' && f.format) {
+  } else if (f.kind === 'sync' && (f.format || f.red)) {
+    const merge = `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push. ${formatScope(f.base)}`;
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
-      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push. ${formatScope(f.base)}`, '',
+      f.red ? `Before another red-check fix try, ${merge} If the merge conflicts, run git merge --abort, push nothing, and name the conflicting files in your AUTOPILOT_DONE line: the pass lists them for the person.`
+        : `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: ${merge}`, '',
       'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
       mergedTreeLine(f));
   } else if (f.kind === 'sync') {
@@ -3356,10 +3412,10 @@ export function fixBrief(t, review = null) {
   }
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
-    : f.kind === 'sync' ? (f.format ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
+    : f.kind === 'sync' ? (f.format || f.red ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
   lines.push('', f.budget && f.escalate === 'rebuild' ? `This is try ${f.try} of ${f.of} under the progress budget, and its rebuild step: a PR still in conflict after it goes to the person.`
     : f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
-    : syncInPlace(f) ? `This sync try is in place of the update desk would make with gh pr update-branch, so it is not one of the PR's fix tries. A PR still ${left} at the head it was sent for goes to the person.`
+    : syncInPlace(f) ? `This sync try ${f.red ? 'comes before the next red-check fix try' : 'is in place of the update desk would make with gh pr update-branch'}, so it is not one of the PR's fix tries. A PR still ${left} at the head it was sent for goes to the person.`
     : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
     : `This is try ${f.try} of ${f.of}. A PR still ${left} after try ${f.of} goes to the person.`, '');
   return lines.join('\n');

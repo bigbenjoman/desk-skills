@@ -119,6 +119,16 @@
 // (`health:<slug>:<id>`); whoever sends the pass's pushes sends a key once, so a check that stays
 // failing is not pushed again, and one that recovers and fails again is.
 //
+// A check failing in a way that holds spawns, where config §4 Health fixes names a command for it
+// (`<check id>: <command>`, healthFixes), has that command run once for its failure streak, in the main
+// checkout and never on a dry run, and is then checked again (DS-1800), the database until it answers,
+// as after desk's own restart. Passing, it holds nothing and
+// the health line says `fixed:`; failing, what desk ran is in its `tried`, named in its stall and push
+// and kept while the streak lasts. The run is kept in health.json's `fix_runs` ({ <id>: { since, at,
+// command, ok, passed, tried } }), so a later run of the same streak runs nothing; the check passing
+// ends the streak, and the next failure runs it again. A hold past 2 hours is told again at each
+// check-in by repo-stall.mjs, with its age and fix.
+//
 // With the machine profile row github-budget-hold on (off when unset), the GitHub budget holds new
 // spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
 // below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
@@ -155,6 +165,7 @@ import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
 import { automountRoot, isWsl, windowsTool } from './notify.mjs';
 import { launchWindowsProgram } from './wsl-tools.mjs';
+import { parseHealthFixes } from './config-schema.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
@@ -361,7 +372,7 @@ export function diskFloor(raw = E.configValue('disk-floor')) {
 
 // One command, failed on a non-zero exit, a missing binary or no answer within the timeout. `keepOut`
 // returns a passing command's output; otherwise none is kept, as health.json holds what is returned.
-function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = false) {
+function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = false, cwd = undefined) {
   return new Promise((resolve) => {
     let out = '';
     let done = false;
@@ -369,7 +380,7 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
     let child;
     // Its own process group, so a timeout kills whatever it started too: a grandchild left holding the
     // pipes would keep the pass from exiting.
-    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, ...(cmdEnv ? { env: cmdEnv } : {}) }); } catch (e) { finish({ ok: false, why: e.message }); return; }
+    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true, ...(cmdEnv ? { env: cmdEnv } : {}), ...(cwd ? { cwd } : {}) }); } catch (e) { finish({ ok: false, why: e.message }); return; }
     const timer = setTimeout(() => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
       child.stdout.destroy(); child.stderr.destroy(); child.unref();
@@ -454,7 +465,8 @@ function diskCheck(env) {
 // `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
 // left today. `now` is the run's clock, which a mirror budget figure is judged by.
 // `remedy.engine`: Docker Desktop may be started this run (engineStartsOn, never on a dry run);
-// `remedy.services`: the §4 Local services may be started (never on a dry run).
+// `remedy.services`: the §4 Local services may be started (never on a dry run);
+// `remedy.started`: a §4 Health fixes command has just succeeded, so the database is given time to answer.
 async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now(), remedy = {}) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
@@ -490,13 +502,20 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
     }
     const withTried = (x) => (tried.length ? { ...x, tried } : x);
     const named = (x) => { const y = withTried(x); return y.ok ? y : { ...y, container }; };
+    // A container just started runs before its Postgres takes connections. A hung engine stays named.
+    const untilReady = async () => {
+      const { engine: hung } = r;
+      for (let i = 0; !r.ok && i < DB_READY_POLLS; i++) {
+        await new Promise((res) => setTimeout(res, retryMs));
+        r = await again();
+      }
+      if (!r.ok && hung) r.engine = hung;
+    };
+    if (remedy.started) await untilReady();
     // Only an engine that answers can start the container.
     if (r.ok || !engineUp || !mayRestart) return named(r);
     const started = await runCommand(['docker', 'start', container], timeoutMs);
-    for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
-      await new Promise((res) => setTimeout(res, retryMs));
-      r = await again();
-    }
+    if (started.ok) await untilReady();
     // A restart that brought it back is named by the health line's own note.
     if (!r.ok) tried.push(started.ok ? `desk started the container ${container} (docker start), and pg_isready still failed` : `docker start ${container} failed: ${started.why}`);
     return named({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
@@ -818,15 +837,23 @@ function realCall(key, login, env, prev, now) {
   return { refused: p.refused ?? null, kept: p.ok ? { at: new Date(now).toISOString() } : null };
 }
 
+// §4 Health fixes as the pass runs them: the items the row's grammar takes (config-schema.mjs
+// parseHealthFixes), a refused one (sudo, a check named twice) never; none where the row is unset,
+// `none` or unreadable. Each runs in the main checkout, else where the pass runs.
+export function healthFixes() {
+  try { return parseHealthFixes([].concat(E.configValues('health-fixes') ?? [])).fixes; } catch { return []; }
+}
+const fixCwd = () => { try { const root = E.repoRoot(); return root && existsSync(root) ? root : undefined; } catch { return undefined; } };
+
 const REFUSED_ELSE = "if the call is still refused once signed in, the API is turning away this machine's connection (a Cloudflare page says so), which no sign-in fixes";
 const dbCmd = (env = process.env) => ['docker', 'exec', perTicketDb(env).container, 'pg_isready'];
 const DOCKER_PROBE = ['docker', 'ps', '-q'];
 // A stopped container is started on the database check's second failing run in a row, the streak a
 // remote check is told at, at most twice a local calendar day; pg_isready is then asked again up to
-// four times, the retry delay apart. A dry-run pass starts nothing.
+// four times, the retry delay apart, as it is after a §4 Health fixes command. A dry-run pass starts nothing.
 const DB_RESTART_AFTER = 2;
 const DB_RESTARTS_PER_DAY = 2;
-const DB_RESTART_POLLS = 4;
+const DB_READY_POLLS = 4;
 // The day's restarts, { day, at }, in the repo's own state folder: every batch's pass checks the one
 // container, so they share its allowance.
 const restartsFile = (state) => join(E.repoStateOf(state), 'db-restarts.json');
@@ -1104,6 +1131,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   let shared = null;
   let runnerAnswered = false;
   const calls = {};
+  // The §4 Health fixes run for each check's current failure streak, and the checks whose fix ran now.
+  const fixRuns = {};
+  const fixedNow = [];
   // A server error whose retry is not yet due is not run again: its last result stands. So does the
   // GitHub login check's, while ghKept.
   let waiting = new Set();
@@ -1173,6 +1203,41 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const own = (() => { try { return loginOf(env.CLAUDE_CONFIG_DIR); } catch { return null; } })();
     results.claude = real('claude', own, results.claude);
     for (const l of others) loginResults[loginKey(l)] = real(`login:${loginKey(l)}`, l, loginResults[loginKey(l)]);
+    // §4 Health fixes: a check failing this run in a way that holds spawns, with a fix the row names,
+    // has it run once for its failure streak (every failing run since it last passed), never on a dry run,
+    // and is then checked again. A later failing run of the same streak finds it in `fix_runs` and runs
+    // nothing.
+    const iso = new Date(now).toISOString();
+    for (const { check: id, command } of healthFixes()) {
+      const r = results[id];
+      if (!r || r.ok) continue;
+      // Kept on every failing run, one that may run no fix included (a dry run, a server error, a used-up
+      // limit): dropped there, the next run would run the fix again. One that cleared its check ended its
+      // streak, so a failure after it is a new one.
+      const earlier = prev?.failing?.includes(id) ? prev.fix_runs?.[id] : null;
+      const was = earlier && !earlier.passed ? earlier : null;
+      if (was) fixRuns[id] = was;
+      if (waiting.has(id) || HOLDS_NO_SPAWN.has(id) || ['limit', 'server'].includes(r.kind)) continue;
+      // Run already: what it did stays named while the check keeps failing.
+      if (was) {
+        if (was.tried && !r.tried?.includes(was.tried)) results[id] = { ...r, tried: [...(r.tried ?? []), was.tried] };
+        continue;
+      }
+      if (env.AUTOPILOT_DRY_RUN) continue;
+      const streakSince = prev?.failing?.includes(id) && prev.since?.[id] ? prev.since[id] : iso;
+      const f = await runCommand(['/bin/sh', '-c', command], timeoutMs * 3, undefined, false, fixCwd());
+      // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
+      // never kept, so this one is made afresh), and a failing database still capped where it was. The
+      // container restart this run made stays on the database's result, which the health line reads.
+      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, { started: f.ok });
+      const again = id === 'claude' ? real('claude', own, ran)
+        : id === 'database' ? { ...ran, ...(!ran.ok && r.capped ? { capped: true } : {}), ...(r.restart ? { restart: r.restart } : {}) } : ran;
+      const tried = `desk ran its §4 Health fixes command (${command})${f.ok ? '' : `, which failed (${f.why})`}, and the check ${again.ok ? 'passed' : `still failed (${again.why})`}`;
+      // A fix that cleared it is the line's `fixed:` note, below, not one more thing desk tried.
+      results[id] = again.ok ? { ...again, ...(r.tried?.length ? { tried: r.tried } : {}) } : { ...again, tried: [...(r.tried ?? []), tried] };
+      fixRuns[id] = { since: streakSince, at: iso, command, ok: f.ok, ...(f.ok ? {} : { why: f.why }), passed: again.ok, tried };
+      fixedNow.push(id);
+    }
     reviewer = ranReviewer;
     at = new Date(now).toISOString();
   }
@@ -1229,6 +1294,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const rev = reviewer ? { reviewer: { ...reviewer, told: reviewerTold }, ...(reviewerOut ? { reviewer_streak: reviewerStreak } : {}) } : {};
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
+    const fixed = Object.keys(fixRuns).length ? { fix_runs: fixRuns } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
     // The reviewer holds no spawn and is in no `failing`, but the Health screen shows its runs too.
     const runs = failingRuns(prev, reviewerOut ? [...failing, 'reviewer'] : failing, now, waiting);
@@ -1237,7 +1303,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
     const since = Object.fromEntries(holding.map((id) => [id, prev?.since?.[id] && prev?.failing?.includes(id) ? prev.since[id] : at]));
     const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
-    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...fixed, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {
@@ -1275,6 +1341,13 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   if (!reused && triedOf(results.database)) notes.push(triedOf(results.database).replace(/\.$/, ''));
   const capped = failing.includes('database') && results.database.capped;
   if (capped) notes.push(`the container ${container} was restarted ${DB_RESTARTS_PER_DAY} times today, its limit, so it is not restarted again until tomorrow`);
+  // A configured fix that cleared its check is logged here, as nothing else names it once it passes; one
+  // that did not is named in the check's `tried` (the database's above), and in its stall and push.
+  for (const id of fixedNow) {
+    const fr = fixRuns[id];
+    if (fr.passed) notes.push(`fixed: ${byId[id].name}, by its §4 Health fixes command (${fr.command}), so it holds no spawn`);
+    else if (id !== 'database') notes.push(`${byId[id].name}: ${triedOf(results[id]).replace(/^Desk tried: |\.$/g, '')}; not run again until the check passes and fails anew`);
+  }
   if (recovered.length) notes.push(`recovered: ${recovered.join(', ')}`);
   const rechecking = [...unconfirmed, ...(reviewerOut && !reviewerTold && reviewerOut.kind !== 'limit' ? ['reviewer'] : [])];
   if (rechecking.length) notes.push(`rechecking before telling you: ${rechecking.join(', ')}`);

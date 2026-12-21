@@ -194,6 +194,20 @@ export const doneOnPr = (pr, { draft = false, summary }) => ['state=done', 'park
 // The PR a parked ticket recorded: the one it opened, else its draft. A PR that merged before the
 // ticket was requeued for more work (merged_at) belongs to that earlier work, not to this park.
 export const ownPr = (t) => { const earlier = t.merged_at ? Number(t.result?.pr) : NaN; return [t.result?.pr, t.draft_pr].find((n) => n != null && Number(n) !== earlier) ?? null; };
+// The PRs of the queues' tickets not recorded merged or closed: each ticket's own PR, unless its kept
+// status already has that PR merged or closed.
+export function openTicketPrs(queues) {
+  const out = new Set();
+  for (const q of queues) {
+    for (const t of Object.values(q?.tickets ?? {})) {
+      const n = t ? Number(ownPr(t)) : NaN;
+      if (!Number.isInteger(n) || n <= 0) continue;
+      if (Number(t.pr_status?.pr) === n && ['MERGED', 'CLOSED'].includes(t.pr_status?.state)) continue;
+      out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
 // A parked ticket's own PR, when one merging leaves only its after-merge steps: none once a worker was
 // sent back on it already (merged_tail), so a park of that worker's stays the person's.
 export function mergedTailPr(t) {
@@ -489,6 +503,23 @@ export function heldBehindOf(q, key, { merges = false } = {}) {
   }
   return behind;
 }
+
+// The queues of every readable batch of a repo, by each one's queue, as a listing binds them
+// (desk-q-model.mjs loadRepos): -> `batches`, each { slug, q, error }.
+const repoQueues = new WeakMap();
+export function bindRepoQueues(batches) {
+  const bySlug = new Map();
+  for (const b of batches) {
+    if (b.error || !b.q) continue;
+    if (!bySlug.has(b.slug)) bySlug.set(b.slug, []);
+    bySlug.get(b.slug).push(b.q);
+    repoQueues.set(b.q, bySlug.get(b.slug));
+  }
+  return batches;
+}
+// The keys of the held tickets that wait behind `key` in any batch of `q`'s repo, sorted, a chain that
+// runs from one batch into another included. A queue no listing bound is read alone.
+export const heldInRepo = (q, key) => [...heldBehindOf({ tickets: (repoQueues.get(q) ?? [q]).flatMap((o) => Object.values(o?.tickets ?? {})) }, key)].sort();
 
 // A label that holds a ticket until a calendar day, read on this machine's local date.
 const UNTIL_LABEL = /^blocked-until-(.*)$/i;

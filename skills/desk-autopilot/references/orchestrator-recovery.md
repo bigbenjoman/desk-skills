@@ -262,8 +262,8 @@ re-running a ticket from scratch.
   worker still running there finishes its stage first.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
-  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
-  own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
+  limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model the
+  repo's §3 `opencode-go` row names and its own limit clear; Codex's default login, signed in and not at its limit) takes new coding work, each
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.

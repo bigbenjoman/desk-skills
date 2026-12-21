@@ -222,6 +222,34 @@ function prTryCall(rec, v, { alive, kind, lead }) {
   return { call: 'spawn', fix: { kind, try: done.length + 1, of: FIX_TRIES_MAX, head: v.head, pr: v.pr } };
 }
 
+// An epic PR out of review tries whose review the person's comment accepts (fix-tries.mjs gapsAccepted)
+// gets one more review try, outside FIX_TRIES_MAX, which reviews its head with those gaps accepted. One
+// per acceptance, known by its time: after it, the PR is the person's again until they comment anew.
+// Called once epicReviewCall is stuck, so no try of this PR is running.
+//   rec: base_fix · v: { pr, head } · accepted: { by, at, url, gaps }
+//   -> stuck (why) | spawn (fix)
+export function epicAcceptCall(rec, v, accepted) {
+  const tries = (rec?.tries ?? []).filter((x) => x.kind === 'review' && x.pr === v.pr);
+  if (tries.some((x) => x.accepted === accepted.at)) {
+    return { call: 'stuck', why: `no clean review at ${short(v.head)} after the review try that carried your acceptance of ${accepted.gaps.join(', ')}` };
+  }
+  const n = tries.filter(countedTry).length + 1;
+  return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, accepted } };
+}
+
+// Whether a review try of the epic PR `v` ({ pr, head, state, isDraft }, or null) is due, for the pass to
+// claim its slot: it is an open draft whose head was read, no try of the base is running, and it is one
+// of its FIX_TRIES_MAX, or, once they are spent, the one more an acceptance an earlier pass recorded on
+// `stuck` (promotion.review_stuck, as pass/promotion-pr.mjs writes it) starts.
+export function epicTryDue(rec, v, stuck) {
+  if (v?.state !== 'OPEN' || !v.isDraft || v.head == null || rec?.running) return false;
+  const c = epicReviewCall(rec, v, { alive: false }).call;
+  const acc = stuck?.pr === v.pr ? stuck.accepted : null;
+  return c === 'spawn' || (c === 'stuck' && !!acc && epicAcceptCall(rec, v, acc).call === 'spawn');
+}
+
+const acceptedBy = (a) => `${a.by} accepted ${a.gaps.join(', ')} on the PR at ${a.at}${a.url ? ` (${a.url})` : ''}`;
+
 export function epicReviewTicket({ key, base, source, epic, fix }) {
   return [
     `# ${key}`, '',
@@ -229,7 +257,8 @@ export function epicReviewTicket({ key, base, source, epic, fix }) {
     `Epic PR #${fix.pr} lands ${base} on ${source}. It leaves draft, and the merge driver merges it, only once a clean review stands at its head.`, '',
     'Acceptance criteria:',
     `- A clean review (§4 Clean review verdict) of PR #${fix.pr} is posted on it at its head.`,
-    `- Every P0 to P2 finding the review confirms is fixed on ${base}, and the batch's tests pass there.`, '',
+    `- Every P0 to P2 finding the review confirms is fixed on ${base}, and the batch's tests pass there.`,
+    ...(fix.accepted ? [`- The review lists ${fix.accepted.gaps.join(', ')} as accepted, not as gaps: ${acceptedBy(fix.accepted)}.`] : []), '',
   ].join('\n');
 }
 
@@ -237,7 +266,9 @@ export function epicReviewBrief({ base, source, epic, fix }) {
   return [
     `## Epic PR review try ${fix.try} of ${fix.of}: #${fix.pr}`, '',
     `Epic PR #${fix.pr} for ${epic} merges ${base} (at ${short(fix.head)}) into ${source}. Every child has merged into ${base}, so this PR is the whole epic as one change.`,
-    `This is try ${fix.try} of ${fix.of}. A head with no clean review after a try, or after try ${fix.of}, goes to the person.`, '',
+    fix.accepted
+      ? `Its ${FIX_TRIES_MAX} review tries are spent, and ${acceptedBy(fix.accepted)}, so this one more try reviews its head with those gaps accepted: put each in the results file's \`accepted\` list, linked to that comment (desk-review Phase 5, "A gap the person accepted"). A head with no clean review after it goes to the person.`
+      : `This is try ${fix.try} of ${fix.of}. A head with no clean review after a try, or after try ${fix.of}, goes to the person.`, '',
   ].join('\n');
 }
 
@@ -245,6 +276,7 @@ export function epicReviewTask({ base, source, fix }) {
   return `Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. It is epic PR #${fix.pr}, which merges this batch's base ${base} into ${source}. ` +
     taskWorktree(base) +
     `Your task is review try ${fix.try} of ${fix.of}: the "Epic PR review" section of your briefing says what it covers. Start at desk-ticket Stage 4: git fetch origin and bring HEAD to origin/${base} (git merge --ff-only origin/${base}), verify it (Stage 4), then run the review desk-env review-cmd prints over origin/${source}..HEAD (Stage 4b). ` +
+    (fix.accepted ? `The person accepted ${fix.accepted.gaps.join(', ')} on the PR, as the briefing says: list them as accepted in the review, not as gaps. ` : '') +
     `Fix every P0 to P2 finding it confirms on ${base}, commit, push with ${basePush(base)}, and review the new head. Post the final review on PR #${fix.pr} at its head (§3 pr-self-review-comment). ` +
     `Never mark the PR ready, merge it, rebase or force-push ${base}, or touch any ticket's Jira. End with AUTOPILOT_DONE: pr=${fix.pr} jira=none.`;
 }

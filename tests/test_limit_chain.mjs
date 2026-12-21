@@ -6,8 +6,11 @@ import {
   writeFallbackState,
 } from '../desk/bin/fallback-state.mjs';
 import { GO } from '../desk/bin/logins.mjs';
+import { parseConfigFile } from '../desk/bin/desk-env.mjs';
 import {
   chainAfter,
+  chainBefore,
+  freeSince,
   spendGoMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
@@ -23,6 +26,7 @@ import {
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { scratch } from './scratch.mjs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -41,7 +45,12 @@ const on = (order) => ({ on: true, order, problem: null });
 const gate = (g) => async () => g;
 const free = { why: null, kind: null, resetsAt: null };
 const codexOk = () => ({ unusable: null, until: null });
-const walk = (order, { go = free, codex = codexOk, s = subs } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, now: NOW });
+const walk = (order, { go = free, codex = codexOk, s = subs, goConfig = null } = {}) => walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, goConfig, now: NOW });
+const config = (cell) => {
+  const file = join(scratch('limit-chain-config-'), 'config.md');
+  writeFileSync(file, cell == null ? '# no §3\n' : `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`);
+  return parseConfigFile(file);
+};
 const claude = { type: 'five_hour', resetsAt: secs(2) };
 const EMPTY_PREV = { active: null, since: null, claude_back_at: null, hold: null, skipped: [] };
 
@@ -74,6 +83,16 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a Go row without a Go model is skipped', /not an OpenCode Go model/.test(f.skipped[0].why), true);
   const g = await walk(['go'], { go: { why: 'key refused (401)', kind: 'key', resetsAt: null } });
   t('a refused Go key is skipped with no time back', j([g.pick, g.skipped[0].at, /has key refused/.test(g.skipped[0].why)]), j([null, null, true]));
+  const denied = await walk(['go', 'codex'], { goConfig: config('`no`') });
+  t('DS-1819 AC1/AC4 opencode-go no skips usable Go, names the row, and takes Codex', j([denied.pick?.vendor, /config §3 opencode-go/.test(denied.skipped[0]?.why)]), j(['codex', true]));
+  for (const [name, goConfig] of [['unset', config(null)], ['not naming the model', config('`other eu zero-retention`')]]) {
+    const w = await walk(['go', 'codex'], { goConfig });
+    t(`DS-1819 AC1 opencode-go ${name} skips Go and takes Codex`, j([w.pick?.vendor, /config §3 opencode-go/.test(w.skipped[0]?.why)]), j(['codex', true]));
+  }
+  const allowed = await walk(['go', 'codex'], { goConfig: config('`kimi-k2 eu zero-retention`') });
+  t('DS-1819 AC1 a row naming the subscription model keeps Go eligible', allowed.pick?.vendor, 'go');
+  const recorded = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: denied, prev: EMPTY_PREV, now: NOW });
+  t('DS-1819 AC3 the recorded skip marks the row\'s, for the machine-wide view', j(recorded.state.skipped.map((s) => [s.vendor, s.kind ?? null])), j([['go', 'config']]));
 }
 
 // The decision.
@@ -162,6 +181,36 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const sets = [];
   spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
   t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
+}
+
+// A recorded Claude reset is dropped once a newer reading finds the login free (the latched hold:
+// a 7-day rejection recorded for Tue held every PR's work after the account read 48% used).
+{
+  const since = new Date(NOW - 24 * HOUR * 1000).toISOString();
+  const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
+  t('a reading after the record with no window full frees the login', freeSince(free, since, NOW), true);
+  t('a reading from before the record does not', freeSince({ ...free, at: NOW - 48 * HOUR * 1000 }, since, NOW), false);
+  t('a reading with a full window does not', freeSince({ ...free, seven_day: { utilization: 1, resetsAt: secs(90) } }, since, NOW), false);
+  t('a reading naming neither window does not', freeSince({ five_hour: null, seven_day: null, at: NOW, none: [] }, since, NOW), false);
+  t('no reading or no record time does not', j([freeSince(null, since, NOW), freeSince(free, null, NOW)]), j([false, false]));
+}
+
+// chainBefore keeps the recorded hold only while no reading since the record finds the login free.
+{
+  const dir = scratch('chain-before-');
+  process.env.DESK_MACHINE = join(dir, 'machine.md');
+  process.env.DESK_AUTOPILOT_STATE = dir;
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `none` | x |\n');
+  const since = new Date(NOW - 24 * HOUR * 1000).toISOString();
+  writeFallbackState({ active: 'go', since, claude_back_at: new Date(secs(48) * 1000).toISOString(), hold: null, skipped: [] }, join(dir, 'fallback-state.json'), new Date(NOW));
+  const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
+  const before = (reading) => chainBefore({ subs, repoSub: { source: 'default', login: claudeRow }, repoLogin: claudeRow, lifted: () => false,
+    checkLogin: () => ({ state: 'signed in' }), stored: false, pausedHere: false, reading });
+  t('a newer reading finding the login free lifts the recorded hold', (await before(() => free)).still, null);
+  t('an older reading keeps it', (await before(() => ({ ...free, at: Date.parse(since) - 60_000 }))).still?.type, 'unknown');
+  t('no reading keeps it', (await before(() => null)).still?.type, 'unknown');
+  delete process.env.DESK_MACHINE;
+  delete process.env.DESK_AUTOPILOT_STATE;
 }
 
 // The state file: written each pass, read back with its defaults.

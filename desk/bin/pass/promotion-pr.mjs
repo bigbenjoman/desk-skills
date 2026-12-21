@@ -24,7 +24,7 @@
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
 import { epicCarry, epicHolders, epicDue, promotionHolds } from '../batch-state.mjs';
-import { epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
+import { epicAcceptCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
 import { mergeOid, waitOn } from './shared.mjs';
@@ -163,24 +163,36 @@ export const epicPending = (s) => !!s.epicOn && !!s.due;
 //   baseWt       the base worktree's path, or null
 //   readyPerm    config §3 pr-ready;  readyKey  its config key
 //   base, source, repo, dry
+//   at           when the pass began, as an ISO string
 // Not due, the snapshot need hold only epicOn and due. Its reads, beside the module's list:
 //   merger                 -> spine-check.mjs spineMerger of the queue: { driver, rows }
 //   driver-running         -> whether a merge driver holds this state directory
+//   acceptance {fb}        -> fix-tries.mjs gapsAccepted of the review payload: { by, at, url, gaps }, or null
+// A draft whose review tries are spent is recorded as `promotion.review_stuck` ({ pr, head, why, tried,
+// since, accepted? }), which needs-you lists with the tickets it holds until `accepted` (the person's
+// comment accepting every gap its review leaves open, which starts one more review try) is set. The
+// record goes once the step no longer finds the tries spent; a PR or review that could not be read keeps it.
 export function* decideEpicPr(s) {
   if (!epicPending(s)) return;
+  const kept = yield* epicPrStep(s);
+  if (!kept && s.promotion?.review_stuck && !s.dry) yield setBatch('promotion.review_stuck=null');
+}
+
+// The epic PR's step; true where `promotion.review_stuck` still stands.
+function* epicPrStep(s) {
   const p = s.promotion ?? {};
   const { epicPr, base, source, repo } = s;
-  if (p.pr == null || !epicPr) return;
+  if (p.pr == null || !epicPr) return false;
   const n = p.pr;
   const link = p.url ?? prLink(repo, n);
-  if (epicPr.unreadable) { yield out(`epic PR #${n}: could not be read; the next pass tries again`); return; }
+  if (epicPr.unreadable) { yield out(`epic PR #${n}: could not be read; the next pass tries again`); return true; }
   if (epicPr.state === 'CLOSED') {
     yield waiting('step', `EPIC PR: #${n} (${base} → ${source}) was closed without merging, so nothing lands on ${source}: reopen it, or open a new one with queue.mjs set-batch promotion=null. ${link}`);
-    return;
+    return false;
   }
   if (epicPr.isDraft) {
     const fb = yield { type: 'feedback', pr: n };
-    if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return; }
+    if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return true; }
     const v = yield { type: 'verdict', fb };
     if (v?.clean) {
       const step = personStep(s, p, yield { type: 'merger' });
@@ -195,21 +207,28 @@ export function* decideEpicPr(s) {
       yield out(`epic PR #${n}: ${why}, so it is out of draft; the merge driver merges it once it is green`);
       return;
     }
-    const c = epicReviewCall(s.bf, { pr: n, head: fb.head }, { alive: s.baseFixLive });
+    let c = epicReviewCall(s.bf, { pr: n, head: fb.head }, { alive: s.baseFixLive });
+    // Out of tries, the person's acceptance of its gaps starts one more (spentReviews), as a try does.
+    const spent = c.call === 'stuck';
+    if (spent && !s.baseFixLive) {
+      const fix = yield* spentReviews(s, p, fb, c, link);
+      if (!fix) return true;
+      c = { call: 'spawn', fix };
+    }
     if (s.baseFixLive && c.call !== 'wait') yield out(`epic PR #${n}: its review try waits on the base conflict fix worker on ${base}`);
     else if (c.call === 'wait') yield out(`epic PR #${n}: review try ${c.try?.try ?? '?'} of ${FIX_TRIES_MAX} is at it (session ${s.bf.running})`);
-    else if (c.call === 'stuck') yield waiting('step', `EPIC PR: #${n} stays draft: ${c.why}. Review it yourself, fix it on ${base}, or post a clean review at its head; it leaves draft once one stands there. ${link}`);
     else if (!s.baseWt) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} waits on the base worktree`);
     else if (s.baseFix || !s.baseFixRoom) yield out(`epic PR #${n}: review try ${c.fix.try} of ${c.fix.of} starts once a worker may (none may this pass: ${s.baseFix ? `the conflict fix on ${base} starts first` : s.noRoom})`);
     else {
       // The read above may be a kept copy from before a verdict was posted at the head, so the reviews are
       // read live before the try: a verdict there it did not hold waits for the next pass to read it.
       const live = yield { type: 'feedback', pr: n, fresh: true };
-      const posted = live && live.head === fb.head && (live.verdict || (live.review && live.review.id !== fb.review?.id));
+      // A try carrying an acceptance follows the unclean verdict at its head, so only a newer review holds it.
+      const posted = live && live.head === fb.head && ((!c.fix.accepted && live.verdict) || (live.review && live.review.id !== fb.review?.id));
       if (!live || live.head !== fb.head || posted) yield out(`epic PR #${n}: no review try this pass: ${!live ? 'its reviews could not be read live' : posted ? `a review verdict is posted at its head ${String(fb.head).slice(0, 12)}, read live` : 'its head moved since it was read'}; the next pass reads it`);
       else yield { type: 'start-try', fix: c.fix };
     }
-    return;
+    return spent;
   }
   // Out of draft: the merge driver's, where config §3 lets one merge and nothing holds it for the person.
   const merger = yield { type: 'merger' };
@@ -231,6 +250,30 @@ export function* decideEpicPr(s) {
 }
 
 const READY_COST = 'Marking it ready starts its one full CI run, so mark it ready once the step is done.';
+
+// A draft epic PR out of review tries: recorded as `promotion.review_stuck`, written only when it changes,
+// and put to the person, unless their comment on the PR accepts every gap its review leaves open and no
+// review try has carried that acceptance yet: then the acceptance is recorded and the try's fix returned,
+// for the step to start as it starts any review try (epicAcceptCall).
+function* spentReviews(s, p, fb, c, link) {
+  const n = p.pr;
+  const accepted = yield { type: 'acceptance', fb };
+  const a = accepted ? epicAcceptCall(s.bf, { pr: n, head: fb.head }, accepted) : null;
+  const go = a?.call === 'spawn';
+  const why = a?.call === 'stuck' ? a.why : c.why;
+  const was = p.review_stuck?.pr === n ? p.review_stuck : null;
+  const rec = { pr: n, head: fb.head, why, tried: c.tried, since: was?.since ?? s.at, ...(go ? { accepted } : {}) };
+  if (!s.dry && JSON.stringify(was) !== JSON.stringify(rec)) yield setBatch(`promotion.review_stuck=${JSON.stringify(rec)}`);
+  if (go) {
+    // The pass claims the try's slot only for an acceptance already recorded when it began (pass.mjs
+    // epicReviewDue), so one recorded this pass starts at the next.
+    const claimed = was?.accepted?.at === accepted.at;
+    yield out(`epic PR #${n}: ${c.why}; ${accepted.by}'s comment at ${accepted.at} accepts ${accepted.gaps.join(', ')}, recorded on the batch, so one more review try reviews its head with those gaps accepted${claimed ? '' : ', from the next pass'}`);
+    return claimed ? a.fix : null;
+  }
+  yield waiting('step', `EPIC PR: #${n} stays draft: ${why}. Review it yourself, fix it on ${s.base}, or post a clean review at its head; it leaves draft once one stands there. A comment from you accepting the gaps its review lists starts one more review try at the next pass. ${link}`);
+  return null;
+}
 
 // The step only a person can take between the epic PR and its merge, or null: no merge driver to merge
 // it, or holds its children carried into the base (said by promotionHoldLine there, so `quiet`).

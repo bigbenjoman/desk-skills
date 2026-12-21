@@ -11,6 +11,7 @@ import { readAgain } from './resources.js';
 import { Icon } from './icons.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
+import { useKept } from './kept.js';
 import { BUTTON, clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 import { WorkerLive } from './workers.jsx';
@@ -154,7 +155,7 @@ function Reason({ lane, text }) {
 }
 
 function Files({ files }) {
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useKept('files-expanded', false);
   const shown = all ? files : files.slice(0, FILES_SHOWN);
   return (
     <Card title={<>Files in scope <span className="font-normal text-muted-fg">· {files.length}</span></>}>

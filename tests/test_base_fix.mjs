@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicAcceptCall, epicTryDue, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -129,6 +129,30 @@ t('DS-508 the review task names its ticket the way every task does', /Your ticke
 t('DS-594 the review task pushes HEAD to the base from its detached worktree', etask.includes('push with git push origin HEAD:refs/heads/feat/x,') && etask.includes('on a detached HEAD at origin/feat/x'), true);
 t('DS-594 both tasks name the push-retry form of that push, in place of the contract\'s branch forms', [task, etask].every((s) => s.includes('run as node ~/.claude/desk/bin/push-retry.mjs origin HEAD:refs/heads/feat/x: it takes the place of the worker contract\'s origin <branch> push forms')), true);
 t('DS-594 the review task\'s sentences are spaced', etask.includes('(Stage 4b). Fix every'), true);
+// Out of review tries, the person's acceptance of the review's gaps gets one more try, once per acceptance.
+const acc = { by: 'me', at: '2026-11-20T11:00:00Z', url: 'https://x/300#c1', gaps: ['AC2', 'AC3'] };
+const ac = epicAcceptCall(twice, { pr: 300, head: H2 }, acc);
+t('DS-1796 AC3 an acceptance once the tries are spent starts one more review try, carrying it', JSON.stringify(ac), JSON.stringify({ call: 'spawn', fix: { kind: 'review', try: 3, of: 3, head: H2, pr: 300, accepted: acc } }));
+const carriedIt = { tries: [...twice.tries, { kind: 'review', try: 3, head: H2, pr: 300, accepted: acc.at }], running: null };
+const spentAcc = epicAcceptCall(carriedIt, { pr: 300, head: '4'.repeat(40) }, acc);
+t('DS-1796 AC3 after the try that carried it, the person again, even at a new head', `${spentAcc.call}: ${spentAcc.why}`, `stuck: no clean review at ${'4'.repeat(12)} after the review try that carried your acceptance of AC2, AC3`);
+t('DS-1796 AC3 a newer acceptance gets its own try', epicAcceptCall(carriedIt, { pr: 300, head: H2 }, { ...acc, at: '2026-11-21T09:00:00Z' }).fix?.try, 4);
+t('DS-1796 AC3 another PR\'s acceptance try is not this one\'s', epicAcceptCall(carriedIt, { pr: 301, head: H2 }, acc).call, 'spawn');
+// The pass claims the try's slot only where one is due (pass.mjs epicReviewDue).
+const draft = { pr: 300, head: H2, state: 'OPEN', isDraft: true };
+t('DS-1796 AC3 an epic review try within its tries is due', epicTryDue(null, draft, null), true);
+t('DS-1796 AC3 negative: once they are spent, with nothing accepted, none is', epicTryDue(twice, draft, null), false);
+t('DS-1796 AC3 a recorded acceptance makes the one more try due', epicTryDue(twice, draft, { pr: 300, accepted: acc }), true);
+t('DS-1796 AC3 negative: not once a try has carried it', epicTryDue(carriedIt, draft, { pr: 300, accepted: acc }), false);
+t('DS-1796 AC3 negative: nor another PR\'s record', epicTryDue(twice, draft, { pr: 299, accepted: acc }), false);
+t('DS-1796 AC3 negative: nor with no PR, a PR not open, out of draft or whose head was not read',
+  [null, { ...draft, state: 'MERGED' }, { ...draft, isDraft: false }, { ...draft, head: null }].map((v) => epicTryDue(null, v, null)).join(), 'false,false,false,false');
+t('DS-1796 AC3 negative: nor while a try of the base runs', epicTryDue({ tries: [], running: { pid: 1 } }, draft, null), false);
+const actx = { ...ectx, fix: ac.fix };
+t('DS-1796 AC3 the briefing says the gaps were accepted, by whom, and how the review records them', epicReviewBrief(actx).includes("me accepted AC2, AC3 on the PR at 2026-11-20T11:00:00Z (https://x/300#c1), so this one more try reviews its head with those gaps accepted: put each in the results file's `accepted` list"), true);
+t('DS-1796 AC3 the ticket makes it a criterion', epicReviewTicket(actx).includes('- The review lists AC2, AC3 as accepted, not as gaps: me accepted'), true);
+t('DS-1796 AC3 the task says so', epicReviewTask(actx).includes('The person accepted AC2, AC3 on the PR, as the briefing says: list them as accepted in the review, not as gaps. Fix every'), true);
+t('DS-1796 AC3 negative: an ordinary try says nothing of an acceptance', [epicReviewBrief(ectx), epicReviewTicket(ectx), epicReviewTask(ectx)].some((s) => /accepted/.test(s)), false);
 // DS-508 AC1, AC6: an epic batch's epic PR is due once every child merged into the base, a ticket held
 // behind the epic itself aside, and again only once a child merges after it.
 const kid = (key, at) => ({ key, state: 'done', result: { pr: 1 }, merged_at: at });
