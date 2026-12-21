@@ -3,6 +3,7 @@
 import { runPhase } from '../desk/bin/pass/run-phase.mjs';
 import { crashedUploadBodies, decideCrashedUploads, withCrashedBodies } from '../desk/bin/pass/crashed-uploads.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -78,10 +79,9 @@ t('a body that could not be read waits for the next pass, naming why',
   t('DS-1821 without §3 pr-images or the person\'s approval, nothing is read or tried', j(run(parked(), cells, { allowed: false })), '[]');
   {
     // Replayed from a state folder on disk, as the pass reads it: <state>/images/SV-1451/ with its four shots.
-    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
+    const { mkdirSync, writeFileSync } = await import('node:fs');
     const { join } = await import('node:path');
-    const state = mkdtempSync(join(tmpdir(), 'ds1821-'));
+    const state = scratch('ds1821-');
     mkdirSync(join(state, 'images', 'SV-1451'), { recursive: true });
     for (const f of [...SV, 'after-profile.txt']) writeFileSync(join(state, 'images', 'SV-1451', f), f);
     const acts = decideCrashedUploads(withCrashedBodies({ ...snap([parked()]), bodies: undefined }, read(cells), state));
