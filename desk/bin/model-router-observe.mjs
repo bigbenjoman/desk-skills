@@ -120,7 +120,7 @@ function starts(state) {
 // ---- observing ----------------------------------------------------------------------------------
 // The skip a start gets before any request, or null.
 function skipOf(start, cfg, dry) {
-  if (start.kind !== 'fresh') return 'not_fresh_local';
+  if (!start.fresh_local) return 'not_fresh_local';
   if (start.outcome !== 'spawned') return 'not_started';
   if (cfg.off) return cfg.off;
   if (dry) return 'dry_run';

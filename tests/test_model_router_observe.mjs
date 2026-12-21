@@ -160,7 +160,7 @@ const lineOf = (U, attempt, slug = 'acme__widgets') => auditLines(slug, U).filte
   t('AC3 ... both recommendations and the configured fallback', [ja.recommendations.fallback, ja.recommendations.control.route, ja.recommendations.jev.route, ja.recommendations.jev.reason],
     [OPUS, OPUS, SONNET, 'rule']);
   t('AC3 ... the assessment status, projection completeness and the launch\'s own fallback code',
-    [ja.assessment.status, ja.projection, ja.launch_fallback, ja.observation, ja.skip], ['assessed', { known: 5, of: 5 }, null, 'observed', null]);
+    [ja.assessment.status, ja.projection, ja.launch_fallback, ja.observation, ja.skip], ['assessed', { known: 5, of: 5 }, 'none', 'observed', null]);
   t('AC3 a start whose worker logged no init: its effective route is unobserved, not its configured one',
     j.find((x) => x.attempt === b).routes.effective, 'unobserved');
   t('AC3 the audit store holds no ticket text, path or key', ['Refund', 'apps/billing', KEY].filter((s) => readFileSync(auditFile('acme__widgets', U), 'utf8').includes(s)), []);
