@@ -17,6 +17,10 @@ import {
   readSubscriptions,
   toolLogins,
 } from './logins.mjs';
+import {
+  markedLines,
+  tailBytes,
+} from './marked-lines.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
@@ -24,7 +28,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readSync,
   readdirSync,
   realpathSync,
   statSync,
@@ -96,23 +99,24 @@ export function logText(path, size, whole = false) {
     if (path.endsWith('.zst')) return zlib.zstdDecompressSync ? zlib.zstdDecompressSync(readFileSync(path)).toString('utf8') : '';
     if (!whole && size > TAIL_BYTES) {
       fd = openSync(path, 'r');
-      const buf = Buffer.alloc(TAIL_BYTES);
-      const n = readSync(fd, buf, 0, TAIL_BYTES, size - TAIL_BYTES);
-      const text = buf.toString('utf8', 0, n);
-      return text.slice(text.indexOf('\n') + 1);
+      const t = tailBytes(fd, size, TAIL_BYTES);
+      try { return t.bytes.toString('utf8', t.bytes.indexOf(10) + 1); } finally { t.done(); }
     }
     return readFileSync(path, 'utf8');
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last.
+// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last. A
+// plain log whose tail holds none is scanned for it a chunk at a time, never read whole.
 const parsed = new Map();
 const PARSED_MAX = 512;
 function readingIn(path, st) {
   const had = parsed.get(path);
   if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
-  if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) reading = lastReading(logText(path, st.size, true), st.mtimeMs);
+  if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) {
+    try { reading = lastReading(markedLines(path, '"rate_limits"').join('\n'), st.mtimeMs); } catch { /* unreadable: no reading */ }
+  }
   parsed.delete(path);
   if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
   parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, reading });

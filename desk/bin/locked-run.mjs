@@ -21,7 +21,7 @@
 // run also logs the most Jest workers its process tree held at one sample, with the test cap.
 import { spawn } from 'node:child_process';
 import { cutText } from './cut-text.mjs';
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bound } from './run-bounds.mjs';
 import { CONFIG_READ, capReach, reachText } from './jest-cap-reach.mjs';
@@ -107,6 +107,14 @@ async function runRecord(lock, ws) {
   } catch { return null; }
 }
 
+// with-lock.sh's /tmp/desk-<pid> TMPDIR link goes when the run ends; a later run sweeps the folder it names.
+function dropShortTmp(wrapper) {
+  const link = `/tmp/desk-${wrapper}`;
+  const cache = process.env.DESK_CACHE_DIR;
+  if (process.env.TMPDIR !== link || !cache) return;
+  try { if (readlinkSync(link) === `${cache}/runs/${wrapper}`) unlinkSync(link); } catch { /* gone already */ }
+}
+
 // Runs `ws` as a child with this process's stdio and the lock's descriptor (fd 9, where flock holds
 // it), so the child keeps the lock if this process is killed, passing signals on, and records it as
 // running and then closed (runRecord). With `peak` it also samples the guest's used memory until it
@@ -117,6 +125,7 @@ async function runMeasured(lock, ws, peak) {
   // that on makes spawn fail with EBADF before the command runs.
   const fd9 = process.env.DESK_RUN_FD9 === '1';
   delete process.env.DESK_RUN_FD9;
+  const wrapper = Number(process.env.DESK_RUN_RECORD) || process.pid;
   const stdio = ['inherit', 'inherit', 'inherit', ...(fd9 ? [null, null, null, null, null, null, 9] : [])];
   const every = whole(process.env.DESK_PEAK_SAMPLE_MS) ?? 1000;
   const t0 = Date.now();
@@ -141,6 +150,7 @@ async function runMeasured(lock, ws, peak) {
   });
   if (timer) clearInterval(timer);
   child = null;
+  dropShortTmp(wrapper);
   close?.(code, Math.round((Date.now() - t0) / 1000));
   if (!peak) return code;
   if (timer) sample();
@@ -170,9 +180,9 @@ async function cli(argv) {
   let out = r.words;
   if (r.env && lock === 'test' && !process.env.JEST_WORKER_CAP) {
     out = ['env', `JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}`, ...out];
-    const drops = capReach(ws);
+    const drops = capReach(ws, { cap: r.env.JEST_WORKER_CAP });
     console.error(`with-lock.sh: set JEST_WORKER_CAP=${r.env.JEST_WORKER_CAP}, the test cap, as ${r.why}; ${drops.length
-      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ}`}`);
+      ? `JEST_WORKER_CAP will not reach Jest: ${reachText(drops)}` : `a Jest config reads it as ${CONFIG_READ} or sets maxWorkers at or under it`}`);
   }
   process.stdout.write(out.map((w) => `${w}\0`).join(''));
   return 0;

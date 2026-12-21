@@ -3,12 +3,16 @@
 import { fixClass } from '../desk/bin/failure-class.mjs';
 import {
   applyFix,
+  recordPosted,
   scopeOutside,
   triageTitle,
 } from '../desk/bin/pass/fix-tries-run.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -20,10 +24,10 @@ const HEAD = 'b'.repeat(40);
 
 // The context pass.mjs builds, as far as applyFix reads it: queue writes, requeues, gh calls and wait
 // lines go to lists the test reads; the base is green, the disk has room and the failure-class lever is off.
-const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' } } = {}) => {
+const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' }, live = {} } = {}) => {
   const log = { q: [], run: [], sh: [], waits: [], wrote: [] };
   const ctx = {
-    state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null,
+    state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null, queue: () => ({ tickets: live }),
     out: [], report: { recovered: [] }, baseRedHeld: [], stuckWaits: [], frozen: { prs: [], why: null }, outageHeld: null,
     E: { adoptedTicketless: () => false },
     q: (...args) => { log.q.push(args); return ''; },
@@ -102,6 +106,34 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('recorded at the head', j(tk.base_refresh), j({ head: HEAD, at: AT, ok: true, checks: ['tests'] }));
 }
 
+// DS-1781 AC1: a fix try queued on the ticket since the pass read it (the person's `fix`, made while the
+// pass ran) is left to that try: no stuck record, no try of the pass's over it, and the spawn starts it.
+{
+  const person = { kind: 'feedback', person: true, try: 3, of: 3, head: HEAD, what: 'review feedback: sent back by the person for one more try', at: '2026-12-08T11:59:00.000Z' };
+  const read = ticket({ fix: { kind: 'feedback', try: 2, at: '2026-12-08T10:00:00.000Z', finished: '2026-12-08T11:00:00.000Z' } });
+  const stuck = { call: 'stuck', feedback: true, why: 'review feedback still open after 2 fix tries: 1 unresolved thread' };
+  const sentSince = fakeCtx({ live: { 'K-2': { ...read, state: 'triaged', fix: person } } });
+  const r = applyFix(sentSince.ctx, read, 702, HEAD, stuck);
+  t('DS-1781 AC1 a stuck call read before the person\'s try was queued writes nothing and is no STUCK line', j([r, sentSince.log.q, sentSince.log.waits]), j([undefined, [], []]));
+  t('DS-1781 AC1 and the report says the try queued for it is left to start', sentSince.ctx.out[0], `fix tries: PR #702 (K-2) is left to the fix try queued for it (${person.what}), which the spawn starts`);
+  const over = fakeCtx({ live: { 'K-2': { ...read, state: 'triaged', fix: person } } });
+  applyFix(over.ctx, read, 702, HEAD, { call: 'requeue', fix });
+  t('DS-1781 AC1 nor is a try of the pass\'s written over it', j([over.log.q, over.log.run]), j([[], []]));
+  // Read between the write of the person's try and its requeue: the read holds the try, unstarted.
+  const between = { ...read, fix: person };
+  const mid = fakeCtx({ live: { 'K-2': between } });
+  applyFix(mid.ctx, between, 702, HEAD, stuck);
+  t('DS-1781 AC1 a read holding the person\'s unstarted try is left to it too', j([mid.log.q, mid.log.waits]), j([[], []]));
+  const own = fakeCtx({ live: { 'K-2': read } });
+  applyFix(own.ctx, read, 702, HEAD, stuck);
+  t('DS-1781 a ticket the queue holds as the pass read it is stuck as before', own.log.waits[0]?.[1], 'K-2: STUCK — PR #702: review feedback still open after 2 fix tries: 1 unresolved thread');
+  // Left on a done ticket past the send window, its requeue never came: nothing starts it, so it is no hold.
+  const orphan = { ...read, fix: { ...person, at: '2026-12-08T11:00:00.000Z' } };
+  const left = fakeCtx({ live: { 'K-2': orphan } });
+  applyFix(left.ctx, orphan, 702, HEAD, stuck);
+  t('DS-1781 a person\'s try left unrequeued on a done ticket holds nothing', left.log.waits[0]?.[1], 'K-2: STUCK — PR #702: review feedback still open after 2 fix tries: 1 unresolved thread');
+}
+
 // The widening reads: the PR's files outside its triaged scope, and the ticket's title, from its triage record.
 {
   mkdirSync(join(T, 'triage'), { recursive: true });
@@ -131,6 +163,28 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1567 AC2 held on a called job the driver does not hold, it keeps its own line', held(['base tests / plan']), own);
   t('DS-1567 AC2 and on a check of another caller, the same', held(['tests', 'security / tests']), own);
   t('DS-1567 AC6 red beside it on a check a person clears, it keeps its own line', held(['base tests / tests'], { theirs: ['Flows image'] }), own);
+}
+
+// DS-1668 (review round 4, F1): the verdict a live read finds at a ready PR's head before a review try is
+// recorded at that head, so reviewTry sends it no try on the next pass; a cloud session's is enrolled for
+// its shadow review as atHead enrols one, and a verdict for another head records nothing.
+{
+  const OLD = 'c'.repeat(40);
+  const verdict = (sha, login, more = {}) => ({ id: `R-${login}`, author: { login }, commit: { oid: sha }, ...more,
+    body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\n**desk-review, round 1: clean at \`${sha.slice(0, 7)}\`**` });
+  const payload = (...nodes) => ({ data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes } } } } });
+  const record = (tk, p) => {
+    const log = { verdicts: [], shadows: [] };
+    const ctx = { conflictHandle: 'me', recordVerdict: (...a) => log.verdicts.push(a), enrollShadow: (key, pr, head, reviews, handle) => log.shadows.push([key, pr, head, reviews.length, handle]) };
+    return j([recordPosted(ctx, tk, { pr: 702, head: HEAD }, p), log.verdicts, log.shadows]);
+  };
+  t('DS-1668 F1 a verdict the handle posted at the head is recorded there as a local one', record(ticket(), payload(verdict(HEAD, 'me'))), j([true, [['K-2', 702, HEAD, 'local']], []]));
+  const cloud = ticket({ location: 'cloud', cloud: { pr: 702, head: HEAD, opener: 'cloud-bot' } });
+  t('DS-1668 F1 a cloud session\'s, under the login that opened its PR, as a cloud one, enrolled for its shadow review',
+    record(cloud, payload(verdict(HEAD, 'cloud-bot'))), j([true, [['K-2', 702, HEAD, 'cloud']], [['K-2', 702, HEAD, 1, ['me', 'cloud-bot']]]]));
+  t('DS-1668 F1 a verdict for an older head records nothing', record(ticket(), payload(verdict(OLD, 'me'))), j([false, [], []]));
+  t('DS-1668 F1 nor does one another login posted', record(ticket(), payload(verdict(HEAD, 'stranger'))), j([false, [], []]));
+  t('DS-1668 F1 nor a payload with no reviews', record(ticket(), {}), j([false, [], []]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

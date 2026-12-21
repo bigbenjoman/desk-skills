@@ -252,6 +252,7 @@ import {
   readJsonSeen,
   triageEnd,
 } from './desk-q-seen.mjs';
+import { stateFolderStamp } from './desk-q-stamp.mjs';
 import {
   readsKey,
   saveReads,
@@ -259,6 +260,7 @@ import {
   viewKey,
 } from './desk-q-start.mjs';
 import {
+  draftRerunTail,
   onTestLock,
   readyWaits,
 } from './desk-q-waits.mjs';
@@ -320,10 +322,10 @@ import {
   LeaseStoreError,
   RESET_COMMAND,
   forceReleaseCommand,
+  heldLog,
   kindMode,
   overdue,
   peek,
-  readLog,
   trialOf,
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
@@ -1157,11 +1159,8 @@ export function draftConflictGone(t) {
 function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   const u = t.undraft;
   if (heldDraft(t)) return needs({ code: 'held' }, ['held by you in draft', null], [' · undraft it to release it', null]);
-  // A check stuck pending: its job re-run, or its run cancelled so the next pass re-runs it.
-  if (u?.call === 'cancel') return merging(['draft', null], [' · stuck check\'s run cancelled to re-run it, out of draft once green', null]);
-  if (u?.call === 'rerun' && /so that job is re-run$/.test(u.why ?? '')) return merging(['draft', null], [' · stuck job re-run, out of draft once green', null]);
-  if (u?.call === 'rerun' && /failed on a GitHub read error/.test(u.why ?? '')) return merging(['draft', null], [' · state check re-run once after a GitHub read error, out of draft once green', null]);
-  if ((u?.call === 'rerun' || (u?.call === 'wait' && /^checks re-run/.test(u.why ?? ''))) && /ended by the runner/.test(u.why ?? '')) return merging(['draft', null], [' · checks the runner ended re-run once, out of draft once green', null]);
+  // A check stuck pending, rate-limited, or ended by the runner or a GitHub read error, re-run once (desk-q-waits.mjs).
+  if (draftRerunTail(u)) return merging(['draft', null], [draftRerunTail(u), null]);
   // Checks whose failed logs name no file the PR changes are re-run once before any fix worker
   // (fix-tries.mjs classedRerun), after the rest of their run finishes: the ticket waits on them, not on a
   // worker, so it reads as on checks rather than merging.
@@ -1469,12 +1468,11 @@ export function modelRepos(wire) {
   });
 }
 
-// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
-// folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
-// *.log) and the read-only clones (ref/) are left out (quietStateName): workers write them all the time.
-// The stamp's walk, written once: it yields each ['stat' | 'readdir', path] it needs and is sent the
-// answer, or an Error, so stateStamp answers it synchronously and stateStampAsync without blocking.
+// What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only once it
+// changes: the repos' configs, the upload queue, the machine profile, each batch's queue folder with every entry in it,
+// and its state folder as desk-q-stamp.mjs stamps it. Logs and ref/ are left out (quietStateName): workers write them all the
+// time. The walk, written once, yields each ['stat' | 'readdir', path] and is sent the answer, or an Error, so stateStamp
+// answers it synchronously and stateStampAsync without blocking.
 function* stampOf(path, depth, out) {
   const st = yield ['stat', path];
   if (st instanceof Error) { out.push(`${path} -`); return; }
@@ -1489,7 +1487,7 @@ function* stampWalk() {
   yield* stampOf(repos, 2, out);
   const slugs = yield ['readdir', repos];
   for (const slug of slugs instanceof Error ? [] : slugs.sort()) {
-    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stampOf(b.state, 1, out); }
+    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stateFolderStamp(b.state, out, stampOf); }
   }
   yield* stampOf(uploadQueueFile(), 0, out);
   yield* stampOf(machineProfilePath(), 0, out);
@@ -4544,9 +4542,9 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 // its code, and so its figures and rules, stay that release's until it starts again. `installed` is the
 // installed commit, shortened when it is a sha; `plain`, for text that has no r key.  -> note lines
 const STALE_TAG = '▲ desk';
+export const shortRelease = (r) => { const c = String(r); return /^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c; }; // cut-ok: a sha
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
-  const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
+  const text = `desk updated to ${shortRelease(installed)} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
@@ -5003,7 +5001,7 @@ function leaseNotes(repos, now) {
     for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
-  try { log = heldFile(['lease log'], () => readLog()); } catch (e) { broken(e, false); return { warn, trial }; }
+  try { log = heldLog(); } catch (e) { broken(e, false); return { warn, trial }; }
   const t = trialOf(log);
   for (const k of LEASE_KINDS) {
     let mode;
@@ -5174,8 +5172,7 @@ export function shortLine(line, width) {
 // A repo screen's first header line: what needs the user, each state's count in its colour, then
 // the merged tickets left off the list, then each merge driver running: its age and the last line it logged.
 const DRIVER_LAST_W = 100;
-function countsLine(r, now = Date.now()) {
-  const nc = needsCount(r);
+function countsLine(r, now = Date.now(), nc = needsCount(r)) {
   const segs = needsYou(nc.shown, checksOf(nc));
   // Running tickets in a cloud session are told apart from the local ones: they take no local slot.
   const cloud = cloudRunning(r);
@@ -5289,9 +5286,9 @@ export function startHold(r, t) {
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
   const more = (busy, of) => (ahead && busy < of ? `, ${ahead} ahead` : '');
-  const busy = workersRunning(r), { n: slots, yielded } = slotPlan(r);
-  // A batch of higher Batch priority taking the free machine slots first is named, not a full batch.
-  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (a batch of higher Batch priority takes the free ones first${more(busy, slots)})` };
+  const busy = workersRunning(r), { n: slots, yielded, firstBy } = slotPlan(r), turn = firstBy === 'turn';
+  // A batch of higher Batch priority, or another repo that has waited longer, taking the free machine slots first is named, not a full batch.
+  if (busy + ahead >= slots && yielded > 0) return { kind: 'slot', text: `waits for a machine slot (${turn ? 'another repo that has waited longer for one takes the next first' : 'a batch of higher Batch priority takes the free ones first'}${more(busy, slots)})` };
   if (busy + ahead >= slots) return { kind: 'slot', text: `waits for a worker (${busy} of ${slots} busy${more(busy, slots)})` };
   // Every repo's workers count against the machine cap, so a batch with free slots can still wait. A
   // batch with no passes waits for those first, which readyWhy says.
@@ -5335,17 +5332,17 @@ const othersOf = (r) => {
   const all = everyBatch(), self = resolve(r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue);
   return all.error ? [{ slug: r.slug, error: all.error }] : all.filter((o) => o.path !== self).map((o) => o.b);
 };
-// With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
-// takes the free machine slots first, as the pass's plan yields them (`yielded`).
-//   -> { n, yielded }
+// With borrowing off too, a live batch below its own number with ready tickets, of higher Batch priority or
+// another repo's with an older last start, takes the free machine slots first, as the pass's plan yields
+// them (`yielded`; `firstBy` says which). -> { n, yielded, firstBy }
 export const slotPlan = (r) => {
   const on = borrows(r) && r.cap != null;
   const machine = machineCap();
   const busy = workersRunning(r);
-  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug });
+  const plan = borrowPlan({ on, share: r.workers, cap: r.cap, running: busy, wanted: Infinity, others: machine == null && !on ? [] : othersOf(r), machine, priority: repoPriority(r.slug), slug: r.slug, last: r.q?.last_start ?? null });
   const yielded = ('yielded' in plan ? plan.yielded : 0) ?? 0;
   const n = yielded > 0 ? busy + plan.slots : on ? Math.max(r.workers, busy + plan.slots) : r.workers;
-  return { n: Math.min(n, capNow(r) ?? Infinity), yielded };
+  return { n: Math.min(n, capNow(r) ?? Infinity), yielded, ...(yielded > 0 && 'firstBy' in plan && plan.firstBy ? { firstBy: plan.firstBy } : {}) };
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
@@ -5715,9 +5712,9 @@ export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', '
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 // needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
 // held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row.
-export function needsGroups(r) {
-  const nc = needsCount(r), asked = new Set(nc.rows), behind = new Set(nc.stepRows);
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
+export function needsGroups(r, nc = needsCount(r)) {
+  const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
   return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
 }
 
@@ -5800,13 +5797,14 @@ export function tookHead(r, now) {
   return [`Desk took for you (last 24 h) · ${calls.length}`,
     ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
-function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false } = {}) {
+// The header and every section draw from one needsCount, `needs` where the caller has read it (repoJson).
+function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
+  const nc = needs ?? needsCount(r);
   if (!r.q) {
     const setUp = `${r.name} · set up, no autopilot batch yet · ${capText(r)} · ports ${r.claim.port}–${r.claim.last}`;
     // A session's asks need the person with no batch yet: each is a row, as in a batch's Queue.
-    const nc = needsCount(r);
     /** @type {[name: string, k: string, xs: any[]][]} */
     const both = [['Needs you', 'needs', nc.items], ['Put off', PUT_OFF, nc.offItems]];
     const groups = both.filter(([, , xs]) => xs.length);
@@ -5825,7 +5823,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now),
+    countsLine(r, now, nc),
     ...personHead(r),
     ...capHead(),
     ...cloudCapHead(r),
@@ -5850,7 +5848,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  const { nc, gk } = needsGroups(r);
+  const { gk } = needsGroups(r, nc);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.

@@ -1,15 +1,28 @@
 // suite: desk-q says when desk is installed at another release than the one it started on (issue-1918)
 // layer: L2
-// covers: desk/bin/desk-q.mjs desk/bin/installed.mjs
+// covers: desk/bin/desk-q.mjs desk/bin/desk-q-restart.mjs desk/bin/desk-q-run.mjs desk/bin/installed.mjs
 // The real interactive() on injected input and output, loaded from a release folder of a throwaway desk
 // home (relA: desk-q.mjs copied, so it knows its own folder, every other file linked). The installed
 // release is then switched to relB as install.sh leaves it (`current` and installed.json), and back.
+import { scratch } from './scratch.mjs';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -92,7 +105,7 @@ const frames = () => output.buf.split('\x1b[H').length - 1;
 const frameAt = (i) => (output.buf.split('\x1b[H')[i] ?? '').replace(ANSI, '').split('\r\n');
 const last = () => frameAt(frames());
 const said = { exit: [], restart: 0 };
-const ui = Q.interactive({ input, output, exit: (c) => said.exit.push(c), restart: () => { said.restart++; }, opener() {}, refreshMs: REFRESH, probeMs: 600000,
+const ui = Q.interactive({ input, output, exit: (c) => said.exit.push(c), restart: () => { said.restart++; }, opener() {}, refreshMs: REFRESH, probeMs: 600000, idleMs: 1e9,
   probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }) });
 await sleep(REFRESH * 3);
 t('on the installed release Home has no note', last().some((l) => l.includes('desk updated')), false);
@@ -187,10 +200,171 @@ f = await until((x) => x.some((l) => l.includes('┌──')));
 t('DS-1421 AC2 rho\'s dropdown is open', f.some((l) => l.includes('┌──')), true);
 await sleep(REFRESH * 3);
 input.write('R');
-await sleep(20);
+for (let i = 0; i < 1500 && !said.restart; i++) await sleep(20);
 t('DS-1421 AC2 R restarts it on the installed release', `${said.restart} ${said.exit.length}`, '1 0');
 t('AC1 having left the full screen first', output.buf.endsWith(Q.LEAVE_SCREEN), true);
 
 ui.finish(0);
+
+// DS-1640: an open screen restarts on a newer installed release by itself once idle, handing the new one
+// its place, view, selection and filters; one that cannot start leaves it running, saying why.
+const { checkInstalled } = await import(join(BIN, 'desk-q-run.mjs'));
+const IDLE = 300;
+function screenOf(opts = {}) {
+  const inp = new PassThrough();
+  Object.assign(inp, { isTTY: true, setRawMode() {} });
+  const out = { buf: '', columns: 160, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const s = { input: inp, output: out, restarts: [], exits: [], checks: 0 };
+  s.frames = () => out.buf.split('\x1b[H').length - 1;
+  s.last = () => (out.buf.split('\x1b[H')[s.frames()] ?? '').replace(ANSI, '').split('\r\n');
+  s.ui = Q.interactive({ input: inp, output: out, exit: (c) => s.exits.push(c), restart: (state) => { s.restarts.push(state); }, opener() {}, refreshMs: REFRESH, probeMs: 600000,
+    probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), idleMs: IDLE, restartCheck: (done) => { s.checks++; checkInstalled(done); }, ...opts });
+  return s;
+}
+const waitFor = async (pred, ms = 30000) => { for (const end = Date.now() + ms; !pred() && Date.now() < end;) await sleep(20); return pred(); };
+const sel = (s) => (s.last().find((l) => l.startsWith('›')) ?? '').slice(2).trim().split(/\s+/)[0];
+
+// relB installed: on rho's Timeline with parked dates on (c), then a command being typed for longer than
+// the idle time, which holds the restart until esc.
+const PARKED_ON = 'Tickets that need your answer dated at the next check-in · c to undo';
+const a = screenOf();
+await sleep(REFRESH * 3);
+a.input.write(':rho\r');
+await sleep(REFRESH);
+a.input.write('2');
+await sleep(REFRESH);
+a.input.write('c');
+await sleep(REFRESH);
+a.input.write(':');
+await sleep(IDLE * 3);
+t('DS-1640 AC1 no restart while a command is typed', `${a.checks} ${a.restarts.length}`, '0 0');
+a.input.write('\x1b');
+await sleep(REFRESH);
+const before1640 = a.last();
+t('DS-1640 AC1 no restart while keys come within the idle time', `${a.checks} ${a.restarts.length}`, '0 0');
+await waitFor(() => a.restarts.length > 0);
+const state = a.restarts[0];
+t('DS-1640 AC1 idle with relB installed, it restarts once, without exiting', `${a.restarts.length} ${a.exits.length}`, '1 0');
+t('DS-1640 AC1 having left the full screen first', a.output.buf.endsWith(Q.LEAVE_SCREEN), true);
+t('DS-1640 AC1 it hands over its place and view', `${state?.view?.kind} ${state?.view?.slug} ${state?.tab}`, `repo ${SLUG} timeline`);
+t('DS-1640 AC1 and its filters, parked dates on', state?.checkin, true);
+
+// The new desk-q, given that state, opens where the old one was: same breadcrumb, same keys, same selection.
+const b = screenOf({ resume: JSON.parse(JSON.stringify(state)), idleMs: 1e9 });
+await sleep(REFRESH * 3);
+const crumb = (f) => f[0].replace(/ · \d\d:\d\d$/, '');
+t('DS-1640 AC1 the restarted screen keeps the place', crumb(b.last()), crumb(before1640));
+t('DS-1640 AC1 and the view (its keys)', b.last().at(-1), before1640.at(-1));
+t('DS-1640 AC1 and its filters: parked dates still on, as the old screen showed', `${before1640.some((l) => l.includes(PARKED_ON))} ${b.last().some((l) => l.includes(PARKED_ON))}`, 'true true');
+b.input.write('\x1b');
+await sleep(REFRESH);
+t('DS-1640 AC1 and esc goes back home from it', crumb(b.last()), 'desk-q');
+b.ui.finish(0);
+
+// The selection: rho given a second ticket, its Queue (the Timeline lists no rows before a ship estimate)
+// with the selection moved off the first row; idle, it restarts, and the new screen selects the same row.
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
+  tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() },
+    'R-2': { key: 'R-2', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 1800000).toISOString() } } }));
+const a2 = screenOf();
+await sleep(REFRESH * 3);
+a2.input.write(':rho\r');
+await sleep(REFRESH * 2);
+const firstRow = sel(a2);
+a2.input.write('\x1b[B');
+await sleep(REFRESH * 2);
+const moved = sel(a2);
+t('DS-1640 AC1 the selection has moved off the Queue\'s first row', `${firstRow !== '' && moved !== '' && moved !== firstRow}`, 'true');
+await waitFor(() => a2.restarts.length > 0);
+t('DS-1640 AC1 idle, that screen restarts too', `${a2.restarts.length} ${a2.exits.length}`, '1 0');
+const b2 = screenOf({ resume: JSON.parse(JSON.stringify(a2.restarts[0] ?? {})), idleMs: 1e9 });
+await sleep(REFRESH * 3);
+t('DS-1640 AC1 and the restarted screen keeps the selection', sel(b2), moved);
+b2.ui.finish(0);
+
+// relC installed, a release whose desk-q cannot start: idle, the check fails, the screen stays open on
+// relA and says why on its status line, and does not try relC again until R.
+const C = 'c'.repeat(40);
+const relC = join(H, 'releases', 'relC', 'bin');
+mkdirSync(relC, { recursive: true });
+for (const f of readdirSync(BIN)) if (f !== 'desk-q.mjs') symlinkSync(join(BIN, f), join(relC, f));
+writeFileSync(join(relC, 'desk-q.mjs'), "throw new Error('relC is broken');\n");
+writeFileSync(join(H, 'releases', 'relC', 'release.json'), JSON.stringify({ commit: C, release: 'relC' }));
+install('relC', C);
+const FAILED = 'Could not restart on desk ccccccc: Error: relC is broken. This desk-q keeps running on the release it started on; R tries again.';
+const shows = (s) => s.last().join(' ').replace(/\s+/g, ' ').includes(FAILED);
+const c = screenOf();
+await waitFor(() => shows(c));
+t('DS-1640 AC2 a release that cannot start: the status line says why', shows(c), true);
+t('DS-1640 AC2 and it keeps running, neither restarting nor exiting', `${c.restarts.length} ${c.exits.length}`, '0 0');
+await sleep(IDLE * 3);
+// An idle tick draws nothing (DS-1639), so "keeps drawing" is a later queue change reaching rho's Queue.
+const lists = (key) => c.last().some((l) => new RegExp(`\\b${key}\\b`).test(l));
+c.input.write(':rho\r');
+await waitFor(() => lists('R-2'), 5000);
+const drawn = c.frames();
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
+  tickets: { 'R-1': { key: 'R-1', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 3600000).toISOString() },
+    'R-2': { key: 'R-2', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 1800000).toISOString() },
+    'R-3': { key: 'R-3', state: 'triaged', open_questions: 0, lane: 'A', added_at: new Date(NOW - 900000).toISOString() } } }));
+t('DS-1640 AC2 it keeps drawing: a later queue change reaches the screen', `${await waitFor(() => lists('R-3'), 5000)} ${c.frames() > drawn}`, 'true true');
+c.input.write('\x1b');
+await sleep(REFRESH * 2);
+t('DS-1640 AC2 an idle moment does not try the same release again', c.checks, 1);
+c.input.write('R');
+await waitFor(() => c.checks === 2 && shows(c));
+t('DS-1640 AC2 R tries again, and says why again', `${c.checks} ${shows(c)} ${c.restarts.length} ${c.exits.length}`, '2 true 0 0');
+c.ui.finish(0);
+
+// A release whose check passes but whose desk-q crashes as its screen opens: the old desk-q starts its own
+// release again (restartInstalled), handing it the state and the crash, and that screen opens where it was,
+// says why on its status line, and an idle moment does not try that release again.
+const { restartInstalled, START_MS } = await import(join(BIN, 'desk-q-run.mjs'));
+const CRASH = join(T, 'crash.mjs'), OWN = join(T, 'own.mjs'), QUIT = join(T, 'quit.mjs'), GOT = join(T, 'own.json');
+writeFileSync(CRASH, "process.stderr.write('Error: cannot read the queue\\n    at load (x.mjs:1:1)\\n'); process.exit(1);\n");
+writeFileSync(QUIT, 'process.exit(0);\n');
+writeFileSync(OWN, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(GOT)}, JSON.stringify({ resume: JSON.parse(process.env.DESK_Q_RESUME), args: process.argv.slice(2) }));\nprocess.exit(7);\n`);
+const handOver = (installed, clock = Date.now) => new Promise((res) => { restartInstalled(['rho'], state, C, { installed, own: OWN, exit: res, clock }); });
+const code = await handOver(CRASH);
+const got = JSON.parse(readFileSync(GOT, 'utf8'));
+t('DS-1640 AC2 a desk-q that crashes as it starts: the old one starts its own release again, ending with its code', code, 7);
+t('DS-1640 AC2 with the same arguments and state', `${got.args.join(' ')} ${got.resume.view?.slug} ${got.resume.tab}`, `rho ${SLUG} timeline`);
+t('DS-1640 AC2 and the release that crashed, with why', JSON.stringify(got.resume.failed), JSON.stringify({ on: C, why: 'Error: cannot read the queue' }));
+rmSync(GOT);
+t('DS-1640 AC2 q on the new desk-q ends the old one too, starting nothing', `${await handOver(QUIT)} ${readdirSync(T).includes('own.json')}`, '0 false');
+const INT = join(T, 'interrupt.mjs');
+writeFileSync(INT, 'process.exit(130);\n');
+t('DS-1640 AC2 Ctrl-C on the new desk-q as it starts is not a crash: it ends the old one too, starting nothing', `${await handOver(INT)} ${readdirSync(T).includes('own.json')}`, '130 false');
+// The reason is read once its stderr has closed, not on its exit: half a megabyte of output before it still ends with it.
+const LOUD = join(T, 'loud.mjs');
+writeFileSync(LOUD, "process.stderr.write(' '.repeat(512 * 1024) + '\\nError: the last line of a long report\\n', () => process.exit(1));\n");
+await handOver(LOUD);
+t('DS-1640 AC2 a crash with a long report: the reason is its last error line', JSON.parse(readFileSync(GOT, 'utf8')).resume.failed.why, 'Error: the last line of a long report');
+rmSync(GOT);
+let ticks = 0;
+const late = await handOver(CRASH, () => (ticks++ ? START_MS : 0));
+t('DS-1640 AC2 a crash once it has run past START_MS ends the old one with its code', `${late} ${readdirSync(T).includes('own.json')}`, '1 false');
+
+const failedState = JSON.parse(JSON.stringify({ ...state, failed: got.resume.failed }));
+const CRASHED = 'Could not restart on desk ccccccc: Error: cannot read the queue. This desk-q keeps running on the release it started on; R tries again.';
+const e = screenOf({ resume: failedState });
+await waitFor(() => e.frames() > 2);
+t('DS-1640 AC2 the screen opened again keeps the place', crumb(e.last()), crumb(before1640));
+t('DS-1640 AC2 and says why on its status line', e.last().join(' ').replace(/\s+/g, ' ').includes(CRASHED), true);
+await sleep(IDLE * 3);
+t('DS-1640 AC2 and an idle moment does not try that release again', `${e.checks} ${e.restarts.length} ${e.exits.length}`, '0 0 0');
+e.ui.finish(0);
+
+// relB installed again: R pressed while an idle moment's check is still running restarts once that check passes.
+install('relB', B);
+let held = null;
+const d = screenOf({ restartCheck: (done) => { held = done; } });
+await waitFor(() => held);
+d.input.write('R');
+await sleep(REFRESH * 2);
+t('DS-1640 AC1 R during an idle check says it is checking, and waits for it', `${d.last().join(' ').includes('Checking that desk bbbbbbb starts')} ${d.restarts.length}`, 'true 0');
+held({ ok: true, why: null });
+await waitFor(() => d.restarts.length > 0, 2000);
+t('DS-1640 AC1 and restarts once it passes, though a key just came', `${d.restarts.length} ${d.exits.length}`, '1 0');
 console.log(fails ? `${fails} checks did not pass` : 'all desk-q release checks passed');
 process.exit(fails ? 1 : 0);

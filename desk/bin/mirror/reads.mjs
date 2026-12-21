@@ -144,7 +144,7 @@ export function threadsRead(repo, n, opts = {}) {
 }
 
 const login = (l) => (l ? { login: l } : null);
-const reviewNode = (r) => ({ id: r.id, author: login(r.author), body: r.body ?? '', state: r.state, submittedAt: r.submitted_at ?? null, commit: r.commit ? { oid: r.commit } : null });
+const reviewNode = (r) => ({ id: r.id, author: login(r.author), authorAssociation: r.association ?? '', body: r.body ?? '', state: r.state, submittedAt: r.submitted_at ?? null, commit: r.commit ? { oid: r.commit } : null });
 const threadNode = (t) => ({
   id: t.id, isResolved: !!t.resolved, path: t.path ?? null, line: t.line ?? null, originalLine: t.original_line ?? null,
   comments: { nodes: t.first ? [{ author: login(t.first.author), body: t.first.body ?? '',

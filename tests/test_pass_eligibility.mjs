@@ -1,7 +1,18 @@
 // suite: pass phase: eligibility, the batch budget and slots (the candidates, what holds every spawn, the slot count)
 // layer: L1
-import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { PACE_HELD, decideEligibility, decideSlots, expediteLine, ticketSlotsOf, toResume, toHandoff } from '../desk/bin/pass/eligibility.mjs';
+import {
+  PACE_HELD,
+  decideEligibility,
+  decideSlots,
+  expediteLine,
+  ticketSlotsOf,
+  toHandoff,
+  toResume,
+} from '../desk/bin/pass/eligibility.mjs';
+import {
+  runPhase,
+  runSteps,
+} from '../desk/bin/pass/run-phase.mjs';
 import {
   frontHeldWhy,
   frontSlotLedger,
@@ -237,7 +248,7 @@ function slots(s) {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slots(slotsSnap(e, { machineCap: 4, machineProfiled: true, otherRepos: [{ slug: 'o__r', batch: null, error: 'bad JSON' }], repoCaps: { o__r: 3 } }));
   t('AC5 an unreadable queue counts at its repo\'s cap', s.machineLine,
-    'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1');
+    'machine budget: 3 of the machine\'s 4 worker(s) running across every repo; o/r\'s queue cannot be read (bad JSON), so it counts at its cap of 3 workers: starting at most 1; the next free machine slot is held for this batch');
   t('AC5 and the slots are what is left of the machine', s.slots, 1);
 }
 // issue-1938: another repo's blind audits and shadow reviews (repoSides) count against the machine's cap.
@@ -263,7 +274,7 @@ function slots(s) {
   const shared = slots(slotsSnap(e, { repoBatches: [sibling] }));
   t('under the lock, the repo\'s cap is shared with its sibling', j([shared.slots, shared.repo.room]), j([2, 2]));
   const base = slots(slotsSnap(eligibility(snap({})), { machineCap: 1, machineProfiled: true, baseWanted: true, otherRepos: [{ slug: 'x', batch: null, q: { tickets: { Z: { state: 'running' } } } }] }));
-  t('a base worker with no ticket still wants its one slot', base.machineLine.endsWith(': the machine is at its cap, so nothing starts this pass'), true);
+  t('a base worker with no ticket still wants its one slot', base.machineLine.endsWith(': the machine is at its cap, so nothing starts this pass; the next free machine slot is held for this batch'), true);
   // DS-1034 AC1: a conflict the sync meets later in the pass wants its slot under the shared repo cap,
   // though no ticket is spawnable and the gate has not failed.
   const idle = slots(slotsSnap(eligibility(snap({})), { repoBatches: [sibling] }));
@@ -275,7 +286,7 @@ function slots(s) {
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
   const s = slotsSnap(e, { concurrency: 1, borrowOn: true, machineCap: 4 });
-  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null }, slots: 0, plain: 0 }));
+  t('a live base conflict fix in a batch of 1 holds its one worker', j(ticketSlotsOf(s, 1, { baseFixLive: true, baseFixOn: true })), j({ workers: 1, plan: { slots: 0, own: 0, borrow: 0, line: null, next: 'the next free machine slot is held for this batch' }, slots: 0, plain: 0 }));
   t('with none, a ticket takes the slot', ticketSlotsOf(s, 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
   t('the ticket slots are never above the pass\'s', ticketSlotsOf(slotsSnap(e), 1, { baseFixLive: false, baseFixOn: false }).slots, 1);
 }
@@ -574,6 +585,17 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('DS-1512 AC2 a worker count of 0 is still a pause', full({ concurrency: 0, running: 0 }).slots, 0);
   // With a slot free it takes that one, and gets no second.
   t('DS-1512 AC2 with an own slot free it takes that one', j([full({ running: 1 }).slots, full({ running: 1 }).expedite]), j([1, null]));
+  // DS-1691: a cap of 0 is a pause too, so the repair takes no slot above it: the §3b cap at 0, the
+  // machine's worker cap at 0, or memory reservations with no worker's share free (which would refuse its
+  // share once its slot was counted).
+  const zero = (more) => { const r = full({ running: 0, ...more }); return j([r.slots, r.expedite?.repair ?? null]); };
+  t('DS-1691 AC1 a §3b cap of 0 starts no repair', zero({ cap: 0 }), j([0, null]));
+  t('DS-1691 AC1 a machine worker cap of 0 starts no repair', zero({ machineCap: 0, machineProfiled: true }), j([0, null]));
+  const pool = (reserved) => ({ mode: 'on', ceiling: 48, share: 8, reserved, holders: [] });
+  t('DS-1691 AC1 memory reservations with no share free start no repair', zero({ memPool: pool(44) }), j([0, null]));
+  t('DS-1691 AC2 a full cap the repair goes above still has room for its share: DS-1512\'s slot stands', full({ cap: 2, memPool: pool(16) }).slots, 1);
+  // The §3b cap less the batch's workers goes out with the slots, for the starts the pass holds to it.
+  t('DS-1691 AC2 decideSlots gives the room the §3b cap leaves', j([full({ cap: 3, running: 1 }).capRoom, full({ cap: 2 }).capRoom, full({ cap: 0, running: 0 }).capRoom]), j([2, 0, 0]));
 }
 
 // ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first ----

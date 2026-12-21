@@ -239,7 +239,7 @@ export function expediteLine(e, { started, share, cap, why = null }) {
 // so a higher Batch priority's claim is taken from the machine's room as machineBudget counts it.
 const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
   on, share: shareOf(s), cap: s.cap, running: workers, wanted: s.spawnable,
-  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null,
+  others: s.others, machine: s.machineCap, memory: s.memory, held: s.spawnHeld, lock: s.lockWhy, priority: s.priority, slug: s.slug ?? null, last: s.lastStart ?? null, roomCap: s.roomCap ?? Infinity,
   elsewhere: Math.max(0, (s.ownBaseFix ?? 0) - baseFix) + (s.auditWorkers ?? 0),
 });
 
@@ -260,6 +260,17 @@ const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
 //   batch, lastStart, maintHold
 //   memPool       the memory reservations (mem-lease.mjs memPool), or null where they are not read
 export function decideSlots(s) {
+  // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
+  const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
+  const budgetOf = (wanted) => machineBudget({
+    running: busy, wanted, machine: s.machineCap, queues: s.otherRepos,
+    profiled: s.machineProfiled, capOf: (slug) => s.repoCaps[slug],
+    ceiling: s.machineCeiling ?? null, weight: s.weight ?? null, weightOf: (slug) => s.repoWeights?.[slug] ?? null,
+    sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
+  });
+  // The machine's room by memory as well as by count goes into the borrow plan, so a slot the memory
+  // ceiling frees is held for the repo whose turn it is, as one the worker count frees is.
+  s = { ...s, roomCap: Math.min(budgetOf(0).room, memBudget(s.memPool).room) };
   const plan = planOf(s, s.running);
   const tickets = Math.min(plan.slots, s.spawnable);
   // A due audit adds its one slot where the batch's own number has one the tickets leave free, and a
@@ -268,14 +279,7 @@ export function decideSlots(s) {
   const priorityRoom = plan.priorityRoom ?? Infinity;
   const audit = s.auditWanted && tickets < s.concurrency - s.running - s.ownBaseFix && tickets < priorityRoom ? 1 : 0;
   const wanted = (tickets + audit) || (s.baseWanted ? 1 : 0);
-  // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
-  const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
-  const workers = machineBudget({
-    running: busy, wanted, machine: s.machineCap, queues: s.otherRepos,
-    profiled: s.machineProfiled, capOf: (slug) => s.repoCaps[slug],
-    ceiling: s.machineCeiling ?? null, weight: s.weight ?? null, weightOf: (slug) => s.repoWeights?.[slug] ?? null,
-    sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
-  });
+  const workers = budgetOf(wanted);
   // The memory reservations sit beside the worker count, and the stricter of the two decides.
   const mem = memBudget(s.memPool, { wanted });
   const machine = mem.room < workers.room ? mem : workers;
@@ -293,28 +297,39 @@ export function decideSlots(s) {
   // clamps the batch's number to it, and this holds it should a number above it reach here.
   const capRoom = Number.isFinite(s.cap) ? Math.max(0, s.cap - busy) : Infinity;
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room, capRoom);
-  const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
+  // A pass the machine budget leaves waiting names the repo the next free slot is held for (borrowPlan next).
+  const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '')
+    + (wanted > 0 && machine.room < wanted && plan.next ? `; ${plan.next}` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
-  if (repairSlotDue(s, slots, repoUnlocked)) {
-    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
+  // hold limit) to it, as no machine profile or sibling batch may bound them.
+  if (repairSlotDue(s, slots, repoUnlocked, mem.room)) {
+    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
+
+// Why a worker waits on the machine budget, for a caller that found it full: the budget that binds (the
+// worker count's or the memory ceiling's) and the repo the next free slot is held for (borrowPlan next).
+export const machineWait = (d) => (d.plan?.next ? `${d.machine.line}; ${d.plan.next}` : d.machine.line);
 
 // A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
 // none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's
 // budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
 // every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold
 // but the GitHub budget's (`repairThrough`, decideEligibility), and a repo count made without its lock.
-// A worker count of 0 is a pause, which this does not undo.
-function repairSlotDue(s, slots, unlocked) {
+// A worker count of 0 is a pause, which this does not undo, and so is a cap of 0: the §3b cap
+// or the machine's worker cap at 0, or memory reservations with room for no worker's share (`memRoom`,
+// mem-lease.mjs memBudget), which would refuse the repair's share after its slot was counted.
+function repairSlotDue(s, slots, unlocked, memRoom = Infinity) {
   const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
-  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0
+  const capZero = (Number.isFinite(s.cap) && s.cap <= 0) || s.machineCap === 0 || memRoom <= 0;
+  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0 && !capZero
     && !s.maintHold && (!s.spawnHeld || !!s.repairThrough) && !lowMemory && !unlocked;
 }
 

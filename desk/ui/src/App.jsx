@@ -5,7 +5,8 @@ import { keep, kept, reloadApp, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
-import { clock, copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
+import { AsOf } from './loading.jsx';
+import { copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 import { HistoryScreen, useHistory } from './history.jsx';
@@ -124,7 +125,8 @@ function Body({ c, get, routes, reload, desk, Events }) {
         {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
-            {c.snapshot?.at && <p className="text-xs text-muted-fg">As of {clock(c.snapshot.at)}</p>}
+            {/* The live snapshot's time: a copy kept past its window is the title bar's "◌ As of" (useAsOf). */}
+            {c.snapshot?.at && <p className="m-0"><AsOf at={c.snapshot.at} stale={false} /></p>}
           </main>
         )}
       </Frame>

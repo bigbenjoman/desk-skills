@@ -2,7 +2,7 @@
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
 import { cutText } from '../cut-text.mjs';
-import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
+import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
 import { FOLLOW_ON_MAX, UPLOAD_STEP, uploadPr, staleUpload } from '../harvest.mjs';
@@ -16,6 +16,7 @@ import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 import { syncTryNext } from '../spawn-order.mjs';
+import { parseVerdict } from '../../templates/scripts/desk/review-gate.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -201,6 +202,11 @@ export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
   return { required: list(required), advisory: list(advisory) };
 }
+// Config §4 Merge extra checks: unset or `none` is none. Not in gateListsOf, which undrafting reads as green.
+export function mergeExtra() {
+  const row = configValues('merge-extra-checks');
+  return row && !isNone(row) ? row : [];
+}
 // Whether PR status s is held by a failing reviewer check (`reviewer`, health.mjs: the account desk posts
 // verdicts from is not one §4 Gate reviewers counts, or cannot be read): red only on a §4 State check of
 // kind verdict (`stateChecks`), with nothing pending, under `gate` (gateListsOf). A review or fix try
@@ -234,7 +240,7 @@ export const fixTryQuote = (f) => ({ ...tryQuote(f), ...(Array.isArray(f.failing
 const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { findings: f.findings } : {}), ...(f.gaps?.length ? { gaps: f.gaps } : {}), ...(f.taken?.length ? { taken: f.taken } : {}), ...(f.item_tries?.length ? { item_tries: f.item_tries } : {}), ...(f.person ? { person: true } : {}) }
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
-      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
+      : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length || c.own_steps?.length) ? { own: f.checks.filter((c) => c.own_tests?.length || c.own_steps?.length).map((c) => c.name) } : {}) }
         : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) }
           : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});
 
@@ -324,15 +330,34 @@ export const cloudHead = (t) => {
   const tries = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])];
   return tries.some((f) => f?.head === head) ? null : head;
 };
+// Review authors GitHub ties to the repo. Anyone can post a review on a public repo, so a verdict
+// from any other author, or from a review read without authorAssociation, never counts.
+const REPO_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+// On a cloud ticket's own PR `pr`, the login that posted the latest desk-format verdict at the head its
+// session left (cloudHead) among `reviews` (gh pr view's), counting only authors tied to the repo: its
+// session's review, whichever login it wrote as. null for any other PR, a local ticket, or no such verdict.
+export const cloudPoster = (t, pr, reviews) => {
+  const head = cloudHead(t);
+  if (!head || pr == null || t.cloud.pr == null || Number(t.cloud.pr) !== Number(pr)) return null;
+  const login = (reviews ?? []).filter((r) => {
+    if (!REPO_ASSOCIATIONS.has(String(r?.authorAssociation ?? '').toUpperCase())) return false;
+    const sha = parseVerdict(String(r?.body ?? ''))?.sha;
+    return sha && head.startsWith(String(sha));
+  }).at(-1)?.author?.login;
+  return typeof login === 'string' && login.trim() ? login.trim() : null;
+};
 // The logins whose desk-format verdict counts on PR `pr`: `handle` (verdictLogins), plus, on a cloud
 // ticket's own PR, the login that opened it (cloud.opener, kept with cloud.pr when the pass adopts the
-// PR), as its session posted its review under that login. Any other PR, and a ticket with no handle,
-// reads `handle` alone.
-export const verdictHandle = (t, pr, handle) => {
+// PR), as its session posted its review under that login, and, given the PR's `reviews`, the login that
+// posted the verdict at its cloud head (cloudPoster). Any other PR, and a ticket with no handle, reads
+// `handle` alone.
+export const verdictHandle = (t, pr, handle, reviews = null) => {
   const c = t?.location === 'cloud' ? t.cloud : null;
-  const opener = typeof c?.opener === 'string' ? c.opener.trim() : '';
-  if (!handle || !opener || c.pr == null || pr == null || Number(c.pr) !== Number(pr) || loginIn(opener, handle)) return handle;
-  return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
+  if (!handle || c?.pr == null || pr == null || Number(c.pr) !== Number(pr)) return handle;
+  const opener = typeof c.opener === 'string' ? c.opener.trim() : '';
+  const extra = [...new Set([opener, reviews ? cloudPoster(t, pr, reviews) : null].filter((l) => l && !loginIn(l, handle)))];
+  if (!extra.length) return handle;
+  return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), ...extra];
 };
 // The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
 // so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a

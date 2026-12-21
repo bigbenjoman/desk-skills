@@ -34,17 +34,30 @@
 // A line also carries where the pass's time went: `phases` { name: ms } for each phase it ran, which add
 // up to duration_ms (phaseClock), and `slow_calls` [{ cmd, ms, phase }] for each subprocess that ran past
 // SLOW_CALL_MS (watchSlowCalls), with `slow_calls_total` where there were more than it keeps.
-import cp from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import * as E from './desk-env.mjs';
-import { archivedStates, namedBatches } from './batches.mjs';
+import {
+  archivedStates,
+  namedBatches,
+} from './batches.mjs';
 import { clipText } from './cut-text.mjs';
+import * as E from './desk-env.mjs';
 import { tailText } from './harvest.mjs';
 import { quantile } from './quantile.mjs';
+import cp from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import {
+  basename,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 export const STREAK_PASSES = 10;
 export const IDLE_SHARE = 0.25;
@@ -95,22 +108,27 @@ export function heldBy({ collisions = [], unspawned = [], why = null, held = fal
 // they limit nothing). These bind every start the pass makes, a resume's and a base fix try's too. The
 // person-use floor and a hold on every spawn are not in it: some starts go past the floor by design, and
 // desk-q says those on lines of their own, never in the cap it shows (passCap). `started` is the starts the pass counted
-// against its slots, so desk-q audit can tell a pass that went past its cap (capExceeded).
-//   -> { config, effective, why, running, started }, `why` 'machine cap' or 'memory reservations', null when not lowered
-export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, started = 0 }) {
+// against its slots, so desk-q audit can tell a pass that went past its cap (capExceeded). `repair` is 1
+// where one of them was a red base's repair started above a full cap, in its own slot (eligibility.mjs
+// repairSlotDue) or in one a base worker took and pass.mjs gave back to it (ticketsFor), and only then.
+//   -> { config, effective, why, running, started[, repair] }, `why` 'machine cap' or 'memory reservations', null when not lowered
+export function effectiveCap({ config, machineCap = null, memRoom = Infinity, running = 0, started = 0, repair = 0 }) {
   let effective = config, why = null;
   if (Number.isFinite(machineCap) && machineCap < effective) { effective = machineCap; why = 'machine cap'; }
   const byMem = Number(running) + Number(memRoom);
   if (Number.isFinite(byMem) && byMem < effective) { effective = Math.max(0, byMem); why = 'memory reservations'; }
-  return { config, effective, why, running: Number(running) || 0, started: Number(started) || 0 };
+  return { config, effective, why, running: Number(running) || 0, started: Number(started) || 0, ...(repair > 0 ? { repair: 1 } : {}) };
 }
 
 // Did the pass whose recorded cap is `cap` (effectiveCap) start workers past it? Only a pass that
 // started some can: workers already running over a cap lowered since are left running, never stopped.
+// A red base's repair (`repair`) takes its one slot above a full cap by design, so it is no break; a
+// start past it is, as is the repair's own slot above a cap of 0, which is a pause.
 // A line from before `running` and `started` were recorded says nothing.
 export function capExceeded(cap) {
   if (!Number.isInteger(cap?.effective) || !Number.isInteger(cap?.running) || !Number.isInteger(cap?.started)) return false;
-  return cap.started > 0 && cap.running + cap.started > cap.effective;
+  const above = cap.repair === 1 && cap.effective > 0 ? 1 : 0;
+  return cap.started > 0 && cap.running + cap.started > cap.effective + above;
 }
 
 // The batch's last whole metrics line, or null: a pass writing the last line now leaves it torn, so

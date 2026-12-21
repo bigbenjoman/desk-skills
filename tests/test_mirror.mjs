@@ -270,12 +270,17 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   n.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [run('build', 'ci'), run('build', 'nightly'),
     { __typename: 'StatusContext', context: 'deploy', state: 'FAILURE', description: 'Deployment has failed', targetUrl: 'https://deploy.example/1', createdAt: '2026-12-03T00:00:00Z' }];
   const p = M.prOf(n);
+  {
+    const R = await import('../desk/bin/mirror/reads.mjs');
+    const kept = M.prOf({ ...n, reviews: { nodes: [{ ...review('A', 'h1', '2026-12-02T01:00:00Z'), authorAssociation: 'COLLABORATOR' }] } });
+    t('DS-1668 a review\'s author association is stored, and read back as gh pr view gives it', [kept.reviews[0].association, R.viewOf(kept).reviews[0].authorAssociation, R.viewOf(p).reviews[0].authorAssociation], ['COLLABORATOR', 'COLLABORATOR', '']);
+  }
   t('DS-1391 AC1 two checks of one name: each stored with the workflow that reported it', p.checks.contexts.filter((c) => c.kind === 'check').map((c) => [c.name, c.workflow]), [['build', 'ci'], ['build', 'nightly']]);
   t('DS-1391 AC2 a status context keeps its description', p.checks.contexts.find((c) => c.kind === 'status').description, 'Deployment has failed');
-  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, state, body, time and commit', p.reviews, [
-    { id: 'A', author: 'rev', state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
-    { id: 'B', author: 'rev', state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
-    { id: 'C', author: 'rev', state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
+  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, association, state, body, time and commit', p.reviews, [
+    { id: 'A', author: 'rev', association: null, state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
+    { id: 'B', author: 'rev', association: null, state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
+    { id: 'C', author: 'rev', association: null, state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
   t('DS-1391 AC4 an unresolved thread opened by a review carries its id, place, opener and latest comment', p.threads.list, [{ id: 'T5-0', resolved: false, path: 'f0.js', line: 1, original_line: 2,
     first: { author: 'rev', body: 'finding 0', review: { id: 'R5', commit: 'c5' } }, latest: { author: 'octo', body: 'fixed 0', at: '2026-12-03T00:00:00Z' } }]);
   t('DS-1391 AC6 an open PR: its URL, body, creation time, base commit, no merge commit and its head\'s commit time',
@@ -288,7 +293,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   // The queries ask GitHub for each of these.
   const q = M.snapshotQuery('acme', 'widgets');
   t('DS-1391 the snapshot query asks for every widened field',
-    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } body state submittedAt commit { oid } } }',
+    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } authorAssociation body state submittedAt commit { oid } } }',
       'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
   // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
   const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
@@ -1218,6 +1223,71 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   w.calls.length = 0;
   cycleAt(root, w, 1);
   t('DS-1487 AC2 with every PR\'s check running, nothing can be kept: one full snapshot, no light read', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
+}
+
+// ---- a failed check re-run, its rollup state held FAILURE by another failed check -----------------------------
+{
+  const root = join(T, 'ds1788-rerun');
+  const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
+  cycleAt(root, w, 0);
+  t('DS-1788 AC1 the repo records a PR with a failed check', S.readRepo(SLUG, root).failed, true);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  const kept = S.readPrs(SLUG, root).prs;
+  t('DS-1788 AC1 a failed check makes the snapshot due every cycle, a light read that reads that PR in full',
+    [w.calls.map((c) => c.kind), snapCalls(w).map((c) => !!c.light), fullReads(w)], [['list', 'snapshot', 'prs'], [true], [1]]);
+  t('DS-1788 AC1 repo.json names the cadence', [S.readRepo(SLUG, root).cadence, S.readRepo(SLUG, root).cadence_ms], ['checks failed', S.CYCLE_MS]);
+  t('DS-1788 AC1 so the PR with a failed check is never left unread between idle snapshots', [kept['1'].fetched_at, kept['2'].fetched_at], [iso(at(1)), iso(at(1))]);
+  const roll = w.prs[0].commits.nodes[0].commit.statusCheckRollup;
+  roll.contexts.nodes[0] = { __typename: 'CheckRun', name: 'c0', status: 'IN_PROGRESS', conclusion: null };
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  const p = S.readPrs(SLUG, root).prs['1'];
+  t('DS-1788 AC1 the list answers 304 and the rollup state is unchanged, so nothing but the failed check shows the re-run', roll.state === 'FAILURE', true);
+  t('DS-1788 AC1 the next snapshot reads the PR in full, though its head, updatedAt and rollup state are unchanged', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[true], [1]]);
+  t('DS-1788 AC1 its stored checks are the re-run attempt', [p.value.checks.contexts.map((c) => [c.name, c.status, c.conclusion === 'FAILURE']), p.full_at], [[['c0', 'IN_PROGRESS', false], ['c1', 'COMPLETED', true]], iso(at(2))]);
+  t('DS-1788 AC1 and the re-run running makes the snapshot due every cycle', S.readRepo(SLUG, root).running, true);
+}
+{
+  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: one with a failed check is not.
+  const root = join(T, 'ds1788-failed-304');
+  const w = github([node(1, { contexts: 2, check: 'FAILURE' }), node(2)]);
+  cycleAt(root, w, 0);
+  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-1788 AC1 a 304 does not count the PR with a failed check as fetched; the others it does',
+    [prs['1'].fetched_at, prs['2'].fetched_at, prs['2'].source], [iso(at(0)), iso(at(1)), 'list 304']);
+}
+
+// ---- a merge state GitHub answered UNKNOWN is read again at the next cycle --------------------------------
+{
+  const root = join(T, 'ds1788-unknown');
+  const w = github([{ ...node(1), mergeStateStatus: 'UNKNOWN', mergeable: 'UNKNOWN' }, node(2)]);
+  cycleAt(root, w, 0);
+  t('DS-1788 AC2 the repo records a PR whose merge state is not yet known', S.readRepo(SLUG, root).unknown, true);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  t('DS-1788 AC2 the next cycle snapshots the repo, a light read, though nothing else made it due', [w.calls.map((c) => c.kind), snapCalls(w).map((c) => !!c.light), fullReads(w)], [['list', 'snapshot'], [true], []]);
+  t('DS-1788 AC2 repo.json names the cadence', [S.readRepo(SLUG, root).cadence, S.readRepo(SLUG, root).cadence_ms], ['merge state unknown', S.CYCLE_MS]);
+  w.prs[0].mergeStateStatus = 'BLOCKED';
+  w.prs[0].mergeable = 'MERGEABLE';
+  cycleAt(root, w, 2);
+  const p = S.readPrs(SLUG, root).prs['1'].value;
+  t('DS-1788 AC2 once GitHub has worked it out, the snapshot stores the value', [p.merge_state, p.mergeable, S.readRepo(SLUG, root).unknown], ['BLOCKED', 'MERGEABLE', false]);
+  w.calls.length = 0;
+  cycleAt(root, w, 3);
+  t('DS-1788 AC2 and the repo goes back to its idle cadence', [w.calls.map((c) => c.kind), S.readRepo(SLUG, root).cadence], [['list'], 'idle']);
+}
+{
+  // A snapshot that cannot be read (backing off) leaves the 304 to count PRs current: an UNKNOWN one is not.
+  const root = join(T, 'ds1788-unknown-304');
+  const w = github([{ ...node(1), mergeStateStatus: 'UNKNOWN' }, node(2)]);
+  cycleAt(root, w, 0);
+  S.writeRepo(SLUG, { ...S.readRepo(SLUG, root), backoff_until: iso(at(10)) }, root);
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-1788 AC2 a 304 does not count a PR whose merge state is UNKNOWN as fetched', [prs['1'].fetched_at, prs['2'].fetched_at], [iso(at(0)), iso(at(1))]);
 }
 
 // AC1: a repo with no open PRs and no change is snapshotted every SNAPSHOT_EMPTY_MS, one with open PRs every

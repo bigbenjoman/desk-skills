@@ -31,7 +31,10 @@ chmod +x "$T/stub/gh"
 config_f
 # The rerun records below are the merge driver's, so a driver runs here: the grant covers it, §3 ci-rerun
 # lets it rerun, and it holds its lock (this shell's pid). Without one, a try goes at once (issue-1747).
-sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-fd.md"
+# §4 Required checks names the checks F-1 goes red on, so a second try on Lint is a fix try, not the
+# config question an unlisted check a try did not clear goes to (DS-1777).
+sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |\n| `autopilot-merge` | Merge driver | `yes` | `yes` |\n| `pr-merge-green` | Merge green PRs | `yes` | `yes` |/' \
+  -e 's/^| Required checks | .*$/| Required checks | `tests`, `Backend tests`, `Lint` |/' "$T/config-f.md" > "$T/config-fd.md"
 export DESK_CONFIG="$T/config-fd.md" DESK_QUEUE="$T/queue-f.json" DESK_AUTOPILOT_STATE="$T/state-f"
 mkdir -p "$T/state-f/logs" "$T/state-f/merge-driver" "$T/state-f/merge-driver.lock.d" "$T/fx"; echo $$ > "$T/state-f/merge-driver.lock.d/pid"
 reran(){ printf '%s\n' "${@:3}" "${@:3}" > "$T/state-f/merge-driver/reruns-$1-$2"; }   # reran <n> <head> <check>...: two reruns each
@@ -77,7 +80,7 @@ q set F-7 state=done fix=null fix_tries=null; fx 706 "$H1" MERGEABLE tests:SUCCE
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-278 AC2 the fix worker's task is the fix try on the same PR" 'grep -q "^F-1 .*Your task is fix try 1 of 2 on PR #697" "$T/spawns"'
 check "DS-278 AC2 its briefing names each failing check and its run URL" \
-  'grep -q "^- Backend tests: https://github.com/acme/widgets/actions/runs/901$" "$T/state-f/briefings/F-1.md" && grep -q "^- Lint: https://github.com/acme/widgets/actions/runs/902$" "$T/state-f/briefings/F-1.md"'
+  'grep -qFx -e "- Backend tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/901" "$T/state-f/briefings/F-1.md" && grep -qFx -e "- Lint (in §4 Required checks): https://github.com/acme/widgets/actions/runs/902" "$T/state-f/briefings/F-1.md"'
 check "DS-278 AC3 the conflict worker's briefing says it conflicts with the base" 'grep -q "it conflicts with main" "$T/state-f/briefings/F-2.md"'
 check "DS-278 AC7 the briefing says the other check is not the worker's to fix" 'grep -q "^- Flows image missing is red too, and it is not yours to fix: build it: ensure-flows-image.sh" "$T/state-f/briefings/F-4.md"'
 check "DS-278 AC4 a running fix worker's PR is not requeued again" '[ "$(field F-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^F-1 " "$T/spawns")" = 1 ]'
@@ -153,9 +156,15 @@ const job = a[0] === 'api' && /check-runs\/(\d+)\/annotations(?:\?per_page=100)?
 if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync('$T/fx/' + a[2] + '.json', 'utf8')); } catch { process.exit(1); } }
 else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
 else if (job) { try { process.stdout.write(fs.readFileSync('$T/fx/notes-' + job[1] + '.json', 'utf8')); } catch { process.exit(1); } }
+else if (a[0] === 'api' && a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads'))) {
+  // A PR's reviews and threads (THREADS_QUERY), from $T/fx/<n>.threads where threads500 wrote one.
+  const n = (a.find((x) => /^n=[0-9]+$/.test(x)) ?? '').slice(2);
+  try { process.stdout.write(fs.readFileSync('$T/fx/' + n + '.threads', 'utf8')); } catch { process.exit(1); }
+}
 else process.exit(1);
 EOF
-sed -e 's/^| Checks workers can.t fix .*$/| State checks | `Review gate` |/' "$T/config-f.md" > "$T/config-g500.md"
+# §4 Clean review verdict is set, so a desk-review verdict at a PR's head is read as one (DS-1668).
+sed -e 's/^| Checks workers can.t fix .*$/| State checks | `Review gate` |\n| Clean review verdict | `p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0` |/' "$T/config-f.md" > "$T/config-g500.md"
 was500="$DESK_CONFIG|$DESK_QUEUE|$DESK_AUTOPILOT_STATE"
 export DESK_CONFIG="$T/config-g500.md" DESK_QUEUE="$T/queue-g500.json" DESK_AUTOPILOT_STATE="$T/state-g500"
 mkdir -p "$T/state-g500/logs" "$T/state-g500/merge-driver"
@@ -176,6 +185,18 @@ q set G5-1 result.pr=950; gate500 950 "$H1" 95001 "$PKG500"
 q set G5-2 result.pr=951; gate500 951 "$H2" 95002 "$LIMIT500" "$STALE500"
 q set G5-3 result.pr=952; gate500 952 "$H1" 95003 "$PKG500"
 q set G5-3 "fix_tries=[{\"try\":1,\"head\":\"$H1\",\"kind\":\"protected\",\"paths\":[\"apps/portal/apps/web/package.json\"]}]"
+# threads500 <n> <head> [<login>]: PR #n's reviews as GitHub gives them now, read before a review try goes
+# out (DS-1668): none, or with a login a clean desk-review verdict that login posted at the head.
+threads500(){
+  node -e 'const [dir, n, head, login] = process.argv.slice(1);
+    const body = `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${head} p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\n**desk-review, round 1: clean**`;
+    const reviews = login ? [{ id: `PRR_${n}`, author: { login }, authorAssociation: "OWNER", state: "COMMENTED", body, submittedAt: "2025-10-20T09:30:00Z", commit: { oid: head } }] : [];
+    require("fs").writeFileSync(`${dir}/${n}.threads`, JSON.stringify({ data: { repository: { pullRequest: { headRefOid: head, reviewDecision: null, reviews: { nodes: reviews }, reviewThreads: { nodes: [] } } } } }));' "$T/fx" "$@"
+}
+threads500 951 "$H2"
+# DS-1668: G5-4's gate ran before a clean verdict was posted at its head, so its error line is stale while
+# the verdict is there: no review try goes to that head, and the red check is the person's on the next pass.
+q add G5-4; q set G5-4 state=done lane=A branch=fix/G5-4 result.pr=953; gate500 953 "$H2" 95004 "$STALE500"; threads500 953 "$H2" me
 : > "$T/spawns"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-500 AC1 a protected file in the gate's error goes to a protected-files try, not the person" \
   '[ "$(field G5-1 state)" = "\"triaged\"" ] && [ "$(field G5-1 fix | jq -c "[.kind, .ready, .paths]")" = "[\"protected\",true,[\"apps/portal/apps/web/package.json\"]]" ] && [ "$(field G5-1 stuck)" = null ] && echo "$out" | grep -q "protected files try 1 of 2: G5-1 requeued for PR #950" && ! echo "$out" | grep -q "G5-1: STUCK"'
@@ -184,7 +205,12 @@ check "DS-500 AC2 a stale verdict beside an approval is reviewed again at the he
   '[ "$(field G5-2 state)" = "\"triaged\"" ] && [ "$(field G5-2 fix | jq -c "[.kind, .head, .ready]")" = "[\"rereview\",\"$H2\",true]" ] && ! echo "$out" | grep -q "G5-2: STUCK"'
 check "DS-500 AC3 a file a try judged needed sends no worker: the approval goes to the person" \
   '[ "$(field G5-3 state)" = "\"done\"" ] && [ "$(field G5-3 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "G5-3: STUCK — PR #952: red on \"Review gate\", a §4 State check"'
+check "DS-1668 AC1 a review try's reviews are read live first, and with no verdict at the head it goes out" 'grep -q "^api graphql .* n=951 " "$T/gh-calls"'
+check "DS-1668 F1 a verdict read live at the head sends no review try and is recorded at that head" \
+  '[ "$(field G5-4 state)" = "\"done\"" ] && [ "$(field G5-4 fix)" = null ] && [ "$(field G5-4 verdict_heads | jq -c .)" = "[{\"pr\":953,\"head\":\"$H2\"}]" ] && echo "$out" | grep -q "fix tries: PR #953 (G5-4) is out of draft: a review verdict is posted at its head ${H2:0:12}, read live, so no review try goes out" && ! echo "$out" | grep -q "G5-4: STUCK"'
 out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1668 F1 on the next pass, its check still red, it is put to the person and not left waiting" \
+  '[ "$(field G5-4 state)" = "\"done\"" ] && [ "$(field G5-4 fix)" = null ] && [ "$(field G5-4 stuck.head)" = "\"$H2\"" ] && echo "$out" | grep -q "G5-4: STUCK — PR #953: a review verdict is posted at PR #953.s head ${H2:0:12}, and a head is reviewed once, so no review runs there again, yet its \"Review gate\" check says: The latest desk-review verdict is at ${H1:0:9}, not the head ${H2:0:9}" && ! echo "$out" | grep -q "PR #953 (G5-4) is out of draft"'
 check "DS-500 AC1 its worker's task and briefing name the file and the criteria test" \
   'grep -q "^G5-1 .*Your task is protected files try 1 of 2 on PR #950" "$T/spawns" && grep -q "^- apps/portal/apps/web/package.json$" "$T/state-g500/briefings/G5-1.md" && grep -q "acceptance criteria" "$T/state-g500/briefings/G5-1.md"'
 IFS='|' read -r DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE <<< "$was500"; export DESK_CONFIG DESK_QUEUE DESK_AUTOPILOT_STATE

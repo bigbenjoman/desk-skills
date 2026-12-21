@@ -86,7 +86,8 @@ describe('Health', () => {
 
   it('says so when the server cannot read the checks', async () => {
     open({ error: { message: "Could not read desk's state; see the server log." } }, 500);
-    expect((await screen.findByRole('alert')).textContent).toBe("Could not read desk's state; see the server log.");
+    // A dash and the inline error line, with Try again (DS-1732 AC6).
+    expect((await screen.findByRole('alert')).textContent).toBe("Could not read desk's state; see the server log. Try again");
   });
 
   it('counts failing and moving apart from passing', () => {

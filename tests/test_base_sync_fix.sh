@@ -83,6 +83,18 @@ check "DS-320 a gate conflict with a running sibling batch and no lock starts no
   '! grep -q "^base-" "$T/spawns" && [[ "$out" == *"repo workers: nothing starts this pass"*"cannot be made"* ]] && [[ "$out" == *"starts once a worker may"* ]]'
 rm -f "$SIB" "$T/not-a-dir"
 
+# A conflict the sync finds this pass with no ticket to start, on a machine another repo's worker fills:
+# the try waits, naming the repo the next free machine slot is held for, not the bare machine budget.
+: > "$T/spawns"; fresh bmachine; feature; fixrow yes; conflict; node "$B/queue.mjs" set T-1 state=done >/dev/null
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `1 / 1` | test |\n' > "$T/machine-full.md"
+OTHER="$DESK_HOME/repos/acme__other/queue.json"; mkdir -p "$(dirname "$OTHER")"
+printf '{"tickets":{"O-1":{"key":"O-1","state":"running","session_id":"o-live","running_at":"%s"}}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$OTHER"
+echo '[{"sessionId":"o-live","pid":1}]' > "$T/agents.json"
+age_probes; out=$(DESK_MACHINE="$T/machine-full.md" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1774 AC3 a base conflict fix waiting on a full machine names the repo the next slot is held for" \
+  '! grep -q "^base-" "$T/spawns" && [[ "$out" == *"starts once a worker may (none may this pass: machine budget: "*"; the next free machine slot is held for this batch"* ]]'
+rm -f "$OTHER" "$T/agents.json" "$T/machine-full.md"
+
 # A worker whose session hangs on after its park has finished: it is stopped, and the base goes to the
 # person, rather than every later pass waiting on it.
 : > "$T/spawns"; : > "$T/kills"; fresh bhang; feature; fixrow yes; conflict; pass; live
@@ -272,6 +284,15 @@ node "$B/queue.mjs" add R-9 >/dev/null; node "$B/queue.mjs" set R-9 state=triage
 pass
 check "DS-1512 AC2 the conflict fix takes the free slot, and the repair still starts that pass" \
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && grep -q "^R-9 " "$T/spawns" && ! grep -q "^T-1 " "$T/spawns"'
+# DS-1691: the same at a §3b cap of 1, which the conflict fix fills: the repair's start on the slot it
+# took is the repair's one above a full cap, recorded on the cap line, and desk-q audit finds no break.
+: > "$T/spawns"; fresh brepcap; fixrow yes; conflict
+printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Autopilot worker concurrency | `2 / 3` | `1 / 1` |\n' >> "$C/config.md"
+node "$B/queue.mjs" set-batch concurrency=1 >/dev/null
+node "$B/queue.mjs" add R-9 >/dev/null; node "$B/queue.mjs" set R-9 state=triaged branch=fix/R-9 admitted_by=base-red >/dev/null
+pass
+check "DS-1691 a repair started on the slot a conflict fix took at a full cap is recorded on the cap line, and desk-q audit finds no cap break" \
+  'grep -q "^base-feat-x " "$T/spawns" && grep -q "^R-9 " "$T/spawns" && tail -n 1 "$C/state/passes.jsonl" | jq -ce .cap | node --input-type=module -e "import { readFileSync } from \"node:fs\"; import { capExceeded } from \"$B/pass-metrics.mjs\"; const c = JSON.parse(readFileSync(0, \"utf8\")); process.exit(c.effective === 1 && c.running === 0 && c.started === 2 && c.repair === 1 && !capExceeded(c) ? 0 : 1)"'
 
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.

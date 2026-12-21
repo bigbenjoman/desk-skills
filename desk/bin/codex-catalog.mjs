@@ -9,7 +9,8 @@
 // `check` prints one preflight line (spawn-worker.sh): `CODEXCAT ok`, `skipped` where there is nothing to
 // check (the reviews run on claude, no Codex login can take them, or the row cannot be read) or the
 // catalog is unreadable, in which case desk-codex runs every role at the login's own default model; or
-// `FAIL` naming each role's unlisted model, exit 78. `default` prints nothing where the catalog is unreadable.
+// `FAIL` naming each role's unlisted model, exit 78 (desk-codex itself runs such a role at
+// fallbackModel's model). `default` prints nothing where the catalog is unreadable.
 // Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,6 +39,15 @@ export const notListed = (cat, model, what) => (!model || cat.models.includes(mo
   : `${what} ${model} is not in this Codex login's catalog (${cat.path}), which offers ${cat.models.join(', ')}`);
 
 export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
+
+// The model `role` runs at in place of its configured one, which the login cannot serve: the other
+// role's configured model (in `cfg`, the parsed Codex review row) where it is not `gone`, else the
+// catalog's first by priority that is not; null where every one is gone.
+export function fallbackModel(cat, cfg, role, gone = (m) => !cat.models.includes(m)) {
+  const other = cfg[role === 'finder' ? 'refuter' : 'finder'].model;
+  if (other && !gone(other)) return other;
+  return cat.models.find((m) => !gone(m)) ?? null;
+}
 
 // The refusal line for each of `roles` whose model in `cfg` (the parsed Codex review row) the catalog does not list.
 export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);

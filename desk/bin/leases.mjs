@@ -42,17 +42,84 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import {
+  LOCK_OF,
+  liveAdmits,
+  liveWaiters,
+  lockWaitingDir,
+  poolRows,
+  readLedger,
+  startStamp,
+} from './admit-ledger.mjs';
+import {
+  freshRead,
+  heldFile,
+} from './build-memo.mjs';
+import {
+  alive,
+  lock,
+  sleepSync,
+  unlock,
+  writeJsonAtomic,
+} from './dir-lock.mjs';
+import {
+  DEFAULT_LEASE_MODE,
+  LEASE_KINDS,
+  LOCK_DURABLE_KEY,
+  LOCK_EXIT_KEY,
+  LOCK_HANDOFF_KEY,
+  LOCK_HANDOFF_MIN,
+  LOCK_ORDER_KEY,
+  LOCK_PASS_LIMIT,
+  LOCK_PASS_LIMIT_KEY,
+  LOCK_REPAIR_LANE_KEY,
+  LOCK_STANDING_CAP_KEY,
+  LOCK_STANDING_CAP_MIN,
+  admissionRows,
+  leaseKindsLine,
+  leaseKindsProblem,
+  lockDurableOn,
+  lockExitMode,
+  lockOrderMode,
+  lockRepairLaneMode,
+  olderWaitersProblem,
+  parseLeaseKinds,
+  parseMeminfo,
+  profileValue,
+  slotNamed,
+} from './machine.mjs';
+import {
+  borrow,
+  giveBack,
+} from './marked-lines.mjs';
+import {
+  cacheRound,
+  parsedFile,
+} from './parse-cache.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import {
+  basename,
+  join,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_REPAIR_LANE_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, lockRepairLaneMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
-import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
-import { cacheRound, parsedFile } from './parse-cache.mjs';
-import { freshRead } from './build-memo.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -1119,6 +1186,9 @@ export function readLog({ dir = leaseDir() } = {}) {
     }
   });
 }
+// readLog of the default folder, parsed once a refresh while desk-q holds reads: the one held read that
+// desk-q's lease notes (desk-q-model.mjs leaseNotes) and needs-you's lease trial ask share.
+export const heldLog = () => heldFile(['lease log'], () => readLog());
 const rotatedIno = (dir) => { try { return statSync(rotatedLogFile(dir)).ino; } catch { return null; } };
 // The rotated log's clashes that the start file `kept` does not already hold: none where its `merged` is
 // that log's inode `ino`, as a rotation not yet past its rename wrote it.
@@ -1173,6 +1243,13 @@ function foldLine(log, line) {
 // place), or the parse cache has started a new round (parse-cache.mjs cacheRound).
 const logTails = new Map();
 const EDGE_BYTES = 256;
+const LOG_CHUNK = 1 << 20;
+// Folds `lines` (whole lines, a Buffer read at tail.offset) into `tail`, and moves it past them.
+function foldChunk(tail, lines) {
+  foldLog(tail.log, lines.toString('utf8'));
+  tail.edge = Buffer.concat([tail.edge, lines.subarray(Math.max(0, lines.length - EDGE_BYTES))]).subarray(-EDGE_BYTES);
+  tail.offset += lines.length;
+}
 const sameEdge = (fd, tail) => {
   if (!tail.offset) return true;
   const buf = Buffer.alloc(tail.edge.length);
@@ -1189,16 +1266,23 @@ function readLogLines(file) {
     let tail = logTails.get(file);
     if (!tail || tail.round !== round || tail.ino !== st.ino || st.size < tail.offset || !sameEdge(fd, tail)) tail = { round, ino: st.ino, offset: 0, edge: Buffer.alloc(0), log: emptyLog() };
     let rest = '';
-    if (st.size > tail.offset) {
-      const buf = Buffer.alloc(st.size - tail.offset);
-      const got = readSync(fd, buf, 0, buf.length, tail.offset);
-      // Only whole lines are kept: a line still being written is read, but read again once it ends.
-      const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
-      foldLog(tail.log, buf.subarray(0, whole).toString('utf8'));
-      if (whole) tail.edge = Buffer.concat([tail.edge, buf.subarray(Math.max(0, whole - EDGE_BYTES), whole)]).subarray(-EDGE_BYTES);
-      tail.offset += whole;
-      rest = buf.subarray(whole, got).toString('utf8');
-    }
+    // A chunk at a time into one lent buffer (marked-lines.mjs borrow), so a log of tens of MB is never
+    // held whole and its chunks are not left for the sweeper; a chunk holding no line end is read again
+    // twice as long.
+    let buf = null;
+    try {
+      for (let size = LOG_CHUNK; st.size > tail.offset;) {
+        const want = Math.min(size, st.size - tail.offset);
+        if (!buf || buf.length < want) { giveBack(buf); buf = borrow(want); }
+        const got = readSync(fd, buf, 0, want, tail.offset);
+        if (got <= 0) break;
+        // Only whole lines are kept: a line still being written is read, but read again once it ends.
+        const whole = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
+        if (whole) { foldChunk(tail, buf.subarray(0, whole)); continue; }
+        if (tail.offset + got >= st.size) { rest = buf.subarray(0, got).toString('utf8'); break; }
+        size *= 2;
+      }
+    } finally { giveBack(buf); }
     logTails.set(file, tail);
     const { first, restarted, clashes, peaks } = tail.log;
     return foldLog({ first, restarted, clashes: clashes.slice(), peaks: peaks.slice() }, rest);

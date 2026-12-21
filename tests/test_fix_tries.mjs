@@ -17,6 +17,7 @@ import {
   namedSuite,
 } from '../desk/bin/diagnose.mjs';
 import {
+  NO_FAILURE_MARKERS,
   errorLinesIn,
   pathsIn,
   readError,
@@ -31,8 +32,11 @@ import {
   PROGRESS_CEILING,
   PUSH_NOTHING,
   PUSH_NOTHING_ACCEPTED,
+  RATE_LIMIT_LEAD,
+  RATE_LIMIT_WAIT_S,
   REVIEW_TRIES_CEILING,
   STAGE7_CONFLICT,
+  UNLISTED_ASK,
   VERDICT_HEADS_KEPT,
   absentReviewGates,
   acceptedFix,
@@ -43,6 +47,7 @@ import {
   budgetSpent,
   budgetTries,
   captureTry,
+  cleanApprovalText,
   confirmMergeable,
   conflictFix,
   conflictSpent,
@@ -116,6 +121,7 @@ import {
   verdictHandle,
 } from '../desk/bin/pass/shared.mjs';
 import {
+  THREADS_QUERY,
   externalReview,
   localReviewSet,
   readThreads,
@@ -129,6 +135,7 @@ import {
 } from '../desk/bin/undraft.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import {
+  PULLBOT_APPROVAL,
   PULLBOT_CLEAN_COUNTS,
   PULLBOT_SHA,
   pullbotRound,
@@ -166,7 +173,7 @@ t('AC2 red after the two reruns is requeued', c2?.call, 'requeue');
 t('AC2 try 1 of 2, for this head', `${c2?.fix.try}/${c2?.fix.of} ${c2?.fix.head === HEAD}`, `1/${FIX_TRIES_MAX} true`);
 t('AC2 it names what it fixes', c2?.fix.what, 'red: Backend tests, Lint');
 const brief2 = fixBrief(tk({ fix: c2.fix }));
-t('AC2 the brief names each failing check and its run URL', brief2.includes('- Backend tests: https://github.com/acme/widgets/actions/runs/901') && brief2.includes('- Lint: https://github.com/acme/widgets/actions/runs/902'), true);
+t('AC2 the brief names each failing check and its run URL', brief2.includes('- Backend tests (not in §4 Required checks') && brief2.includes(': https://github.com/acme/widgets/actions/runs/901') && brief2.includes(': https://github.com/acme/widgets/actions/runs/902'), true);
 t('AC2 a brief is only for an open try', fixBrief(tk({ fix: { ...c2.fix, finished: 'x' } })), '');
 t('AC2 the task names the PR and the try', fixTask(tk({ fix: c2.fix })).includes('fix try 1 of 2 on PR #697'), true);
 t('AC2 not before the second rerun', fixCall(tk(), both, ctx({ reruns: () => 1 })), null);
@@ -861,7 +868,7 @@ t('DS-316 AC4 a red required check is a checks call with the failing check', `${
 const dc = draftChecksFix(tk(), { pr: 702, head: HEAD, failing: ucheck.failing }, { repo: 'acme/widgets', operator });
 t('DS-316 AC4 a fix worker is requeued with the check\'s name and run', `${dc?.call} ${dc?.fix.kind} ${dc?.fix.draft} ${dc?.fix.what} ${dc?.fix.checks[0].url}`, 'requeue checks true red: tests-i18n https://github.com/acme/widgets/actions/runs/931');
 const briefDc = fixBrief(tk({ fix: dc.fix }));
-t('DS-316 AC4 its brief names the draft\'s red check, its run and how to read its log', briefDc.includes('is a draft on this branch, and these required checks are red') && briefDc.includes('- tests-i18n: https://github.com/acme/widgets/actions/runs/931') && briefDc.includes('gh run view <run id> --log-failed') && !briefDc.includes('two reruns'), true);
+t('DS-316 AC4 its brief names the draft\'s red check, its run and how to read its log', briefDc.includes('is a draft on this branch, and these checks are red') &&briefDc.includes('- tests-i18n: https://github.com/acme/widgets/actions/runs/931') && briefDc.includes('gh run view <run id> --log-failed') && !briefDc.includes('two reruns'), true);
 const taskDc = fixTask(tk({ fix: dc.fix }));
 t('DS-316 AC4 its task fixes the cause, keeps the draft and reviews the new head', taskDc.includes('fix the cause, never the check') && taskDc.includes('leave the PR in draft') && taskDc.includes('review the new head with desk-review'), true);
 t('DS-579 AC5 a worker that pushes nothing is told to post no review at the unchanged head', taskDc.includes('If you pushed nothing, post no review: the head is unchanged'), true);
@@ -1473,6 +1480,48 @@ t('#1249 counts that leave a severity unnamed are feedback', bodyFeedback('p1=0 
 t('#1249 counts all 0 decide, whatever the body lists', bodyFeedback('p0=0 p1=0 p2=0\n- P1 src/a.ts:10 race\n  — refuted. The lock at src/a.ts:20 serialises it.'), false);
 t('#737 externalTry is undefined with no external check red', externalTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE }), undefined);
 t('#737 and waits while a check is pending', externalTry(tk(), pr([{ name: 'tests', status: 'in_progress' }, red('🔐 Review gate', '88')]), extCtx(extPl([bot(HEAD, 'P0')]))), null);
+// DS-1780: PullBot's review at a head merges from the base alone moved there, listing the findings its
+// review of the earlier head did, which a reply posted after that review already answered: no fix try,
+// the person asks for a fresh review.
+{
+  const pbBody = (sha) => [pullbotRound(sha, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/a.ts:3` the PR description omits `retryCap`'].join('\n');
+  const at = (r, when, oid) => ({ ...r, submittedAt: when, commit: { oid } });
+  const pl = ({ reviews, comments = [], edited = null, pushed = '2026-12-01T12:00:00Z' }) => {
+    const p = extPl(reviews);
+    Object.assign(p.data.repository.pullRequest, { comments: { nodes: comments }, commits: { nodes: [{ commit: { oid: HEAD, committedDate: pushed } }] }, ...(edited ? { lastEditedAt: edited.at, editor: { login: edited.by, __typename: edited.type ?? 'User' } } : {}) });
+    return p;
+  };
+  const carriedRvs = [at(bot(OLD_737, pbBody(OLD_737), 'COMMENTED', 'R1'), '2026-12-01T10:00:00Z', OLD_737), at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)];
+  const reply = { id: 'C1', author: { login: 'avr' }, body: 'Fixed: the description now names retryCap', createdAt: '2026-12-01T11:00:00Z' };
+  const ext = (payload, o = {}) => externalTry(tk(), extRed, { ...extCtx(payload), mergedOnly: () => true, ...o });
+  const c = ext(pl({ reviews: carriedRvs, comments: [reply] }));
+  t('DS-1780 AC1 a carried-forward review a reply already answered spends no fix try: the person asks for a fresh review', `${c?.call} | ${/carries its review of c{12} forward through a merge from the base alone, with the same findings, and avr's comment at 2026-12-01T11:00:00Z posted after that review already answers them: ask agent-pullbot for a fresh review of the head/.test(c?.why ?? '')}`, 'stuck | true');
+  t('DS-1780 AC1 an edit of the PR body after the review answers it too', ext(pl({ reviews: carriedRvs, edited: { by: 'avr', at: '2026-12-01T11:30:00Z' } }))?.call, 'stuck');
+  t('DS-1780 the review read names the prior review and the reply', JSON.stringify([externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').prior?.head === OLD_737, externalReview(pl({ reviews: carriedRvs, comments: [reply] }), 'agent-pullbot').replies]), JSON.stringify([true, [{ by: 'avr', at: '2026-12-01T11:00:00Z', what: 'comment' }]]));
+  t('DS-1780 with no reply after the earlier review, the try goes as before', ext(pl({ reviews: carriedRvs }))?.call, 'requeue');
+  t('DS-1780 nor does the bot\'s own comment count as a reply', ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'agent-pullbot' } }] }))?.call, 'requeue');
+  t('DS-1780 nor another bot\'s comment or body edit', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'vercel' } }, { ...reply, id: 'C2', author: { login: 'preview', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'github-actions', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 an app bot outside BOT_LOGINS is known by the __typename the read selects, on a comment and a body edit', [/comments\(last:\d+\)\{nodes\{id author\{login __typename\}/.test(THREADS_QUERY), /editor\{login __typename\}/.test(THREADS_QUERY), ext(pl({ reviews: carriedRvs, comments: [{ ...reply, author: { login: 'linear', __typename: 'Bot' } }] }))?.call, ext(pl({ reviews: carriedRvs, edited: { by: 'linear', type: 'Bot', at: '2026-12-01T11:30:00Z' } }))?.call].join(), 'true,true,requeue,requeue');
+  t('DS-1780 nor a reply before the earlier review, or after the push', [ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T09:00:00Z' }] }))?.call, ext(pl({ reviews: carriedRvs, comments: [{ ...reply, createdAt: '2026-12-01T12:01:00Z' }] }))?.call].join(), 'requeue,requeue');
+  t('DS-1780 a head with a commit of the PR\'s own since gets its try', ext(pl({ reviews: carriedRvs, comments: [reply] }), { mergedOnly: () => false })?.call, 'requeue');
+  const otherBody = [pullbotRound(HEAD, 'p0=0 p1=0 p2=1 deferred=0 gaps=0'), '', '- [ ] **P2** `src/b.ts:9` the export job logs `apiToken` in plain text'].join('\n');
+  t('DS-1780 findings that differ from the earlier review get their try', ext(pl({ reviews: [carriedRvs[0], at(bot(HEAD, otherBody, 'COMMENTED', 'R2'), '2026-12-01T12:05:00Z', HEAD)], comments: [reply] }))?.call, 'requeue');
+  const fresh = [...carriedRvs, at(bot(HEAD, pbBody(HEAD), 'COMMENTED', 'R3'), '2026-12-01T13:00:00Z', HEAD)];
+  t('DS-1780 a fresh review at the head, the bot\'s second there, gets its try', ext(pl({ reviews: fresh, comments: [reply] }))?.call, 'requeue');
+  t('DS-1780 git is not read where no reply answers the review', ext(pl({ reviews: carriedRvs }), { mergedOnly: () => { throw new Error('asked'); } })?.call, 'requeue');
+}
+// DS-1711: a clean PullBot approval in its own words (no counts, no marker) is no feedback.
+const approved1711 = `PullBot reviewed ${HEAD.slice(0, 7)} and found no P0, P1 or P2 findings and nothing deferred. Approved. — PullBot`;
+const protLine1711 = 'Approval required — 2 protected file(s): `prisma/migrations/1_init/migration.sql`, `prisma/schema.prisma`';
+const ex1711 = externalTry(tk(), pr([ok('tests'), { ...red('🔐 Review gate', '88'), errors: [protLine1711] }]), extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])));
+t('DS-1711 AC1 a clean approval at the head starts no feedback try', ex1711?.call === 'requeue' || ex1711?.feedback === true, false);
+t('DS-1711 AC2 red on a protected-path approval, it is stuck on that approval, as a red check needs-you reads', ex1711?.why, 'still red: its "🔐 Review gate" check asks a person\'s approval for protected files, and agent-pullbot reviewed the head with nothing to work');
+t('DS-1711 with no approval asked, a clean approval is a red check with nothing to work, as before', /re-run the check if its run started before that review/.test(externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, approved1711, 'APPROVED')])))?.why ?? ''), true);
+t('DS-1711 an approval listing an open finding is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, with one fix first:\n- P1 `src/a.ts:3` drops the row', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 an approval asking for a change in prose is still feedback', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, 'Approved, but please rename the helper before it merges.', 'APPROVED')])))?.call, 'requeue');
+t('DS-1711 AC1 PullBot\'s own approval body at the head starts no feedback try', externalTry(tk(), extRed, extCtx(extPl([bot(HEAD, PULLBOT_APPROVAL, 'APPROVED')])))?.call, 'stuck');
+t('DS-1711 cleanApprovalText reads a quoted or labelled clean approval, and nothing else', [PULLBOT_APPROVAL, approved1711, `"${approved1711}"`, `agent-pullbot's review body: ${approved1711}`, 'p0=0 p1=0 p2=0', 'Approved by PullBot', 'Found no P0, P1, or P2 findings. Approved.', 'Please rename the helper.', 'Approved.\n- P1 `src/a.ts:3` drops the row', 'Approved: p0=0 p1=1'].map(cleanApprovalText).join(), 'true,true,true,true,true,true,true,false,false,false');
+t('DS-1711 cleanApprovalText reads no refusal or request in prose as a clean approval', ['This cannot be approved yet: the migration drops users.email with no backfill.', 'Not approved.', 'Approved, but please rename the helper.', 'Approved. Please rename the helper.', 'Approved. Found no findings; 1 P2 deferred.', 'Approved. No issues found, but please rename the helper before it merges.', 'No issues. Approved. Please add a test for the null case.', 'Approved. No issues apart from the missing null check in parse.', 'Approved. I found no issues in the parser, the retry loop never exits.'].map(cleanApprovalText).join(), 'false,false,false,false,false,false,false,false,false');
 t('DS-422 a red verdict check beside an unclean review at the head is reviewFix\'s, as before', verdictTry(tk(), stateRed, { required: ['tests'], stateChecks: STATE, settled: true }), null);
 
 // DS-433 AC2: a green PR the merge driver holds for want of a clean review at its head goes back for review.
@@ -1728,6 +1777,24 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-494 negative: an exit line, a clean summary and plain output name none', errorLinesIn('##[error]Process completed with exit code 1.\nTests: 0 failed, 3 passed\nbuilding…').length, 0);
   t('DS-494 a build tool\'s capitalised error lines name a cause', errorLinesIn('ERROR: Could not find a version\n[ERROR] Failed to execute goal\nFailed to compile.\nBUILD FAILURE').length, 4);
   t('DS-494 each line once, at most five', errorLinesIn(['a error', 'a error', 'b error', 'c error', 'd error', 'e error', 'f error'].join('\n')).length, 5);
+
+  // DS-1776: a Playwright job's failed log, passed and skipped titles naming errors beside two failures.
+  const E2E = readFileSync(new URL('./fixtures/ds-1776-e2e-log.txt', import.meta.url), 'utf8');
+  const e2eLines = errorLinesIn(E2E);
+  t('DS-1776 AC1 an end-to-end log\'s error lines are its failure headings, their Error lines, then a failed mark', e2eLines.join('|'), [
+    '1) [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code', 'Error: expect(received).toBe(expected) // Object.is equality',
+    '2) [chromium] › tests/e2e/invite.spec.ts:18:7 › invite › emails an invitation', 'Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)',
+    '✘  4 [chromium] › tests/e2e/signup.spec.ts:22:7 › signup › emails a sign-in code (11.2s)'].join('|'));
+  t('DS-1776 AC2 no passed or skipped test is quoted', e2eLines.some((l) => /^[✓-]\s|declined|failed upload|validation error|error report|404 page/.test(l)), false);
+  const e2eCall = (lines) => fixCall(tk({ fix_tries: spentTries }), pr([named({ error: null, errors: [], log_errors: lines })]), ctx());
+  t('DS-1776 AC4 the failed test\'s rate limit now reaches the fix call', e2eCall(e2eLines)?.why.includes('names a rate limit ("Error: Email provider rejected the send: 429 Too Many Requests (rate limit exceeded)")'), true);
+  const e2eBrief = fixBrief(tk({ fix: e2eCall(errorLinesIn(E2E.replace('429 Too Many Requests (rate limit exceeded)', 'the inbox stayed empty'))).fix }));
+  t('DS-1776 AC4 the extra try\'s brief quotes the failures', e2eBrief.includes('- tests: Error: Email provider rejected the send: the inbox stayed empty'), true);
+  t('DS-1776 AC4 and no passed or skipped test', /retries a failed upload|emails the error report|card is declined|validation error/.test(e2eBrief), false);
+  const unmarked = errorLinesIn(['Running 2 tests using 1 worker', '  -  1 [chromium] › a.spec.ts:3:7 › a › reports an error', 'Error: worker process exited unexpectedly', '  1 skipped', '  1 interrupted', '##[error]Process completed with exit code 1.']
+    .map((l) => `e2e\tRun\t2026-12-18T10:00:00.0Z ${l}`).join('\n'));
+  t('DS-1776 AC3 with no failure marker, the log\'s last lines and a line saying so', unmarked.join('|'), ['Running 2 tests using 1 worker', 'Error: worker process exited unexpectedly', '1 skipped', '1 interrupted', NO_FAILURE_MARKERS].join('|'));
+  t('DS-1776 out of scope: another runner\'s log is read as before', errorLinesIn('job\tRun\t2026-11-04T10:00:00.000Z ✓ passes\njob\tRun\t2026-11-04T10:00:01.000Z ReferenceError: x').join('|'), 'ReferenceError: x');
 }
 
 // Every path a failed log names, past the five error lines, less GitHub's echo of the step script; and the
@@ -2304,7 +2371,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const IMP = 'error: import order in desk/bin/pass.mjs';
   const impRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [IMP, TZ], log_suites: ['test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] },
     { ...red('e2e', '902'), jobId: '92', errors: [], log_errors: [], log_suites: ['test_cart.sh'], log_fail_lines: ['failed suites: test_cart.sh'] }]);
-  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'])] }), impRed, cx());
+  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'])] }), impRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
   const iSaid = (out) => diagnose(iCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
   t('DS-1669 AC2 the diagnose prompt asks for the failing line of the suite named, quoted', diagnosisPrompt(iCheck.fix).includes('quote that FAIL line verbatim'), true);
   const imp = iSaid(`Failing suite: test_tz.sh\nImports are out of order: ${IMP}`);
@@ -2428,6 +2495,62 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1923 AC2 under the budget, a try whose findings were all disputed and upheld is not no progress', `${budgeted?.call} ${budgeted?.fix?.try}/${budgeted?.fix?.of}`, 'requeue 2/6');
   t('issue-1923 under the budget, the try an uphold sends takes no escalation step', 'escalate' in (budgeted?.fix ?? {}), false);
   t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.fix?.escalate, 'fable');
+}
+
+// ---- DS-1777: the brief says which red checks §4 Required checks names; an unlisted one a try did not
+// clear is a config question; a rate-limited one is re-run after a wait, never sent to a fix worker.
+{
+  const rq = { repo: 'acme/widgets', operator, required: ['tests'], advisory: [] };
+  const lead = draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('tests', '930'), red('Docs links', '931')] }, rq);
+  const b = fixBrief(tk({ fix: lead.fix }));
+  t('DS-1777 AC1 a draft\'s brief calls its red checks red, not required', b.includes('is a draft on this branch, and these checks are red at') && !b.includes('these required checks'), true);
+  t('DS-1777 AC1 a check §4 Required checks names says so', b.includes('- tests (in §4 Required checks): https://github.com/acme/widgets/actions/runs/930'), true);
+  t('DS-1777 AC1 one it does not name says so, and that an uncleared one goes to the person', b.includes('- Docs links (not in §4 Required checks: it holds the PR only because §4 Advisory checks does not name it either. If your fix try does not clear it, it goes to the person as a config question rather than to another try): https://github.com/acme/widgets/actions/runs/931'), true);
+  t('DS-1777 AC1 the try records which is which', lead.fix.checks.map((c) => `${c.name}=${c.required}`).join(), 'tests=true,Docs links=false');
+  t('DS-1777 AC1 with no §4 Required checks given, no check is labelled', 'required' in draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('tests', '930')] }, { repo: 'acme/widgets', operator }).fix.checks[0], false);
+
+  const triedOn = (names) => [{ try: 1, head: OLD, kind: 'checks', what: `red: ${names.join(', ')}`, checks: names }];
+  const asked = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq);
+  t('DS-1777 AC2 an unlisted check one try did not clear goes to the person as a config question', `${asked?.call} | ${asked?.why}`, `stuck | Docs links · ${UNLISTED_ASK}`);
+  t('DS-1777 AC2 one never tried gets its try', draftChecksFix(tk(), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
+  t('DS-1777 AC2 a required check with the same history gets its second try', draftChecksFix(tk({ fix_tries: triedOn(['tests']) }), { pr: 702, head: HEAD, failing: [red('tests', '930')] }, rq)?.fix?.try, 2);
+  t('DS-1777 AC2 a withdrawn try did not fail on it', draftChecksFix(tk({ fix_tries: [{ ...triedOn(['Docs links'])[0], withdrawn: 'x' }] }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, rq)?.call, 'requeue');
+  const noneNamed = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('Docs links', '931')] }, { ...rq, required: [] });
+  t('DS-1777 AC2 with §4 Required checks naming none, every check holds the merge and gets its tries', noneNamed?.call, 'requeue');
+  t('DS-1777 AC1 so its brief labels no check, and promises no config question', `${'required' in noneNamed.fix.checks[0]} ${fixBrief(tk({ fix: noneNamed.fix })).includes('config question')}`, 'false false');
+  const extra = { ...rq, mergeExtra: ['Playwright e2e'] };
+  const extraTried = draftChecksFix(tk({ fix_tries: triedOn(['Playwright e2e']) }), { pr: 702, head: HEAD, failing: [red('Playwright e2e', '932')] }, extra);
+  t('DS-1777 AC2 a check §4 Merge extra checks names is listed, and keeps its tries', `${extraTried?.call} ${extraTried?.fix?.try}`, 'requeue 2');
+  t('DS-1777 AC1 its brief says which row names it', fixBrief(tk({ fix: extraTried.fix })).includes('- Playwright e2e (in §4 Merge extra checks): https://github.com/acme/widgets/actions/runs/932'), true);
+  const readyExtra = fixCall(tk({ fix_tries: triedOn(['Backend tests', 'Lint']) }), both, ctx({ mergeExtra: ['Backend tests', 'Lint'] }));
+  t('DS-1777 AC2 a ready PR\'s Merge extra checks are not asked about either', readyExtra?.call === 'stuck' && readyExtra?.why?.includes(UNLISTED_ASK), false);
+  const besideReq = draftChecksFix(tk({ fix_tries: triedOn(['Docs links']) }), { pr: 702, head: HEAD, failing: [red('tests', '930'), red('Docs links', '931')] }, rq);
+  t('DS-1777 AC2 beside a required check, the try fixes that one and leaves the unlisted one red', `${besideReq?.fix.checks.map((c) => c.name)} | ${besideReq?.fix.not_mine.map((c) => `${c.name} ${c.ask}`)}`, 'tests | Docs links true');
+  t('DS-1777 AC2 its brief says to leave it red, as the person\'s', fixBrief(tk({ fix: besideReq.fix })).includes(`- Docs links is red too, and it is not yours to fix: ${UNLISTED_ASK}. Leave it red.`), true);
+  const readyAsked = fixCall(tk({ fix_tries: triedOn(['Backend tests', 'Lint']) }), both, ctx());
+  t('DS-1777 AC2 a ready PR the same', `${readyAsked?.call} | ${readyAsked?.why}`, `stuck | Backend tests · ${UNLISTED_ASK}; Lint · ${UNLISTED_ASK}`);
+
+  const NOW = Date.parse('2026-12-19T12:00:00Z');
+  const RL = 'API rate limit exceeded for installation ID 4711.';
+  const limited = (name, runId, minsAgo, line = RL) => ({ ...red(name, runId), errors: [line], completedAt: new Date(NOW - minsAgo * 60e3).toISOString() });
+  const run = (o = {}) => ({ perm: 'yes', reruns: () => 0, rerunsOk: () => 0, ...o });
+  const dr = (checks, classRerun, now = NOW, t0 = tk()) => draftChecksFix(t0, { pr: 702, head: HEAD, failing: checks.map((c) => red(c.name, c.runId)), checks }, { ...rq, classRerun, now });
+  const soon = dr([limited('Docs links', '931', 5)], run());
+  t('DS-1777 AC3 a check naming a rate limit waits out the delay, with no fix try', `${soon?.call} ${soon?.fix} | ${soon?.why}`, `wait undefined | ${RATE_LIMIT_LEAD}"Docs links" names a rate limit ("${RL}"), which no code change clears, so it is re-run once at 2026-12-19 12:25 UTC, ${RATE_LIMIT_WAIT_S / 60} minutes after failing, rather than sent to a fix worker`);
+  const due = dr([limited('Docs links', '931', 31)], run());
+  t('DS-1777 AC3 once the delay is over, it is re-run', `${due?.call} ${due?.gate?.failedRuns}`, 'rerun 931');
+  const again = dr([limited('Docs links', '931', 31)], run({ reruns: () => 1, rerunsOk: () => 1 }));
+  t('DS-1777 AC3 red on the limit again after its rerun: the person\'s, with no fix try', `${again?.call} | ${again?.why}`, `stuck | "Docs links" names a rate limit ("${RL}"), which no code change clears, so no fix try is spent on it: re-run at this head, it hit the limit again; re-run it once the limit has reset: Docs links`);
+  t('DS-1777 AC3 with ci-rerun not granted: the person\'s, with no fix try', dr([limited('Docs links', '931', 31)], run({ perm: 'ask' }))?.call, 'stuck');
+  t('DS-1777 AC3 so too after earlier tries pushed new heads', dr([limited('Docs links', '931', 5)], run(), NOW, tk({ fix_tries: triedOn(['tests']) }))?.call, 'wait');
+  t('DS-1777 AC3 secondary limits and 429s read the same', ['You have exceeded a secondary rate limit.', 'HTTP 429: Too Many Requests', 'anthropic: rate_limit_error'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'rerun,rerun,rerun');
+  t('DS-1777 AC3 a test about a rate limiter is the code\'s, and gets its try', dr([limited('Docs links', '931', 31, '✕ rate limiter blocks the sixth call (expected status 429)')], run())?.call, 'requeue');
+  t('DS-1777 AC3 so is a test that got the app\'s own 429, or names a client rate limited', ['expected 200 "OK", got 429 "Too Many Requests"', '✕ returns 429 when the client is rate limited'].map((l) => dr([limited('Docs links', '931', 31, l)], run())?.call).join(), 'requeue,requeue');
+  t('DS-1777 AC3 beside a check failing on the code, the try goes ahead', dr([limited('Docs links', '931', 31), { ...red('tests', '930'), errors: ['src/a.ts:3 expected 2'] }], run())?.call, 'requeue');
+  const readyRl = (o) => fixCall(tk(), pr([ok('tests'), { ...red('Lint', '902'), errors: [RL], completedAt: new Date(NOW - 40 * 60e3).toISOString() }]), ctx({ rerunPerm: 'yes', now: NOW, ...o }));
+  t('DS-1777 AC3 a ready PR past the driver\'s reruns: the person\'s, with no fix try', readyRl({ rerunsOk: () => 1 })?.call, 'stuck');
+  const readyOwn = readyRl({ rerunsRun: false, reruns: () => 0, rerunsOk: () => 0 });
+  t('DS-1777 AC3 a ready PR with no driver to re-run it: the pass re-runs it after the delay', `${readyOwn?.call} ${readyOwn?.ready}`, 'rerun true');
 }
 
 process.exit(fails ? 1 : 0);

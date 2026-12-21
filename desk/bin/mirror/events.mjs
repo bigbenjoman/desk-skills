@@ -159,6 +159,12 @@ export function take(st, read, { now, repos, defaultBranch = () => null, log = (
   }
 }
 
+// Asks for PR `number` of `slug` to be read whole at `now`, as a pull_request hint does, unless work for
+// it is already pending.
+export function owe(st, slug, number, now) {
+  if (!pendingFor(st, slug, number)) st.pending.set(`pr:${slug}#${Number(number)}`, { kind: 'pr', slug, number: Number(number), due: now, at: now });
+}
+
 // The pending work due at `now` for a repo no reconcile is owed, taken out of `st`, by repo: { <slug>: { closed: [{ number, merged,
 // merge_commit, at }], push: { ref, sha, at } | null, pr: [n], reviews: [n], comments: [n], issues: bool,
 // checks: [{ sha, numbers }] } }, or null when nothing is due.

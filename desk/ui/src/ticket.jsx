@@ -3,9 +3,11 @@
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
 import { useEffect, useRef, useState } from 'react';
+import { AsOf, Hold, isStale, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
+import { readAgain } from './resources.js';
 import { Icon } from './icons.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
@@ -80,28 +82,36 @@ const BTN_PRIMARY = `inline-flex h-8 items-center gap-1.5 rounded-md border px-3
 const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
 const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
 
-function Header({ t, tab, go, base, answer, converse }) {
+function Header({ t, tab, go, base, api, answer, converse }) {
+  // The open tab's own read is stamped at the tab strip's end, its section header.
+  const stamp = !api ? null : tab === 'pr' ? (t.pr || t.unread) && <ResourceStamp url={`${api}/pr`} source="GitHub" />
+    : tab === 'jira' ? <ResourceStamp url={`${api}/jira`} source="Jira" /> : null;
   const [glyph, word, tone] = stateOf(t);
   const line = stateLine(t);
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
   const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`], ['cost', 'Cost', `${base}/cost`]];
   return (
     <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
-      <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b></div>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <span className="text-xl font-semibold tracking-tight"><TicketLink ticket={t.key} browse={t.jira_browse} /></span>
-        <span className={`text-[13px] font-medium ${TEXT[tone]}`} data-state={t.state}><span aria-hidden="true">{glyph}</span> {word}</span>
-        {meta && <span className="text-[13px] text-muted-fg">{meta}</span>}
-        <span className="ml-auto flex gap-2">
+      <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b><ResourceStamp url={api} /></div>
+      {/* One line, as tall as its buttons whether or not they are drawn yet: the meta truncates rather than
+          wrap the row, so a late figure never moves the title, state line or tabs under it. */}
+      <div data-key-row="" className="flex min-h-8 items-center gap-2.5">
+        <span className="shrink-0 text-xl font-semibold tracking-tight"><TicketLink ticket={t.key} browse={t.jira_browse} /></span>
+        <span className={`shrink-0 text-[13px] font-medium ${TEXT[tone]}`} data-state={t.state}><span aria-hidden="true">{t.unread ? null : glyph}</span> {t.unread ? <Hold pending={t.pending} className="h-4 w-20">—</Hold> : word}</span>
+        {meta && <span className="min-w-0 truncate text-[13px] text-muted-fg">{meta}</span>}
+        <span className="ml-auto flex shrink-0 gap-2">
+          {t.unread && <Hold pending={t.pending} className="h-8 w-32" />}
           {t.pr?.url && <button type="button" className={BTN} onClick={external(t.pr.url)}>Open PR #{t.pr.number} <Icon name="arrow-up-right" size={12} /></button>}
           {t.jira_browse && <button type="button" className={BTN} onClick={external(`${t.jira_browse}${t.key}`)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
           {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}
         </span>
       </div>
-      {t.title && <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.title}</h1>}
+      {/* The title's row and a two-line state line are held whether or not they are read, so neither moves what is under it. */}
+      {t.title || t.unread ? <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h1>
+        : <div aria-hidden="true" className="h-[22px]" />}
       <div className={`flex items-center gap-3 rounded-r-md border-l-3 px-3.5 py-2 ${RULE[line.tone]}`}>
-        <p data-state-line="" className="min-w-0 grow text-sm leading-[21px]">
-          <b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}
+        <p data-state-line="" className="min-h-[42px] min-w-0 grow text-sm leading-[21px]">
+          <b className="font-semibold">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : line.lead}</b>{!t.unread && line.rest ? ` ${line.rest}` : ''}
         </p>
         {answer && line.tone === 'needs' && <button type="button" className={BTN_XS} onClick={answer}>Answer in Inbox</button>}
       </div>
@@ -110,6 +120,7 @@ function Header({ t, tab, go, base, answer, converse }) {
           <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
             className={`-mb-px border-b-2 pb-2 ${tab === id ? 'border-foreground font-medium' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</button>
         ))}
+        {stamp && <span className="ml-auto pb-2">{stamp}</span>}
       </nav>
     </header>
   );
@@ -201,24 +212,24 @@ const STATUS = { passed: ['✓', 'text-done'], failed: ['✕', 'text-fail'], run
 const took = (s) => (s == null ? '' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`);
 const VERDICT = { ok: 'border-done-bd bg-done-bg', done: 'border-done-bd bg-done-bg', warn: 'border-needs-bd bg-needs-bg', err: 'border-fail-bd bg-fail-bg', person: 'border-border bg-subtle', info: 'border-border bg-subtle' };
 // "Ready to merge: all 14 …": the words before the first colon lead, bold.
-function Verdict({ v, asOf, refresh }) {
+function Verdict({ v, refresh }) {
   const at = v.text.indexOf(': ');
   return (
     <div data-verdict={v.tone} className={`flex items-start gap-3 rounded-lg border px-4 py-3.5 text-[13.5px] leading-5 ${VERDICT[v.tone] ?? VERDICT.info}`}>
       <p className="m-0 grow">{at > 0 ? <><b className="font-semibold">{v.text.slice(0, at + 1)}</b>{v.text.slice(at + 1)}</> : <b className="font-semibold">{v.text}</b>}</p>
-      {asOf && <span className="shrink-0 text-xs text-muted-fg">As of {clock(asOf)} · <button type="button" className="underline" onClick={refresh}>Refresh</button></span>}
+      <button type="button" className="shrink-0 text-xs text-muted-fg underline" onClick={refresh}>Refresh</button>
     </div>
   );
 }
 
 function JobLog({ get, base, job }) {
-  const [log] = useRead(get, `${base}/pr/jobs/${job}/log`,
+  const [log, refresh] = useRead(get, `${base}/pr/jobs/${job}/log`,
     (m) => ({ error: m === null ? "The server didn't answer, so the job log can't be read." : m || "The job log can't be read." }), []);
-  if (!log) return <p className="m-0 text-xs text-muted-fg">Reading the job log…</p>;
-  if (log.error) return <p className="m-0 text-xs text-fail">{log.error}</p>;
+  if (!log) return <Hold className="h-20 w-full" />;
+  if (log.error) return <Unanswered error={log.error} retry={refresh} />;
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-xs text-muted-fg">As of {clock(log.as_of)} · the last {log.lines.length} lines</span>
+      <AsOf at={log.as_of} stale={isStale(log.as_of)}><span>· the last {log.lines.length} lines</span></AsOf>
       <pre data-job-log={job} className="m-0 max-h-80 overflow-auto rounded-md bg-subtle p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap">{log.lines.join('\n')}</pre>
     </div>
   );
@@ -260,9 +271,9 @@ export function PrTab({ t, get, base }) {
   const pr = read?.pr;
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5">
-      {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error}</p>}
+      {read?.error && <Unanswered error={read.error} retry={refresh} />}
       {read?.note && <p role="status" className="m-0 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px]">{read.note}</p>}
-      {read?.verdict && <Verdict v={read.verdict} asOf={read.source === 'github' ? read.as_of : null} refresh={refresh} />}
+      {read?.verdict && <Verdict v={read.verdict} refresh={refresh} />}
       <section className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3.5">
         <div className="flex items-center gap-2">
           <span className="font-mono font-semibold">#{t.pr.number}</span>
@@ -278,7 +289,7 @@ export function PrTab({ t, get, base }) {
         )}
       </section>
       <section className="overflow-hidden rounded-lg border border-border bg-card">
-        {read?.checks ? <Checks checks={read.checks} get={get} base={base} /> : !read?.error && <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">Reading the checks from GitHub…</p>}
+        {read?.checks ? <Checks checks={read.checks} get={get} base={base} /> : !read?.error && <Hold className="m-4 h-9 w-96" />}
       </section>
     </div>
   );
@@ -321,7 +332,7 @@ function PendingWrite({ approve }) {
   );
 }
 
-function JiraIssue({ issue, asOf, refresh }) {
+function JiraIssue({ issue, refresh }) {
   const rest = [issue.priority && `Priority ${issue.priority}`, issue.assignee ? `Assignee ${issue.assignee}` : 'Unassigned'].filter(Boolean).join(' · ');
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3.5">
@@ -330,7 +341,7 @@ function JiraIssue({ issue, asOf, refresh }) {
         {issue.type && <span className="text-muted-fg">· {issue.type} ·</span>}
         {issue.status && <span data-jira-status="" className="rounded-full border border-border px-2 text-xs leading-5 font-medium">{issue.status}</span>}
         <span className="text-muted-fg">· {rest}</span>
-        <span className="ml-auto shrink-0 text-xs text-muted-fg">As of {clock(asOf)} · <button type="button" className="underline" onClick={refresh}>Refresh</button></span>
+        <button type="button" className="ml-auto shrink-0 text-xs text-muted-fg underline" onClick={refresh}>Refresh</button>
       </div>
       {issue.summary && <h2 className="m-0 text-sm font-semibold">{issue.summary}</h2>}
       <Description html={issue.description_html} />
@@ -357,17 +368,15 @@ function JiraTab({ t, get, base, answer }) {
   const approve = answer && isJiraWrite(t.approve);
   return (
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
-      {!read && <p role="status" className="m-0 text-[13px] text-muted-fg">Reading {t.key} from Jira…</p>}
+      {!read && <Hold className="h-9 w-full" />}
       {read?.state === 'none' && (
         <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
       )}
       {(read?.state === 'auth' || read?.state === 'error') && (
-        <div className="flex items-center gap-3 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">
-          <p role="alert" className="m-0 grow">{read.text}</p>
-          <button type="button" className={BTN} onClick={refresh}>Refresh</button>
-        </div>
+        // A refused token reads no differently again until /desk-setup adds one, so only Jira's silence offers Try again.
+        <Unanswered error={read.text} retry={read.state === 'error' ? refresh : undefined} />
       )}
-      {read?.state === 'ok' && <JiraIssue issue={read.issue} asOf={read.as_of} refresh={refresh} />}
+      {read?.state === 'ok' && <JiraIssue issue={read.issue} refresh={refresh} />}
       <PendingWrite approve={t.approve} />
       {(approve || (url && read?.state !== 'none')) && (
         <span className="flex gap-2">
@@ -387,7 +396,7 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
   const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
-  const [read, , kept] = useRead(get, api, (m, was) => (m === null ? was ?? { error: "The server didn't answer." } : { error: m || `desk can't read ${key}.` }), [key, snapshot?.at], { keep: true });
+  const [read, , kept] = useRead(get, api, (m) => ({ error: m === null ? "The server didn't answer." : m || `desk can't read ${key}.` }), [key, snapshot?.at], { keep: true });
   // Moved to another ticket, the page last drawn stays, inert, until the new ticket's read answers.
   const last = useRef(null);
   const here = !kept && read?.key === key && repo ? { t: read, name, key, api, slug: repo.slug } : null;
@@ -410,14 +419,17 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
     return () => window.removeEventListener('keydown', press);
   }, [can, starting]);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
-  if (!p) return t?.error ? <p role="alert" className="p-5 text-sm">{t.error}</p> : <p className="p-5 text-sm text-muted-fg">Reading {key}…</p>;
+  if (!p) return <div className="flex min-h-full flex-col">
+    <Header api={api} t={{ key, repo: name, unread: true, pending: !t?.error }} tab={tab} go={go} base={ticketPath(name, key)} />
+    <div className="p-5">{t?.error ? <Unanswered error={t.error} retry={() => readAgain(api)} /> : <Hold className="h-9 w-full" />}</div>
+  </div>;
   const base = ticketPath(p.name, p.key);
   // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.
   const answer = routes.inbox && here ? () => go(inboxItemPath(repo.slug, key)) : null;
   return (
     <div className="flex min-h-full" inert={!here || undefined} aria-busy={!here || undefined}>
       <div className="flex min-w-0 grow flex-col">
-        <Header t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} />
+        <Header api={p.api} t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} />
         {tab === 'pr' ? <PrTab t={t} get={get} base={p.api} />
           : tab === 'jira' ? <JiraTab t={t} get={get} base={p.api} answer={answer} />
             : tab === 'cost' ? <CostTab ticket={p.key} get={get} base={p.api} />

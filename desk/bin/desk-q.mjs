@@ -248,6 +248,10 @@ import {
   profileOf,
 } from './desk-q-profile.mjs';
 import {
+  newerRelease,
+  restartControl,
+} from './desk-q-restart.mjs';
+import {
   admitRun,
   deskEnvLogins,
   deskEnvRun,
@@ -256,7 +260,7 @@ import {
   needsYouRun,
   queueRunBg,
   rebuildLevers,
-  restartInstalled,
+  takeResume,
 } from './desk-q-run.mjs';
 import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
@@ -288,10 +292,6 @@ import {
   checkGoKey,
   goSubscriptions,
 } from './go-usage.mjs';
-import {
-  currentRelease,
-  readInstalled,
-} from './installed.mjs';
 import {
   pageState,
   serveLevers,
@@ -404,12 +404,7 @@ function jiraUrlFor(slug, key) {
 // release folder, has none and never reads as old.
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const startedRelease = (bin = HERE) => { const dir = releaseDirOf(bin); return dir ? basename(dir) : null; };
-// The installed commit (else the installed folder's name) while ~/.claude/desk resolves to another
-// release folder than `started`, else null.
-export function newerRelease(started) {
-  const now = started ? currentRelease() : null;
-  return now && now !== started ? (readInstalled()?.commit ?? now) : null;
-}
+export { newerRelease };
 // The account check is rerun this often while Usage is shown, and while a login is being added, this
 // often whatever is shown, so a sign-in shows well within a minute.
 const CHECK_EVERY_MS = 60_000;
@@ -504,9 +499,9 @@ export { addWrite };
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits, and R, while desk is installed at another release than the one
-// it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
-// files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
+// ↑↓ select, : takes a command, q quits, and R or an idle moment, while desk is installed at another release than
+// the one it started on, starts it again on that one where it can (desk-q-restart.mjs), opening on `resume`. Redraws every REFRESH_MS, rereading
+// the queues when their files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
   input = process.stdin, output = process.stdout, start = { kind: 'overview', all: false },
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
@@ -514,15 +509,15 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   queueWith = queueRunBg, admitWith = admitRun,
-  restart = () => restartInstalled(process.argv.slice(2)), goKeyWith = checkGoKey, keysCheck = keysBroken,
+  restart, restartCheck, idleMs, startArgs = [], resume = null, goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
 } = {}) {
-  // `holdsReads`: no draw starts a process; each slow read answers from what it last read and is read
-  // again in the background (build-memo.mjs), and the screen is read and drawn again as one lands.
-  // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
-  // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
-  if (holdsReads) holdReads({ landed: () => landedSoon() });
+  // `holdsReads`: no draw starts a process; each slow read answers from what it last read and is read again in the
+  // background (build-memo.mjs), and the screen is read and drawn again as one lands with a new answer, or before the
+  // opening reads are kept (readsKept). `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view
+  // the screen opened on, whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
+  if (holdsReads) holdReads({ landed: (k, changed) => { if (changed !== false || (!readsKept && !readsOut())) landedSoon(); } });
   // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a usage reading, the
   // Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its index only on a write this process
   // makes, and a reread made while the process ran read the file from before its write. So the callback of every such
@@ -559,9 +554,9 @@ export function interactive({
   // `built` counts the rereads, ticks and changes, so a kept screen built before the last is built again.
   // `reread` from a reload until the next key, so a draw after a change that reread already refreshes nothing.
   // `widening` from a scoped screen's first draw outside its repo's own views, with reads held, until
-  // every repo is read (draw, widen).
+  // every repo is read (draw, widen). `builtAt`, `notesShown`: the clock's minute and desk's notes at the last build (withRelease).
   const screens = new Map();
-  let built = 0, reread = false, widening = false;
+  let built = 0, reread = false, widening = false, builtAt = null, notesShown = null;
   const reload = (stamp = stateStamp()) => {
     built += 1;
     reread = true;
@@ -619,9 +614,9 @@ export function interactive({
   // `unfold`: what a, y and f show in full on a ticket's page; folded again whenever the place changes.
   // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
-  // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
+  // `reading`, `held`: an input read is being handled, and the frame it will write when it ends; `written`, the last frame written.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
-  let unfold = new Set(), reading = false, held = null, details = false;
+  let unfold = new Set(), reading = false, held = null, details = false, written = null, ticking = false;
   // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
   // `helpWas`, the selection and scroll under it, put back when it closes.
   let help = false, helpWas = null;
@@ -886,10 +881,10 @@ export function interactive({
   // or a timed spawn hold holds new workers, every screen says so: before the head's first blank line, else at its end, each build.
   function withRelease(s) {
     try { newer = newerRelease(started); } catch { newer = null; }
-    const wait = [...macosWaitLines({ width: width() }), ...spawnHoldLines({ width: width() })];
-    if (!newer && !wait.length) return s;
+    const notes = [...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...macosWaitLines({ width: width() }), ...spawnHoldLines({ width: width() })];
+    [builtAt, notesShown] = [hhmm(clock()), JSON.stringify(notes)];
     const head = [...s.head], at = head.indexOf('');
-    head.splice(at < 0 ? head.length : at, 0, ...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...wait);
+    head.splice(at < 0 ? head.length : at, 0, ...notes);
     return { ...s, head };
   }
 
@@ -966,7 +961,7 @@ export function interactive({
       } else out.push(l);
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
-    if (reading) held = text; else output.write(text);
+    if (reading) held = text; else if (!(ticking && text === written)) output.write(written = text);
     // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
     if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(readsKey(frameKey, !filesRead), askedKeys()); }
@@ -1803,12 +1798,12 @@ export function interactive({
     reading = true;
     try { fn(); } finally {
       reading = false;
-      if (held != null && !done) output.write(held);
+      if (held != null && !done) output.write(written = held);
       held = null;
     }
   }
   function onData(chunk) {
-    clearTimeout(flush);
+    clearTimeout(flush); restarts.input();
     let s = partial + String(chunk);
     const cutAt = s.search(/\x1b(\[(<[\d;]*)?)?$/);
     partial = cutAt >= 0 ? s.slice(cutAt) : '';
@@ -1986,7 +1981,7 @@ export function interactive({
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
-    else if (str === 'R' && newer) return finish(0, () => restart());
+    else if (str === 'R' && newer) restarts.now(newer);
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
@@ -2051,6 +2046,10 @@ export function interactive({
 
   goPlace(start);
   home0 = view; tab0 = tab;
+  if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
+  const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, failed: resume?.failed, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
+    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || goChecking),
+    state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) }); msg = restarts.note ?? msg;
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
   // so readline waits no longer than that again before taking what it has.
   emitKeypressEvents(keys, { escapeCodeTimeout: PARTIAL_MS });
@@ -2060,19 +2059,19 @@ export function interactive({
   input.resume?.();
   output.on?.('resize', redraw);
   if (!entered) output.write(ENTER_SCREEN);
-  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, a
-  // listing is all the screen holds, or REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a
-  // countdown still moves. A reread, and a newer listing from the server, marks the held reads stale, so
-  // each is read again in the background as the build asks it. The stamp is taken without blocking, one
-  // at a time, so keys pressed while it is read are drawn at once.
+  // A tick rereads the queues once the state stamp has changed, a listing is all the screen holds, or REREAD_MS has
+  // passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread, and a newer listing from the server,
+  // marks the held reads stale, so each is read again in the background as the build asks it. It builds only after a
+  // reread, a new minute on the clock or a change in desk's own notes (withRelease, which records both), and writes only
+  // a frame that differs from the last (`ticking`, tickDraw). The stamp is taken without blocking, so keys pressed meanwhile draw at once.
   let stamping = false;
+  const tickDraw = (due) => {
+    if (due || hhmm(clock()) !== builtAt || notesShown !== JSON.stringify(withRelease({ head: [] }).head)) { built += 1; ticking = true; try { draw(false); } finally { ticking = false; } }
+  };
   const tick = (stamp) => oneBuild(() => {
-    built += 1;
-    try {
-      if (stamp instanceof Error) throw stamp;
-      if (listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
-    } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    draw(false);
+    const due = stamp instanceof Error || listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS;
+    try { if (stamp instanceof Error) throw stamp; if (due) { staleReads(); repos = reload(stamp); } } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+    tickDraw(due);
   });
   const fileTick = () => {
     if (stamping) return;
@@ -2080,20 +2079,20 @@ export function interactive({
     stateStampAsync().catch((e) => e).then((stamp) => { stamping = false; if (!done) tick(stamp); });
   };
   // Read from the server, a tick asks it for any newer listing, one ask at a time; a server that has
-  // stopped or will not answer in time hands the screen to the files.
+  // stopped or will not answer in time hands the screen to the files. An unchanged listing draws as an idle tick does.
   const servedTick = () => {
     if (asking) return;
     asking = true;
     serverWith({ since: servedAt }).catch(() => null).then((got) => oneBuild(() => {
       asking = false;
       if (done) return;
-      built += 1;
       if (got?.repos) { staleReads(); repos = got.repos; listed = true; servedAt = got.at; avail = availableGiB(); }
       else if (!got?.same) { servedAt = null; fileTick(); }
-      draw(false);
+      tickDraw(!got?.same);
     }));
   };
   timer = setInterval(() => {
+    restarts.tick(newer);
     if (servedAt != null && scope == null) servedTick();
     else fileTick();
   }, refreshMs);
@@ -2239,7 +2238,7 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
       ui = oneBuild(() => {
         const start = target(served?.repos ?? loadOrRefuse(Date.now(), word), argv);
-        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key }) : null;
+        return start && !isCommand(start) ? interactive({ start, word, served, holdsReads: true, entered, frameKey: key, startArgs: argv, resume: takeResume() }) : null;
       });
       if (!ui) releaseReads();
     }

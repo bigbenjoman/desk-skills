@@ -174,7 +174,7 @@ describe('the Inbox list', () => {
 
   it('AC10 GitHub not answering: the stamp and the alert say so, with Try again', async () => {
     const s = await open({ list: listOf(ITEMS, { github: { ok: false, reason: 'down', detail: 'gh: HTTP 502' }, settled_at: new Date(2026, 10, 26, 10, 2).toISOString() }) });
-    expect(screen.getByText("◌ As of 10:02 · GitHub didn't answer")).toBeTruthy();
+    expect(screen.getByText('◌ As of 10:02 · GitHub did not answer')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain("Showing the last list. GitHub isn't answering (gh: HTTP 502), so new PR items may be missing.");
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(s.calls.at(-1)).toBe('/api/inbox?settle=1'));
@@ -1303,7 +1303,8 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     render(<Inbox get={s.get} snapshot={snapshot()} />);
     expect(document.querySelector('[data-skeleton]')).toBeNull();
     expect(rows().length).toBe(25);
-    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    // Seven minutes old at 10:14, past its freshness window: marked ◌ (DS-1732 AC5).
+    expect(screen.getByText(/^◌ As of 10:07/)).toBeTruthy();
     expect(s.calls.length).toBe(2);
   });
 
@@ -1315,7 +1316,7 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     fireEvent.mouseEnter(screen.getByRole('listbox'));
     s.list = listOf([...ITEMS].reverse(), { generated_at: at(10, 9).toISOString() });
     rerender(<Inbox get={s.get} snapshot={snapshot({ inbox: { at: at(10, 9).toISOString(), count: 25, needs_you: 25 } })} />);
-    await waitFor(() => expect(screen.getByText(/^As of 10:09/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/^◌ As of 10:09/)).toBeTruthy());
     expect(rows().map((r) => r.dataset.item)).toEqual(drawn);
     fireEvent.mouseLeave(screen.getByRole('listbox'));
     expect(rows().map((r) => r.dataset.item)).toEqual([...drawn].reverse());

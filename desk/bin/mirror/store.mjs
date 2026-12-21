@@ -16,14 +16,14 @@
 //                                    | { via: 'login', why } } }: who the last cycle read each repo as
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
-//                                    snapshot_cost, snapshot_calls, running, synced_at, page,
+//                                    snapshot_cost, snapshot_calls, running, failed, unknown, synced_at, page,
 //                                    page_successes, snapshot_failures, snapshot_failed_since,
 //                                    snapshot_error, backoff_ms, backoff_until, cadence, cadence_ms,
 //                                    spent, over_budget, base_tip }: base_tip { ref, sha, at, source }
 //                                  the default branch's tip from the last relay push hint; list_pending while a
 //                                  changed list has not been snapshotted; `cadence` why the snapshot is
-//                                  due as often as it is, every cadence_ms ('checks running', 'idle', 'no
-//                                  open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
+//                                  due as often as it is, every cadence_ms ('checks running', 'checks failed',
+//                                  'merge state unknown', 'idle', 'no open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
 //                                  spent on the repo in the last hour, and over_budget { since, spent,
 //                                  budget } while that is over its budget (mirror.mjs repoBudget); `page` the snapshot's page size
 //                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and
@@ -163,7 +163,7 @@ export function bumpSeq(slug, root = mirrorRoot()) {
 // review-threads.mjs THREADS_QUERY and the mirror's queries are both built from them, so the live read
 // and the mirror's copy ask for the same fields.
 export const REVIEWS_LAST = 100;
-export const REVIEW_NODE = 'id author { login } body state submittedAt commit { oid }';
+export const REVIEW_NODE = 'id author { login } authorAssociation body state submittedAt commit { oid }';
 export const THREAD_NODE = `id isResolved isOutdated path line originalLine
   comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
   latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
@@ -179,9 +179,9 @@ export function threadOf(t) {
     latest: l ? { author: l.author?.login ?? null, body: l.body ?? null, at: l.createdAt ?? null } : null,
   };
 }
-// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, state, body,
-// submitted_at, commit }.
-export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
+// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, association, state,
+// body, submitted_at, commit }.
+export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, association: r?.authorAssociation ?? null, state: r?.state ?? null, body: r?.body ?? null,
   submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });
 // A PR's conversation comment, as the mirror asks for it and keeps it (commentOf): the fields `gh pr view
 // --json comments` gives, bar the viewer's own and reactions.

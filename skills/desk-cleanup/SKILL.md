@@ -36,7 +36,9 @@ means the repo has no such thing; each step says what that skips.
 Removes finished state and reports the rest. Almost everything here is reversible or read-only;
 the parts that aren't are gated behind two independent signals agreeing.
 
-**Core principle: two signals, then ask. Never one signal, never silently.**
+**Core principle: two signals, then ask. Never one signal, never silently.** The one exception to
+asking is a `SAFE` worktree under §3 `worktree-remove` `yes` (step 2): it is removed without a wait,
+and never without the record.
 
 Portable shell for every check below (macOS and Linux/WSL) is in
 [`references/portable-checks.md`](references/portable-checks.md). Use those forms — `/proc`,
@@ -168,13 +170,15 @@ of this skill. `/desk-update` reinstalls it.
 
 ## The confirmation
 
-One table, everything proposed, then wait:
+One table, everything proposed, then wait. `SAFE` worktrees already removed at §3
+`worktree-remove` `yes` stay in the table, marked `[removed]` with their tip and restore line, so
+the record is the same either way:
 
 ```
 CLEANUP PLAN — awaiting approval
 repo       : <repo> at <repo root> (origin/<default branch> <sha>, not shallow)
 sweep      : <TICKET> · PR #<n> MERGED · no open PR on key   [<Done state> + comment | posted at jira-close-own-merged yes]  (or: skipped — §4 Tracker none)
-worktrees  : <path> · <branch> · PR #<n> MERGED · <squash|rebase|merge> confirmed · tip <sha>   [remove]
+worktrees  : <path> · <branch> · PR #<n> MERGED · <squash|rebase|merge> confirmed · tip <sha>   [removed (yes, SAFE) | remove]
              untracked: <files> · ignored extras: <SPEC.md, …> · copied to <backups dir> first
              restore `git worktree add <path> <branch>`
 orphans    : <dir> · no registry entry · diff clean · untracked superseded  [rm -rf]
