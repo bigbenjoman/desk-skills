@@ -25,6 +25,7 @@ import {
   sourceParts,
   spanWords,
   spawnHeld,
+  unownedBatches,
   watchAskText,
   watchPlan,
   watchTick,
@@ -84,7 +85,7 @@ t('AC3 a phrase edited out of its doc no longer resolves', [sourceLine(cite, rea
 t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
   ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
-  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow']);
+  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow, live']);
 
 t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
 t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
@@ -1307,6 +1308,54 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t('DS-1751 AC3 a fix try held only by a signed-out login reads as before, not as held on purpose',
     [signedOut.state, signedOut.why.startsWith('the pass held it (no login to start a session on) from'), signedOut.held, reportLines([signedOut]).some((l) => l.startsWith('held on purpose: ') || l.includes('named once below'))], ['n/a', true, undefined, false]);
   log(null, quiet);
+}
+
+// DS-1797 AC4: a batch with ticket PRs still to merge and no live merge driver is a broken promise naming
+// the batch, read from the batches as they are now (the merge-driver-live row's live check).
+{
+  const L = scratch('promises-live-');
+  const standing = { name: null, queue: join(L, 'q.json'), state: join(L, 's') };
+  const named = (n) => ({ name: n, queue: join(L, n, 'q.json'), state: join(L, 's', 'batches', n) });
+  const [x, y] = [named('ABC-1'), named('ABC-2')];
+  for (const b of [standing, x, y]) mkdirSync(b.state, { recursive: true });
+  const queues = {
+    [standing.queue]: { supervised: true, tickets: {} },
+    [x.queue]: { supervised: true, tickets: { 'ABC-11': { key: 'ABC-11', state: 'done', result: { pr: 101 } }, 'ABC-12': { key: 'ABC-12', state: 'done', result: { pr: 102 } } } },
+    [y.queue]: { supervised: true, tickets: { 'ABC-21': { key: 'ABC-21', state: 'done', result: { pr: 201 }, merged_at: '2026-12-09T09:00:00Z', pr_status: { state: 'MERGED' } } } },
+  };
+  const live = new Set();
+  const read = (b = [standing, x, y]) => unownedBatches({ batches: b, read: (q) => queues[q], grant: () => ({ by: 'config' }),
+    holder: (s, lock) => (live.has(lock ? `${s}|repo` : s) ? 4242 : null) });
+  writeFileSync(join(standing.state, 'supervisor.json'), `${JSON.stringify({ driver: { pid: null, stopped_at: '2026-12-09T10:00:00Z' } })}\n`);
+  let r = read();
+  t('DS-1797 AC4 a batch with unmerged ticket PRs and no live driver is a gap, naming it and its PRs, since the driver stopped',
+    r.gaps.map((g) => [g.name, g.why, new Date(g.since).toISOString()]), [['batch ABC-1', 'batch ABC-1 has #101, #102 to merge and no live merge driver', '2026-12-09T10:00:00.000Z']]);
+  live.add(x.state);
+  t('DS-1797 AC4 a driver holding the batch\'s lock owns it', read().gaps, []);
+  live.clear(); live.add(`${standing.state}|repo`);
+  t('DS-1797 AC4 a live repo driver covers it from its next sweep', read().gaps, []);
+  live.clear();
+  writeFileSync(join(x.state, 'archive-driver-stopped.json'), '{"pid":1}\n');
+  t('DS-1797 AC4 a batch the driver leaves to be archived is promised none', read().gaps, []);
+  rmSync(join(x.state, 'archive-driver-stopped.json'));
+  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"fp"}\n');
+  t('DS-1797 AC4 a batch its last pass found idle is left out', read().gaps, []);
+  rmSync(join(x.state, 'supervisor.json'));
+  t('DS-1797 AC4 one not handed over is promised none', unownedBatches({ batches: [standing, x], read: (q) => ({ ...queues[q], supervised: q === x.queue ? false : true }), grant: () => ({ by: 'config' }), holder: () => null }).gaps, []);
+  // The row in the registry, read through check() as the hourly watch reads it.
+  const f = FLOWS.find((g) => g.id === 'merge-driver-live');
+  const lctx = (gaps) => ({ dirs: { state: standing.state }, row: () => 'supervisor', live: { unownedBatches: () => gaps } });
+  const T0 = Date.parse('2026-12-09T12:00:00Z');
+  const [broken] = check([f], lctx(read()), T0);
+  t('DS-1797 AC4 two hours on none, the promise is broken, naming the batch', [broken.state, broken.why, broken.due, broken.gaps],
+    ['late', 'batch ABC-1 has #101, #102 to merge and no live merge driver since 2026-12-09T10:00:00.000Z', 'batch ABC-1: a live merge driver for each batch with ticket PRs still to merge', ['batch ABC-1']]);
+  const [finding] = findingsFor([broken], [f], '2026-12-09T12:00:00Z');
+  t('DS-1797 AC4 its finding says which batch waits', finding.what.endsWith('but batch ABC-1 has #101, #102 to merge and no live merge driver since 2026-12-09T10:00:00.000Z'), true);
+  t('DS-1797 AC4 inside its window it is ok, saying what waits', check([f], lctx(read()), Date.parse('2026-12-09T10:10:00Z'))[0].state, 'ok');
+  t('DS-1797 AC4 a gap of unknown age is broken at once', check([f], lctx({ gaps: [{ name: 'batch ABC-1', why: 'w', since: null }] }), T0)[0].state, 'never');
+  t('DS-1797 AC4 with every batch owned it is ok', check([f], lctx({ gaps: [] }), T0)[0], { id: f.id, what: f.what, window: '15m', ticket: null, last: null, age: null, state: 'ok', why: null });
+  t('DS-1797 AC4 a batch read that failed is unread, never broken', check([f], lctx({ error: 'no' }), T0)[0].state, 'unread');
+  t('DS-1797 AC4 not owed where a session runs the batches', check([f], { ...lctx(read()), row: () => 'session' }, T0)[0].state, 'n/a');
 }
 
 // DS-1820: findings filing runs only while a finding waits, in the repo's state folder or a named batch's.
