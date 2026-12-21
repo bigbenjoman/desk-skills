@@ -24,14 +24,16 @@ export const deferredLine = (what) => `deferred: past soft deadline — ${what};
 
 // The pass's gate: `defer(what)` is false before the deadline (or with none); past it, it is true, and
 // the first time for each `what` it says the line (`say`) and keeps `what` in `deferred`, which the
-// pass's metrics line records.
+// pass's metrics line records. Work that needs `need` ms to be worth starting is deferred too once
+// less than that is left before the deadline.
 export function softGate({ deadline, now = Date.now, say = () => {} }) {
   const deferred = [];
   return {
     deadline,
     deferred,
-    defer(what) {
-      if (deadline == null || now() < deadline) return false;
+    defer(what, need = 0) {
+      const left = deadline == null ? Infinity : deadline - now();
+      if (left > 0 && left >= need) return false;
       if (!deferred.includes(what)) {
         deferred.push(what);
         say(deferredLine(what));
