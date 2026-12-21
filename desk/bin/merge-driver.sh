@@ -101,7 +101,9 @@
 #                                            PR the loop reaches, BEHIND, running checks or past every hold before
 #                                            its merge, that is not red, wants no approving review, has no
 #                                            merge_after or merge_order hold and is under the day's cap;
-#                                            the rest wait their turn. A red one is updated where it is
+#                                            the rest wait their turn. One that has held the turn at one
+#                                            head for MERGE_DRIVER_HEAD_TURN_SECS without merging is passed
+#                                            over (turn_passed). A red one is updated where it is
 #                                            red only where the base was (as below); red only on checks
 #                                            the written waiver covers, it takes its turn; else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
@@ -114,7 +116,10 @@
 #                                            `base_sync` asks the pass for a sync try, whose worker merges,
 #                                            runs those fixes and commits them before it pushes, and each
 #                                            ask counts toward that cap (update_branch, DS-1503). A PR no
-#                                            ticket owns has no worker, so it is still updated (format_route)
+#                                            ticket owns has no worker, so it is still updated (format_route).
+#                                            An update that gives no new head in
+#                                            MERGE_DRIVER_UPDATE_STALE_MIN minutes (45) is asked once more; when that
+#                                            one gives none either, the head is HELD for a person (stale_update)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -331,6 +336,9 @@
 #   MERGE_DRIVER_UPDATE_MAX=<n>  the most `gh pr update-branch` calls for one PR in a UTC day, on every
 #                                path that updates a branch (default 3), plus one for a PR first in
 #                                order with no ready PR ahead of it
+#   MERGE_DRIVER_HEAD_TURN_SECS=<n>  how long one PR may hold the next-in-order turn at one head without
+#                                merging before it is passed over, HELD as blocking, until it gets a new
+#                                head or no other PR takes the turn (default 1800)
 #
 # Exit codes: 2 bad arguments · 1 not permitted, missing tool or config row, another driver running, or
 # gh signed out (a PR list it refuses for that is logged and stops the driver, never read as empty).
@@ -1130,6 +1138,7 @@ format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
 # (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask. One queued
 # and not yet started (`queued`) is never stale: asking again changes nothing, so behind logs the hold
 # (sync_unstarted) instead.
+# A gh update is asked again once at a head (`update-reask-`); a stale re-ask holds it (`update-held-`).
 UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
 stale_update(){
   local f="$SD/updated-$1-$2" old="" why held=none
@@ -1143,7 +1152,11 @@ stale_update(){
     elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
     else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
     [ -n "$FORMAT_SET" ] && [ "$held" = try ] || { rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1; }
-  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"
+  elif [ -n "$old" ] && [ -f "$SD/update-reask-$1-$2" ]; then
+    rm -f "$f"; touch "$SD/update-held-$1-$2"
+    log "#$1 $4; the update asked again at ${2:0:9} is stale too (no new head ${UPDATE_STALE} minutes after it) — not asked a third time"
+    return 0
+  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"; touch "$SD/update-reask-$1-$2"
   else return 0; fi
   rm -f "$f"
   log "#$1 $4; the update requested at ${2:0:9} is stale ($why) — dropped, and updating again"
@@ -1227,7 +1240,39 @@ next_in_order(){
   [ "${6:-}" = update ] && update_capped "$1" && ! cap_lift "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   [ "${5:-}" != reviewed ] && unreviewed "$1" "$2" "$3" && return 1
+  turn_passed "$1" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="$TURN_WHY"; return 1; }
   NEXT_PR="$1"; NEXT_KEY="$2"
+}
+# turn_passed <n> <sha> -> 0 when #n has held the next-in-order turn at <sha> for HEAD_TURN_SECS without
+# merging, so the turn goes to the next ready PR, with TURN_WHY saying why. `turn-<n>` keeps the head and
+# when it first claimed the turn there, and `passed` once it is passed over; a new head starts it again, and
+# turn_settle drops it once #n no longer holds the turn, or nothing else took it.
+HEAD_TURN_SECS="${MERGE_DRIVER_HEAD_TURN_SECS:-1800}"
+case "$HEAD_TURN_SECS" in ''|*[!0-9]*) HEAD_TURN_SECS=1800 ;; esac
+turn_passed(){
+  local f="$SD/turn-$1" head="" since="" passed="" now
+  [ -n "$2" ] || return 1
+  if [ -f "$f" ]; then read -r head since passed < "$f" || true; fi
+  now=$(date +%s)
+  case "$since" in ''|*[!0-9]*) head="" ;; esac
+  if [ "$head" != "$2" ]; then printf '%s %s\n' "$2" "$now" > "$f"; return 1; fi
+  [ -n "$passed" ] || [ $((now - since)) -ge "$HEAD_TURN_SECS" ] || return 1
+  [ -n "$passed" ] || printf '%s %s passed\n' "$2" "$since" > "$f"
+  TURN_WHY="it has been first in order at ${2:0:9} since $(date -u -d "@$since" +%H:%MZ 2>/dev/null || date -u -r "$since" +%H:%MZ) without merging or a new head, past MERGE_DRIVER_HEAD_TURN_SECS=$HEAD_TURN_SECS, so it is passed over until it gets one"
+  log "#$1 HELD as blocking: $TURN_WHY — the next ready PR takes its turn"
+}
+# turn_settle, as a loop ends: a PR that no longer holds the turn drops its `turn-` record, but one passed over
+# keeps it while another PR holds the turn. With none holding it, each passed over gets it back afresh.
+turn_settle(){
+  local f n passed
+  for f in "$SD"/turn-*; do
+    [ -f "$f" ] || continue
+    n=${f##*/turn-}; passed=""
+    read -r _ _ passed < "$f" || true
+    [ "$n" = "$NEXT_PR" ] && [ "$n" != "${1:-}" ] && continue
+    [ -n "$passed" ] && [ -n "$NEXT_PR" ] && [ "$n" != "${1:-}" ] && continue
+    rm -f "$f"
+  done
 }
 # unreviewed <n> <key> <gate json> -> 0 when the merge waits on a clean review at #n's head, with NOT_NEXT
 # saying why: such a PR cannot merge this loop, so it takes no turn. An outside reviewer's check that
@@ -1303,6 +1348,9 @@ behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
     stale_update "$1" "$2" "$3" "$what"
+    if [ -f "$SD/update-held-$1-$2" ]; then
+      log "#$1 $what; gh pr update-branch was asked twice at ${2:0:9} and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch"; return 1
+    fi
     if [ -f "$SD/updated-$1-$2" ]; then
       if sync_unstarted "$1" "$2" "$3"; then log "#$1 $what; its sync try asked at ${2:0:9} is queued on $3 and has not started in $SYNC_WAIT — HELD for the pass to start it"; return 1; fi
       log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1
@@ -1315,7 +1363,7 @@ behind(){
     NO_SYNC=""
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
-    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
+    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"; back_off "$1"; fi
   else
     log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
     queue_note "$3" "$note"
@@ -3013,7 +3061,7 @@ $ready
 EOF_READY
   # The PRs after a merge wait for the next loop, which reads them at the new base.
   [ -z "$merged" ] || untried "#$n merged first; it is read again on the next loop" "$(printf '%s\n' "$ready" | awk -F'\t' -v m="$n" 'after; $1 == m { after = 1 }')"
-  sync_turns
+  sync_turns; turn_settle "${merged:+$n}"
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
   # either adds what it read to the record rather than replacing it.
   if [ -n "$merged" ]; then offline_record --keep --drop "$n"

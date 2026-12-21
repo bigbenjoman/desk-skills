@@ -831,6 +831,7 @@ import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
   stallFinding,
+  stallLine,
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
@@ -907,6 +908,7 @@ import {
   lockHeldLine,
   mergeGapLine,
   mergeGaps,
+  migrationLines,
   rebuiltLine,
   recordLine,
   unexplainedFinding,
@@ -1797,12 +1799,11 @@ const leverFor = (name, t) => {
 const REGISTER = readRegister(STATE, { write: !DRY });
 if (!REGISTER.ok) sayWait('step',`not-now register: unreadable (${REGISTER.why}), so every question is asked as usual. Fix or remove the file`);
 // A migration of the register is reported once, by the first pass to read it written, whichever reader wrote it.
-const entriesWord = (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`;
-if (DRY && REGISTER.migrated) report.advanced.push(`not-now register (dry run): would move ${entriesWord(REGISTER.migrated)} keyed by question alone to keys by ticket, cause and subject`);
-if (!DRY) {
+if (DRY) report.advanced.push(...migrationLines({ entries: REGISTER.migrated, merged: REGISTER.merged }, true));
+else {
   for (const m of REGISTER.unreported ?? []) {
     try { markMigrationReported(m, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: its migration's report not recorded (${err.message})`); continue; }
-    report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+    report.advanced.push(...migrationLines(m));
   }
 }
 // A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,
@@ -10518,13 +10519,12 @@ if (!DRY) {
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
-    let logged;
+    let logged = 'logged as a desk finding already';
     try {
-      const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE);
-      logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
+      if (addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE).length) logged = 'logged as a serious desk finding';
     } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
     E.wakeMergeDriver(STATE);
-    lines.push(`merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`);
+    lines.push(stallLine(x, mins, logged));
   }
 }
 

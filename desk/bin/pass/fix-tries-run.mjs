@@ -120,6 +120,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
+    behind,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: ctx.buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(ctx.BUILD_DIR, n, head), behind }, n, s.head, t),
     ...ctx.driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
@@ -342,7 +343,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
 }

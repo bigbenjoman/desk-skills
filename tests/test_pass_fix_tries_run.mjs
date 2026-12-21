@@ -3,6 +3,7 @@
 import { fixClass } from '../desk/bin/failure-class.mjs';
 import {
   applyFix,
+  fixReads,
   recordPosted,
   scopeOutside,
   triageTitle,
@@ -42,6 +43,23 @@ const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: 
 };
 const ticket = (fields = {}) => ({ key: 'K-2', state: 'done', branch: 'task/K-2', result: { pr: 702 }, ...fields });
 const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
+
+// DS-1799: the pass gives fixCall the same stale-base read its check-build call already uses.
+{
+  const behind = () => 'main';
+  const ctx = {
+    E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null },
+    GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_BY: 'pass', state: T,
+    queue: () => ({ supervised: false }),
+    baseMoves: () => ({ baseMerge: () => false, behind }),
+    gateLists: () => ({ required: ['tests'], advisory: [] }),
+    clearsRows: { operator: [], builds: [], premerge: [], steps: () => [], setup: () => [] },
+    stateRow: { checks: [] }, buildRow: { checks: [] }, driverReruns: () => ({}),
+    waivedAt: () => false, baseReader: { baseAtOf: () => null }, baseReads: () => ({}),
+  };
+  const got = fixReads(ctx, ticket(), { pr: 702, head: HEAD, checks: [] }, false, []).ctx;
+  t('DS-1799 fixReads gives fixCall the stale-base read', got.behind, behind);
+}
 
 // A fix call carried out: the try written first, the ticket requeued, then the try appended to fix_tries
 // with its class and the stuck record dropped, as the merge-base's applyFix wrote them.

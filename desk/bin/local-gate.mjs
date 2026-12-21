@@ -46,6 +46,7 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNone, parseGateItem } from './config-schema.mjs';
 import { API, appJwt, appKey, failed, httpSync, keychain, tokenOf } from './mirror/app-token.mjs';
+import { deskUntracked } from './untracked.mjs';
 
 export const CONTEXT = 'desk/local-gate';
 export const DESCRIPTION_MAX = 140;
@@ -140,6 +141,9 @@ export function ledgerPath(cwd = process.cwd()) {
 }
 // The tree the worktree's files make, tracked and untracked but not ignored, as `git add -A` then
 // `git write-tree` would: through a copy of the index, so the real one is never touched. null on failure.
+// An untracked file desk itself leaves and never commits (untracked.mjs deskUntracked: a desk-review
+// run's briefs and results, a resume file) is left out: the worker cleans it before the push, so a
+// tree that held it would never be the pushed head's, and no suite run beside it would ever count.
 export function worktreeTree(top) {
   let tmp = null;
   try {
@@ -148,7 +152,10 @@ export function worktreeTree(top) {
     const real = out(gitIn(top, ['rev-parse', '--path-format=absolute', '--git-path', 'index']));
     if (real && existsSync(real)) copyFileSync(real, index);
     const env = { ...process.env, GIT_INDEX_FILE: index };
-    if (gitIn(top, ['add', '-A', '--', '.'], { env }).status !== 0) return null;
+    const others = out(gitIn(top, ['ls-files', '-z', '--others', '--exclude-standard']));
+    if (others == null) return null;
+    const skip = others.split('\0').filter((f) => f && deskUntracked(f)).map((f) => `:(exclude,literal)${f}`);
+    if (gitIn(top, ['add', '-A', '--', '.', ...skip], { env }).status !== 0) return null;
     return out(gitIn(top, ['write-tree'], { env }));
   } catch { return null; } finally { try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* left in TMPDIR */ } }
 }

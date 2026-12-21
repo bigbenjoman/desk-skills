@@ -225,6 +225,19 @@ export function decideReportLines(s) {
   return acts;
 }
 
+// ---- the "not now" register's migration ----------------------------------------
+// The lines for the `entries` a migration of the register moved and the duplicate lines it `merged`,
+// or, with `dry`, would: a migration's record as readRegister's `unreported` gives it.
+export function migrationLines({ entries, merged, unmerged }, dry = false) {
+  const moved = `${entries} entr${entries === 1 ? 'y' : 'ies'} keyed by question alone`, lines = `${merged} duplicate line${merged === 1 ? '' : 's'}`;
+  const keys = 'to keys by ticket, cause and subject';
+  if (dry) return [...(entries ? [`not-now register (dry run): would move ${moved} ${keys}`] : []), ...(merged ? [`not-now register (dry run): would merge ${lines}`] : [])];
+  return [
+    ...(entries ? [`not-now register: ${moved} moved ${keys}, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`] : []),
+    ...(merged ? [`not-now register: ${lines} merged, so each put-off has one, with its earliest date and latest inputs; the file from before the first merge is kept as ${unmerged}`] : []),
+  ];
+}
+
 // ---- groups ------------------------------------------------------------------
 // Each row's group as desk-q shows it, and the pass that first found it there, kept on the ticket as
 // `group` ({g, at}): desk-q's STARTS says how long a row has sat in it, and the digest lists a Merging

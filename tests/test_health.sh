@@ -24,7 +24,8 @@ export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : 
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
   CLAUDE_CODE_SESSION_ID AUTOPILOT_DRY_RUN AUTOPILOT_RERUN AUTOPILOT_PORT_FLOOR DESK_UPLOAD_APPROVED AUTOPILOT_BATCH_BUDGET_USD \
-  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER DESK_AUTOPILOT_WORKER
+  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER DESK_AUTOPILOT_WORKER \
+  CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_HOME
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -540,6 +541,13 @@ pj
 check "DS-812 AC1 the default login refused with 403 is marked failing, holding spawns" 'grep -q "health: 1 check(s) failing — claude — holding new spawns" <<< "$out" && [ "$(field H-30 state)" = triaged ]'
 check "DS-812 AC1 with the error text"                        'grep -qF "health: Claude (claude auth status) failed: a real call was refused: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare)" <<< "$out"'
 check "DS-812 AC1 told at once, under the claude key"         '[[ "$(pushes)" =~ ^health:.+:claude$ ]]'
+# DS-1800: a §4 Health fixes command for Claude is checked again through a real call too, so a sign-in
+# the API still refuses is not read as fixed.
+rm -f "$T/state/health.json"; : > "$T/calls.fix"
+EXTRA="| Health fixes | \`claude: echo ran >> $T/calls.fix\` |" SUBROW=b@example.com config yes yes
+pj
+check "DS-1800 a Claude fix whose real call is still refused keeps holding" '[ "$(calls fix)" = 1 ] && [ "$(field H-30 state)" = triaged ] && grep -qF "desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed (a real call was refused" <<< "$out"'
+SUBROW=b@example.com config yes yes
 rm -f "$T/mode.api" "$T/state/health.json"; echo 401 > "$HOME/.claude-logins/b/refused"
 pj
 check "DS-812 AC1 the pinned login refused with 401 is named with the error" 'grep -qF "health: Claude login b (~/.claude-logins/b) is refused by the Claude API (a real call was refused: the Claude API refused the call with HTTP 401" <<< "$out"'
@@ -562,8 +570,8 @@ unset DESK_SUBSCRIPTIONS
 
 # ---- DS-589: the local Postgres container ------------------------------------------------------
 # docker answers pg_isready per $T/mode.docker (ok, down, stuck: down and `docker start` does not bring
-# it up, or hang: the engine does not answer) and logs each call. `docker ps` answers unless hung;
-# `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
+# it up, slow: down, then refusing two calls after `docker start`, or hang: the engine does not answer)
+# and logs each call. `docker ps` answers unless hung; `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
 cat > "$T/stub/docker" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/calls.docker"
@@ -573,8 +581,10 @@ m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = nodaemon ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; }
 [ "\$1" = compose ] && { echo ok > "$T/mode.docker"; exit 0; }
 [ "\$1" = ps ] && exit 0
-[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
-case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
+[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; [ "\$m" = slow ] && echo starting2 > "$T/mode.docker"; echo "\$2"; exit 0; }
+[ "\$m" = starting2 ] && { echo starting1 > "$T/mode.docker"; echo "/var/run/postgresql:5432 - rejecting connections"; exit 1; }
+[ "\$m" = starting1 ] && { echo ok > "$T/mode.docker"; echo "/var/run/postgresql:5432 - rejecting connections"; exit 1; }
+case "\$m" in down|stuck|slow) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
 echo "/var/run/postgresql:5432 - accepting connections"
 EOF
 chmod +x "$T/stub/docker"
@@ -752,6 +762,69 @@ mode docker down; AUTOPILOT_DRY_RUN=1 pj
 check "DS-1462 AC1 a dry-run pass starts no §4 Local services" '[ -s "$T/calls.docker" ] && ! grep -q "^compose" "$T/calls.docker"'
 mode docker ok; pj
 rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
+
+# ---- DS-1800: a §4 Health fixes command runs once per failure streak, then the check again ---------
+check "DS-1800 the row takes exactly health's check ids that can hold a spawn" 'node --input-type=module -e "const h = await import(process.argv[1]); const s = await import(process.argv[2]); process.exit(h.CHECKS.map((c) => c.id).filter((id) => !h.HOLDS_NO_SPAWN.has(id)).join() === s.HEALTH_FIX_CHECKS.join() ? 0 : 1)" "$B/health.mjs" "$B/config-schema.mjs"'
+: > "$T/calls.docker"
+EXTRA='| Health fixes | `database: docker start acme-pg` |' DBROW="postgres container acme-pg" config yes yes
+q add H-60; q set H-60 state=triaged branch=fix/H-60
+mode docker down; pj
+check "DS-1800 AC1 the first failing run runs the configured fix once, then the check again" '[ "$(starts)" = 1 ] && [ "$(grep -c "^exec acme-pg pg_isready$" "$T/calls.docker")" = 2 ]'
+check "DS-1800 AC2 it passes: the ticket spawns that pass, nothing is pushed, and the line logs the fix" '[ "$(field H-60 state)" = running ] && [ -z "$(pushes)" ] && grep -qF "health: all checks pass (checked now; fixed: local database, by its §4 Health fixes command (docker start acme-pg), so it holds no spawn)" <<< "$out"'
+q set H-60 state=done
+# Postgres still starting when docker start returns: it refuses the first two calls, then accepts.
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"; : > "$T/calls.docker"
+q add H-64; q set H-64 state=triaged branch=fix/H-64
+mode docker slow; pj
+check "DS-1800 AC1 a database still starting after its fix is asked again until it answers" '[ "$(starts)" = 1 ] && [ "$(grep -c "^exec acme-pg pg_isready$" "$T/calls.docker")" = 4 ]'
+check "DS-1800 AC2 so the fix is told as working: the ticket spawns, nothing is pushed" '[ "$(field H-64 state)" = running ] && [ -z "$(pushes)" ] && grep -qF "health: all checks pass (checked now; fixed: local database, by its §4 Health fixes command (docker start acme-pg), so it holds no spawn)" <<< "$out"'
+q set H-64 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"; : > "$T/calls.fix"
+EXTRA="| Health fixes | \`database: echo ran >> $T/calls.fix\` |" DBROW="postgres container acme-pg" config yes yes
+q add H-61; q set H-61 state=triaged branch=fix/H-61
+mode docker stuck; pj
+check "DS-1800 AC3 a fix that does not clear it: still held, and the stall and push name what desk ran" '[ "$(calls fix)" = 1 ] && [ "$(field H-61 state)" = triaged ] && grep -qF "Desk tried: desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed (" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Desk tried: desk ran its §4 Health fixes command"* ]]'
+check "DS-1800 AC1 the run is kept against the streak in health.json" 'node -e "const h = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const f = h.fix_runs?.database; process.exit(f && f.since === h.since.database && f.ok === true && f.passed === false ? 0 : 1)" "$T/state/health.json"'
+pj
+check "DS-1800 AC1 a later run of the same failure runs it no more, and still names it" '[ "$(calls fix)" = 1 ] && [ "$(field H-61 state)" = triaged ] && grep -qF "desk ran its §4 Health fixes command (echo ran >> $T/calls.fix), and the check still failed" <<< "$out"'
+mode docker ok; pj
+check "DS-1800 the check passing ends the streak: the ticket spawns, and the run is dropped" '[ "$(field H-61 state)" = running ] && ! grep -q fix_runs "$T/state/health.json"'
+q set H-61 state=done
+q add H-62; q set H-62 state=triaged branch=fix/H-62
+mode docker stuck; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1800 a dry-run pass runs no fix" '[ "$(calls fix)" = 1 ]'
+pj
+check "DS-1800 AC1 a new failure runs it again" '[ "$(calls fix)" = 2 ]'
+AUTOPILOT_DRY_RUN=1 pj
+check "DS-1800 AC1 a dry run after the fix keeps its run in health.json" '[ "$(calls fix)" = 2 ] && grep -q fix_runs "$T/state/health.json"'
+pj
+check "DS-1800 AC1 so the next real pass of that failure does not run it again" '[ "$(calls fix)" = 2 ] && [ "$(field H-62 state)" = triaged ]'
+mode docker ok; pj
+q set H-62 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+# A failure worktree setup found (markFailed) is the streak's first, with no fix run: the next pass both
+# restarts the container and runs the fix, and the line still says the container started.
+q add H-63; q set H-63 state=triaged branch=fix/H-63
+: > "$T/calls.fix"; : > "$T/calls.docker"
+mode docker stuck
+node --input-type=module -e 'const m = await import(process.argv[1]); m.markFailed("database", "cannot reach Postgres");' "$B/health.mjs"
+pj
+check "DS-1800 a run that restarts the container and runs the fix says it started the container" '[ "$(starts)" = 1 ] && [ "$(calls fix)" = 1 ] && [ "$(field H-63 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out" && ! grep -qF "could not start the container" <<< "$out"'
+mode docker ok; pj
+q set H-63 state=done
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+# A server error between two failures of a check is no pass of it: the fix still runs once.
+: > "$T/calls.fix"
+EXTRA="| Health fixes | \`gh: echo ran >> $T/calls.fix\` |" config yes yes
+mode gh out; pj
+check "DS-1800 a sign-in's fix runs on its first failing run" '[ "$(calls fix)" = 1 ]'
+mode gh server; pj
+node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); delete h.backoff; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"
+# Two passes: a sign-in is told once it has failed two runs in a row, which the server error restarted.
+mode gh out; pj; pj
+check "DS-1800 AC1 a server error in the middle of a failure does not run it again" '[ "$(calls fix)" = 1 ] && grep -qF "Desk tried: desk ran its §4 Health fixes command" <<< "$out"'
+mode gh ok; pj
+rm -f "$T/state/health.json"
 DBROW="postgres container acme-pg" config yes yes
 
 # AC3/AC4: health passes, then setup itself fails.

@@ -182,11 +182,8 @@ export const OFFLINE_RUNNER_MS = 20 * 60 * 1000;
 export const OFFLINE_FILE = 'offline-runners.json';
 // A time as "2026-12-01 01:10Z", the minute in UTC.
 export const utcMinute = (t) => { const d = new Date(t); return Number.isNaN(d.getTime()) ? String(t) : `${d.toISOString().slice(0, 16).replace('T', ' ')}Z`; };
-// A span as "4m", "3h 24m" or, from a day, "3d 4h": a check's age as desk-q shows it and the pass logs it.
-export const since = (ms) => {
-  const m = Math.floor(ms / 60000);
-  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h`;
-};
+// A span as "4m", "3h 24m" or "3d 4h", from since.mjs, re-exported for this module's readers.
+export { since } from './since.mjs';
 // A required check passes as branch protection passes it: success, or a job its workflow skipped by
 // `if:`. A head whose every check was skipped still fails clause 3 (no success).
 const REQUIRED_PASS = new Set(['success', 'skipped']);
