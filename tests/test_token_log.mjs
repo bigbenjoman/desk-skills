@@ -6,7 +6,7 @@
 // token log as spawn-worker.sh records it when a session ends, then checked against worker-cost.mjs
 // and phase0-report.mjs on the same logs. The Bills figures against tests/fixtures/costs-october on its
 // fixed clock, beside desk-q's own Costs screen. Then the two desk-ui routes that serve them.
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -56,8 +56,7 @@ const R2 = { ms: 1980000, usd: 3.08, input: 70000, write: 90000, read: 900000, o
 writeFileSync(join(STATE, 'logs', 'DS-606.log.round1'), roundLog({ session: 's-606-1', result: R1 }));
 writeFileSync(join(STATE, 'logs', 'DS-606.log'), roundLog({ session: 's-606-2', result: R2 }));
 writeFileSync(join(STATE, 'logs', 'DS-676.log'), roundLog({ session: 's-676-1', result: { ms: 600000, usd: 1.5, input: 5000, write: 60000, read: 500000, output: 9000 }, preflight: 0 }));
-// No preflight before it: phase0-report's log reading counts an unknown run's preflights, while the
-// token log, as worker-cost's total does, leaves out everything of a round with no result line.
+// No preflight before it, so a round with no result line adds nothing to any total here.
 writeFileSync(join(STATE, 'logs', 'AIA-219.log'), roundLog({ session: 's-219-1', result: null, preflight: null }));
 
 // ---- AC1: a round's line, appended as its session ends (the record command spawn-worker.sh runs)
@@ -132,13 +131,21 @@ t('AC2 a 7-day window spans 8 local days, the first and last in part', TL.tokens
 t('another repo\'s rounds are not in desk-skills\' window', TL.tokensView({ rounds, repo: 'acme__other', days: 7, now: NOW }).total.rounds, 0);
 
 // ---- sessions the token log never recorded (the exit wrapper's release removed, the machine stopped):
-// phase0-report reads them from their logs, so Usage & costs does too. DS-700 left a result, DS-701 none
-// (no preflight before it, as AIA-219, whose preflights phase0-report alone would count).
+// phase0-report reads them from their logs, so Usage & costs does too. DS-700 left a result, DS-701 none,
+// only its preflight's cost, which both count.
 const R3 = { ms: 900000, usd: 2.25, input: 20000, write: 80000, read: 600000, output: 12000 };
 writeFileSync(join(STATE, 'logs', 'DS-700.log'), roundLog({ session: 's-700-1', result: R3 }));
-writeFileSync(join(STATE, 'logs', 'DS-701.log'), roundLog({ session: 's-701-1', result: null, preflight: null }));
+writeFileSync(join(STATE, 'logs', 'DS-701.log'), roundLog({ session: 's-701-1', result: null }));
+// DS-703 was resumed into the same log after its first exit recorded it, and the resume's exit recorded
+// nothing: the log holds the session's later, larger running total.
+writeFileSync(join(STATE, 'logs', 'DS-703.log'), roundLog({ session: 's-703-1', result: R3, preflight: 0 }));
+rec('DS-703', 's-703-1', 'DS-703.log');
+writeFileSync(join(STATE, 'logs', 'DS-703.log'), roundLog({ session: 's-703-1', result: { ...R3, usd: 5.5, read: 1600000 }, preflight: 0 }));
+// A round moved aside whose gzip was cut short cannot be read: it is left out, and stops no read.
+writeFileSync(join(STATE, 'logs', 'DS-702.log.round1.gz'), 'not gzip');
 writeFileSync(QUEUE, JSON.stringify({ ...JSON.parse(readFileSync(QUEUE, 'utf8')), tickets: { ...JSON.parse(readFileSync(QUEUE, 'utf8')).tickets,
-  'DS-700': { key: 'DS-700', state: 'running', added_at: ADDED }, 'DS-701': { key: 'DS-701', state: 'failed', added_at: ADDED } } }));
+  'DS-700': { key: 'DS-700', state: 'running', added_at: ADDED }, 'DS-701': { key: 'DS-701', state: 'failed', added_at: ADDED },
+  'DS-703': { key: 'DS-703', state: 'running', added_at: ADDED } } }));
 const statesOf = (slug) => (slug === SLUG ? [STATE] : []);
 const NOW2 = Date.now() + 1000;
 const filled = TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: NOW2, statesOf });
@@ -148,12 +155,22 @@ const spent2 = out2.find((l) => l.trim().startsWith('spent in the window:'))?.tr
 t('the token log alone falls short of what phase0-report reads from the logs', TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: NOW2 }).total.total < filled.total.total, true);
 t('Usage & costs adds the sessions the token log lacks: its tokens, notional and unknown runs are phase0-report\'s', spent2,
   `spent in the window: ${(filled.total.total - filled.total.tokens.output).toLocaleString('en-US')} input tokens · ${filled.total.tokens.output.toLocaleString('en-US')} output tokens · $${filled.total.usd.toFixed(2)} API-equivalent (${filled.total.unknown} run(s) with no result event not counted)`);
-t('which reads 6 rounds, the 2 with no result event counted as unknown', [filled.total.rounds, filled.total.unknown], [6, 2]);
+t('which reads 7 rounds, the 2 with no result event counted as unknown', [filled.total.rounds, filled.total.unknown], [7, 2]);
+t('a run with no result event still counts its preflight\'s cost, as phase0-report does',
+  TL.totalOf([{ tokens: null, usd: null, preflight_usd: 0.12 }]).usd, 0.12);
+t('a session resumed after its line was written reads its log\'s later total, once', filled.top.filter((x) => x.ticket === 'DS-703').map((x) => [x.rounds, x.usd.toFixed(2)]), [[1, '5.50']]);
+utimesSync(join(STATE, 'logs', 'DS-676.log'), new Date(), new Date());
+t('a recorded session whose log was touched later but holds no more keeps its line', TL.unrecorded(TL.readTokenLog(), { repo: SLUG, states: [STATE] }).some((r) => r.ticket === 'DS-676'), false);
+t('every repo\'s view reads a repo the token log has no line for, once it is named', [TL.tokensView({ rounds: [], days: 7, now: NOW2, statesOf }).total.rounds,
+  TL.tokensView({ rounds: [], days: 7, now: NOW2, statesOf, repos: [SLUG] }).total.rounds > 0], [0, true]);
+t('the Cost tab reads one ticket\'s unrecorded round, as Usage & costs counts it',
+  TL.ticketRounds(TL.withUnrecorded(TL.readTokenLog(), { repos: [SLUG], statesOf, ticket: 'DS-700' }), { repo: SLUG, ticket: 'DS-700' }).rounds.map((r) => [r.round, r.usd.toFixed(2)]), [[1, '2.37']]);
+t('and no other ticket\'s logs', TL.unrecorded([], { repo: SLUG, states: [STATE], ticket: 'DS-700' }).map((r) => r.ticket), ['DS-700']);
 t('phase0-report\'s token log line reads the same', out2.find((l) => l.trim().startsWith('token log,'))?.trim(), P0.tokenLogLine(filled.total));
 t('a session read from its log counts its tokens and notional',TL.tokensView({ rounds: [], repo: SLUG, days: 7, now: NOW2, statesOf }).top.filter((x) => x.ticket === 'DS-700').map((x) => [x.total, x.usd.toFixed(2)]),
   [[712000, '2.37']]);
 t('a session the token log holds is not read again from its log', TL.unrecorded(TL.readTokenLog(), { repo: SLUG, states: [STATE] }).map((r) => [r.ticket, r.session, r.round]).sort(),
-  [['DS-700', 's-700-1', 1], ['DS-701', 's-701-1', 1]]);
+  [['DS-700', 's-700-1', 1], ['DS-701', 's-701-1', 1], ['DS-703', 's-703-1', 1]]);
 t('a log outside the window is left out', TL.unrecorded([], { repo: SLUG, states: [STATE], since: NOW2 }).length, 0);
 
 // ---- AC5: top tickets by tokens, highest first; an unrecorded run reads unknown
