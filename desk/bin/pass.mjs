@@ -318,6 +318,7 @@ import {
   deniedQuestion,
   deniedShown,
   emptyQuestion,
+  envRows,
   fixCommitMessage,
   gitConfigDigest,
   movedQuestion,
@@ -4009,11 +4010,7 @@ function publishCodexPatch(t) {
   // off for time returns before the check below), not from Codex: it parks rather than being scanned
   // alone and committed on top, which would push what the checks committed unread.
   const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
-  let envFiles = [];
-  try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
-  // As copy-env.sh reads it: unset is the default prefixes, and a row that cannot be read is none.
-  let placeholders;
-  try { const v = E.configValues('env-placeholders'); placeholders = v == null ? undefined : E.isNone(v) ? [] : v; } catch { placeholders = []; }
+  const { envFiles, placeholders } = envRows(E);
   const fromTicket = ticketShown(wt, t.key, rec, { envFiles, placeholders });
   // The untracked files worktree setup put here before the attempt (codex-worker.mjs `setup`): an env file
   // among them, unchanged, is no part of the patch, nor a change to its worktree after the commit.

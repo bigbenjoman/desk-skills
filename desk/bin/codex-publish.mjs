@@ -245,6 +245,17 @@ export function secretsIn(wt, { envFiles = [], placeholders, added = '', final =
 // What in `text` looks like a key: each provider's key shape, and any of `values` (envValues).
 const keyKinds = (text, values) => [...keyPrefixesIn(text), ...(values.some((v) => text.includes(v)) ? ['a value from an env file'] : [])];
 
+// The env-files and env-placeholders rows, read through desk-env (`E`) as secretsIn and its kin take them.
+// No env-files row is none. Placeholders as copy-env.sh reads them: unset is the default prefixes
+// (undefined), and a row that cannot be read is none.
+export function envRows(E) {
+  let envFiles = [];
+  try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
+  let placeholders;
+  try { const v = E.configValues('env-placeholders'); placeholders = v == null ? undefined : E.isNone(v) ? [] : v; } catch { placeholders = []; }
+  return { envFiles, placeholders };
+}
+
 // `texts`, each one that holds what looks like a key replaced by `as`.
 function keysWithheld(wt, texts, as, opts) {
   const values = envValues(wt, opts);
