@@ -571,7 +571,8 @@ lfs_files() {
 }
 
 # A worker's design, before it starts (desk-design prepare): each published design its ticket links
-# unpacked into the Design canvases directory, and each board rendered once at its drawn width. A design
+# unpacked into the Design canvases directory (over a copy the branch tracks that differs from the ref,
+# in this worktree alone, logged once as a shadowing copy), and each board rendered once at its drawn width. A design
 # found nowhere, or one that does not render (no browser among the reasons), is printed as
 # `design-park=<question>`, and pass.mjs parks the ticket rather than start a worker that would build
 # from a guess. prepare itself failing is a warning: the worker reads its design with desk-design
@@ -583,7 +584,7 @@ prepare_design() {
   while IFS= read -r line; do
     case "$line" in
       park:\ *) [ "$rc" -eq 5 ] && DESIGN_PARK="${line#park: }" ;;
-      fetched:\ *|rendered:\ *|warning:\ *) say "design $line" ;;
+      fetched:\ *|rendered:\ *|shadowed:\ *|warning:\ *) say "design $line" ;;
     esac
   done <<< "$out"
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then
@@ -666,12 +667,18 @@ $stashed"
 # origin does not have fails setup, naming the branch, rather than be moved or lost.
 to_origin_tip(){ # to_origin_tip <worktree>
   [ -n "${DESK_BRANCH_FROM_ORIGIN:-}" ] || return 0
-  local rc=0
+  local rc=0 out held=""
   desk_timeout "$FETCH_LIMIT" git -C "$MAIN" fetch origin --quiet || rc=$?
   [ "$rc" -eq 0 ] || fail "git fetch origin failed ($rc), so $BRANCH could not be brought to origin's tip"
   git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$BRANCH" || return 0
+  # A design an earlier prepare shadowed here would make git refuse the move; prepare shadows it again.
+  # One holding a save is left as it is (exit 3, `held:` naming it), so the move may still be refused.
+  if ! out="$(cd "$1" && node "$DESK_ENV_DIR/desk-design.mjs" unshadow 2>&1)"; then
+    say "WARNING: desk-design unshadow in $1: $out"
+    held=", or a design left shadowed there is in the way: $out"
+  fi
   git -C "$1" merge --ff-only --quiet "origin/$BRANCH" 2>/dev/null \
-    || fail "$BRANCH in $1 cannot fast-forward to origin/$BRANCH (it has commits origin does not) — refusing to hand out a copy behind the PR"
+    || fail "$BRANCH in $1 cannot fast-forward to origin/$BRANCH (it has commits origin does not$held) — refusing to hand out a copy behind the PR"
   say "brought $BRANCH to origin's tip $(git -C "$1" rev-parse --short=12 HEAD)"
 }
 

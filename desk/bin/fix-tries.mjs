@@ -2197,6 +2197,26 @@ function acceptancesAtHead(t, v, logins) {
   const all = acceptancesOn(gaps, items, opts);
   return { head: v.headRefOid, newest, all, accepted: gaps.filter((g) => all.some((x) => x.gaps.includes(g))) };
 }
+// The person's acceptance of what holds a PR with no ticket (the epic PR), read from its THREADS_QUERY
+// `payload`: desk's latest review with a verdict leaves only requirement gaps open, and comments or
+// reviews by the §1 GitHub handle (the first of `logins`) posted since it accept every one. That review
+// need not be at the head: once its review tries are spent the base sync still moves the head, and no
+// review follows it there. { by, at, url, gaps } (each gap by its name, the newest acceptance's author
+// and time), or null.
+export function gapsAccepted(payload, logins) {
+  const pr = payload?.data?.repository?.pullRequest;
+  const handle = String(logins ?? '').split(',')[0].trim();
+  if (!handle || !pr?.headRefOid) return null;
+  const reviews = pr.reviews?.nodes ?? [];
+  const review = reviews.filter((x) => loginIn(x.author?.login, logins) && markerOf(String(x.body ?? '').trim())).pop() ?? null;
+  const v = review && markerOf(String(review.body ?? '').trim());
+  const gaps = review ? reviewGaps(review.body) : [];
+  if (!v || !gaps.length || COUNTS.some((k) => k !== 'gaps' && Number(v[k]) > 0)) return null;
+  const all = acceptancesOn(gaps, [...(pr.comments?.nodes ?? []), ...reviews], { handle, since: review.submittedAt });
+  if (!gaps.every((g) => all.some((x) => x.gaps.includes(g)))) return null;
+  const newest = all.reduce((a, x) => (Date.parse(x.at) >= Date.parse(a.at) ? x : a));
+  return { by: newest.by, at: newest.at, url: newest.url, gaps: gaps.map(gapName) };
+}
 // The acceptance the pass posts as the §1 GitHub handle where config §3 accept-review-gaps is yes
 // (accept-gaps.mjs grantComment), for the gaps only that comment accepts on desk's latest review at the
 // head: { gaps, body }, or null where there are none. `v` as acceptedFix reads it, with `body` (the PR's,
