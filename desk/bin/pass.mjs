@@ -699,6 +699,16 @@ import {
 import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import {
+  appendPassDecisions,
+  decisionsPath,
+  holdCode,
+  launchKind,
+  launchOutcome,
+  notingEnd,
+  passRecord,
+  verdictRow,
+} from './pass-decisions.mjs';
+import {
   appendMetrics,
   collisionStep,
   effectiveCap,
@@ -7566,6 +7576,14 @@ const startedNow = new Set();
 // The tickets this loop held behind a higher priority, { key: the higher key }: the metrics line
 // records them under `priority` (pass-metrics.mjs heldBy), and desk-q names the higher key from it.
 const priorityHeld = {};
+// Each candidate's row for the pass's decision record (pass-decisions.mjs), by key: its last verdict in
+// the loop, a local start's written again once that start ends.
+const DECIDED = new Map();
+const decided = (t, r) => { DECIDED.set(t.key, { kind: launchKind({ resume: !!toResume(t), handoff: !!toHandoff(t), fix: !!(t.fix && !t.fix.finished) }), ...r }); };
+// What holds every spawn this pass, as a code, or null; and what spent a ticket's local slots: that hold,
+// else the machine's or the repo's room as the pass counted it less its starts, else the batch's own slots.
+const passWideCode = () => (spawnHeld ? holdCode(spawnHeld) : memStop || lowMemory ? { reason: 'memory' } : MAINT.hold ? { reason: 'maintenance' } : repoUnlocked ? { reason: 'lock' } : null);
+const slotsCode = () => passWideCode() ?? (MACHINE.room - localSpawned() <= 0 ? { reason: 'machine-cap' } : REPO.room - localSpawned() <= 0 ? { reason: 'repo-cap' } : { reason: 'slots' });
 const blockerSucc = {};
 for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (blockerSucc[p] ??= []).push(x.key);
 // A front ticket goes first for a file ahead of the pending handoffs it names here (#1667), so a higher
@@ -7627,7 +7645,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const pHold = priorityHeldBy(t, step.ahead);
   if (pHold?.defer && step.defer()) continue;
   // It waits on the higher ticket, not on the person: listed with what needs nobody, never in the verdict.
-  if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; continue; }
+  if (pHold) { sayWait('priority', priorityHoldLine(t.key, pHold, PRIORITY.mode, PRIORITY_ROW)); priorityHeld[t.key] = pHold.key; decided(t, { verdict: 'held', reason: 'priority' }); continue; }
   const gap = cloudGap();
   if (startsInCloud(t) || cloudFixOf(t) === 'new') sayCloudGap(gap);
   const attemptsBefore = attempts;
@@ -7644,6 +7662,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     handlers: SPAWN_HANDLERS,
     report,
   }).slice(-1);
+  // A skip that stops the loop is recorded with the rest it left unreached, after the loop.
+  if (!(verdict?.type === 'skip' && verdict.stop)) decided(t, verdictRow(verdict, { slots: verdict?.full ? slotsCode() : null }));
   // The expedited ticket has its slot once it took a local one, whatever its verdict (a setup that failed
   // after it still spent it).
   if (t.key === EXPEDITE_SLOT?.key) {
@@ -7728,7 +7748,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const text = resumed.stage === '7' && kind !== 'fix' ? textModel(t, base) : null;
   if (text) Object.assign(baseEnv, text.env, { AUTOPILOT_TEXT_STEP: '1' });
   const rowModel = text?.base ?? base;
-  const launch = launchAttempt(STATE, t, { kind, configured: rowModel, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  const launch = notingEnd(launchAttempt(STATE, t, { kind, configured: rowModel, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY }), (o) => decided(t, launchOutcome(o)));
   // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
   // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
   // The fallback order takes new coding work only: a round it picked that resumes later waits for Claude.
@@ -10628,6 +10648,26 @@ if (!DRY) {
   else if (step.warn) lines.push(`collision warning (sent to the check-in digest): ${line.warning}`);
   // A warning whose line was not written was not given: the next pass gives it.
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
+  // The pass's decision record (pass-decisions.mjs): each ticket it considered, its eligible ones and
+  // those a collision held back, with whether it started and the one reason it did not. One the spawn
+  // loop never reached is held by what kept it from the loop, or what stopped the loop before it.
+  const decidedWrote = appendPassDecisions(STATE, () => {
+    const loopStop = softStop ? { reason: 'soft-deadline' } : baseHold ? { reason: 'base' } : usageStop && !CHAIN ? { reason: 'usage' } : envStop ? { reason: 'environment' } : null;
+    const unreached = (t) => (!spawnable.includes(t) ? (CHAIN ? { reason: 'usage' } : PACED ? { reason: 'pacing' } : passWideCode() ?? { reason: 'unknown', hold: held ?? 'not a spawn candidate this pass' })
+      : loopStop ?? passWideCode() ?? { reason: 'unknown', hold: 'the spawn loop did not reach it' });
+    const candidates = [
+      ...eligible.map((t) => ({ key: t.key, ...(DECIDED.get(t.key) ?? { kind: launchKind({ resume: !!toResume(t), handoff: !!toHandoff(t), fix: !!(t.fix && !t.fix.finished) }), verdict: 'held', ...unreached(t) }) })),
+      ...heldBack.filter((r) => !DECIDED.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, kind: launchKind({ fix: !!(r.fix && !r.fix.finished) }), verdict: 'held', reason: 'collision' })),
+    ];
+    const memRoom = memBudget(MEM_POOL).room;
+    // Whichever limit bound a pass with candidates and no start: a hold on every spawn, what stopped the
+    // loop, the machine's, repo's or memory's room, the batch's own slots, else the first candidate's reason.
+    const binding = passWideCode() ?? loopStop ?? (MACHINE.room <= 0 ? 'machine-cap' : REPO.room <= 0 ? 'repo-cap' : memRoom <= 0 ? 'memory'
+      : running.length >= concurrency ? 'slots' : candidates[0] ?? null);
+    return passRecord({ at: PASS_AT, repo: SLUG, batch, candidates, rooms: { machine: MACHINE.room, repo: REPO.room, memory: memRoom }, binding,
+      tickets: Object.values(qEnd.tickets), blocked: holdsKept, parked: (t) => t.state === 'parked' });
+  });
+  if (!decidedWrote.ok) lines.push(`pass decisions: this pass's record was not written to ${decisionsPath(STATE)} (${decidedWrote.why})`);
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a
   // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
