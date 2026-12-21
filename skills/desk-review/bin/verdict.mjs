@@ -212,7 +212,7 @@ export function settlingEntry(entry, gap) {
 // a step only an operator or a person can take, whatever it checks.
 const POST_MERGE_NEEDS = ['production', 'staging', 'deployed', 'device', 'third-party', 'ops', 'person']
 const POST_MERGE_STEP_MAX = 300
-const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback']
+const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback', 'files_read', 'routed']
 const SEAT_STATUSES = ['ran', 'died', 'shadow']
 // A shadow finding and another seat's in the same file this many lines apart or fewer are one finding,
 // as desk/bin/shadow-review.mjs LINE_NEAR matches a local review's against a cloud one's.
@@ -328,6 +328,7 @@ export function tally(r) {
     if (s.status === 'shadow' && s.role === 'correctness') no('seat correctness runs on every round, so it is never in shadow')
     if (s.fallback != null && typeof s.fallback !== 'boolean') no(`seat ${s.role}: fallback must be true or false`)
     if (s.reason != null && (s.status !== 'died' || typeof s.reason !== 'string' || !s.reason.trim())) no(`seat ${s.role}: reason says why a seat died, as "timed out"`)
+    for (const k of ['files_read', 'routed']) if (s[k] != null && !(Array.isArray(s[k]) && s[k].every(REPO_PATH))) no(`seat ${s.role}: ${k} must list repo-relative paths`)
     seats.set(s.role, s)
   })
   if (r.codex != null) {
@@ -525,7 +526,16 @@ export function tally(r) {
   const codexSeat = { runs: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') ? 1 : 0,
     p0_p1: codexFound.filter((f) => f.severity === 'P0' || f.severity === 'P1').length,
     unique: codexFound.filter((f) => !echoed.has(f.id)).length, confirmed: confirmed.length }
-  return { sha, round: r.round, codexSeat, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
+  // Each finder seat that ran (Bea, the requirements seat, finds no code findings): its CONFIRMED
+  // findings, and, where it records both lists, how many files it read and how many of those lie
+  // outside the changed files Phase 2 routed to it.
+  const finderSeats = [...seats.values()].filter((s) => s.status === 'ran' && s.role !== 'requirements').map((s) => {
+    const read = Array.isArray(s.files_read) && Array.isArray(s.routed) ? [...new Set(s.files_read)] : null
+    const routed = new Set(s.routed ?? [])
+    return { role: s.role, surviving: confirmed.filter((f) => f.seat === s.role).length,
+      ...(read ? { read: read.length, outside: read.filter((p) => !routed.has(p)).length } : {}) }
+  })
+  return { sha, round: r.round, codexSeat, finderSeats, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
@@ -697,13 +707,14 @@ const REVIEWERS = ['self', 'pr', 'audit']
 // the verdict attests, how many of them the round then fixed, whether it carried a clean review past a
 // base move (a targeted round), who refuted (claude, codex, mixed, or null with nothing refuted), the
 // codex seat's figures (tally's codexSeat), and on a round with seats in shadow what they confirmed and
-// what of it the round's own seats missed. `run` is the review's id and `fingerprint` what the round read
-// as it started, each null where it has none.
+// what of it the round's own seats missed, and each finder seat's own figures (tally's finderSeats), whose
+// tokens the pass adds from the worker's log (desk/bin/seat-usage.mjs). `run` is the review's id and
+// `fingerprint` what the round read as it started, each null where it has none.
 export function findingsLine(r, reviewer, { run = null, fingerprint = null } = {}) {
   if (!REVIEWERS.includes(reviewer)) no(`--reviewer must be one of ${REVIEWERS.join(', ')}`)
   const t = tally(r)
   return `AUTOPILOT_FINDINGS: ${JSON.stringify({ round: t.round, reviewer, head: t.sha, p0: t.n.p0, p1: t.n.p1, p2: t.n.p2,
-    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat,
+    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat, seats: t.finderSeats,
     ...(t.shadow ? { shadow_confirmed: t.shadow.confirmed, shadow_missed: t.shadow.missed } : {}),
     ...(run ? { review_run: run } : {}), ...(fingerprint ? { fingerprint } : {}) })}`
 }
