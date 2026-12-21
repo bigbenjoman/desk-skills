@@ -8,6 +8,7 @@ import {
 import { GO } from '../desk/bin/logins.mjs';
 import {
   chainAfter,
+  chainBefore,
   freeSince,
   spendGoMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
@@ -24,6 +25,7 @@ import {
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { scratch } from './scratch.mjs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -175,6 +177,24 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a reading with a full window does not', freeSince({ ...free, seven_day: { utilization: 1, resetsAt: secs(90) } }, since, NOW), false);
   t('a reading naming neither window does not', freeSince({ five_hour: null, seven_day: null, at: NOW, none: [] }, since, NOW), false);
   t('no reading or no record time does not', j([freeSince(null, since, NOW), freeSince(free, null, NOW)]), j([false, false]));
+}
+
+// chainBefore keeps the recorded hold only while no reading since the record finds the login free.
+{
+  const dir = scratch('chain-before-');
+  process.env.DESK_MACHINE = join(dir, 'machine.md');
+  process.env.DESK_AUTOPILOT_STATE = dir;
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `none` | x |\n');
+  const since = new Date(NOW - 24 * HOUR * 1000).toISOString();
+  writeFallbackState({ active: 'go', since, claude_back_at: new Date(secs(48) * 1000).toISOString(), hold: null, skipped: [] }, join(dir, 'fallback-state.json'), new Date(NOW));
+  const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
+  const before = (reading) => chainBefore({ subs, repoSub: { source: 'default', login: claudeRow }, repoLogin: claudeRow, lifted: () => false,
+    checkLogin: () => ({ state: 'signed in' }), stored: false, pausedHere: false, reading });
+  t('a newer reading finding the login free lifts the recorded hold', (await before(() => free)).still, null);
+  t('an older reading keeps it', (await before(() => ({ ...free, at: Date.parse(since) - 60_000 }))).still?.type, 'unknown');
+  t('no reading keeps it', (await before(() => null)).still?.type, 'unknown');
+  delete process.env.DESK_MACHINE;
+  delete process.env.DESK_AUTOPILOT_STATE;
 }
 
 // The state file: written each pass, read back with its defaults.

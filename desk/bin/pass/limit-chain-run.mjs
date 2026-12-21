@@ -9,8 +9,8 @@ import {
 } from '../fallback-state.mjs';
 import { goStartGate } from '../go-usage.mjs';
 import { resumedStage } from '../handoff.mjs';
-import { fullWindow, newestReading } from '../usage-pace.mjs';
-import { loginProbeLog, usageDir } from '../usage-probe.mjs';
+import { fullWindow } from '../usage-pace.mjs';
+import { readLoginUsage } from '../usage-probe.mjs';
 import {
   chainApplies,
   chainTakes,
@@ -33,9 +33,10 @@ export { chainPick } from './start-login.mjs';
 // workers that showed Claude's limit have moved to Go, nothing on its login shows it again, so its
 // recorded reset carries it, and a reset not known holds until a probe succeeds (`lifted`). A reading
 // of the login newer than the record that finds no window full lifts it too (`freeSince`): the
-// recorded reset can be days out of date once the account's limit moved or was lifted early.
+// recorded reset can be days out of date once the account's limit moved or was lifted early. The
+// reading is usage-probe.mjs readLoginUsage's: the login's own probe output alone, no worker logs.
 //   -> { fallback, applies, prev, still, walk }
-export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin, stored, pausedHere, reading = loginReadingNow }) {
+export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = E.vendorFallback();
   const applies = chainApplies(repoSub);
   const prev = readFallbackState();
@@ -49,8 +50,6 @@ export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin
     : null;
   return { fallback, applies, prev, still, walk };
 }
-// `login`'s newest reading from its own probe log, as pass.mjs loginReading reads it.
-const loginReadingNow = (login) => newestReading({ files: [loginProbeLog(usageDir(), login)], login });
 // Reading `r` (usage-pace.mjs newestReading's) shows the login free since ISO time `since`: read after
 // it, naming the 5-hour or 7-day window, with no window full.
 export function freeSince(r, since, now = Date.now()) {
