@@ -115,6 +115,8 @@
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
 // (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
+// Then it records the machine's load (machine-load.mjs): a sample at most every 5 minutes, whichever
+// repo's tick comes first, and an hourly rollup of them.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
@@ -192,6 +194,7 @@ import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, u
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
+import { loadTick } from './machine-load.mjs';
 import { treeTick } from './proc-tree.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
@@ -985,6 +988,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   });
   timed('spend', () => spendCheck(batches[0].state));
   timed('reclaim', () => reclaimCheck(batches[0].state));
+  timed('machine_load', () => machineLoad(batches[0].state));
   timed('proc_tree', () => treeCheck(batches));
   timed('graduation', () => graduationDaily(batches[0].state));
   timed('pr_status', () => prStatusTick(batches));
@@ -1243,6 +1247,16 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
+
+// The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
+// repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off
+// skips it, as the test suites set.
+function machineLoad(standing) {
+  if (process.env.AUTOPILOT_MACHINE_LOAD === 'off') return;
+  try { loadTick(); } catch (e) {
+    try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} machine load: the sample failed and a later tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's

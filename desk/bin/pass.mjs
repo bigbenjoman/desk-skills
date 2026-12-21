@@ -7741,14 +7741,14 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
-  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
+  const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);

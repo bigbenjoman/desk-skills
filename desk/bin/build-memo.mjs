@@ -48,6 +48,9 @@ export function newBuild(fn) {
   try { return fn(); } finally { memo = outer; }
 }
 
+// Whether a build is open, for a saving only a build may make.
+export const inBuild = () => memo !== null;
+
 // run()'s result, remembered in the open build under `key` (any JSON value naming the command), a
 // failure included; outside a build run() runs every time.
 export function remember(key, run) {

@@ -14,6 +14,7 @@ import {
 } from './batches.mjs';
 import { remember } from './build-memo.mjs';
 import { logLoginDir } from './claude-logins.mjs';
+import { logListing } from './log-listings.mjs';
 import * as E from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import {
@@ -31,6 +32,7 @@ import {
   statSync,
 } from 'node:fs';
 import {
+  basename,
   dirname,
   join,
   resolve,
@@ -133,7 +135,7 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
   const paths = files.flatMap((path) => { try { return [{ path, st: statSync(path) }]; } catch { return []; } });
-  for (const dir of dirs) paths.push(...logsIn(dir));
+  for (const dir of dirs) paths.push(...logsIn(dir, now, recent));
   for (const { path, dir, name, st } of paths) {
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
@@ -161,15 +163,10 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   const at = [...Object.values(from), ...Object.values(othersFrom)];
   return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }
-// Each log in state folder `dir` with its stat ({ path, dir, name, st }), listed once a build however many
-// logins' readings ask (build-memo.mjs remember): a folder holds thousands of logs, and desk-q reads a
-// reading for every login. Outside a build it is listed every time.
-const logsIn = (dir) => remember(['usage logs', dir], () => {
-  const logs = join(dir, 'logs');
-  let names;
-  try { names = readdirSync(logs); } catch { return []; }
-  return names.flatMap((name) => { const path = join(logs, name); try { return [{ path, dir, name, st: statSync(path) }]; } catch { return []; } });
-});
+// Each login shares the build's recent logs, without walking the old records again.
+const logsIn = (dir, now, recent) => remember(['usage logs', dir, recent], () =>
+  (logListing(join(dir, 'logs'), { now, recent }) ?? []).filter(({ st }) => now - st.mtimeMs <= recent)
+    .map((log) => ({ ...log, dir, name: basename(log.path) })));
 
 // A log's events, kept while its size, modified time and inode hold: an open desk-q rereads every two
 // seconds, and every pass is a new process that reads every repo's recent logs, gzipped rounds whole.
