@@ -11,11 +11,13 @@ import {
   imageEntries,
   imageSweepStep,
 } from '../desk/bin/pass/image-sweep.mjs';
+import { doneByFields } from '../desk/bin/pass/parks.mjs';
 import {
   FLOWS,
   check,
   filedAs,
   findingsFor,
+  ghJson,
   lineTime,
   parseSpan,
   readWatch,
@@ -831,7 +833,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   // 25h after the shots were captured, as the false ask on 11 Dec was.
   const T25 = Date.parse('2026-12-11T18:57:00Z');
   const owed = one('pr-images', T25);
-  t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z']);
+  t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (no queue holds SV-1682, so no pass uploads them)']);
   // A shot the pass settled without a link (an identical pair, one no cell names): the ticket's queue, live or archived, records images_uploaded.
   const SQ = join(D, 'queue'), sctx = { ...dctx, dirs: { ...dctx.dirs, queue: SQ } };
   mkdirSync(join(SQ, 'batches', 'b1'), { recursive: true });
@@ -853,11 +855,85 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   queue(join(SQ, 'queue.json'), {});
   queue(join(SQ, 'batches', 'b1', 'queue.json'), sv({ state: 'running' }));
   t('DS-1592 AC2 and so it does when it is live in another queue', prImages(), 'never');
+  queue(join(SQ, 'batches', 'b1', 'queue.json'), {});
+  // DS-1821 AC2: the owed call names its ticket, its PR and what keeps the upload back.
+  const owedFor = (fields, { body = null, jobs = [] } = {}) => {
+    queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700, ...fields }));
+    // The body comes in the open-PR list read: no read of its own (test_gh_reads.mjs counts each one).
+    const gh = (a) => (a[1] === 'list' ? [{ ...svPr, ...(body != null ? { body } : {}) }] : null);
+    const r = check([flow('pr-images')], { ...sctx, gh, uploads: () => jobs }, T25)[0];
+    return [r.state, r.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)];
+  };
+  t('DS-1821 AC2 a parked ticket whose PR body has no cell for them says so',
+    owedFor({}, { body: 'no cells' }), ['never', ['SV-1682 #1700: PR #1700\'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them']]);
+  t('DS-1821 AC2 one whose body still has their cell names its state',
+    owedFor({}, { body: '_drag after-1.png_' }), ['never', ['SV-1682 #1700: it is parked, and no upload of them is recorded']]);
+  t('DS-1821 AC2 a crashed upload names the log its output is in',
+    owedFor({ upload_crash: { pr: 1700, tries: 2 } }), ['never', ['SV-1682 #1700: its upload to PR #1700 crashed (2 of its tries spent), its output kept in <state>/images/SV-1682.upload.log']]);
+  t('DS-1821 AC2 a job in the machine\'s upload queue is named as waiting there',
+    owedFor({}, { jobs: [{ key: 'SV-1682', repo: 'o/r', pr: 1700 }] }), ['never', ['SV-1682 #1700: they wait in the machine\'s upload queue']]);
+  {
+    queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700 }));
+    const r = check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [{ ...svPr, body: 'none' }] : null), uploads: () => [] }, T25)[0];
+    t('DS-1821 AC2 the needs-you item names the ticket, its PR and the reason, not only the glob',
+      watchAskText(r, flow('pr-images'), 'f').includes('called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (PR #1700\'s body has no _drag <file>_ cell naming them'), true);
+    const reads = [];
+    check([flow('pr-images')], { ...sctx, gh: (a) => { reads.push(a.slice(0, 2).join(' ')); return a[1] === 'list' ? [{ ...svPr, body: 'none' }] : null; }, uploads: () => [] }, T25);
+    t('DS-1821 AC2 naming why reads each PR body from the one open-PR list, with no read per PR', reads, ['pr list']);
+    // The list as the real gh reader takes it, over Node's 1 MiB default output buffer: bodies make it large.
+    // The spawn stands in for spawnSync as Node runs it, cutting output past maxBuffer (1 MiB unset) with
+    // ENOBUFS, so the suite starts no process (test_scope_sections.mjs keeps an L1 suite to its own).
+    const filler = Array.from({ length: 400 }, (_, i) => ({ number: 2000 + i, title: `other ${i}`, headRefName: `fix/other-${i}`, body: 'x'.repeat(4096) }));
+    const out = JSON.stringify([{ ...svPr, body: 'none' }, ...filler]);
+    const spawn = (cmd, args, opts) => {
+      const max = opts?.maxBuffer ?? 1024 * 1024;
+      if (cmd !== 'gh' || args[1] !== 'list') return { status: 1, stdout: '' };
+      return out.length > max ? { status: null, stdout: out.slice(0, max), error: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }) } : { status: 0, stdout: out };
+    };
+    t('DS-1821 AC2 the list the reader is given is over 1 MiB', out.length > 1024 * 1024, true);
+    t('DS-1821 AC2 Node\'s default buffer would cut it off', spawn('gh', ['pr', 'list'], {}).status, null);
+    const big = check([flow('pr-images')], { ...sctx, gh: (a) => ghJson(a, spawn), uploads: () => [] }, T25)[0];
+    t('DS-1821 AC2 an open-PR list with bodies over 1 MiB is still read, not left unread',
+      [big.state, big.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)], ['never', ['SV-1682 #1700: PR #1700\'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them']]);
+  }
+  // DS-1821 AC2, no PR: a ticket a queue holds live with no PR recorded, and none open, is named with why.
+  {
+    const noPr = (fields) => {
+      queue(join(SQ, 'queue.json'), sv({ state: 'parked', ...fields }));
+      return check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [] : null), uploads: () => [] }, T25)[0];
+    };
+    const r = noPr({});
+    t('DS-1821 AC2 a parked ticket with no PR is owed, named with no PR and why',
+      [r.state, r.calls?.map((c) => [c.key, c.pr ?? null, c.why])], ['never', [['SV-1682', null, 'it is parked and no PR is open for it, so there is nowhere to upload them']]]);
+    t('DS-1821 AC2 its needs-you item names the ticket, that it has no PR, and why',
+      watchAskText(r, flow('pr-images'), 'f').includes('SV-1682\'s with no PR (it is parked and no PR is open for it, so there is nowhere to upload them)'), true);
+    t('DS-1821 AC2 a running worker with no PR yet is named as still running',
+      noPr({ state: 'running' }).calls?.[0]?.why, 'its worker is still running and no PR is open for it, so there is nowhere to upload them');
+    t('DS-1821 AC2 a ticket whose recorded PR is no longer open owes nothing, its PR merged or closed', noPr({ draft_pr: 1700 }).state, 'n/a');
+    // Done by another ticket's PR, as pass/parks.mjs doneByFields records it (both PR fields cleared): its
+    // queue never archives it, and no PR will open for it, so it owes nothing however old its shots are.
+    const doneBy = noPr({ state: 'done', result: { pr: null, summary: 'done by PR #1699, not its own' }, draft_pr: null, merged_at: '2026-12-10T18:30:00Z', done_by: { pr: 1699, why: 'its title names SV-1682' } });
+    t('DS-1821 a ticket done by another ticket\'s PR owes no screenshots and is named in no ask', [doneBy.state, doneBy.calls ?? null], ['n/a', null]);
+    t('DS-1821 nor does one that finished with no PR at all', noPr({ state: 'done' }).state, 'n/a');
+    t('DS-1821 a failed ticket with no PR may still open one, so it is still named',
+      noPr({ state: 'failed' }).calls?.[0]?.why, 'it is failed and no PR is open for it, so there is nowhere to upload them');
+    // The write itself, applied to a parked ticket's record as the pass's clears step would apply it.
+    const parked = { key: 'SV-1682', state: 'parked', draft_pr: 1699, park: { question: 'its PR #1699 is not its own' } };
+    const written = Object.fromEntries(doneByFields(parked, 1699, { why: 'its title names SV-1682', at: '2026-12-10T18:30:00Z' }, 'said').map((f) => [f.slice(0, f.indexOf('=')), f.slice(f.indexOf('=') + 1)]));
+    t('DS-1821 the done-by write leaves the ticket done with no PR', [written.state, written.draft_pr, 'images_uploaded' in written], ['done', 'null', false]);
+    t('DS-1821 and a ticket so written owes no screenshots', noPr({ state: written.state, draft_pr: null, done_by: JSON.parse(written.done_by) }).state, 'n/a');
+    queue(join(SQ, 'queue.json'), {});
+    queue(join(SQ, 'queue.archive.json'), sv({ state: 'parked' }));
+    t('DS-1821 AC2 nor does one only the archive holds',
+      check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [] : null), uploads: () => [] }, T25)[0].state, 'n/a');
+    queue(join(SQ, 'queue.archive.json'), {});
+  }
+  queue(join(SQ, 'queue.json'), {});
   rmSync(SQ, { recursive: true });
 
   // AC3: the ask names why the flow was due; a broken row with no due condition raises nothing.
   const asked = await raisedBy('pr-images', T25);
-  t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z, but it was called for')], [1, true]);
+  t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (no queue holds SV-1682, so no pass uploads them), but it was called for')], [1, true]);
   t('DS-1592 AC3 a flow owed under its config names those conditions', check([flow('supervisor-pass')], dctx, T0 + 3 * H)[0].due, 'batches-run-by is supervisor, supervisor.json\'s idle is unset');
   t('DS-1592 AC3 a flow owed everywhere says so', check([flow('handoff-file')], dctx, T0)[0].due, 'desk promises it on every machine');
   const W = join(D, 'watch-no-due'), none = [];
