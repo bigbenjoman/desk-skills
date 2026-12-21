@@ -998,7 +998,7 @@ function stuckPlain(r, n, s, t, reads = null) {
       ...theirs.map((c) => `${label(c)} needs a step outside GitHub: ${c.command}`)];
     const fix = [...built, ...mine];
     const todo = fix.length ? `${built.length ? 'Send it back to a worker on the PR with what to fix, or fix' : 'Fix'} ${fix.length === 1 ? 'it' : 'them'} on its branch${theirs.length ? ', and do that step' : ''}` : `Do ${theirs.length === 1 ? 'that step' : 'those steps'}`;
-    const said = mine.filter((c) => c.error).map((c) => ` "${c.name}" says: "${one(c.error)}".`).join('');
+    const said = s?.said ?? mine.filter((c) => c.error).map((c) => ` "${c.name}" says: "${one(c.error)}".`).join(''); // `said`: a stopped repeat's words (fix-tries.mjs stuckLeft)
     return `${n}: ${parts.join('; ')}.${said} ${todo}; ${thenMerge(r)}.`;
   }
   const why = String(s?.why ?? '');
