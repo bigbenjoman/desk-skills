@@ -2931,12 +2931,10 @@ PASS_CLOCK.mark('crashed uploads'); // -----------------------------------------
 // whatever this repo's §3 pr-images says (each job carries its own repo's grant), and the results it
 // holds for this batch are recorded. An upload action pumps the queue again, which can record another
 // ticket's result after the snapshot was read: that ticket's actions are skipped, as its upload ran.
-// A parked ticket's screenshots for the PR it opened are uploaded here too, as no advance step sees it.
 pumpUploads(CTX);
 runPhase({
   name: 'crashed uploads',
-  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody,
-    (t) => ({ dir: ticketShotDir(t, STATE), shots: ticketShots(t, STATE) })),
+  snapshot: () => withCrashedBodies({ ...baseSnapshot(), allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, uploaded: new Set(CTX.uploadedThisPass) }, prBody, STATE),
   decide: decideCrashedUploads,
   handlers: { ...PHASE_HANDLERS, upload: (a, s) => uploadShots(CTX, s.tickets[a.key], a.pr, a.dir) },
   report,

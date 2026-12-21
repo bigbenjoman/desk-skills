@@ -76,6 +76,17 @@ t('a body that could not be read waits for the next pass, naming why',
   t('DS-1821 a parked ticket\'s crash is the crash step\'s, tried once', j(run(parked({ upload_crash: crash(4490) }), cells).map((a) => a.type)), '["upload"]');
   t('DS-1821 a ticket that is not parked is left to its own step', j(run(parked({ state: 'triaged' }), cells)), '[]');
   t('DS-1821 without §3 pr-images or the person\'s approval, nothing is read or tried', j(run(parked(), cells, { allowed: false })), '[]');
+  {
+    // Replayed from a state folder on disk, as the pass reads it: <state>/images/SV-1451/ with its four shots.
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const state = mkdtempSync(join(tmpdir(), 'ds1821-'));
+    mkdirSync(join(state, 'images', 'SV-1451'), { recursive: true });
+    for (const f of [...SV, 'after-profile.txt']) writeFileSync(join(state, 'images', 'SV-1451', f), f);
+    const acts = decideCrashedUploads(withCrashedBodies({ ...snap([parked()]), bodies: undefined }, read(cells), state));
+    t('DS-1821 AC1 replayed from the state folder, an upload of its directory is attempted', j(acts), j([{ type: 'upload', key: 'SV-1451', pr: '4490', dir: join(state, 'images', 'SV-1451') }]));
+  }
   t('DS-1821 its body unread waits for the next pass, naming why',
     j(run(parked(), null)), j([{ type: 'report', key: 'SV-1451', list: 'failed', line: 'SV-1451: the screenshots for parked PR #4490 wait for the next pass, since its body could not be read (x)' }]));
 }

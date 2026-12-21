@@ -21,7 +21,12 @@
 //   shots     { [key]: [file names] }, the screenshots in each parked ticket's directory that
 //             parkedShotKeys names (shotsFor reads it)
 //   dirs      { [key]: dir }, that directory
-import { dragCells, dragFiles } from '../evidence.mjs';
+import {
+  dragCells,
+  dragFiles,
+  ticketShotDir,
+  ticketShots,
+} from '../evidence.mjs';
 import { UPLOAD_TRIES } from '../undraft.mjs';
 import { set, say } from './shared.mjs';
 
@@ -51,9 +56,12 @@ export function crashedUploadBodies(s) {
   const parked = Object.values(s.tickets).filter((t) => parkedPr(t, s) != null && s.shots?.[t.key]?.length).map((t) => parkedPr(t, s));
   return [...new Map([...crashed, ...parked].map((pr) => [String(pr), pr])).values()];
 }
+// A ticket's screenshot directory under state folder `stateDir`, read as { dir, shots }.
+export const shotsIn = (stateDir) => (t) => ({ dir: ticketShotDir(t, stateDir), shots: ticketShots(t, stateDir) });
 // The whole snapshot, given one without `bodies` or `shots`, `read(pr)`, which reads one PR's body, and
-// `shotsFor(t)`, which reads a ticket's screenshot directory as { dir, shots }.
-export function withCrashedBodies(s, read, shotsFor = () => ({ dir: null, shots: [] })) {
+// `shots`, the state folder whose screenshot directories are read (shotsIn), or a reader of its own.
+export function withCrashedBodies(s, read, shots = () => ({ dir: null, shots: [] })) {
+  const shotsFor = typeof shots === 'function' ? shots : shotsIn(shots);
   const found = Object.fromEntries(parkedShotKeys(s).map((k) => [k, shotsFor(s.tickets[k])]));
   const withShots = { ...s, shots: Object.fromEntries(Object.entries(found).map(([k, f]) => [k, f.shots])), dirs: Object.fromEntries(Object.entries(found).map(([k, f]) => [k, f.dir])) };
   return { ...withShots, bodies: Object.fromEntries(crashedUploadBodies(withShots).map((pr) => [pr, read(pr)])) };
