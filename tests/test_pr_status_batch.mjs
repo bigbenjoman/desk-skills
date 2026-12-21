@@ -19,6 +19,7 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const B = await import('../desk/bin/pr-status-batch.mjs');
 const { statusOfView, decidePrStatus } = await import('../desk/bin/pass/pr-status.mjs');
 const S = await import('../desk/bin/mirror/store.mjs');
+const { openTicketPrs } = await import('../desk/bin/batch-state.mjs');
 
 const NOW = Date.parse('2026-12-06T12:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -209,7 +210,7 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
       G: { key: 'G', state: 'done', result: { pr: 8 }, pr_status: { pr: 8, state: 'CLOSED' } } } },
     null,
   ];
-  t('AC2 every batch\'s ticket PRs, once each, but those known merged or closed', B.openTicketPrs(queues), [5, 7, 9]);
+  t('AC2 every batch\'s ticket PRs, once each, but those known merged or closed', openTicketPrs(queues), [5, 7, 9]);
 }
 
 // ---- AC5: with mirror reads on, a mirror copy over 90 seconds old gives way to the batched read ----------

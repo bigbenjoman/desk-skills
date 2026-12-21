@@ -978,6 +978,28 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-1502 AC3 a row desk does not know is refused', `${s.code} ${/no config row "no-such-row"/.test(s.err)}`, '4 true');
   s = set({ DESK_AUTOPILOT_WORKER: '1' }, 'git-push', 'yes');
   t('DS-1502 a worker is refused row set, and nothing is written', `${s.code} ${/refused in an autopilot worker/.test(s.err)} ${perm('git-push')}`, '4 true ask');
+  // DS-1800 AC5: §4 Health fixes, as /desk-setup records it, refuses a fix that raises privileges.
+  const before = readFileSync(f, 'utf8');
+  s = set({}, 'health-fixes', 'database: sudo docker start acme-pg');
+  t('DS-1800 AC5 row set refuses a health fix that needs sudo, and writes nothing',
+    `${s.code} ${/nothing written: §4 Health fixes: .*raises privileges/.test(s.err)} ${readFileSync(f, 'utf8') === before}`, '4 true true');
+}
+
+// DS-1800: §4 Health fixes items, `<check id>: <command>`, each check once, none raising privileges.
+{
+  const row = ROWS.find((e) => e.id === 'health-fixes');
+  t('DS-1800 Health fixes is a §4 list row', `${row?.section} ${row?.kind} ${row?.label}`, '4 list Health fixes');
+  t('DS-1800 AC1 items parse to a check and its command', JSON.stringify(checkRow(row, ['database: orb start', 'disk: ./scripts/free.sh --yes']).value),
+    JSON.stringify([{ check: 'database', command: 'orb start' }, { check: 'disk', command: './scripts/free.sh --yes' }]));
+  t('DS-1800 none is none', JSON.stringify(checkRow(row, ['none']).value), '["none"]');
+  const refused = (items) => checkRow(row, items).errors.length;
+  t('DS-1800 AC5 a fix raising privileges is refused, however it is written',
+    [['database: sudo docker start x'], ['database: /usr/bin/sudo orb start'], ['database: orb start && sudo docker start x'], ['database: doas x'], ['database: su -c x'], ['database: (pkexec x)'], ["database: sh -c 'sudo docker start x'"], ['database: bash -c "/usr/bin/sudo orb start"']].map(refused).join(' '), '1 1 1 1 1 1 1 1');
+  t('DS-1800 a word holding sudo is no sudo', refused(['database: ./scripts/pseudo-start.sh --sudoers-free']), 0);
+  t('DS-1800 an unknown check, a missing command, a check named twice or the browser check (it holds no spawn) is refused',
+    [['network: x'], ['database:'], ['database: a', 'database: b'], ['browser: x']].map(refused).join(' '), '1 1 1 1');
+  const { parseHealthFixes } = await import('../desk/bin/config-schema.mjs');
+  t('DS-1800 a refused item is left out of the fixes the pass runs', JSON.stringify(parseHealthFixes(['database: sudo x', 'disk: df']).fixes), JSON.stringify([{ check: 'disk', command: 'df' }]));
 }
 
 // DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
@@ -1284,6 +1306,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
     'tz-test-cmd|4|Timezone tests', // DS-1605
+    'health-fixes|4|Health fixes', // DS-1800
     'roadmap-page|4|Roadmap page', // DS-1698
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
@@ -1445,6 +1468,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
     ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
     ['tz-command', 'America/New_York: apps/web: pnpm jest', 'pnpm jest', false],
+    ['health-fix', 'database: orb start', 'database: sudo orb start', false], // DS-1800
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
     JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));

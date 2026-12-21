@@ -73,6 +73,8 @@ import {
   isNone,
   levers,
   pairs,
+  parseLevers,
+  repoConfigValues,
   repoRoot,
   ticketlessLabel,
 } from './desk-env.mjs';
@@ -568,6 +570,17 @@ export const byPerson = (x) => x.kind === 'gaps' || x.kind === 'instruction' || 
 // The diagnosis try is no fix try, so it never spends the budget (as ownCount leaves it off the cap).
 const budgetCounts = (x) => !x.withdrawn && !x.refunded && !OWN_HEAD.has(x.kind) && x.kind !== 'diagnosis' && !byPerson(x);
 export const budgetTries = (done) => (done ?? []).filter(budgetCounts);
+// Whether ticket `t` has a fix try left for a red check: under the progress budget (budgetOn, `row` its
+// repo's levers) fewer than PROGRESS_CEILING counted, else fewer than FIX_TRIES_MAX made.
+// Repo `slug`'s §3b Phase 0 levers, as parseLevers gives them; an unreadable row reads as every lever off.
+export const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, 'levers')); } catch { return { on: [], unknown: [] }; } };
+// What green means for repo `slug` and the levers it runs, as the fix tries read them: { required,
+// advisory, levers } (§4 Required and Advisory checks; a row that cannot be read is empty).
+export function repoGate(slug) {
+  const list = (id) => { try { const v = repoConfigValues(slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
+  return { required: list('required-checks'), advisory: list('advisory-checks'), levers: repoLevers(slug) };
+}
+export const fixTriesLeft = (t, row = null) => (budgetOn(t, row) ? budgetTries(t?.fix_tries).length < PROGRESS_CEILING : triesMade(t?.fix_tries) < FIX_TRIES_MAX);
 const P01 = new Set(['P0', 'P1']);
 // The state a try was sent at: its P0/P1 findings (a review try's, or one the person sent back) and the
 // failing checks the gate read (`failing`, kept under the lever), each null where it recorded none.
@@ -907,6 +920,8 @@ const reviewTriesMade = (done) => (done ?? []).filter(isReviewTry).length;
 function reviewTriesLeft(done) {
   return Math.min(REVIEW_TRIES_CEILING - reviewTriesMade(done), FIX_TRIES_MAX - reviewTriesMade((done ?? []).filter((x) => !quoted(x))));
 }
+// Whether no review fix try is left (reviewTriesLeft).
+export const reviewTriesSpent = (done) => reviewTriesLeft(done) <= 0;
 // A finding or gap as compared across heads: its first file:line, the path whole, so one holding
 // `[id]` or `(shop)` is not another file's, and its claim, the text with the markup, `F1 ·` label,
 // severity, that file:line, the seat in brackets after it and spacing taken out.

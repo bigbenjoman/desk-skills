@@ -42,10 +42,22 @@ t('nothing stopped: none', stallOf(base), null);
 t('AC2 a hold under 10 minutes: none yet', stallOf({ ...base, health: held(9) }), null);
 let s = stallOf({ ...base, health: held(10, ['desk started Docker Desktop (D) through Windows interop, and docker still did not answer after 12 check(s) (x)']) });
 t('AC2 held 10 minutes: keyed as the check\'s own push, so it is told once', s?.key, 'health:acme__web:database');
-t('AC2 it names the check, why, what desk tried and the fix', s?.need, 'acme__web: the local database health check has failed since 2026-12-09T01:50:00Z (docker not found), so no new worker starts there. Desk tried: desk started Docker Desktop (D) through Windows interop, and docker still did not answer after 12 check(s) (x). Fix: start Docker');
+t('AC2 it names the check, why, what desk tried and the fix', s?.need, 'acme__web: the local database health check has failed since 2026-12-09T01:50:00Z (docker not found), so no new worker has started there for 10m. Desk tried: desk started Docker Desktop (D) through Windows interop, and docker still did not answer after 12 check(s) (x). Fix: start Docker');
 t('AC2 a record no pass has written for 30 minutes holds nothing now', stallOf({ ...base, health: held(60, null, ago(30)) }), null);
 s = stallOf({ ...base, health: held(30) });
 t('AC2 a check with no remedy says desk tried nothing', /Desk tried nothing: it has no remedy for this check\. Fix: start Docker$/.test(s?.need ?? ''), true);
+
+// DS-1800 AC3: past 2 h the key names the latest check-in slot at or after the 2 h mark, so the next
+// check-in tells it again, with its age and fix. The slots are local times, made here from NOW.
+const pad = (n) => String(n).padStart(2, '0');
+const local = (ms) => { const d = new Date(ms); return { hhmm: `${pad(d.getHours())}:${pad(d.getMinutes())}`, day: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` }; };
+const slotAgo = (m) => local(NOW - m * 60000);
+t('DS-1800 AC3 held 1 h 59 min, a check-in since: told once, as before', stallOf({ ...base, health: held(119), times: [slotAgo(5).hhmm] })?.key, 'health:acme__web:database');
+s = stallOf({ ...base, health: held(180), times: [slotAgo(30).hhmm] });
+t('DS-1800 AC3 held 3 h, a check-in 2 h 30 min in: a key nobody was told, naming that check-in', s?.key, `health:acme__web:database:held:${slotAgo(30).day}T${slotAgo(30).hhmm}`);
+t('DS-1800 AC3 it names the check, how long it has held and the fix', /^acme__web: the local database health check has failed since 2026-12-08T23:00:00Z \(docker not found\), so no new worker has started there for 3h 0m\. .*Fix: start Docker$/.test(s?.need ?? ''), true);
+t('DS-1800 AC3 held 3 h, the last check-in 1 h 30 min in: it waits for the next check-in', stallOf({ ...base, health: held(180), times: [slotAgo(90).hhmm] })?.key, 'health:acme__web:database');
+t('DS-1800 AC3 held 3 h 20 min: its age in hours and minutes', /no new worker has started there for 3h 20m\./.test(stallOf({ ...base, health: held(200), times: [slotAgo(30).hhmm] })?.need ?? ''), true);
 
 const q = { supervised: true };
 t('AC5 a loaded timer that ticked 14 minutes ago: none', stallOf({ ...base, q, loaded: true, beat: { at: NOW - 14 * 60000 } }), null);
