@@ -236,8 +236,11 @@ node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket
   register holds one line per put-off: putting the same question off again keeps its first date and
   takes the new inputs and deadline. A register with duplicate lines has them merged on its next read,
   which the next pass reports with the count; the file from before the first merge is kept as
-  `not-now.unmerged.jsonl`, and every line replaced since in `not-now.history.jsonl`. `not-now.mjs
-  migrate --dry-run --state <dir>` prints what it would move and merge, and writes nothing.
+  `not-now.unmerged.jsonl`, and every line replaced since in `not-now.history.jsonl`. The file the
+  last merge or renewal replaced stays as `not-now.replaced.jsonl`: a release from before the register
+  had a lock may still be writing to it, and what it writes there is added to the register by the next
+  pass. `not-now.mjs migrate --dry-run --state <dir>` prints what it would move and merge, and writes
+  nothing.
 
 **Ask** only when it falls in one of the five ask categories (the id in brackets is the one
 `decisions.mjs` knows):

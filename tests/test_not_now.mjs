@@ -1,6 +1,6 @@
 // suite: not-now register (put-off questions, keyed by ticket, cause and subject, matched on their inputs until a deadline)
 // layer: L2
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileSync, openSync, writeSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -396,6 +396,53 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   t('DS-1802 and its later put-off still puts it off', e()?.deadline, '2026-12-07T11:30:00.000Z');
   addPutOff(putOffEntry({ question: 'Merge me?', ticket: 'Y-1', at: '2026-11-30T11:45:00.000Z', days: 30 }), d);
   t('DS-1802 renewed, its date is the renewal\'s and no legacy line is migrated over it', `${readRegister(d, { now }).migrated} ${e()?.at} ${e()?.deadline.slice(0, 10)}`, '0 2026-11-30T11:45:00.000Z 2026-12-30');
+  t('DS-1802 and its first date is the put-off after the older release\'s clear, not one before it', e()?.first_at, '2026-11-30T11:30:00.000Z');
+  rmSync(d, { recursive: true, force: true });
+}
+// The same clear, then a put-off this release makes: its first date is its own. Without the clear it is
+// the legacy line's.
+for (const [cleared, first] of [[true, undefined], [false, '2026-11-20T10:00:00.000Z']]) {
+  const d = scratch('desk-not-now-old-clear-');
+  const key = questionKey('Again?');
+  writeFileSync(notNowPath(d), `${JSON.stringify({ key, question: 'Again?', ticket: 'Y-2', at: '2026-11-20T10:00:00.000Z', by: null, inputs: {}, hash: inputsHash({}) })}\n`);
+  readRegister(d, { now: Date.parse('2026-11-21T10:00:00.000Z') });
+  if (cleared) appendFileSync(notNowPath(d), `${JSON.stringify({ key, cleared: '2026-11-25T10:00:00.000Z' })}\n`);
+  t(`DS-1802 put off here ${cleared ? 'after' : 'without'} an older release's clear, its first date`, addPutOff(putOffEntry({ question: 'Again?', ticket: 'Y-2', at: '2026-11-30T10:00:00.000Z' }), d).first_at, first);
+  rmSync(d, { recursive: true, force: true });
+}
+// An older release appends without the register's lock. One that opened the file before a rewrite replaced
+// it writes to the replaced file: each line it writes there still reaches the register, once.
+{
+  const d = scratch('desk-not-now-rewrite-race-');
+  const now = Date.parse('2026-12-06T12:00:00.000Z');
+  const off = (at) => putOffEntry({ question: 'Renewed?', ticket: 'Z-1', at });
+  const old = (question, ticket) => `${JSON.stringify({ key: questionKey(question), question, ticket, at: '2026-12-06T11:00:00.000Z', by: null, inputs: {}, hash: inputsHash({}) })}\n`;
+  const status = (ticket, question, opts) => lookup(readRegister(d, { now, ...opts }), { ticket, question, inputs: {} }, now).status;
+  const count = (key) => linesOf(d).filter((l) => l.key === key).length;
+  addPutOff(off('2026-12-01T09:00:00.000Z'), d);
+  const fd = openSync(notNowPath(d), 'a');
+  addPutOff(off('2026-12-05T09:00:00.000Z'), d);
+  writeSync(fd, old('Raced a renewal?', 'Z-2'));
+  t('DS-1802 a put-off an older release writes to the file a renewal replaced is still read', `${status('Z-2', 'Raced a renewal?')} ${status('Z-1', 'Renewed?')}`, 'put_off put_off');
+  // Half a line is left until the rest of it is written.
+  const clear = `${JSON.stringify({ key: questionKey('Raced a renewal?'), cleared: '2026-12-06T11:30:00.000Z' })}\n`;
+  writeSync(fd, clear.slice(0, 20));
+  t('DS-1802 a line only part written there is not taken yet', status('Z-2', 'Raced a renewal?'), 'put_off');
+  writeSync(fd, clear.slice(20));
+  t('DS-1802 and a clear it writes there clears', status('Z-2', 'Raced a renewal?'), 'ask');
+  writeSync(fd, old('Raced again?', 'Z-3'));
+  closeSync(fd);
+  addPutOff(off('2026-12-06T09:00:00.000Z'), d);
+  t('DS-1802 the next rewrite takes in what the file before it gained', status('Z-3', 'Raced again?'), 'put_off');
+  readRegister(d, { now });
+  t('DS-1802 each such line is taken once', `${count(questionKey('Raced a renewal?'))} ${count(questionKey('Raced again?'))} ${count(entryKey({ ticket: 'Z-1', question: 'Renewed?' }))}`, '2 1 1');
+  // The first merge of a register with duplicates replaces the file too.
+  writeFileSync(notNowPath(d), [off('2026-12-01T09:00:00.000Z'), off('2026-12-02T09:00:00.000Z')].map((l) => `${JSON.stringify(l)}\n`).join(''));
+  const fd2 = openSync(notNowPath(d), 'a');
+  const merged = readRegister(d, { now }).merged;
+  writeSync(fd2, old('Raced a merge?', 'Z-4'));
+  closeSync(fd2);
+  t('DS-1802 and one written to the file a merge replaced is still read', `${merged} ${status('Z-4', 'Raced a merge?')}`, '1 put_off');
   rmSync(d, { recursive: true, force: true });
 }
 

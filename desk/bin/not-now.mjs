@@ -24,7 +24,7 @@
 // inputs (refreshInputs), so those bring the question back when they change.
 // An unreadable register reads as empty, so the question is asked as it would be without one.
 // It also holds sessions' claims on needs-you items (addClaim), which `list` leaves out.
-import { readFileSync, appendFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, existsSync, mkdirSync, realpathSync, linkSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,9 +34,10 @@ import { jsonlRows } from './jsonl-rows.mjs';
 import { parsedFile } from './parse-cache.mjs';
 
 export const notNowPath = (state = stateDir()) => join(state, 'not-now.jsonl');
-// Held around every append and rewrite, so a line appended while the register is rewritten is never lost.
-const locked = (dir, fn) => withDirLock(`${notNowPath(dir)}.lock`, fn);
-const linesText = (lines) => lines.map((l) => `${JSON.stringify(l)}\n`).join('');
+// Held around every append and rewrite this release makes. Releases from before the lock append without
+// it, so what one appends to a file a rewrite has just replaced is taken back in first (takeLate).
+const locked = (dir, fn) => withDirLock(`${notNowPath(dir)}.lock`, () => { takeLate(dir); return fn(); });
+const linesText =(lines) => lines.map((l) => `${JSON.stringify(l)}\n`).join('');
 const append = (dir, line) => locked(dir, () => appendFileSync(notNowPath(dir), linesText([line])));
 // Where the register's text is kept as it was before its first migration, and before its first merge of
 // duplicate lines.
@@ -44,6 +45,10 @@ export const legacyPath = (state = stateDir()) => join(state, 'not-now.legacy.js
 export const unmergedPath = (state = stateDir()) => join(state, 'not-now.unmerged.jsonl');
 // The lines later ones replaced, in the order they were replaced: registerLines reads them first.
 export const historyPath = (state = stateDir()) => join(state, 'not-now.history.jsonl');
+// The file the last rewrite replaced, still the one an older release that had it open appends to, and
+// how many of its bytes the register already has.
+const replacedPath = (dir) => join(dir, 'not-now.replaced.jsonl');
+const takenPath = (dir) => join(dir, 'not-now.replaced.json');
 // An answer that puts the question off: "not now", "Not now.", "not now — after the launch".
 export const NOT_NOW = /^\s*not now\b/i;
 // How long a put-off hides its item.
@@ -119,10 +124,23 @@ const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t
 // When an entry was first put off; its `at` is when it last was.
 const firstPutOff = (e) => e.first_at ?? e.at;
 
+// An older release clears a put-off under its question's old key, which lifts every entry migrated from a
+// legacy line before that clear, wherever the migration appended the entry. legacyLines gives each legacy
+// line's place, migratedAt the place an entry (itself at `i`) counts from, and liftedByOld whether the
+// last clear of its old key (`clears`: key -> place) comes after that.
+function legacyLines(lines) {
+  const at = new Map();
+  lines.forEach((e, i) => { const id = legacyId(e.key, e.at); if (e.key && (isLegacy(e) || e.moved_to) && !at.has(id)) at.set(id, i); });
+  return at;
+}
+const migratedAt = (e, i, legacy) => legacy.get(legacyId(e.migrated_from, e.at)) ?? i;
+const isOldClear = (e) => !!e.key && !!e.cleared && !e.by_key;
+const liftedByOld = (e, from, clears) => !!e.migrated_from && (clears.get(e.migrated_from) ?? -1) > from;
+
 // `lines` with one line per entry (or per claim), all or just the one keyed `only`: { kept, superseded,
 // merged }. An entry's last line stands where it is, with the earliest date of the put-offs it follows
-// as `first_at` where that is not its own. A clear between two put-offs starts the date again, and so
-// does dropping the item (`dismissed`). A claim has its latest date alone: it lapses by it.
+// as `first_at` where that is not its own. A clear between two put-offs, an older release's included
+// (liftedByOld), starts the date again, and so does dropping the item (`dismissed`). A claim has its latest date alone: it lapses by it.
 // `superseded` are the lines left out, clears before a later put-off included, and `merged` counts the
 // duplicates among them. Legacy lines are no entries, so each stays where an older reader finds it.
 function mergeLines(lines, only = null) {
@@ -130,16 +148,18 @@ function mergeLines(lines, only = null) {
   const last = new Map();
   lines.forEach((e, i) => { if (isEntry(e) && (only == null || e.key === only)) last.set(e.key, i); });
   const runs = new Map();
+  const legacy = legacyLines(lines), oldClears = new Map();
   const kept = [], superseded = [];
   let merged = 0;
   lines.forEach((e, i) => {
+    if (isOldClear(e)) oldClears.set(e.key, i);
     const end = last.get(e.key);
     if (end === undefined || i > end || !(e.cleared || isEntry(e))) { kept.push(e); return; }
     if (e.cleared) { runs.delete(e.key); superseded.push(e); return; }
     const was = runs.get(e.key), own = firstPutOff(e);
-    const earlier = was && !e.claim && !was.dismissed === !e.dismissed && Number.isFinite(when(was.first)) && when(was.first) < when(own);
+    const earlier = was && !e.claim && !liftedByOld(was.e, was.from, oldClears) && !was.e.dismissed === !e.dismissed && Number.isFinite(when(was.first)) && when(was.first) < when(own);
     const first = earlier ? was.first : own;
-    runs.set(e.key, { first, dismissed: e.dismissed });
+    runs.set(e.key, { e, first, from: migratedAt(e, i, legacy) });
     if (i < end) { superseded.push(e); merged++; } else kept.push(first === own ? e : { ...e, first_at: first });
   });
   return { kept, superseded, merged };
@@ -202,19 +222,49 @@ function parseRegister(text, path) {
   return { ok: true, parsed };
 }
 
-// Replaces the register with `kept`, once `superseded` is in the history. Called with its lock held.
-function rewrite(dir, kept, superseded) {
+// Replaces the register, read as `text`, with `kept`, once `superseded` is in the history. Called with its
+// lock held. The file replaced stays linked at replacedPath, so a line an older release, which takes no
+// lock, appends to it after that read is still there for takeLate: here, or at a later read or write.
+function rewrite(dir, text, kept, superseded) {
   appendFileSync(historyPath(dir), linesText(superseded));
+  rmSync(replacedPath(dir), { force: true });
+  linkSync(notNowPath(dir), replacedPath(dir));
+  writeTextAtomic(takenPath(dir), JSON.stringify({ bytes: Buffer.byteLength(text) }));
   writeTextAtomic(notNowPath(dir), linesText(kept));
+  takeLate(dir);
+}
+
+// The bytes of the replaced file the register does not have: { from, size }, or null for none. Until the
+// rewrite's rename both names are one file, which holds nothing the register lacks.
+function lateBytes(dir) {
+  try {
+    const old = statSync(replacedPath(dir));
+    if (old.ino === statSync(notNowPath(dir), { throwIfNoEntry: false })?.ino) return null;
+    const from = JSON.parse(readFileSync(takenPath(dir), 'utf8')).bytes;
+    return old.size > from ? { from, size: old.size } : null;
+  } catch { return null; }
+}
+// Appends to the register the whole lines the replaced file has gained. Called with the lock held. The
+// register has them before they are recorded as taken, so a crash between the two repeats a line rather
+// than losing one.
+function takeLate(dir) {
+  const late = lateBytes(dir);
+  if (!late) return;
+  const tail = readFileSync(replacedPath(dir)).subarray(late.from);
+  const whole = tail.subarray(0, tail.lastIndexOf('\n') + 1);
+  if (!whole.length) return;
+  if (whole.toString('utf8').trim()) appendFileSync(notNowPath(dir), whole);
+  writeTextAtomic(takenPath(dir), JSON.stringify({ bytes: late.from + whole.length }));
 }
 
 // Writes `entry` as its key's one line, called with the register's lock held. -> the line written. A
 // register that does not parse is only appended to, so nothing in it is lost.
 function putLine(dir, entry) {
   const path = notNowPath(dir);
-  const p = existsSync(path) ? parseRegister(readFileSync(path, 'utf8'), path) : { ok: true, parsed: [] };
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const p = parseRegister(text, path);
   const m = p.ok ? mergeLines([...p.parsed, entry], entry.key) : null;
-  if (m?.superseded.length) rewrite(dir, m.kept, m.superseded);
+  if (m?.superseded.length) rewrite(dir, text, m.kept, m.superseded);
   else appendFileSync(path, linesText([entry]));
   return m?.kept.at(-1) ?? entry;
 }
@@ -236,7 +286,7 @@ function writeMigration(dir, at) {
     if (add.length && !existsSync(legacyPath(dir))) writeFileSync(legacyPath(dir), text);
     if (merged) {
       if (!existsSync(unmergedPath(dir))) writeFileSync(unmergedPath(dir), text);
-      rewrite(dir, [...kept, record], superseded);
+      rewrite(dir, text, [...kept, record], superseded);
     } else appendFileSync(path, linesText([...add, record]));
     return { migrated: add.length, merged };
   });
@@ -257,6 +307,8 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
     try { p = parsedFile('not-now register', path, () => parseRegister(readFileSync(path, 'utf8'), path)); } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
     return p.ok ? { ok: true, parsed: p.parsed.map((l) => ({ ...l })) } : p;
   };
+  // What an older release appended to the file a rewrite replaced is taken in before the read.
+  if (write && lateBytes(dir)) try { locked(dir, () => {}); } catch { /* read-only here, or the lock is held: a later read takes it */ }
   const first = read();
   if (!first.ok) return first;
   let parsed = first.parsed;
@@ -285,29 +337,22 @@ export function readRegister(dir = stateDir(), { write = true, now = Date.now() 
 
 // The entries the register's lines leave, in order: the last line for a key wins, dated as mergeLines
 // dates it, and a cleared line removes it. Legacy lines are read through the entries migrated from them.
-// A cleared line an older release writes under a question's old key clears every entry migrated from a
-// legacy line before it under that key, wherever in the file the migration appended that entry. One this
+// A cleared line an older release writes under a question's old key clears what liftedByOld says. One this
 // release writes beside its own clear (`by_key`) is there for older readers only, so it clears nothing
 // more here.
 function entriesOf(lines) {
   const parsed = mergeLines(lines).kept;
-  const legacyAt = new Map();
-  const oldClears = new Map();
-  parsed.forEach((e, i) => {
-    if (e.key && (isLegacy(e) || e.moved_to)) { const id = legacyId(e.key, e.at); if (!legacyAt.has(id)) legacyAt.set(id, i); }
-    if (e.key && e.cleared && !e.by_key) oldClears.set(e.key, i);
-  });
+  const legacy = legacyLines(parsed);
+  const oldClears = new Map(parsed.flatMap((e, i) => (isOldClear(e) ? [[e.key, i]] : [])));
   const entries = new Map();
   const from = new Map();
   parsed.forEach((e, i) => {
     if (!e.key || e.moved_to || isLegacy(e)) return;
     if (e.cleared) { entries.delete(e.key); return; }
     entries.set(e.key, e);
-    if (e.migrated_from) from.set(e.key, legacyAt.get(legacyId(e.migrated_from, e.at)) ?? i);
+    from.set(e.key, migratedAt(e, i, legacy));
   });
-  for (const [k, e] of entries) {
-    if (e.migrated_from && (oldClears.get(e.migrated_from) ?? -1) > from.get(k)) entries.delete(k);
-  }
+  for (const [k, e] of entries) if (liftedByOld(e, from.get(k), oldClears)) entries.delete(k);
   return entries;
 }
 
