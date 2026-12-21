@@ -126,6 +126,13 @@ r = lock(GATED, ['test', '--', 'sh', 'web.sh']);
 git(R, 'add', 'new.txt'); git(R, 'commit', '-q', '-m', 'new');
 t('a run on uncommitted work is recorded for the tree its commit then has', ledger().at(-1)?.tree, tree());
 t('the suites recorded for HEAD', attestedSuites(gateItems(['web = sh web.sh', 'typecheck = sub: sh tc.sh']), passedOn(ledger(), tree())), ['web']);
+// A desk-review run's scratch at the worktree root is cleaned before the push (git clean -f), so a run
+// beside it is recorded for the tree the push then has, not one that holds the brief.
+writeFileSync(join(R, 'desk-review-codex-brief-1de1728-q7m2xk.txt'), 'brief\n');
+writeFileSync(join(R, 'desk-review-results-1de1728-q7m2xk.json'), '{}\n');
+r = lock(GATED, ['test', '--', 'sh', 'web.sh']);
+spawnSync('rm', ['-f', join(R, 'desk-review-codex-brief-1de1728-q7m2xk.txt'), join(R, 'desk-review-results-1de1728-q7m2xk.json')]);
+t('a run beside a desk-review brief is recorded for the tree without it', [r.status, ledger().at(-1)?.tree], [0, tree()]);
 
 // A TMPDIR the tree snapshot cannot use: the suite still runs and keeps its exit, and is not recorded.
 const n2 = ledger().length;
