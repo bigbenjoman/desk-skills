@@ -124,10 +124,16 @@ const onOffRule = (key, why) => ({ text: true, onOff: true, problem: (v) => (ON_
 // budget of test-lock-slots x test-cap (leases.mjs's job pool). Off unless the row is exactly `on`.
 export const JOB_TOKENS_KEY = 'job-tokens';
 export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
-// A worker paused at a usage limit on a login other than its repo's: with this row on, the pass ends it
-// and starts it again on the repo's login. Off unless the row is exactly `on`: it waits on its own login.
-export const PAUSED_LOGIN_MOVE_KEY = 'paused-login-move';
-export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
+// Rows desk once read and no longer does, each with why: a profile still holding one is ignored, and
+// `desk-env machine` says so rather than storing it again.
+export const REMOVED_KEYS = Object.freeze({
+  'paused-login-move': 'removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or goes to OpenCode Go or Codex through vendor-fallback where that is on',
+});
+// A removed row's line, or null for a key desk still reads.
+export const removedLine = (key) => (Object.hasOwn(REMOVED_KEYS, key) ? `\`${key}\` was ${REMOVED_KEYS[key]}` : null);
+// The removed rows a profile still holds, one line each, saying it is ignored.
+export const removedRows = (profile) => Object.keys(profile?.sizing ?? {}).filter((k) => Object.hasOwn(REMOVED_KEYS, k))
+  .map((k) => `${removedLine(k)}. It is ignored; desk-env machine set ${k}= takes it out`);
 // desk-q's home: with this row on, each Claude login a repo is pinned to gets a usage line under the
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
@@ -253,8 +259,6 @@ const BENCH_RULES = Object.freeze({
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
     'on makes each suite tests/run.sh starts hold one of test-lock-slots x test-cap job tokens across the machine; off when unset'),
-  [PAUSED_LOGIN_MOVE_KEY]: onOffRule(PAUSED_LOGIN_MOVE_KEY,
-    'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
   [VENDOR_FALLBACK_KEY]: onOffRule(VENDOR_FALLBACK_KEY,
     'on moves new coding work to the vendors of vendor-fallback-order in turn while the Claude coding default is at its usage limit; off when unset, so its repos wait for the reset'),
   [VENDOR_ORDER_KEY]: { text: true, problem: (v) => vendorOrderOf(v).problem,
@@ -341,7 +345,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
@@ -420,6 +424,8 @@ const benchRule = (key) => BENCH_RULES[key] ?? (BENCH_RUN_LIMIT.test(key) ? RUN_
 export const benchWhy = (key) => benchRule(key)?.why;
 // Why a value cannot be stored or read as one of the bench settings, or null when it can.
 export function benchSettingError(key, raw) {
+  const gone = removedLine(key);
+  if (gone) return gone;
   const rule = benchRule(key);
   if (!rule) return `\`${key}\` is not a bench setting: want ${Object.keys(BENCH_RULES).join(' or ')} or ${benchRunLimitKey('<provider>')}`;
   const v = String(raw ?? '').trim();

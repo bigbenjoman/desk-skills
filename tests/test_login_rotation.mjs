@@ -253,22 +253,16 @@ t('DS-1724 the pass says once that c is no longer a fallback', out.split(RETIRED
 t('DS-1724 an older pass\'s switch record is cleared, and the line is recorded as said', `${batchOf().login_fallback ?? null} ${batchOf().fallback_retired_said}`, 'null true');
 out = pass(env);
 t('DS-1724 the next pass of the batch does not say it again', out.includes(RETIRED_LINE), false);
-// DS-1724: a ticket whose session is paused on the retired fallback login is requeued as a fresh session
-// on the default once its limit lifts, never resumed there, whatever paused-login-move says.
+// DS-1838 AC2: a ticket whose session is paused on the retired fallback login is never moved to the
+// default: once its own login's limit lifts it resumes its own session there.
 const ON_C = { key: 'K-3', state: 'running', lane: 'A', open_questions: 0, session_id: 'sess-3', branch: 'fix/K-3', worktree: join(W, 'wt', 'K-3'), stage: '4/9', login: { name: 'c', config_dir: dirOf('c'), fallback: true } };
 spawnSync('git', ['init', '-q', '-b', 'fix/K-3', join(W, 'wt', 'K-3')], { env: gitEnv });
 spawnSync('git', ['-C', join(W, 'wt', 'K-3'), 'commit', '-q', '--allow-empty', '-m', 'init'], { env: gitEnv });
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], { 'K-3': ON_C });
 writeFileSync(join(state, 'logs', 'K-3.log'), `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":${Math.round(Date.now() / 1000) - 60}}}\n`);
 out = pass(env);
-t('DS-1724 a ticket paused on a retired fallback login is not resumed there', calls('K-3').some((l) => l.includes(dirOf('c'))), false);
-t('DS-1724 it is requeued as a fresh session on the default', out.includes('K-3: waiting to resume its session after a usage limit on login c: moved to a fresh session on this repo\'s subscription b'), true);
-t('DS-1724 its fresh session starts on the default, not the old one on c', `${on('K-3')} ${row('K-3').session_id !== 'sess-3'} ${row('K-3').login?.fallback ?? null} ${calls('K-3').at(-1)?.split('|')[2]}`, `b true null ${dirOf('b')}`);
-// Where the move is refused, the session is still not resumed on the retired login: it parks instead.
-env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], { 'K-3': { ...ON_C, lane: undefined } });
-writeFileSync(join(state, 'logs', 'K-3.log'), `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":${Math.round(Date.now() / 1000) - 60}}}\n`);
-out = pass(env);
-t('DS-1724 a refused move does not resume it there either: it parks with the requeue command', `${calls('K-3').some((l) => l.includes(dirOf('c')))} ${row('K-3').state} ${/no longer uses, so it was not resumed\. Requeue it with queue\.mjs requeue K-3/.test(row('K-3').park?.question ?? '')}`, 'false parked true');
+t('DS-1838 AC2 a ticket paused on a retired fallback login is not moved to the default', out.includes('moved to a fresh session on this repo\'s subscription'), false);
+t('DS-1838 AC2 once its limit lifts it resumes its own session on c', `${row('K-3').state} ${calls('K-3').some((l) => l.includes(dirOf('b')))} ${calls('K-3').at(-1)}`, `running false K-3|sess-3|${dirOf('c')}|resume`);
 // A repo whose own subscription is the login stored as `fallback` resumes its session there, as any other.
 for (const how of ['pending', 'usage']) {
   env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], RESUMING(how, { login: { name: 'c', config_dir: dirOf('c'), fallback: true } }), { sub: 'c@example.com' });

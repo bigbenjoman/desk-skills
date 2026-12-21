@@ -33,6 +33,7 @@ import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
+import { limitName, resetText } from './usage-limit.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
 // An OpenCode Go subscription is an API key, one file per subscription under goKeysFolder, read only
@@ -868,8 +869,11 @@ export function demotedBy(logins, { tool, name, rule }) {
 // The file's text, in default and unused, with `who` as its tool's one default and its previous
 // default unused; a login set off stays off. `who` is a login's name or, for Claude, the account its
 // folder is signed in to (any case). A login the file does not list is added as setRule adds one.
+// Another Claude login is never made the default while the current one is at a usage limit (DS-1838):
+// that would carry work around the limit. `limitOf(login)` is the limit the current default is at now,
+// { type, resetsAt }, or null (usage-probe.mjs loginLimit); a caller that reads none passes nothing.
 //   -> { text, login, was: the tool's previous default, or null }, or throws with the reason
-export function setDefault(subs, { tool, who }) {
+export function setDefault(subs, { tool, who, limitOf = () => null }) {
   if (!TOOLS.includes(tool)) throw new Error(`logins: tool "${tool}" is neither claude nor codex`);
   const moved = migrateSubscriptions(subs);
   const key = String(who ?? '').trim();
@@ -886,7 +890,10 @@ export function setDefault(subs, { tool, who }) {
   }
   const was = defaultOf(moved.logins, tool);
   const r = writeRule(moved, { tool, name, rule: 'in rotation', check: () => null });
-  return { text: r.text, login: r.login, was: was && was.dir !== r.login.dir ? was : null };
+  const changes = was && was.dir !== r.login.dir ? was : null;
+  const limit = tool === 'claude' && changes ? limitOf(changes) : null;
+  if (limit) throw new Error(`logins: claude ${changes.name} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, and desk does not rotate Claude logins around a usage limit: it stays the default until then`);
+  return { text: r.text, login: r.login, was: changes };
 }
 
 // ---- a login's fee ---------------------------------------------------------------------------
@@ -1172,14 +1179,15 @@ export const roleDefault = (subs, role) => (role === 'coding' ? (subs.coder ? pi
 export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [], coder: null }, { value: 'default', source: 'default' });
 // The file's text with subscription `s` the coding default: a Go row by its Rule cell, which every other
 // Go row loses; a Codex login by the Coding table, leaving the Codex default (which reviews) as it was; a
-// Claude login as its tool's default. Each drops what the others marked.
+// Claude login as its tool's default, refused while the Claude default is at a usage limit
+// (setDefault's `limitOf`). Each drops what the others marked.
 //   -> { text, was: the coding default before, or null }
-export function setCodingDefault(subs, s) {
+export function setCodingDefault(subs, s, { limitOf } = {}) {
   noErrors(subs);
   const was = roleDefault(subs, 'coding');
   const go = (subs.go ?? []).map((g) => ({ ...g, ...(s.tool === GO && g.dir === s.dir ? asGoDefault : asGoUnused) }));
   const text = s.tool === GO ? write(subs, { go, coder: null }) : s.tool === 'codex' ? write(subs, { go, coder: pinOf(s) })
-    : setDefault({ ...subs, go, coder: null }, { tool: s.tool, who: s.name }).text;
+    : setDefault({ ...subs, go, coder: null }, { tool: s.tool, who: s.name, limitOf }).text;
   return { text, was: was && !(was.tool === s.tool && was.dir === s.dir) ? was : null };
 }
 // The file's text with subscription `s` the reviews default: a Codex login as its tool's default, with

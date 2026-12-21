@@ -630,20 +630,14 @@ import { reclaimOrphans } from './lock-orphans.mjs';
 import {
   checkLogin as checkLoginNow,
   loginEnv,
-  loginUnusable,
   readSubscriptions,
   repoSubscription,
   retiredFallbacks,
   sameAccount,
-  signInCommand,
   subTitle,
   untrustedRepos,
 } from './logins.mjs';
-import {
-  PAUSED_LOGIN_MOVE_KEY,
-  SPEND_CEILING_KEY,
-  pausedLoginMoveOn,
-} from './machine.mjs';
+import { SPEND_CEILING_KEY } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
   DRAIN_ROW,
@@ -2946,9 +2940,6 @@ PASS_CLOCK.mark('the usage limit'); // -----------------------------------------
 // workers it found paused hold the batch while they are still running, and so does a preflight the
 // limit refused (the queue's usage_hold), until the limit lifts.
 let USAGE_HOLD = null;
-// Why the login new sessions start on can take no fresh session (loginUnusable), else false: read once,
-// the first time a paused worker would move onto it.
-let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, lifted, checkLogin, stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
@@ -2959,25 +2950,17 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
+    return { tickets, holds: [...usageHolds], waiting, stored, preLogin, repoLogin: REPO_LOGIN,
       chainGo: CHAIN_IN.walk?.pick?.vendor === 'go' ? CHAIN_IN.walk.pick.label : null, claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
     ...PHASE_HANDLERS,
-    // queue.mjs requeue's own path for a paused worker: its process ended if it still runs, its worktree
-    // committed, and the ticket queued for a fresh session from its handoff stage.
+    // queue.mjs requeue's own path for a paused worker the fallback order moves to OpenCode Go: its
+    // process ended if it still runs, its worktree committed, and the ticket queued for a fresh session
+    // from its handoff stage. Never onto another Claude login (DS-1838).
     'move-login': (a) => {
-      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session (dry run)`); return null; }
-      // A login new sessions cannot start on (signed out, or signed in to another account than the one
-      // it is pinned to, as repoLogin() refuses it) takes no fresh session: the worker keeps its own, to
-      // resume once its limit lifts. A move to Go (the fallback order) starts nothing on Claude.
-      const no = a.to === 'go' ? false : (repoUnusable ??= (INHERITS ? null : loginUnusable(REPO_LOGIN, checkLogin(REPO_LOGIN))) ?? false);
-      if (no) {
-        const why = no.kind === 'signed out' ? `is signed out. Sign it in, in another terminal: ${signInCommand(REPO_LOGIN)}` : `is signed in to ${no.live} instead of ${REPO_LOGIN.account}`;
-        sayWait('usage-reset', `${a.key}: not moved off login ${a.from.name ?? a.from.dir}, as login ${REPO_LOGIN.name}, where new sessions start, ${why}; it waits on its own login`);
-        return null;
-      }
+      if (DRY) { report.advanced.push(`${a.key}: would move off login ${a.from.name ?? a.from.dir} to a fresh session on OpenCode Go (dry run)`); return null; }
       return requeueMoved(a, { qRun, report, noteLimit });
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },

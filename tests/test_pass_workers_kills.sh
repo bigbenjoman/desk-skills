@@ -305,10 +305,10 @@ check "its resumed session starts its progress clock again: no earlier progress 
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
 
-# With the machine profile's paused-login-move on, a started worker paused at a limit on a login that
-# is not the repo's subscription moves onto the default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
-# one paused on the default itself stays paused at the default's limit. The repo's subscription is
-# `own` (~/.claude), with login b beside it.
+# DS-1838: a started worker paused at a limit on a login that is not the repo's subscription is never
+# moved to another Claude login, whatever the machine profile's removed paused-login-move row says: it
+# waits on its own login. One paused on the default itself stays paused at the default's limit. The
+# repo's subscription is `own` (~/.claude), with login b beside it.
 mkdir -p "$HOME/.claude" "$HOME/.claude-logins/b"
 # shellcheck disable=SC2088
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$T/subs-move.md"
@@ -317,18 +317,17 @@ probe_says limited "$wreset" seven_day
 cp "$T/stub/claude" "$T/claude.saved"
 { head -n 1 "$T/claude.saved"; printf '[ "$1" = auth ] && { printf "{\\"loggedIn\\":true,\\"email\\":\\"t@example.com\\"}"; exit 0; }\n'; tail -n +2 "$T/claude.saved"; } > "$T/stub/claude"
 paused_on(){ killed "$1" "$2"; git init -q -b "fix/$1" "$T/wt/$1"; git -C "$T/wt/$1" config user.name t; git -C "$T/wt/$1" config user.email t@example.com; git -C "$T/wt/$1" commit -q --allow-empty -m start; q set "$1" "login={\"name\":\"$3\",\"config_dir\":\"$4\"}"; usage_exit "$1" "$wreset" seven_day; echo wip > "$T/wt/$1/wip.txt"; }
-# With the machine profile's paused-login-move unset, nothing moves: it waits on its own login, as before.
 paused_on M-0 sess-m0 b "$HOME/.claude-logins/b"; q set M-0 handoff_stage=5
 out=$(DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
-check "#1929 AC3 with paused-login-move unset, a paused worker on a non-default login stays paused on its own login" \
+check "#1929 AC3 a paused worker on a non-default login stays paused on its own login" \
   '[ "$(field M-0 state)" = "\"running\"" ] && [ "$(field M-0 session_id)" = "\"sess-m0\"" ] && [ "$(field M-0 usage_paused.type)" = "\"seven_day\"" ] && ! echo "$out" | grep -q "M-0: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-0" status --porcelain)" ]'
 q set M-0 state=done
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `paused-login-move` | `on` | test |\n' > "$T/machine-move.md"
 paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
 mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"; hfile M-1 5/9 "the suite passes"
 out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
-check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
-  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b: moved to a fresh session on this repo.s subscription own" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && echo "$out" | grep -q "M-1: .*it starts again at Stage 5" && spawned_for M-1 | grep -q "^M-1 " && ! spawned_for M-1 | grep -q "resume=yes" && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
+check "DS-1838 AC1 AC3 with paused-login-move on in the profile, a paused worker on a non-default login still stays on its own login" \
+  '[ "$(field M-1 state)" = "\"running\"" ] && [ "$(field M-1 session_id)" = "\"sess-m1\"" ] && [ "$(field M-1 usage_paused.type)" = "\"seven_day\"" ] && ! echo "$out" | grep -q "M-1: .*moved to a fresh session" && [ -n "$(git -C "$T/wt/M-1" status --porcelain)" ] && ! spawned_for M-1'
 q set M-1 state=done
 paused_on M-2 sess-m2 own "$HOME/.claude"
 out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)

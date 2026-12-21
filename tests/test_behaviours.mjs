@@ -43,7 +43,8 @@ t('DS-1463 AC2 the rows that stay opt-in, each with its day and reason', [...opt
     ['lock-exit-resume', '2026-12-12', 'desk (DS-1149)'],
     ['vendor-fallback', '2026-12-16', 'Ben (DS-1724)']]);
 t('DS-1463 AC2 the rest of the default-off rows are new', BEHAVIOURS.filter((r) => r.default === 'off' && !r.isNew).length + BEHAVIOURS.filter((r) => r.isNew).length, BEHAVIOURS.filter((r) => r.default === 'off').length);
-t('DS-1463 AC2 seventeen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 17);
+t('DS-1463 AC2 sixteen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 16);
+t('DS-1838 AC3 paused-login-move is no behaviour row, nor a machine lever', [behaviourOf('paused-login-move'), ON_OFF_KEYS.includes('paused-login-move')], [null, false]);
 const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);
 t('a day that does not exist is refused', registryProblems([row({ shipped: '2026-02-30' })]), ['behaviour `quiet-merges`: shipped is "2026-02-30", want a real YYYY-MM-DD']);
@@ -131,6 +132,18 @@ t('machine set release-channel writes it', [set.code, run(['machine', 'get', 're
 const typo = run(['machine', 'set', 'release-channel=beta'], { config: blank, machine: setMachine });
 t('machine set refuses a channel that is not stable or early, writing nothing', [typo.code, typo.err, run(['machine', 'get', 'release-channel'], { config: blank, machine: setMachine }).out],
   [1, 'nothing written: `release-channel` is "beta": want stable or early', 'early']);
+
+// DS-1838 AC3: paused-login-move is ignored where a profile still holds it, and desk-env machine says it
+// was removed and why.
+const moveOn = profile('| `paused-login-move` | `on` | set by hand |');
+const removedWhy = '`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits under Anthropic\'s terms, so desk never does it, whatever this row says; a paused worker waits for its own login\'s reset, or goes to OpenCode Go or Codex through vendor-fallback where that is on';
+const gotMove = run(['machine', 'get', 'paused-login-move'], { config: blank, machine: moveOn });
+t('DS-1838 AC3 machine get reads no value for the removed row, and says why', [gotMove.code, gotMove.out, gotMove.err], [3, '', removedWhy]);
+t('DS-1838 AC3 machine why says it was removed and why', run(['machine', 'why', 'paused-login-move'], { config: blank, machine: moveOn }).out, removedWhy);
+const putBack = run(['machine', 'set', 'paused-login-move=on'], { config: blank, machine: moveOn });
+t('DS-1838 AC3 machine set refuses to store it again', [putBack.code, putBack.err], [1, `nothing written: ${removedWhy}`]);
+const takeOut = run(['machine', 'set', 'paused-login-move='], { config: blank, machine: moveOn });
+t('DS-1838 AC3 machine set <row>= takes it out of the profile', [takeOut.code, takeOut.out.split('\n').at(-1), readFileSync(moveOn, 'utf8').includes('paused-login-move')], [0, '  paused-login-move: removed', false]);
 
 // ---- AC4 the behaviour-change check
 const base = BEHAVIOURS.map((r) => ({ ...r }));

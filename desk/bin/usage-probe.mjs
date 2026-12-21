@@ -167,15 +167,24 @@ export function probeHeld({ dir = usageDir(), login = null, claude = 'claude', e
       return { why: `login ${loginName(login)} is marked signed out (${mark.why ?? 'its probe was refused'}, ${mark.at ?? 'time not recorded'}), so it is not probed until it is signed in again`, limit: null, refused: { status: null, why: mark.why ?? 'signed out' } };
     }
   }
+  const limit = loginLimit({ dir, login, now, reading: readLoginUsage({ login, dir, now }) });
+  return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
+}
+
+// The usage limit a login is at now, with the latest reset its sources name: its last probe's
+// rejection, the limit the pass noted for it (noteLimit), or a window of `reading` at 100% (the newest
+// reading of its worker logs and probe, readUsage, unless given), each only with its reset still ahead.
+// logins.mjs setDefault reads it to refuse moving the Claude default off a login at its limit (DS-1838).
+//   -> { type, resetsAt } | null
+export function loginLimit({ dir = usageDir(), login = null, now = Date.now(), reading = undefined } = {}) {
   let last = null;
   try { last = probeAnswer(readFileSync(loginProbeLog(dir, login), 'utf8'), null).limit; } catch { /* no probe log yet */ }
   let noted = null;
   try { noted = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
-  const w = fullWindow(readLoginUsage({ login, dir, now }), now);
-  const limit = [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
+  const w = fullWindow(reading === undefined ? readUsage({ dir, login, now }) : reading, now);
+  return [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
     .concat(w ? { type: w.type, resetsAt: w.resetsAt } : null)
     .filter(Boolean).reduce((a, b) => (a && a.resetsAt >= b.resetsAt ? a : b), null);
-  return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
 }
 
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,

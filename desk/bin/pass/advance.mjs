@@ -102,7 +102,6 @@ import {
   unreadableFollowOn,
   workerEnd,
 } from '../harvest.mjs';
-import { offRetiredFallback } from '../logins.mjs';
 import { repeatedFailure } from '../no-progress.mjs';
 import {
   reviewWaitOf,
@@ -870,31 +869,25 @@ function* linksOnDone(t, pr) {
 // A paused worker holds the batch while it is still running once every ticket has had its turn. A
 // preflight the limit refused holds it through the queue's usage_hold, kept across passes until the
 // limit lifts. A hold whose limit has lifted holds nothing, and spawns and resumes go ahead as normal.
-// A started worker paused at a limit, or waiting to resume after one, on a login other than the one new
-// sessions start on (repoLogin, the repo's subscription) moves onto that login: its worktree is
-// committed and a fresh session starts at the stage it stopped in, from a handoff built from its
-// transcript (move-handoff.mjs; where none can be built, from its handoff stage as before), as queue.mjs
-// requeue sends a paused worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
-// waits for its limit, and the batch with it, as before; and while a limit there holds the batch
-// nothing moves onto it. A worker paused on a Claude login an older desk used as the fallback moves
-// whatever paused-login-move says, as desk never resumes work on a second Claude login. An unfinished fix try (a red-main repair's too) moves as
-// any worker does: requeue leaves its worktree uncommitted at the head its worker left (queue.mjs
-// keepPaused), and its fresh worker takes the same try over from there (pass.mjs busyWorktree). A moved
-// worker's limit is noted for the login it left (usage-probe.mjs noteLimit), so no probe of that login
-// runs before the reset its worker was paused until.
+// A started worker paused at a limit, or waiting to resume after one, never moves to another Claude login
+// (DS-1838: moving work off a Claude subscription at its cap circumvents its usage limit, under
+// Anthropic's terms): one on a login other than the one new sessions start on (repoLogin, the repo's
+// subscription), a Claude login an older desk stored as `fallback` included, waits for its own login's
+// reset without holding the batch. One on repoLogin waits for its limit, and the batch with it. The one
+// move is the fallback order's, to OpenCode Go (chainGo below): its worktree is committed and a fresh
+// session starts at the stage it stopped in, from a handoff built from its transcript (move-handoff.mjs;
+// where none can be built, from its handoff stage), as queue.mjs requeue sends a paused worker whose
+// process is gone (requeue --end-paused ends a live one first). A moved worker's limit is noted for the
+// login it left (usage-probe.mjs noteLimit), so no probe of that login runs before the reset its worker
+// was paused until.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      false unless the machine profile's paused-login-move is on
-//   retired    the Claude logins the subscriptions file still stores as `fallback`: a worker paused on
-//              one, or one whose ticket row says it started on the fallback (login.fallback), moves
-//              whatever `moves` says
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
-//   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
-//              worker on another login moves to it
+//   repoLogin  the login new sessions start on: only a limit there holds the batch
 //   chainGo    the OpenCode Go subscription's label where the fallback order (pass/limit-chain.mjs)
 //              would send new coding work there now, else null: while a limit on repoLogin holds the
 //              batch, a worker paused on that login, or waiting there to resume, moves to a fresh
@@ -905,8 +898,8 @@ function* linksOnDone(t, pr) {
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   move-login {key, from, limit, to?}  -> requeue's line (`to` 'go': a move the fallback order sends to
-//              OpenCode Go) when the worker went to a fresh session, else null;
+//   move-login {key, from, limit, to: 'go'}  -> requeue's line when the worker went to a fresh session on
+//              OpenCode Go, the fallback order's, else null;
 //              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
@@ -921,19 +914,16 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
-  const { repoLogin, moves } = s;
-  const retired = (key, login) => offRetiredFallback(s.retired ?? [], s.tickets[key], login, repoLogin);
-  const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
-  const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
-  // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
-  function* move(key, from, was, paused = null, limit = null, go = null) {
+  const { repoLogin } = s;
+  // -> true when the ticket went to a fresh session on OpenCode Go; a requeue refused leaves it as it was.
+  function* move(key, from, was, paused, limit, go) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from, limit, ...(go ? { to: 'go' } : {}) };
+    const out = yield { type: 'move-login', key, from, limit, to: 'go' };
     if (out == null) return false;
     // Marked as the order's move, so only OpenCode Go takes its next start (pass/limit-chain.mjs chainTakes).
-    if (go) yield set(key, 'login_moved.to=go');
-    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${go ? `${go}, the fallback while Claude is at its limit` : onto()} (${out})`);
+    yield set(key, 'login_moved.to=go');
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${go}, the fallback while Claude is at its limit (${out})`);
     return true;
   }
   const running = [];
@@ -965,18 +955,17 @@ export function* decideUsageLimit(s) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
     const go = toGo(h.key, h.login);
-    const moving = go || (!blocked && off(h.key, h.login));
-    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
+    if (go && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
-    holds.push(moving && mark ? { ...h, marked: true } : h);
+    holds.push(go && mark ? { ...h, marked: true } : h);
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
     const go = toGo(w.key, w.login);
-    if (blocked && !go) continue;
+    if (!go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
     const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
-    if (t?.state === 'triaged' && (go || off(w.key, w.login))) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);
+    if (t?.state === 'triaged') yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit, go);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {

@@ -256,10 +256,14 @@ re-running a ticket from scratch.
   reads as unused, and the next write of subscriptions.md (`desk-env logins list` or `migrate`, or
   desk-q view 6 opening) stores it as `unused`. The pass says once a batch, under ADVANCED, `login:
   <name> is no longer a fallback`, and clears a switch an older pass recorded on the queue
-  (`login_fallback`). A worker paused on that login, or one a ticket row says started on the fallback,
-  is requeued as a fresh session on the repo's subscription from a handoff built from its transcript
-  (`move-handoff.mjs`), whatever `paused-login-move` says, once nothing holds the repo's login; a
-  worker still running there finishes its stage first.
+  (`login_fallback`). A worker paused at a limit on any login other than the repo's, that one
+  included, is never moved to another Claude login (DS-1838: it would circumvent the usage limit under
+  Anthropic's terms): it waits for its own login's reset and resumes its own session there, or goes to
+  OpenCode Go through the fallback order below. The `paused-login-move` machine row is ignored.
+- **The Claude default does not change while it is at a usage limit.** `desk-env logins default
+  claude <name>` and `desk-env subscription default coding <n>` (and desk-q's and the Desk app's
+  same writes) refuse to make another Claude login the default while the current one's noted limit
+  or newest reading at 100% has a reset still ahead. Once the limit lifts, the change goes through.
 - **At a real Claude limit, new coding work can move to another vendor.** With `desk-env subscription
   fallback` on, a repo coding on the Claude default walks its order (`desk/bin/pass/limit-chain.mjs`) while a
   limit holds its login: the first vendor usable (OpenCode Go's first row not off, with a model and its
