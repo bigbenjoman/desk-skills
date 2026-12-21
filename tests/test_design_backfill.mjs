@@ -10,6 +10,7 @@ import { basename, dirname, join } from 'node:path';
 import { backfill, designAttached, handoffAsk, linkLine, refLine, withDesignLines } from '../desk/bin/design-backfill.mjs';
 import { handoffs, migrate, summaryOf } from '../desk/bin/design-migrate.mjs';
 import { designSection } from '../desk/bin/desk-design.mjs';
+import { repairDuplicateFieldLines, REPAIRABLE_FIELD_LINES } from '../desk/bin/jira-field-repairs.mjs';
 import { scratch } from './scratch.mjs';
 
 Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' });
@@ -33,6 +34,7 @@ function fakeJira(tickets) {
     calls, store,
     read: (k) => (store.has(k) ? clone(store.get(k)) : null),
     edit: (k, text) => { calls.push(['edit', k]); store.get(k).description = text; },
+    comment: (k, text) => { calls.push(['comment', k, text]); },
     attach: (k, files) => {
       calls.push(['attach', k, ...files.map((f) => basename(f))]);
       for (const f of files) store.get(k).attachment.push({ id: String(next++), filename: basename(f), mimeType: 'image/png', size: readFileSync(f).length });
@@ -152,6 +154,29 @@ t('AC9: a ticket of another project is named, not filed as a failure', `${said.s
 // withDesignLines: a markdown text with no Design section gets one before Out of scope.
 t('withDesignLines: a new Design heading before Out of scope, always wiki h2 (Jira descriptions are wiki markup)', withDesignLines('## Outcome\nx\n\n## Out of scope\n* y', ['L']), '## Outcome\nx\n\nh2. Design\nL\n\n## Out of scope\n* y');
 t('withDesignLines: with no later section, at the end', withDesignLines('h2. Outcome\nx\n', ['L']), 'h2. Outcome\nx\n\nh2. Design\nL');
+t('the repair allow-list is exported for other Jira writers', REPAIRABLE_FIELD_LINES.join(', '), 'Status, Priority, Size, Claude Design, Design ref');
+const codeFields = '{code}\nOwner: Ada\nOwner: Grace\nSize: S\n{code}';
+const codeRepair = repairDuplicateFieldLines(codeFields);
+t('field lines inside code blocks are neither repaired nor refused', `${codeRepair.text === codeFields} ${codeRepair.removed.length} ${codeRepair.blocked.length}`, 'true 0 0');
+
+// Duplicate field lines: field-backed body copies go, and the hand-off's last design line stays.
+const oldRef = 'Design ref: refs/desk/designs/STALE on origin (desk-design fetch STALE unpacks it)';
+const oldLink = 'Claude Design: https://claude.ai/design/p/STALE';
+const duplicateText = `Size: S\nPriority: P1\n${RECORDED.description.replace('h2. Design\n', `h2. Design\n${oldRef}\n${oldLink}\n`)}`;
+const jd = fakeJira({ 'DS-110': { description: duplicateText } });
+const rd = await run({ designs: [design('DUP', { tickets: [{ key: 'DS-110', boards: [] }] })], jira: jd });
+const repaired = jd.store.get('DS-110').description;
+t('AC1: field-backed body copies are removed and the hand-off finishes', `${rd.written.length} ${/^(Size|Priority):/m.test(repaired)} ${jd.calls.filter((c) => c[0] === 'edit').length}`, '1 false 1');
+t('AC1: duplicate design lines keep the hand-off\'s last values', `${designSection(repaired).split('\n').filter((l) => l.startsWith('Design ref:')).join('|')} | ${designSection(repaired).split('\n').filter((l) => l.startsWith('Claude Design:')).join('|')}`, `${refLine('refs/desk/designs/DUP', 'DUP')} | ${linkLine('https://claude.ai/design/p/DUP')}`);
+const repairComments = jd.calls.filter((c) => c[0] === 'comment');
+t('AC2: one one-line comment says which duplicate lines were removed', `${repairComments.length} ${repairComments[0]?.[2].split('\n').length} ${['Size: S', 'Priority: P1', oldRef, oldLink].every((l) => repairComments[0]?.[2].includes(l))}`, '1 1 true');
+
+// A duplicate outside the allow-list fails closed, before any write.
+const jb = fakeJira({ 'DS-111': { description: `Owner: Ada\n${RECORDED.description}\nOwner: Grace\n` } });
+ask.length = 0;
+const rb = await run({ designs: [design('BAD', { tickets: [{ key: 'DS-111', boards: [] }] })], jira: jb });
+t('AC3: a non-allow-listed duplicate parks, naming the field, without a write', `${jb.calls.length} ${rb.failed[0]?.why} ${ask.length}`, '0 duplicate field Owner is not on the repair allow-list 1');
+ask.length = 0;
 
 // migrate: AC6 the folder is deleted though its ticket could not be written; AC7 a repo migrated before.
 const origin = join(T, 'origin.git');

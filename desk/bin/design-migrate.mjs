@@ -715,6 +715,7 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
       const r = desk(['edit', key, `description=@${file}`]);
       if (r.status !== 0) throw new Error(`desk-jira edit failed (${lastLine(r)})`);
     }),
+    comment: (key, text) => { const r = desk(['comment', key, text]); if (r.status !== 0) throw new Error(`desk-jira comment failed (${lastLine(r)})`); },
     attach: (key, files) => { const r = desk(['attach', key, ...files]); if (r.status !== 0) throw new Error(`desk-jira attach failed (${lastLine(r)})`); },
   };
   const fileAsk = (a) => {

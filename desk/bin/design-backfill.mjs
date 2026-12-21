@@ -15,12 +15,14 @@ import { join } from 'node:path';
 import { attachName, attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
 import { projectOf } from './link-requests.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { repairDuplicateFieldLines } from './jira-field-repairs.mjs';
 
 const firstLine = (e) => String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'unknown failure';
 
 // The lines a hand-off adds to a Design section.
 export const linkLine = (url) => `Claude Design: ${url}`;
 export const refLine = (ref, folder) => `Design ref: ${ref} on origin (desk-design fetch ${folder} unpacks it)`;
+const repairComment = (removed) => `design hand-off: removed duplicate field lines ${removed.map((l) => JSON.stringify(l.text)).join(', ')}`;
 // Whether a ticket already carries screens of <folder>, whoever attached them.
 export const designAttached = (folder, attachments) => (attachments ?? []).some((a) => attachedBy(folder, String(a?.filename ?? '')));
 
@@ -45,7 +47,7 @@ export function handoffAsk(failed, repo) {
 // Writes the hand-off of each design in <designs> ([{name, ref, tip, copies: [{branch, tree}]}], the
 // tip its ref's commit and the copies the branch trees migrate read it from) to each unfinished ticket
 // its source.json lists. `ticket(key)` is migrate's ticket state ({state: 'finished' | 'open' | other,
-// why}); `jira` is {read(key) -> fields | null, edit(key, description), attach(key, files)}; `perms` is
+// why}); `jira` is {read(key) -> fields | null, edit(key, description), comment(key, text), attach(key, files)}; `perms` is
 // config §3 {edit: jira-edit, others: jira-others}; `me` is §1 Jira account id; `projects` the §4 Jira
 // project keys a ticket must be in; `renderDir(dir)` renders a design folder at its drawn widths;
 // `fileAsk(handoffAsk)` records the needs-you item and returns its line. Screens come from a branch
@@ -100,9 +102,12 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
       return { ...p, shots: p.shots.filter((s) => !attached.has(attachName(d.name, s))) };
     };
     const want = { link: !hasLink(section), ref: !boards.length && !section.includes(d.ref), screens: boards.length > 0 };
+    const additions = [...(want.link ? [linkLine(source.url)] : []), ...(want.ref ? [refLine(d.ref, d.name)] : [])];
+    const repair = repairDuplicateFieldLines(withDesignLines(text, additions));
+    if (repair.blocked.length) { fail(`duplicate field ${repair.blocked.join(', ')} is not on the repair allow-list`); return; }
     let pending = null;
     if (some && !want.link && !want.ref) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
-    if (!want.link && !want.ref && !want.screens) { skip('already handed off'); return; }
+    if (!want.link && !want.ref && !want.screens && !repair.removed.length) { skip('already handed off'); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
     const who = fields.assignee?.accountId ?? null;
     if ((!me || who !== me) && perms.others !== 'yes') {
@@ -111,13 +116,20 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     }
     const wrote = [];
     try {
-      if (want.link || want.ref) {
-        jira.edit(key, withDesignLines(text, [...(want.link ? [linkLine(source.url)] : []), ...(want.ref ? [refLine(d.ref, d.name)] : [])]));
-        const back = designSection(String(jira.read(key)?.description ?? '')) ?? '';
+      if (want.link || want.ref || repair.removed.length) {
+        jira.edit(key, repair.text);
+        const backText = String(jira.read(key)?.description ?? '');
+        const back = designSection(backText) ?? '';
         if (want.link && !hasLink(back)) throw new Error(`written, but its Design section reads back without ${source.url}`);
         if (want.ref && !back.includes(d.ref)) throw new Error(`written, but its Design section reads back without ${d.ref}`);
+        const after = repairDuplicateFieldLines(backText);
+        if (repair.removed.length && (after.removed.length || after.blocked.length)) throw new Error('written, but its duplicate field lines did not read back repaired');
         if (want.link) wrote.push('the Claude Design link');
         if (want.ref) wrote.push(`a line naming ${d.ref}`);
+        if (repair.removed.length) {
+          jira.comment(key, repairComment(repair.removed));
+          wrote.push('a duplicate-field repair and its comment');
+        }
       }
       const p = want.screens ? pending ?? await unsent() : null;
       if (p?.why) throw new Error(p.why);
