@@ -33,6 +33,8 @@ function fakeJira(tickets) {
   return {
     calls, store,
     read: (k) => (store.has(k) ? clone(store.get(k)) : null),
+    // desk-jira facts stands in as: every line opening with a Status, Priority or Size label.
+    facts: (text) => text.split('\n').flatMap((l, i) => (/^(?:status|priority|size):/i.test(l) ? [i + 1] : [])),
     edit: (k, text) => { calls.push(['edit', k]); store.get(k).description = text; },
     comment: (k, text) => { calls.push(['comment', k, text]); },
     attach: (k, files) => {
@@ -155,27 +157,56 @@ t('AC9: a ticket of another project is named, not filed as a failure', `${said.s
 t('withDesignLines: a new Design heading before Out of scope, always wiki h2 (Jira descriptions are wiki markup)', withDesignLines('## Outcome\nx\n\n## Out of scope\n* y', ['L']), '## Outcome\nx\n\nh2. Design\nL\n\n## Out of scope\n* y');
 t('withDesignLines: with no later section, at the end', withDesignLines('h2. Outcome\nx\n', ['L']), 'h2. Outcome\nx\n\nh2. Design\nL');
 t('the repair allow-list is exported for other Jira writers', REPAIRABLE_FIELD_LINES.join(', '), 'Status, Priority, Size, Claude Design, Design ref');
-const codeFields = '{code}\nOwner: Ada\nOwner: Grace\nSize: S\n{code}';
-const codeRepair = repairDuplicateFieldLines(codeFields);
-t('field lines inside code blocks are neither repaired nor refused', `${codeRepair.text === codeFields} ${codeRepair.removed.length} ${codeRepair.blocked.length}`, 'true 0 0');
+const withDesign = (lines, head = '') => `${head}${RECORDED.description.replace('h2. Design\n', `h2. Design\n${lines.join('\n')}\n`)}`;
+const codeFields = withDesign(['{code}', 'Owner: Ada', 'Owner: Ada', '{code}']);
+const codeRepair = repairDuplicateFieldLines(codeFields, []);
+t('repeated lines inside a code block are neither repaired nor refused', `${codeRepair.text === codeFields} ${codeRepair.removed.length} ${codeRepair.blocked.length}`, 'true 0 0');
+t('only the lines desk-jira names are removed outside the Design section', repairDuplicateFieldLines('Size: M\nNote: a\nNote: a\nStatus: x', [4]).text, 'Size: M\nNote: a\nNote: a');
 
-// Duplicate field lines: field-backed body copies go, and the hand-off's last design line stays.
-const oldRef = 'Design ref: refs/desk/designs/STALE on origin (desk-design fetch STALE unpacks it)';
-const oldLink = 'Claude Design: https://claude.ai/design/p/STALE';
-const duplicateText = `Size: S\nPriority: P1\n${RECORDED.description.replace('h2. Design\n', `h2. Design\n${oldRef}\n${oldLink}\n`)}`;
+// AC1, AC2: the lines desk-jira refuses go; a repeated design line keeps its last copy; another design's lines stay.
+const dupLink = linkLine('https://claude.ai/design/p/DUP');
+const staleLink = 'Claude Design: https://claude.ai/design/p/OTHER';
+const oldRef = 'Design ref: refs/desk/designs/DUP on origin';
+const duplicateText = withDesign([staleLink, oldRef, dupLink, dupLink, refLine('refs/desk/designs/DUP', 'DUP')], 'Size: S\nPriority: P1\n');
 const jd = fakeJira({ 'DS-110': { description: duplicateText } });
 const rd = await run({ designs: [design('DUP', { tickets: [{ key: 'DS-110', boards: [] }] })], jira: jd });
 const repaired = jd.store.get('DS-110').description;
-t('AC1: field-backed body copies are removed and the hand-off finishes', `${rd.written.length} ${/^(Size|Priority):/m.test(repaired)} ${jd.calls.filter((c) => c[0] === 'edit').length}`, '1 false 1');
-t('AC1: duplicate design lines keep the hand-off\'s last values', `${designSection(repaired).split('\n').filter((l) => l.startsWith('Design ref:')).join('|')} | ${designSection(repaired).split('\n').filter((l) => l.startsWith('Claude Design:')).join('|')}`, `${refLine('refs/desk/designs/DUP', 'DUP')} | ${linkLine('https://claude.ai/design/p/DUP')}`);
+const lines = (prefix) => designSection(repaired).split('\n').filter((l) => l.startsWith(prefix)).join('|');
+t('AC1: the lines desk-jira refuses are removed and the hand-off finishes', `${rd.written.length} ${/^(Size|Priority):/m.test(repaired)} ${jd.calls.filter((c) => c[0] === 'edit').length}`, '1 false 1');
+t('AC1: a repeated design ref keeps its last line', lines('Design ref:'), refLine('refs/desk/designs/DUP', 'DUP'));
+t('AC1: a repeated link goes, and another design\'s link stays', lines('Claude Design:'), `${staleLink}|${dupLink}`);
 const repairComments = jd.calls.filter((c) => c[0] === 'comment');
-t('AC2: one one-line comment says which duplicate lines were removed', `${repairComments.length} ${repairComments[0]?.[2].split('\n').length} ${['Size: S', 'Priority: P1', oldRef, oldLink].every((l) => repairComments[0]?.[2].includes(l))}`, '1 1 true');
+t('AC2: one one-line comment names each line removed', `${repairComments.length} ${repairComments[0]?.[2].split('\n').length} ${['Size: S', 'Priority: P1', oldRef, dupLink].every((l) => repairComments[0]?.[2].includes(JSON.stringify(l)))}`, '1 1 true');
+t('AC2: the hand-off says it removed lines and commented', rd.written[0]?.wrote.join(', '), 'the removal of 4 lines, a comment naming what was removed');
 
-// A duplicate outside the allow-list fails closed, before any write.
-const jb = fakeJira({ 'DS-111': { description: `Owner: Ada\n${RECORDED.description}\nOwner: Grace\n` } });
+// A line desk-jira lets through (a first-line Size where config names no Size field) is kept.
+const jk = fakeJira({ 'DS-113': { description: `Size: M\n${RECORDED.description}` } });
+await run({ designs: [design('KEEP', { tickets: [{ key: 'DS-113', boards: [] }] })], jira: { ...jk, facts: () => [] } });
+t('a Size line desk-jira does not refuse stays', `${jk.store.get('DS-113').description.startsWith('Size: M\n')} ${jk.calls.filter((c) => c[0] === 'comment').length}`, 'true 0');
+
+// One ticket in two designs keeps both links and refs, and a second run writes nothing.
+const jt = fakeJira({ 'DS-112': {} });
+const both = [design('TWOA', { tickets: [{ key: 'DS-112', boards: [] }] }), design('TWOB', { tickets: [{ key: 'DS-112', boards: [] }] })];
+await run({ designs: both, jira: jt });
+const twoCalls = jt.calls.length;
+const rt = await run({ designs: both, jira: jt });
+t('a ticket in two designs keeps both links and refs', ['TWOA', 'TWOB'].every((n) => designSection(jt.store.get('DS-112').description).includes(linkLine(`https://claude.ai/design/p/${n}`)) && designSection(jt.store.get('DS-112').description).includes(`refs/desk/designs/${n}`)), true);
+t('a ticket in two designs: the second run writes nothing', `${jt.calls.length - twoCalls} ${rt.skipped.length}`, '0 2');
+
+// AC3: a repeated line in the Design section that is not on the allow-list parks, naming it, before any write.
 ask.length = 0;
+const jb = fakeJira({ 'DS-111': { description: withDesign(['Figma: https://figma.com/f/1', 'Figma: https://figma.com/f/1']) } });
 const rb = await run({ designs: [design('BAD', { tickets: [{ key: 'DS-111', boards: [] }] })], jira: jb });
-t('AC3: a non-allow-listed duplicate parks, naming the field, without a write', `${jb.calls.length} ${rb.failed[0]?.why} ${ask.length}`, '0 duplicate field Owner is not on the repair allow-list 1');
+t('AC3: a repeated line off the allow-list parks, naming it, without a write', `${jb.calls.length} ${rb.failed[0]?.why} ${ask.length}`, '0 its Design section repeats Figma, which is not on the repair allow-list 1');
+ask.length = 0;
+const jnote = fakeJira({ 'DS-114': { description: `Note: a\nNote: a\n${withDesign(['Figma: https://figma.com/f/1', 'Figma: https://figma.com/f/2'])}` } });
+const rn = await run({ designs: [design('NOTE', { tickets: [{ key: 'DS-114', boards: [] }] })], jira: jnote });
+t('a label repeated outside the Design section, or with two values, does not park', `${rn.written.length} ${rn.failed.length}`, '1 0');
+
+// A comment that fails after the edit: the ask carries its text, since a rerun has nothing left to repair.
+const jc = fakeJira({ 'DS-115': { description: `Size: S\n${RECORDED.description}` } });
+const rc = await run({ designs: [design('CMT', { tickets: [{ key: 'DS-115', boards: [] }] })], jira: { ...jc, comment: () => { throw new Error('desk-jira comment failed (503)'); } } });
+t('AC2: a failed comment names the text to post and that the removal went on', `${rc.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${rc.failed[0]?.why.includes('the removal of a line went on before it')}`, 'true true');
 ask.length = 0;
 
 // migrate: AC6 the folder is deleted though its ticket could not be written; AC7 a repo migrated before.

@@ -48,6 +48,7 @@ import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, collect, compareVersions, designDir, fillCopy, gitErr, gitJson, gitOut as git, gitRaw, isArtifactUrl, keptFiles, render, restoreBinaries, safeId, snapshotReader, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { clipText } from './cut-text.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
+import { factLineNumbers } from './jira-field-repairs.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
 import { jiraFinish, jiraProjects, linkingSearch } from './design-refs.mjs';
@@ -714,6 +715,13 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
       writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
       const r = desk(['edit', key, `description=@${file}`]);
       if (r.status !== 0) throw new Error(`desk-jira edit failed (${lastLine(r)})`);
+    }),
+    facts: (text) => withTemp('desk-design-handoff-', (tmp) => {
+      const file = join(tmp, 'description.wiki');
+      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
+      const r = desk(['facts', file]);
+      if (r.status !== 0) throw new Error(`desk-jira facts failed (${lastLine(r)})`);
+      return factLineNumbers(r.stdout);
     }),
     comment: (key, text) => { const r = desk(['comment', key, text]); if (r.status !== 0) throw new Error(`desk-jira comment failed (${lastLine(r)})`); },
     attach: (key, files) => { const r = desk(['attach', key, ...files]); if (r.status !== 0) throw new Error(`desk-jira attach failed (${lastLine(r)})`); },

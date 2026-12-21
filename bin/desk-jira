@@ -1277,6 +1277,9 @@ desk-jira <command> [args]
                                   a write to /rest/<path> no other command makes; the body file is
                                   sent as is (JSON), and the reply is printed raw
   md2wiki <file|->                print the body a file is sent as (no credentials; - is a .md on stdin)
+  facts <file>                    the description lines create and edit would refuse (Status,
+                                  Priority, P0-P4 and Size copies), one `<line>:<text>` each, so a
+                                  writer can remove them first (no credentials)
 
 Bodies:        a .md file (create's description, comment, edit description=@file.md) is converted
                from markdown to Jira wiki markup, unless it is already wiki markup; any other file
@@ -1315,7 +1318,7 @@ command -v curl >/dev/null || die "curl is required"
 # Fail loudly here rather than inside a subshell, where an exit would be swallowed
 # and the call would go out unauthenticated and come back 401.
 case "$cmd" in
-  -h|--help|help|where|md2wiki) ;;
+  -h|--help|help|where|md2wiki|facts) ;;
   *) refuse_wrong_repo
      [[ -n "$SLUG" || -n "${JIRA_SITE:-}" ]] || die "not inside a git repo, so there is no repo to take the Jira site from (run it inside the repo, or set JIRA_SITE and JIRA_PROJECT)"
      if [[ -z "$SITE" ]]; then
@@ -2075,6 +2078,14 @@ case "$cmd" in
     elif [[ -f "$1" ]]; then
       case "$1" in *.md) md_to_wiki < "$1" ;; *) cat "$1" ;; esac
     else die "desk-jira: file not found: $1"; fi
+    ;;
+
+  facts)
+    # Read-only: the lines desc_errors refuses, read as create and edit read the file.
+    [[ $# -eq 1 ]] || die 'usage: desk-jira facts <file>   (prints <line>:<text> for each description line create and edit would refuse)'
+    [[ -f "$1" ]] || die "desk-jira: file not found: $1"
+    desc=$(text_of "$1" && printf x) || exit 2; desc="${desc%x}"
+    fact_lines "$desc"
     ;;
 
   -h|--help|help) usage ;;
