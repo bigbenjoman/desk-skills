@@ -573,6 +573,17 @@ export function repeatOf(done, { mine, checks, base = null, held = false, baseSh
 export const quoteLines = (lines) => lines.map((x) => `"${x.name}": "${x.line}"`).join('; ');
 // What a stopped repeat's stuck reason adds after its checks: every failing line, and how to send one more try.
 export const repeatTail = (r) => `; failing lines: ${quoteLines(r.lines)}. Answer with an instruction (desk-needs-you resume) to send one more try with it, or fix it on the PR's branch (config §3b "${REPEAT_LABEL}" is on)`;
+// What needs-you says of a stopped repeat in place of each check's first line: every failing line and the tries spent.
+export const repeatSaid = (r) => ` Desk made ${r.spent} ${r.spent === 1 ? 'repair' : 'repairs'}, and the last was sent at these same failing lines, so another would repeat it and none was sent: ${quoteLines(r.lines)}. A resume with an instruction sends one more repair carrying it.`;
+// A stuck record `s` naming checks, read against the checks red now (`red`, a Set of names) for desk-q-model.mjs
+// stuckOf: { why, checks, outside } of the recorded checks still red, or null with none left. A stopped
+// repeat is kept, as `repeat` with its tail on `why` and needs-you's words as `said`, while every check it stopped on is still red.
+export function stuckLeft(s, red) {
+  const left = s.checks.filter((c) => red.has(c.name));
+  if (!left.length) return null;
+  const repeat = s.repeat && s.repeat.checks?.every((n) => red.has(n)) ? s.repeat : null;
+  return { why: `${stuckWhy({ lead: s.lead, checks: left })}${repeat ? repeatTail(repeat) : ''}`, checks: left, outside: left.filter((c) => c.command), ...(repeat ? { repeat, said: repeatSaid(repeat) } : {}) };
+}
 // A numbered red-checks try `next`, under ctx.repeatStop (the pass's repeatStopMode; absent, off): given its
 // failing lines and the base's tip to record, and read for a repeat.
 function repeatCall(next, done, { t, s, mine, notMine, base, ctx }) {

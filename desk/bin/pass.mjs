@@ -1064,6 +1064,7 @@ import {
   unblockModes,
 } from './pass/unblock.mjs';
 import {
+  baseMovesOf,
   cancelStuck,
   formatOnMerge,
   markGateHold,
@@ -1369,13 +1370,9 @@ import {
   doneVerdictLine,
   latestReview,
   mergePark,
-  mergedOnly,
-  movedByBase,
-  ownCommitsOnly,
   parkOnlyNames,
   personHold,
   reviewCarries,
-  reviewScope,
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -8952,29 +8949,8 @@ const undraftErrors = [];
 // (restsOnCarries), after a rebase or any base merge; off, across clean base merges and empty commits alone. On, a clean
 // verdict that does not hold is narrowed to what the base moved under it where it can be (scope:
 // reviewScope), so the head's review try reads only that.
-// The lever is read per ticket (leverFor).
-const baseMoves = (t, head) => {
-  const reviewReuse = leverFor('review-reuse', t);
-  // Fetched once for this head, however many of these ask.
-  let got;
-  const fetched = () => (got ??= !!t.branch && shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', DEFAULT_BRANCH, t.branch]).ok);
-  const git = (args) => shOut('git', ['-C', MAIN, ...args]);
-  return {
-    carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
-    scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
-    baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
-    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // Whether the PR's own commits alone moved the head since `from`, with no merge.
-    ownOnly: (from) => fetched() && ownCommitsOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
-    behind: () => {
-      if (!fetched()) return null;
-      const r = git(['rev-list', '--count', `${head}..origin/${DEFAULT_BRANCH}`]);
-      return r.ok && Number(r.out) > 0 ? DEFAULT_BRANCH : null;
-    },
-  };
-};
+// The lever is read per ticket (leverFor). Its reads are pass/undraft-run.mjs baseMovesOf.
+const baseMoves = (t, head) => baseMovesOf(CTX, t, head);
 // A failing reviewer check (health.mjs: the account desk posts verdicts from is not one §4 Gate
 // reviewers counts, or cannot be read) holds every PR red only on a §4 State check of kind verdict,
 // with nothing pending: a review or fix try there posts a verdict the gate does not count. The PR

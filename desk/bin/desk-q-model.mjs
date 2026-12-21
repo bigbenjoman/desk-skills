@@ -276,8 +276,7 @@ import {
   conflictTriesMade,
   personCall,
   prInConflict,
-  repeatTail,
-  stuckWhy,
+  stuckLeft,
   treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
@@ -907,11 +906,7 @@ export function stuckOf(t, ctx = NOBODY) {
     return s.head && head && s.head !== head ? null : { why: s.why, checks: [], outside: [] };
   }
   const gate = evaluateGate(prStatusOf(t)?.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
-  const red = new Set(gate.failing.map((f) => f.name));
-  const left = s.checks.filter((c) => red.has(c.name));
-  // A stopped repeat (fix-tries.mjs repeatOf) says every failing line and its tries, while every check it stopped on is still red.
-  const repeat = s.repeat && s.repeat.checks?.every((n) => red.has(n)) ? s.repeat : null;
-  return left.length ? { why: `${stuckWhy({ lead: s.lead, checks: left })}${repeat ? repeatTail(repeat) : ''}`, checks: left, outside: left.filter((c) => c.command), ...(repeat ? { repeat } : {}) } : null;
+  return stuckLeft(s, new Set(gate.failing.map((f) => f.name)));
 }
 
 export const segText = (segs) => segs.map((s) => s[0]).join('');
