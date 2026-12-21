@@ -141,6 +141,9 @@ async function windowLoads(f, path = '/') {
   return r;
 }
 const settle = () => sleep(150);
+// A sign-in is a round trip to the server, which a loaded CI runner can hold past settle(): wait for
+// what it ends in, up to a bound, then settle. Never true leaves the check that follows to fail.
+const until = async (done, ms = 5000) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await sleep(25); await settle(); };
 
 t('the desk-ui server starts on the test port', await startServer(), true);
 
@@ -217,7 +220,7 @@ t('the server restarts', await startServer(), true);
 exchanges = 0;
 const before = win.loads.length;
 const old = await windowLoads(f); // the restarted server has no sessions: the old cookie is refused
-await settle();
+await until(() => win.loads.length > before);
 t('the old session is refused after the restart', old.status, 401);
 t('the refusal signs in again once and reloads the server page, with no card',
   [exchanges, f.cookies.length, win.loads.slice(before), shell.view], [1, 2, [`${ORIGIN}/`], 'app']);
@@ -227,14 +230,15 @@ t('the new session works', (await windowLoads(f)).status, 200);
 shellToken = WRONG;
 exchanges = 0;
 f.completed().fn({ url: `${ORIGIN}/api/snapshot`, statusCode: 401 });
-await settle();
+await until(() => shell.view === 'signed-out');
 t('a sign-in the server refuses shows the not-signed-in card, once', [exchanges, win.loads.at(-1), shell.view, win.query?.checkout], [1, 'card:signed-out', 'signed-out', '~/src/desk-skills']);
+const cards = win.loads.length; // the refused token is not tried, but the server is probed: the card loads again
 watchers.forEach((w) => w());
-await settle();
+await until(() => win.loads.length > cards);
 t('the same refused token is not tried again', exchanges, 1);
 shellToken = TOKEN; // install.sh wrote the token again
 watchers.forEach((w) => w());
-await settle();
+await until(() => shell.view === 'app');
 t('a changed token file signs in again', [exchanges, win.loads.at(-1), shell.view], [2, `${ORIGIN}/`, 'app']);
 
 // A refusal straight after signing in, before anything succeeded, does not loop.
@@ -253,12 +257,13 @@ t('the card signs in to a restarted server', shell.view, 'app');
 await stopServer();
 await startServer();
 exchanges = 0;
+const reloads = win.loads.length;
 await windowLoads(f);
-await settle();
+await until(() => win.loads.length > reloads);
 t('a refusal straight after signing in, from a restarted server, signs in again with no card', [exchanges, shell.view, win.loads.at(-1)], [1, 'app', `${ORIGIN}/`]);
 exchanges = 0;
 shellToken = null;
-shell.connect();
+await shell.connect();
 await settle();
 t('no token file: the not-signed-in card, no exchange', [exchanges, shell.view], [0, 'signed-out']);
 shellToken = TOKEN;

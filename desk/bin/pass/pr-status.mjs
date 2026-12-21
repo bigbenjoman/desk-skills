@@ -72,7 +72,11 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
-import { personSending, roundSeenOwed } from '../fix-tries.mjs';
+import {
+  finishedTries,
+  personSending,
+  roundSeenOwed,
+} from '../fix-tries.mjs';
 import {
   FAILED,
   PREVIEW_CHECK,
@@ -288,10 +292,7 @@ export function* decidePrStatus(s) {
     // person sent that has not started, read between its write and its requeue, has had no worker.
     if (t.state === 'done' && t.fix && !t.fix.finished && !personSending(t.fix, s.passAt) && !s.dry) {
       // The merge driver holds PRs sharing a file behind a repair, timed from when its worker finished.
-      const fixTries = t.fix.kind === 'conflict'
-        ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: s.passAt } : x))
-        : null;
-      yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries };
+      yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries: finishedTries(t, s.passAt) };
     }
     // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is
     // recorded first, and so is one green and clean at its head behind a handoff at Stage 4b or later.
