@@ -62,7 +62,9 @@
 //   pr-body {key, pr}                   -> the PR's body, or null unread
 //   sweep-redo {key, pr, branch, head, worktree, command, check}   -> the rebuild's result
 //                                       (sweep-redo.mjs rebuildSweep)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
+//   tries-usd {key}                     -> the dollars the ticket's fix tries have cost, or null unrecorded
+//   repeat-log {entry}                  a repeated fix try's line in fix-repeat.jsonl (repeatReport)
+import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS, REPEAT_LABEL, quoteLines } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -447,7 +449,23 @@ function* fixTry(t, p, s) {
       c = { ...beside, ...builtStuck(beside?.lead ?? r.lead, b.checks, { command: r.action }, beside?.checks ?? []) };
     }
   }
-  yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
+  // A stop is new where the ticket's stuck record is not this one already.
+  const stopNew = c.call === 'stuck' && (t.stuck?.head !== p.head || t.stuck?.why !== c.why);
+  const applied = yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
+  if (c.repeat && (c.call === 'stuck' ? stopNew : applied === 'requeued' || s.dry)) yield* repeatReport(t, p, c, s);
+}
+
+// A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf): said, with the dollars the
+// ticket's tries have cost so far, and logged once (repeat-log) as `would_stop_repeat` where it was sent
+// (report mode) or `stop_repeat` where it was stopped (on).
+function* repeatReport(t, p, c, s) {
+  const r = c.repeat, stop = c.call === 'stuck';
+  const kind = stop ? 'stop_repeat' : 'would_stop_repeat';
+  const usd = yield { type: 'tries-usd', key: t.key };
+  const lines = quoteLines(r.lines);
+  const cost = usd == null ? 'the earlier tries\' dollars were not recorded' : `$${usd.toFixed(2)} spent on the earlier tries`;
+  yield out(`fix tries: ${kind}${s.dry ? ' (dry run)' : ''}: PR #${p.pr} (${t.key}) still fails ${r.checks.map((x) => `"${x}"`).join(', ')} with the lines fix try ${r.prev ?? r.try - 1} was sent at (${lines}), at a head holding only that try's commits on an unmoved base: fix try ${r.try} ${stop ? 'is not sent' : `is sent as before, config §3b "${REPEAT_LABEL}" being report`}; ${cost}`);
+  if (!s.dry) yield { type: 'repeat-log', entry: { at: s.at ?? null, kind, ticket: t.key, pr: p.pr, head: p.head, checks: r.checks, try: r.try, spent: r.spent, usd, lines: r.lines } };
 }
 
 // A ready sweep PR in conflict, rebuilt on the base by the command its body records (pass/settle.mjs
