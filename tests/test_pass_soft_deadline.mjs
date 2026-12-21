@@ -39,7 +39,15 @@ const run = withNoIo(() => {
   {
     const said = [];
     const g = softGate({ deadline: null, now: () => Number.MAX_SAFE_INTEGER, say: (l) => said.push(l) });
-    t('with no deadline nothing is ever deferred', [g.defer('starting workers'), said, g.deferred], [false, [], []]);
+    t('with no deadline nothing is ever deferred', [g.defer('starting workers'), g.defer('a scan', 120_000), said, g.deferred], [false, false, [], []]);
+  }
+  {
+    let now = 880;
+    const said = [];
+    const g = softGate({ deadline: 1000, now: () => now, say: (l) => said.push(l) });
+    t('work that needs 120 ms starts with exactly that left', [g.defer('a scan', 120), said], [false, []]);
+    now = 881;
+    t('and is deferred with less, while work that needs none still starts', [g.defer('a scan', 120), g.defer('starting workers'), said, g.deferred], [true, false, [deferredLine('a scan')], ['a scan']]);
   }
 });
 t('the deadline and the gate start no process and write nothing', [run.threw, run.calls], [null, []]);
