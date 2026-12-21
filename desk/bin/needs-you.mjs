@@ -219,7 +219,6 @@ import {
   browserRead,
   capacityText,
   designParkUrls,
-  epicBatch,
   gitHeld,
   gitHold,
   heldBehindOf,
@@ -240,7 +239,6 @@ import {
   planFirstWaits,
   planPark,
   prStatusOf,
-  promotedAt,
   promotionPr,
   promotionState,
   readQueue,
@@ -526,6 +524,17 @@ import {
 import * as NM from './needs-you-mirror.mjs';
 import * as NO from './needs-you-only.mjs';
 import {
+  EPIC_REVIEW,
+  PROMOTION,
+  PROMOTION_OWNER,
+  epicReviewItems,
+  holdsLine,
+  outAt,
+  ownerItems,
+  promotionItems,
+  viaBase,
+} from './needs-you-promotion.mjs';
+import {
   READS,
   defaultOf,
 } from './needs-you-reads.mjs';
@@ -533,6 +542,7 @@ import { logRecordRun } from './needs-you-records.mjs';
 import {
   finite,
   one,
+  plainWords,
   standingDir,
 } from './needs-you-shared.mjs';
 import {
@@ -567,11 +577,7 @@ import { stuckPrItems } from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
-import {
-  ownerWords,
-  prodGateOf,
-  staleOwner,
-} from './promotion-owner.mjs';
+import { prodGateOf } from './promotion-owner.mjs';
 import {
   STANDING_ROW,
   clearRefused,
@@ -918,13 +924,9 @@ export function refresh({ word = null, now = Date.now(), repos = loadRepos(now, 
 
 // ---- A PR item in the person's words: what is wrong, then what to do and what happens once they have.
 // No commit SHA, fix try or review-verdict wording: those are the pass's, for its log. Recorded text
-// quoted in one is kept whole, and a URL in it untouched, so the session can ask it as it stands.
-const URL_PART = /(https?:\/\/\S+)/;
-// A commit SHA standing on its own: hex inside a path or file name (fix-338f2164.md) is not one.
-const SHA = String.raw`(?<![\w./-])[0-9a-f]{7,40}(?![\w/-]|\.\w)`;
-const passWords = (s) => s.replace(new RegExp(String.raw`,\s*at ${SHA},`, 'g'), '').replace(new RegExp(String.raw`\s*\bat ${SHA}`, 'g'), '').replace(new RegExp(SHA, 'g'), 'its latest commit')
-  .replace(/\s*after \d+ fix tr(?:y|ies)/g, '').replace(/\bfix tr(?:y|ies)\b/g, 'repair').replace(/\breview verdict\b/g, 'review');
-const plainWords = (s) => one(one(s).split(URL_PART).map((p, i) => (i % 2 ? p : passWords(p))).join(''));
+// quoted in one is kept whole, and a URL in it untouched, so the session can ask it as it stands
+// (needs-you-shared.mjs plainWords).
+
 // Once the person's step is done: desk merges it where it may, whoever merges for the batch does where
 // the grant covers it with no merge driver running, else merging is theirs too.
 const thenMerge = (r) => (r.ctx?.merges ? 'desk then merges it once its checks are green'
@@ -1649,16 +1651,7 @@ function planFirstItems(r) {
 // gone once one passed it, and listed with what it found once one failed it. Every other step is the
 // person's. Done records them settled (follow_on_done) and the item leaves the list.
 const FOLLOW = 'follow:';
-// A child of a feature or epic batch merged into the base, not the default branch: its code is out once
-// a promotion PR merged after it, as the pass records each (promotion.merged, merged_at, since) or the
-// archive check stamps it on the ticket before archiving the batch (promoted_at, batch.mjs). Null until
-// then. A batch with a base desk opens no promotion PR for, and a ticket carried in from an earlier
-// batch, are judged by the ticket's own merge.
-const viaBase = (q, t) => !t.promoted_at && (q?.feature === true || epicBatch(q)) && !!q.base && !('carried_from' in t);
-export function outAt(q, t) {
-  if (t.promoted_at) return t.promoted_at;
-  return viaBase(q, t) ? promotedAt(q, t) : t.merged_at;
-}
+export { outAt };
 // Whether a step's gate (after: merge, main or production) holds once outAt does: { held, note }, `note`
 // saying why a gate was taken as held without being checked. A production gate read as held adds
 // `on: 'production'`, and `at` where a commit of production's own took it in: that commit's date. A gate is git reachability in the repo
@@ -1858,68 +1851,6 @@ function followItem(r, t, { gate, ready, waiting }) {
     need: `${t.key} is on ${where}${day}.${notes}${checks}${later} Then say done.`,
     actions: [['done', `once ${n === 1 ? 'it has' : 'each has'} run, or ${t.result?.pr != null ? `PR #${t.result.pr}'s` : "the PR's"} own checks already cover ${n === 1 ? 'it' : 'them'}; done takes ${t.follow_on.length > n ? 'these steps' : 'the item'} off ${who === 'agent' ? 'the list' : 'your list'}`], ['not-now']],
     since: timeOf(outAt(r.q, t)) };
-}
-
-// ---- a feature batch's red promotion PR (pass.mjs promotion.red) ---------------------------------
-// A promotion PR still red once its check tries are spent is one `pr` item, `promotion:<n>`, naming the
-// checks it fails and what desk tried. The follow steps of every child merged into the base since the
-// last promotion wait on it reaching the default branch: outAt holds their follow items off the list
-// until it merges, so this item names them and ranks above any follow item, by their count. done
-// records nothing: the next pass reads the PR again and clears it once it is not red.
-const PROMOTION = 'promotion:';
-function promotionItems(r) {
-  const p = r.q?.promotion, red = p?.red;
-  if (!red || red.pr == null || red.pr !== p.pr || p.merged_at) return [];
-  const follows = Object.values(r.q.tickets ?? {}).filter((t) => followOnPending(t) && t.merged_at && !outAt(r.q, t)).map((t) => t.key);
-  const base = r.q.base ?? 'the base';
-  const checks = Array.isArray(red.checks) ? red.checks : [];
-  // `why` (base-fix.mjs promotionChecksCall) says how many check tries desk made and how the last ended.
-  const what = `it is ${plainWords(red.why ?? `still red after ${Number(red.tried) || 0} check tries`)}`;
-  const waits = follows.length ? `. The follow steps of ${andList(follows)} wait on it reaching the default branch` : '';
-  return [{ r, t: { key: `${PROMOTION}${red.pr}` }, behind: follows.length,
-    item: { kind: 'pr', promotion: red.pr, head: red.head ?? '', checks,
-      need: `promotion PR #${red.pr} (${base} into the default branch) is red, failing ${andList(checks)}; ${what}, so no more workers go to it. Fix what fails on ${base} and push it, then say done; merging it stays yours${waits}`,
-      actions: [['done', 'once it is fixed on the base, the next pass reads its checks again and this item goes while they pass'], ['not-now']],
-      since: timeOf(red.since) } }];
-}
-
-// ---- an epic PR out of review tries (pass/promotion-pr.mjs, promotion.review_stuck) -----------------
-// A draft epic PR with no clean review once its review tries are spent is one `pr` item,
-// `epic-review:<n>`, naming the tickets held behind the epic key in any of the repo's batches (`all`,
-// the batch's own included), or that it holds none, and ranked by them. It goes once the pass records
-// the person's comment accepting the gaps its review lists (`accepted`), the PR leaves draft or merges,
-// or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
-const EPIC_REVIEW = 'epic-review:';
-// What a PR out of review tries holds, by key: the held tickets waiting behind `key`, or none.
-const holdsLine = (keys, key) => (keys.length ? `It holds ${keys.length} ticket${keys.length === 1 ? '' : 's'} behind ${key}: ${andList(keys)}.` : `It holds no tickets behind ${key}.`);
-export function epicReviewItems(r, all = [r]) {
-  const p = r.q?.promotion, st = p?.review_stuck;
-  if (!epicBatch(r.q) || !st || st.pr == null || st.pr !== p.pr || p.merged_at || st.accepted) return [];
-  const holds = [...new Set(all.filter((b) => b.q).flatMap((b) => [...heldBehindOf(b.q, r.q.epic)]))].sort();
-  const base = r.q.base ?? 'the base';
-  return [{ r, t: { key: `${EPIC_REVIEW}${st.pr}` }, behind: holds.length,
-    item: { kind: 'pr', epicReview: st.pr, head: st.head ?? '', holds,
-      need: `epic PR #${st.pr} (${base} into the default branch) stays in draft: ${plainWords(st.why ?? `no clean review after ${Number(st.tried) || 0} review tries`)}, so desk sends it no more review tries. ${holdsLine(holds, r.q.epic)} Review it yourself, fix it on ${base}, or post a clean review at its head; a comment from you accepting the gaps its review lists starts one more review try at the next pass. Then say done`,
-      actions: [['done', 'once a clean review stands at its head, or you have accepted its gaps on the PR, the next pass reads it again and this item goes'], ['not-now']],
-      since: timeOf(st.since) } }];
-}
-
-// ---- a promotion PR its owner has not moved (promotion-owner.mjs, promotion.owner) ------------------
-// The merge driver records one owner and next step for the batch's open promotion or epic PR. One whose
-// step is the owner's to take and has not moved (owner, step and head unchanged) for OWNER_STALE_H hours,
-// under §3b "Promotion owner" on, is one `pr` item, `promotion-owner:<n>`, naming the owner and the
-// step. done records nothing: the item goes once the driver records the state moving. A PR that already
-// has a `promotion:<n>` item (red, its check tries spent) or an `epic-review:<n>` one gets no second one.
-const PROMOTION_OWNER = 'promotion-owner:';
-function ownerItems(r) {
-  const o = staleOwner(r.q);
-  if (!o || promotionItems(r).length || epicReviewItems(r).length) return [];
-  const base = r.q.base ?? 'the base';
-  return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
-    item: { kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
-      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}. Take that step, or find what holds it, then say done`,
-      actions: [['done', 'once its state moves, the merge driver records it and this item goes'], ['not-now']],
-      since: timeOf(o.since) } }];
 }
 
 // ---- a green promotion PR waiting on the person's approval (promotion-owner.mjs prodGateOf) ----------

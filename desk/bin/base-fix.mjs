@@ -237,10 +237,12 @@ export function epicAcceptCall(rec, v, accepted) {
   return { call: 'spawn', fix: { kind: 'review', try: n, of: n, head: v.head, pr: v.pr, accepted } };
 }
 
-// Whether a review try of the epic PR is due, for the pass to claim its slot: one of its FIX_TRIES_MAX,
-// or, once they are spent, the one more an acceptance recorded on `stuck` (promotion.review_stuck, as
-// pass/promotion-pr.mjs writes it) starts. No try of the base is running.
+// Whether a review try of the epic PR `v` ({ pr, head, state, isDraft }, or null) is due, for the pass to
+// claim its slot: it is an open draft whose head was read, no try of the base is running, and it is one
+// of its FIX_TRIES_MAX, or, once they are spent, the one more an acceptance an earlier pass recorded on
+// `stuck` (promotion.review_stuck, as pass/promotion-pr.mjs writes it) starts.
 export function epicTryDue(rec, v, stuck) {
+  if (v?.state !== 'OPEN' || !v.isDraft || v.head == null || rec?.running) return false;
   const c = epicReviewCall(rec, v, { alive: false }).call;
   const acc = stuck?.pr === v.pr ? stuck.accepted : null;
   return c === 'spawn' || (c === 'stuck' && !!acc && epicAcceptCall(rec, v, acc).call === 'spawn');

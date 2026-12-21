@@ -139,11 +139,15 @@ t('DS-1796 AC3 after the try that carried it, the person again, even at a new he
 t('DS-1796 AC3 a newer acceptance gets its own try', epicAcceptCall(carriedIt, { pr: 300, head: H2 }, { ...acc, at: '2026-11-21T09:00:00Z' }).fix?.try, 4);
 t('DS-1796 AC3 another PR\'s acceptance try is not this one\'s', epicAcceptCall(carriedIt, { pr: 301, head: H2 }, acc).call, 'spawn');
 // The pass claims the try's slot only where one is due (pass.mjs epicReviewDue).
-t('DS-1796 AC3 an epic review try within its tries is due', epicTryDue(null, v1, null), true);
-t('DS-1796 AC3 negative: once they are spent, with nothing accepted, none is', epicTryDue(twice, { pr: 300, head: H2 }, null), false);
-t('DS-1796 AC3 a recorded acceptance makes the one more try due', epicTryDue(twice, { pr: 300, head: H2 }, { pr: 300, accepted: acc }), true);
-t('DS-1796 AC3 negative: not once a try has carried it', epicTryDue(carriedIt, { pr: 300, head: H2 }, { pr: 300, accepted: acc }), false);
-t('DS-1796 AC3 negative: nor another PR\'s record', epicTryDue(twice, { pr: 300, head: H2 }, { pr: 299, accepted: acc }), false);
+const draft = { pr: 300, head: H2, state: 'OPEN', isDraft: true };
+t('DS-1796 AC3 an epic review try within its tries is due', epicTryDue(null, draft, null), true);
+t('DS-1796 AC3 negative: once they are spent, with nothing accepted, none is', epicTryDue(twice, draft, null), false);
+t('DS-1796 AC3 a recorded acceptance makes the one more try due', epicTryDue(twice, draft, { pr: 300, accepted: acc }), true);
+t('DS-1796 AC3 negative: not once a try has carried it', epicTryDue(carriedIt, draft, { pr: 300, accepted: acc }), false);
+t('DS-1796 AC3 negative: nor another PR\'s record', epicTryDue(twice, draft, { pr: 299, accepted: acc }), false);
+t('DS-1796 AC3 negative: nor with no PR, a PR not open, out of draft or whose head was not read',
+  [null, { ...draft, state: 'MERGED' }, { ...draft, isDraft: false }, { ...draft, head: null }].map((v) => epicTryDue(null, v, null)).join(), 'false,false,false,false');
+t('DS-1796 AC3 negative: nor while a try of the base runs', epicTryDue({ tries: [], running: { pid: 1 } }, draft, null), false);
 const actx = { ...ectx, fix: ac.fix };
 t('DS-1796 AC3 the briefing says the gaps were accepted, by whom, and how the review records them', epicReviewBrief(actx).includes("me accepted AC2, AC3 on the PR at 2026-11-20T11:00:00Z (https://x/300#c1), so this one more try reviews its head with those gaps accepted: put each in the results file's `accepted` list"), true);
 t('DS-1796 AC3 the ticket makes it a criterion', epicReviewTicket(actx).includes('- The review lists AC2, AC3 as accepted, not as gaps: me accepted'), true);

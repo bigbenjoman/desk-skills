@@ -5978,10 +5978,7 @@ const baseWorkerMay = !baseWorkerHeld && !lowMemory && !LOCK_QUEUE?.holds && run
 // gate conflict fix does, but only when this pass could start it: a claim it cannot use would keep the
 // slot from a sibling batch every pass. Only a clean review not yet acted on is counted wrongly, for
 // the one pass that takes the PR out of draft.
-// Out of tries, the one more try an acceptance an earlier pass recorded starts (epicAcceptCall) counts too.
-const epicReviewDue = baseWorkerMay && epicPr?.state === 'OPEN' && epicPr.isDraft
-  && epicPr.head != null && epicDue(fresh) && !fresh.base_fix?.running
-  && epicTryDue(fresh.base_fix, { pr: epicPr.pr, head: epicPr.head }, fresh.promotion?.review_stuck);
+const epicReviewDue = baseWorkerMay && epicDue(fresh) && epicTryDue(fresh.base_fix, epicPr, fresh.promotion?.review_stuck);
 // A red promotion PR's check try claims its one slot the same way, while no base gate holds the worktree.
 const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?.running && fresh.gate?.state !== 'running'
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
