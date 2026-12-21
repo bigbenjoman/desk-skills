@@ -105,6 +105,26 @@ describe('the saved copy', () => {
     expect(savedBody('/api/repos/b', next)).toEqual({ rows: ['new'] });
   });
 
+  it('an evicted pending answer cannot overwrite another window’s newer answer', async () => {
+    const base = memoryStore(), hash = keyOf('/api/repos/a');
+    let evict = true;
+    const store = { ...base, meta: async () => evict ? (evict = false, [{ hash, at: 1, size: 2 }]) : base.meta() };
+    const first = newClient(), p = await restoreSaved({ c: first, store, writeMs: 0, cap: 1 });
+    const now = Date.now();
+    first.setQueryData(['/api/repos/a'], answer({ rows: ['old'] }), { updatedAt: now - 1000 });
+    await p.flush();
+    const second = newClient(), q = await restoreSaved({ c: second, store, writeMs: 0 });
+    second.setQueryData(['/api/repos/a'], answer({ rows: ['new'] }), { updatedAt: now });
+    await q.flush();
+    first.setQueryData(['/api/repos/b'], answer({ rows: ['unrelated'] }), { updatedAt: now });
+    await p.flush();
+    p.stop(); q.stop();
+    const next = newClient();
+    const r = await restoreSaved({ c: next, store, writeMs: 0, waitMs: 1000 });
+    r.stop();
+    expect(savedBody('/api/repos/a', next)).toEqual({ rows: ['new'] });
+  });
+
   it('the last snapshot a window remembered is there in the next window, before the server answers or with it stopped', async () => {
     const store = memoryStore();
     const c = newClient();

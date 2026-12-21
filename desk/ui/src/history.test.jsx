@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { HistoryScreen, navigate, startHistory, useHistory, WarmVisits } from './history.jsx';
@@ -124,6 +125,18 @@ describe('screen history', () => {
     expect(screen.getByText('b').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('Filter').value).toBe('mine');
     expect(document.querySelector('[data-scroll]').scrollTop).toBe(311);
+  });
+
+  it('reapplies saved scroll and focus when cold content arrives', async () => {
+    function Cold() {
+      const [ready, setReady] = useState(false);
+      useEffect(() => { const timer = setTimeout(() => setReady(true), 0); return () => clearTimeout(timer); }, []);
+      return ready ? <div data-row="DS-1">Row</div> : <p>Loading</p>;
+    }
+    const entry = { values: {}, scroll: [[0, 420, 0]], focus: ['data-row', 'DS-1'] };
+    const { container } = render(<div><HistoryScreen entry={entry}><Cold /></HistoryScreen></div>);
+    await waitFor(() => expect(container.firstChild.scrollTop).toBe(420));
+    expect(document.activeElement).toBe(screen.getByText('Row'));
   });
 
   it('App opens kept data synchronously on back and forward, then refreshes without changing the selected id', async () => {

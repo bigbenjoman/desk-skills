@@ -197,7 +197,16 @@ export function idbStore(name = `desk-resources-v${FORMAT}`, idb = globalThis.in
       const [keys, values] = await Promise.all([keyed(t.getAllKeys()), keyed(t.getAll())]);
       return keys.map((hash, i) => ({ hash, ...values[i] }));
     },
-    put: (rows) => tx('readwrite', (s, m) => { for (const r of rows) { s.put(r.json, r.hash); m.put({ at: r.at, size: r.size }, r.hash); } }),
+    put: (rows) => tx('readwrite', (s, m) => {
+      for (const r of rows) {
+        const current = m.get(r.hash);
+        current.onsuccess = () => {
+          if ((current.result?.at ?? -1) > r.at) return;
+          s.put(r.json, r.hash);
+          m.put({ at: r.at, size: r.size }, r.hash);
+        };
+      }
+    }),
     del: (hashes) => tx('readwrite', (s, m) => { for (const h of hashes) { s.delete(h); m.delete(h); } }),
     clear: () => tx('readwrite', (s, m) => { s.clear(); m.clear(); }),
   };
@@ -223,9 +232,9 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
     if (!rows.length) return;
     try {
       await store.put(rows);
-      for (const r of rows) written.set(r.hash, r.at);
+      for (const r of rows) { written.set(r.hash, r.at); latest.delete(r.hash); }
       const drop = overCap(await store.meta(), cap);
-      if (drop.length) { await store.del(drop); for (const h of drop) written.delete(h); }
+      if (drop.length) { await store.del(drop); for (const h of drop) { written.delete(h); latest.delete(h); } }
     } catch { /* a full or refused database only loses the copy */ }
   };
   return {

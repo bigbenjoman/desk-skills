@@ -97,18 +97,25 @@ export function HistoryScreen({ entry, children }) {
       const el = document.activeElement?.closest?.('[data-row], [data-item], [id]');
       if (el && box.contains(el)) entry.focus = ['data-row', 'data-item', 'id'].map((attr) => [attr, el.getAttribute(attr)]).find(([, value]) => value != null);
     };
-    const all = nodes();
-    if (all[0]) { all[0].scrollTop = 0; all[0].scrollLeft = 0; }
-    for (const [i, top, left] of entry.scroll ?? []) if (all[i]) { all[i].scrollTop = top; all[i].scrollLeft = left; }
-    if (entry.focus) {
-      const [attr, value] = entry.focus;
-      [...box.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === value)?.focus({ preventScroll: true });
-    }
+    const restore = () => {
+      const all = nodes();
+      if (all[0]) { all[0].scrollTop = 0; all[0].scrollLeft = 0; }
+      for (const [i, top, left] of entry.scroll ?? []) if (all[i]) { all[i].scrollTop = top; all[i].scrollLeft = left; }
+      if (entry.focus) {
+        const [attr, value] = entry.focus;
+        [...box.querySelectorAll(`[${attr}]`)].find((el) => el.getAttribute(attr) === value)?.focus({ preventScroll: true });
+      }
+    };
+    restore();
+    // A cold visit can draw its loading pane before IndexedDB supplies its rows. Reapply once that
+    // content commits, but stop watching before the user can scroll or a refresh rearranges the rows.
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => { observer.disconnect(); restore(); });
+    if (observer && (entry.scroll?.length || entry.focus)) observer.observe(box, { childList: true, subtree: true });
     const hide = () => { save(); saveKept(); };
     captures.set(entry, () => { save(); captured = true; });
     window.addEventListener('pagehide', hide);
     // Capture while the old DOM still exists, including when the frame changes to a system card.
-    return () => { if (!captured) save(); captures.delete(entry); window.removeEventListener('pagehide', hide); };
+    return () => { observer?.disconnect(); if (!captured) save(); captures.delete(entry); window.removeEventListener('pagehide', hide); };
   }, [entry]);
   return <VisitState.Provider value={entry.values}><div ref={root} className="contents">{children}</div></VisitState.Provider>;
 }
