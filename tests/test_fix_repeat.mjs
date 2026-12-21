@@ -17,17 +17,21 @@ const LINE = 'tests/a.test.mjs: expected 2 to equal 3';
 const ok = (name) => ({ name, status: 'completed', conclusion: 'success', runId: '1' });
 const red = (name, errors, runId = '901') => ({ name, status: 'completed', conclusion: 'failure', runId, errors });
 const pr = (checks, o = {}) => ({ pr: 697, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'BLOCKED', head: HEAD, checks, ...o });
-const GATE = { required: ['tests'], advisory: [] };
+// Every red check is a required one: an unlisted check a try did not clear is the person's (UNLISTED_ASK).
+const GATE = { required: ['tests', 'Backend tests', 'Lint'], advisory: [] };
 // Every check rerun twice and the last rerun's gap over, so the try goes now. The base's tip is BASE, and
 // the head holds only the last try's commits, unless `o` says otherwise.
 const ctx = (o = {}) => ({ repo: 'acme/widgets', base: 'main', ...GATE, builds: [], premerge: [], stateChecks: [], reruns: () => 2, cooledDown: true, waived: () => false,
   repeatStop: 'report', baseAt: () => ({ base_sha: BASE, merge_base: BASE }), ownOnly: () => true, ...o });
+// Each ticket pins the progress-budget lever off, so the machine's own levers row is never read.
+const NO_LEVERS = { levers: { set: [] } };
+const fresh = { key: 'T-1', fix_tries: [], ...NO_LEVERS };
 // The first try, sent at FIRST on the same failure, as the pass records it (fixTryQuote).
 const firstTry = (o = {}) => {
-  const c = fixCall({ key: 'T-1', fix_tries: [] }, pr([ok('tests'), red('Backend tests', [LINE])], { head: FIRST }), ctx());
+  const c = fixCall(fresh, pr([ok('tests'), red('Backend tests', [LINE])], { head: FIRST }), ctx());
   return { try: 1, head: FIRST, kind: 'checks', what: c.fix.what, ...fixTryQuote(c.fix), at: '2026-12-20T10:00:00Z', finished: '2026-12-20T10:30:00Z', ...o };
 };
-const tk = (tries = [firstTry()], o = {}) => ({ key: 'T-1', branch: 'task/T-1', fix_tries: tries, ...o });
+const tk = (tries = [firstTry()], o = {}) => ({ key: 'T-1', branch: 'task/T-1', fix_tries: tries, ...NO_LEVERS, ...o });
 const same = pr([ok('tests'), red('Backend tests', [LINE])]);
 
 // What the first try records: the failing lines it was sent at, normalised, and the base's tip.
@@ -35,9 +39,9 @@ const same = pr([ok('tests'), red('Backend tests', [LINE])]);
   const f = firstTry();
   t('a red-checks try records the failing lines it was sent at', j(f.seen), j([{ name: 'Backend tests', lines: [LINE] }]));
   t('and the base tip it was sent on', f.base_sha, BASE);
-  const off = fixCall({ key: 'T-1', fix_tries: [] }, pr([ok('tests'), red('Backend tests', [LINE])]), ctx({ repeatStop: 'off' }));
+  const off = fixCall(fresh, pr([ok('tests'), red('Backend tests', [LINE])]), ctx({ repeatStop: 'off' }));
   t('at off it records neither, and reads no base', j([off.fix.seen ?? null, off.fix.base_sha ?? null]), j([null, null]));
-  const stamped = fixCall({ key: 'T-1', fix_tries: [] }, pr([ok('tests'), red('Backend tests', ['run 2026-12-20T10:00:01Z at 1a2b3c4d5e failed'])]), ctx());
+  const stamped = fixCall(fresh, pr([ok('tests'), red('Backend tests', ['run 2026-12-20T10:00:01Z at 1a2b3c4d5e failed'])]), ctx());
   t('a line is kept normalised, so a timestamp or SHA does not split one failure', stamped.fix.seen[0].lines[0], 'run <time> at <sha> failed');
 }
 
