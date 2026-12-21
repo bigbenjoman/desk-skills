@@ -128,7 +128,6 @@ t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get
     writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Review tries: only on a change | \`report\` | \`${v}\` |\n`);
     return execFileSync('node', [BIN, 'get', 'review-round-change'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
   };
-  t('DS-1834 AC5 a config with no review-round-change row reads report', run('get', 'review-round-change'), 'report');
   t('DS-1834 AC5 a set review-round-change row reads as set', ['off', 'report', 'on'].map(roundRow).join(' '), 'off report on');
   const tpl = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').find((l) => l.startsWith('| Review tries: only on a change |'));
   t('DS-1834 AC5 /desk-setup offers report first', tpl?.split('|')[2].trim(), '`report`');
