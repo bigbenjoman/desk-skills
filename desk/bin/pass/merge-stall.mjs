@@ -19,6 +19,7 @@
 // saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
 // merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
+import { instructionFix, reviewTry } from '../fix-tries.mjs';
 import { prNames } from '../recoveries.mjs';
 import { finishingTry, syncTryNext } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
@@ -83,17 +84,128 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
   for (const [pr, { t, s }] of found) {
     const was = seen[pr];
     const since = was?.head === s.head && Number.isFinite(was.since) ? was.since : now;
-    next[pr] = { head: s.head, since };
+    // What settleStall kept of the stall (its wakes and outcome) stands while the head does.
+    const { wakes = 0, stalled_at = null, outcome = null } = was?.head === s.head ? was : {};
+    next[pr] = { head: s.head, since, ...(stalled_at != null ? { wakes, stalled_at } : {}), ...(outcome ? { outcome } : {}) };
     if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
     const named = new RegExp(`#${pr}(?![0-9])`);
     const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
     const rec = said?.[pr];
     const fresh = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS ? rec.lines ?? [] : null;
     if (said == null ? logged && accounts([logged], s.head) : fresh && accounts(fresh, s.head)) continue;
-    stalls.push({ key: t.key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
+    // `said`: the driver's own last word on this PR, null where it has said nothing of it; `last` falls
+    // back to the log's last line, whatever it is about.
+    const own = rec?.lines?.at(-1) ?? logged ?? null;
+    stalls.push({ key: t.key, pr, head: s.head, since, last: own ?? lines.at(-1) ?? null, said: own, wakes, stalled_at, outcome });
   }
   return { seen: next, stalls };
 }
+
+// ---- a stall the wakes do not clear ----------------------------------------------------------------
+// The driver judges a PR again only when its head, checks or merge state change, so waking it over a PR
+// that has not changed only reuses its verdict. After WAKES_MAX wakes at one head the PR is read live
+// instead (pass/merge-stall-run.mjs readStalled), and the "clean and green" claim is checked (failedClaims):
+// a claim that fails sends the PR to a worker naming what failed, and one that holds puts the PR in Needs
+// you with the driver's own last word. A stall STALL_LIMIT_MS old with neither goes to Needs you saying
+// why, so none is only ever logged.
+export const WAKES_MAX = 3;
+export const STALL_LIMIT_MS = 24 * 60 * 60 * 1000;
+// How long a head may lack a commit of its base before its green checks say nothing of the merge.
+export const STALE_BASE_MS = 3 * 24 * 60 * 60 * 1000;
+// The workers one PR's stalls are sent, over all its heads, before the next is the person's.
+export const STALL_TRIES_MAX = 2;
+
+// What a live read (`live`, readStalled) shows wrong with the claim that a PR is clean and green:
+// [{ kind: 'base' | 'skipped' | 'review', text }], [] where it holds.
+// live: { base, mergeState, lag (base-sync.mjs prBaseLag), recheck (prRecheck, or null), skipped: [the
+// checks a merge needs that were skipped at the head], review: why no review stands at the head, or null }.
+export function failedClaims(live, now = Date.now()) {
+  const out = [];
+  const { base, lag, recheck } = live;
+  const days = lag?.result === 'behind' ? Math.floor((now - lag.since) / 86_400_000) : 0;
+  if (lag?.result === 'behind' && now - lag.since >= STALE_BASE_MS) out.push({ kind: 'base', text: `its base is stale: it lacks ${lag.commits} commit(s) of ${base}, the oldest from ${days} days ago` });
+  else if (recheck?.result === 'stale') out.push({ kind: 'base', text: `its base is stale: ${base} has changed ${recheck.overlap.slice(0, 3).join(', ')}${recheck.overlap.length > 3 ? ` and ${recheck.overlap.length - 3} more` : ''}, which it changes too, since its checks ran` });
+  else if (live.mergeState === 'BEHIND') out.push({ kind: 'base', text: `its base is stale: GitHub reads it as behind ${base}` });
+  if (live.skipped?.length) out.push({ kind: 'skipped', text: `required ${live.skipped.length === 1 ? 'check' : 'checks'} ${live.skipped.map((n) => `"${n}"`).join(', ')} ${live.skipped.length === 1 ? 'was' : 'were'} skipped at its head, not run` });
+  if (live.review) out.push({ kind: 'review', text: `no review stands at its head: ${live.review}` });
+  return out;
+}
+
+// What the worker is asked to do about each failed claim, in the order it does them.
+const ASKS = {
+  base: (base) => `Merge origin/${base} into your branch (git merge, never a rebase or a force push).`,
+  skipped: () => 'Find why each skipped check did not run (a path filter, a condition, a draft\'s run) and get it to run at the head you push; where the workflow rightly skips it for this change, change nothing for it and say so.',
+  review: () => 'The head you push needs a review of its own.',
+};
+// The try for a stalled PR's failed claims: a review try where a review is all it lacks, else a fix by
+// instruction (`from` 'stall') naming each. A review try has its own cap per head (reviewTry); the other goes
+// once per head and STALL_TRIES_MAX times per PR. -> { call: 'requeue', fix } | { call: 'stuck', why }
+export function stallFix(t, { pr, head, base }, failed) {
+  const why = failed.map((f) => f.text).join('; ');
+  if (failed.every((f) => f.kind === 'review')) {
+    const c = reviewTry(t, { pr, head, why, base });
+    return c?.call === 'requeue' ? { ...c, fix: { ...c.fix, ready: true, held: true } } : c;
+  }
+  const sent = (t.fix_tries ?? []).filter((x) => x.from === 'stall' && !x.withdrawn && !x.refunded);
+  if (sent.some((x) => x.head === head)) return { call: 'stuck', why: `${why}, and the worker sent for that left its head where it was` };
+  if (sent.length >= STALL_TRIES_MAX) return { call: 'stuck', why: `${why}, after ${sent.length} workers sent for stalls of this PR` };
+  const answer = [`The merge driver has left this PR unmerged though it read as clean and green. Read live from GitHub, ${why}.`, ...failed.map((f) => ASKS[f.kind](base))].join('\n');
+  return { call: 'requeue', fix: instructionFix(t, { pr, head, ready: true, answer, from: 'stall', why }) };
+}
+
+// What a pass does with stall `x` (mergeStalls), its ticket `t` as the queue has it now:
+//   wake    the driver looks again, one more wake counted
+//   queued  a worker has the ticket already
+//   fix     `call` sends a worker (stallFix); the caller records the outcome once it is queued
+//   listed  the PR is in Needs you, for `outcome.why`
+//   unread  neither: the live read failed or no longer shows a ready PR, so the next pass reads again
+// -> { act, rec: what ready-seen.json keeps ({ wakes, stalled_at, outcome? }), call?, why? }
+// `read()` gives the live read, called only when it is due: { error }, { changed: what differs } or
+// failedClaims's `live`.
+export function settleStall(x, t, { now = Date.now(), read }) {
+  const rec = { wakes: x.wakes ?? 0, stalled_at: x.stalled_at ?? now, ...(x.outcome ? { outcome: x.outcome } : {}) };
+  const at = new Date(now).toISOString();
+  const list = (why) => ({ act: 'listed', rec: { ...rec, outcome: { kind: 'needs-you', why, at } } });
+  const late = now - rec.stalled_at >= STALL_LIMIT_MS;
+  if (rec.outcome?.kind === 'needs-you') return { act: 'listed', rec };
+  if (rec.wakes < WAKES_MAX && !late) return { act: 'wake', rec: { ...rec, wakes: rec.wakes + 1 } };
+  if (finishingTry(t) || ['running', 'triaged', 'queued'].includes(t.state)) {
+    const why = finishingTry(t) ? t.fix.what ?? t.fix.kind : `its ticket is ${t.state}`;
+    return { act: 'queued', why, rec: { ...rec, outcome: { kind: 'queued', why, at: rec.outcome?.at ?? at } } };
+  }
+  const live = read();
+  const unread = live.error ? `its live read failed (${live.error})` : live.changed ? `read live, ${live.changed}, which desk's own copy does not show yet` : null;
+  if (unread) return late ? list(`${unread}, for a day`) : { act: 'unread', why: unread, rec };
+  const failed = failedClaims(live, now);
+  if (!failed.length) return list(`read live it is clean and green, with its base current${live.reviewed ? ' and a review at its head' : ''}, and the merge driver still does not merge it${live.note ? ` (${live.note})` : ''}`);
+  const why = failed.map((f) => f.text).join('; ');
+  if (t.state !== 'done') return list(`${why}, and its ticket is ${t.state}, so no worker is sent`);
+  const call = stallFix(t, { pr: x.pr, head: x.head, base: live.base }, failed);
+  if (call?.call !== 'requeue') return list(call?.why ?? why);
+  // A day old and still not queued (the disk full, a requeue refused): the caller lists it if this one is not.
+  return { act: 'fix', call, why, rec, late };
+}
+// The record of a stall whose fix the caller tried to queue: queued, or, a day old, in Needs you.
+export const stallSent = (r, queued, now = Date.now()) => ({ ...r.rec, ...(queued || r.late ? { outcome: { kind: queued ? 'queued' : 'needs-you', why: queued ? r.why : `${r.why}, and no worker could be queued for it`, at: new Date(now).toISOString() } } : {}) });
+
+// ---- needs-you: a stalled PR only the person can move ------------------------------------------------
+// One item per ticket holding `merge_stall` ({ pr, head, why, said, since, at }, which the pass sets for a
+// stall whose outcome is Needs you and clears once the PR is no stall), `merge-stall:<KEY>`: why desk could
+// not settle it and the driver's own last word on it. It goes at once when the PR merges, closes or gets a
+// new head. done records nothing.
+export const MERGE_STALL = 'merge-stall';
+const minuteOf = (ms) => new Date(ms).toISOString().replace(/:\d\d\.\d{3}Z$/, 'Z');
+export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
+  const m = t.merge_stall;
+  const s = Number(t.pr_status?.pr) === Number(m?.pr) ? t.pr_status : null;
+  if (!m?.pr || t.merged_at || finishingTry(t) || (s && (s.state !== 'OPEN' || (s.head && s.head !== m.head)))) return [];
+  const said = m.said ? `the driver's own last word on it: ${m.said}` : 'the driver has logged nothing about it';
+  return [{ r, dir: r.stateDir, t: { key: `${MERGE_STALL}:${t.key}` }, item: { kind: MERGE_STALL, repoLevel: true, ticket: t.key, pr: Number(m.pr),
+    need: `${t.key}'s PR #${m.pr} has been ready to merge since ${minuteOf(m.since)} and the merge driver has not merged it: ${m.why}; ${said}. Merge it yourself, or send it to a worker: queue.mjs handback ${t.key} "<what to fix>"`,
+    actions: [['done', null, 'records nothing: this item goes once the PR merges, gets a new head, or the driver gives a hold for it'], ['not-now']],
+    doneSays: `noted: this item goes once PR #${m.pr} merges, gets a new head, or the merge driver gives a hold for it; done records nothing.`,
+    since: m.since } }];
+}));
 
 // The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that could start and have waited
 // STALL_MS since the driver asked for them (`base_sync.at`): -> [{ key, pr, since, line }]. `holders` names

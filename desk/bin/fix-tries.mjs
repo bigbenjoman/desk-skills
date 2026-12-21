@@ -2261,11 +2261,14 @@ export const pushNothing = (excepted) => (excepted ? `${PUSH_NOTHING} ${PUSH_NOT
 // `from` says who sent it back, where it was not the person through needs-you: 'review', the
 // P0s and P1s another reviewer posted after desk's clean verdict (lateFix, `by` their logins, `sources`
 // the ids of the posts quoted); 'redraft', the reason posted by whoever put the PR back to draft
-// (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback). Each holds
-// the merge as the person's own does, and is reviewed again on its new head.
-export function instructionFix(t, { pr, head, ready, answer, from = null, by = null, sources = null, redraft_at = null }) {
+// (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback); 'stall', the
+// pass's, for a stalled merge whose clean and green claim a live read refutes, `why` naming what failed
+// (pass/merge-stall.mjs stallFix). Each holds the merge as the person's own does, and is reviewed again on
+// its new head.
+export function instructionFix(t, { pr, head, ready, answer, from = null, by = null, sources = null, redraft_at = null, why = null }) {
   const n = triesMade(t.fix_tries) + 1;
-  const what = from === 'review' ? `review findings ${by ? `${by} ` : ''}posted after its clean verdict`
+  const what = from === 'stall' ? `stalled merge: ${why}`
+    : from === 'review' ? `review findings ${by ? `${by} ` : ''}posted after its clean verdict`
     : from === 'redraft' ? `put back to draft${by ? ` by ${by}` : ''}, with a reason`
       : from === 'handback' ? 'sent back for a fix' : 'your instruction';
   return { try: n, of: n, kind: 'instruction', pr, head: head ?? null, ready: ready === true, what, answer,
@@ -2293,7 +2296,7 @@ export function lateFix(t, { pr, head, ready = true, posts }) {
 export const personCall = (f) => f?.kind === 'gaps' || f?.kind === 'instruction';
 // The briefing section an instruction fix's is under, by who sent it (instructionFix `from`).
 const instructionHeading = (f) => (f.from === 'review' ? 'Review findings posted after the clean verdict'
-  : f.from === 'redraft' ? 'Put back to draft' : f.from === 'handback' ? 'Sent back for a fix' : "The person's instruction");
+  : f.from === 'redraft' ? 'Put back to draft' : f.from === 'handback' ? 'Sent back for a fix' : f.from === 'stall' ? 'Stalled merge' : "The person's instruction");
 // A try drafted from the PR as it read then, so dropped rather than spawned once the PR moved past it or
 // it was parked before its worker started: not a person's call, a review they sent back, or a renames
 // try, each of which its worker carries out at the PR as it is now.
@@ -3200,7 +3203,8 @@ export function fixBrief(t, review = null) {
   if (f.kind === 'instruction') {
     const sent = f.from === 'review' ? `${f.by ?? 'another reviewer'} posted these findings on it after desk's clean verdict, which never read them:`
       : f.from === 'redraft' ? `${f.by ?? 'someone'} put it back to draft${f.redraft_at ? ` at ${f.redraft_at}` : ''} and posted why:`
-        : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:' : 'the person sent it back to you with this instruction:';
+        : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:'
+          : f.from === 'stall' ? 'the pass sent it back to you because its merge has stalled:' :'the person sent it back to you with this instruction:';
     const close = f.from === 'review'
       ? 'Fix each finding, or dispute one you are sure is wrong with a PR comment naming it and why, and nothing else.'
       : 'Carry out that instruction, and nothing else.';
