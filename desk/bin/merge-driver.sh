@@ -116,7 +116,10 @@
 #                                            `base_sync` asks the pass for a sync try, whose worker merges,
 #                                            runs those fixes and commits them before it pushes, and each
 #                                            ask counts toward that cap (update_branch, DS-1503). A PR no
-#                                            ticket owns has no worker, so it is still updated (format_route)
+#                                            ticket owns has no worker, so it is still updated (format_route).
+#                                            An update that gives no new head in
+#                                            MERGE_DRIVER_UPDATE_STALE_MIN minutes (45) is asked once more; when that
+#                                            one gives none either, the head is HELD for a person (stale_update)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -1135,6 +1138,9 @@ format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
 # (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask. One queued
 # and not yet started (`queued`) is never stale: asking again changes nothing, so behind logs the hold
 # (sync_unstarted) instead.
+# A gh update is asked again once at a head (`update-reask-`); when that one is stale too, GitHub has
+# applied neither, so the head is held (`update-held-`) rather than asked a third time: behind logs the
+# hold every loop, and with no `updated-` marker the PR gives up its next-in-order turn.
 UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
 stale_update(){
   local f="$SD/updated-$1-$2" old="" why held=none
@@ -1148,7 +1154,11 @@ stale_update(){
     elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
     else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
     [ -n "$FORMAT_SET" ] && [ "$held" = try ] || { rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1; }
-  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"
+  elif [ -n "$old" ] && [ -f "$SD/update-reask-$1-$2" ]; then
+    rm -f "$f"; touch "$SD/update-held-$1-$2"
+    log "#$1 $4; the update asked again at ${2:0:9} is stale too (no new head ${UPDATE_STALE} minutes after it) — not asked a third time"
+    return 0
+  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"; touch "$SD/update-reask-$1-$2"
   else return 0; fi
   rm -f "$f"
   log "#$1 $4; the update requested at ${2:0:9} is stale ($why) — dropped, and updating again"
@@ -1340,6 +1350,9 @@ behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
     stale_update "$1" "$2" "$3" "$what"
+    if [ -f "$SD/update-held-$1-$2" ]; then
+      log "#$1 $what; gh pr update-branch was asked twice at ${2:0:9} and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch"; return 1
+    fi
     if [ -f "$SD/updated-$1-$2" ]; then
       if sync_unstarted "$1" "$2" "$3"; then log "#$1 $what; its sync try asked at ${2:0:9} is queued on $3 and has not started in $SYNC_WAIT — HELD for the pass to start it"; return 1; fi
       log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1
