@@ -23,6 +23,8 @@
 //             the ledger has in this batch, or null when the ledger was unread or has not named the batch
 //   gate      §4 Required and Advisory checks, which a PR read is judged red by (stuck-prs.mjs)
 //   base      the batch's base; openPrs() the pass's open-PR list, or null unread (stuck-prs.mjs adoptOwnPr)
+//   cleanAt   (n, head) -> whether PR #n has a clean review verdict at that head; unset, as the pass's
+//             read noted it (stuck-prs.mjs noteCleanAt)
 //
 // Actions ("->" is what the handler returns):
 //   fix-finished {key, at, fixTries}   the ticket's fix try is over: fix.finished=at, and, for a
@@ -69,22 +71,55 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { cutText } from '../cut-text.mjs';
-import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
-import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
-import { owesReopen, laterMerge } from '../queue-store.mjs';
-import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
-import { latest, CLAIM_MS } from '../merge-log.mjs';
+import { personSending } from '../fix-tries.mjs';
+import {
+  FAILED,
+  PREVIEW_CHECK,
+  ghTime,
+  statusChecks,
+} from '../gate.mjs';
+import {
+  FOLLOW_ON_MAX,
+  followOnPending,
+  postMergeOwed,
+} from '../harvest.mjs';
+import {
+  CLAIM_MS,
+  latest,
+} from '../merge-log.mjs';
+import {
+  laterMerge,
+  owesReopen,
+} from '../queue-store.mjs';
 import { invalid } from '../ticket-ledger.mjs';
-import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
+import {
+  STEP_TYPES,
+  fromReview,
+  latestReview,
+  postMergeSteps,
+  reviewStep,
+} from '../undraft.mjs';
+import {
+  deskStep,
+  foreignQuestion,
+  notOwnPr,
+} from './shared.mjs';
+import {
+  adoptOwnPr,
+  keptStatus,
+  noteCleanAt,
+  withRedSince,
+} from './stuck-prs.mjs';
 
 // PR #n's status from its `gh pr view --json state,url,…,mergeCommit` view `v`, a live read or the
 // tick's batched one (pr-status-batch.mjs viewOf), or null where it has no state. `handle` is desk's
 // review logins (E.verdictLogins). `head_at` is when the head commit was committed, as GitHub holds it:
 // desk-q's STARTS counts a Merging row's age from it, so a restart or a migration does not reset it and
-// a new head does.
-export function statusOfView(v, n, { handle = null, now = new Date() } = {}) {
+// a new head does. With `cleanRow` (§4 Clean review verdict, read when called), whether `handle`'s
+// verdict is clean at the head is noted for the PR status step (stuck-prs.mjs noteCleanAt).
+export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow = null } = {}) {
   if (!v?.state) return null;
+  if (cleanRow) noteCleanAt(v, n, handle, cleanRow);
   // gh writes a time GitHub has not set as the zero time, 0001-01-01 (gh-time.mjs). The checks are
   // mapped as desk-ui's fresh read maps them (gate.mjs statusChecks), so the two never disagree.
   const time = ghTime;
@@ -244,15 +279,17 @@ export function* decidePrStatus(s) {
     }
   }
   for (const t of Object.values(s.tickets)) {
-    // A fix try is over once its worker has finished: later spawns are no longer that try's.
-    if (t.state === 'done' && t.fix && !t.fix.finished && !s.dry) {
+    // A fix try is over once its worker has finished: later spawns are no longer that try's. One the
+    // person sent that has not started, read between its write and its requeue, has had no worker.
+    if (t.state === 'done' && t.fix && !t.fix.finished && !personSending(t.fix, s.passAt) && !s.dry) {
       // The merge driver holds PRs sharing a file behind a repair, timed from when its worker finished.
       const fixTries = t.fix.kind === 'conflict'
         ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: s.passAt } : x))
         : null;
       yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries };
     }
-    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is recorded first.
+    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is
+    // recorded first, and so is one green and clean at its head behind a handoff at Stage 4b or later.
     yield* adoptOwnPr(t, s, readPr);
     const n = t.state === 'done' ? t.result?.pr : null;
     if (n == null) continue;

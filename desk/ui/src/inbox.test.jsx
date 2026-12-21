@@ -72,7 +72,7 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     const s = server();
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path={`/inbox/${encodeURIComponent('studia-web:SV-4003:parked')}`} />);
     await waitFor(() => expect(detail()).not.toBeNull());
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
     expect(within(detail()).getAllByText('SV-4003').length).toBeGreaterThan(0);
     expect(row('SV-4003').getAttribute('aria-selected')).toBe('true');
   });
@@ -135,7 +135,7 @@ describe('the Inbox list', () => {
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
     expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
     expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('DS-736 a route naming a ticket not in the list opens the Inbox as it is', async () => {
@@ -143,7 +143,7 @@ describe('the Inbox list', () => {
     const go = vi.fn();
     window.innerWidth = 1440;
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-9999/parked" />);
-    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox'));
+    await waitFor(() => expect(go).toHaveBeenCalledWith('/inbox', { replace: true }));
     expect(screen.getByText(/Choose an item to read its question/)).toBeTruthy();
     expect(screen.queryByRole('article')).toBeNull();
   });
@@ -163,7 +163,7 @@ describe('the Inbox list', () => {
     expect(go).not.toHaveBeenCalled();
     await act(async () => { answer(json(s.list)); });
     expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('AC9 with nothing to answer it says so, with the running workers, the next pass and the next check-in', async () => {
@@ -174,7 +174,7 @@ describe('the Inbox list', () => {
 
   it('AC10 GitHub not answering: the stamp and the alert say so, with Try again', async () => {
     const s = await open({ list: listOf(ITEMS, { github: { ok: false, reason: 'down', detail: 'gh: HTTP 502' }, settled_at: new Date(2026, 10, 26, 10, 2).toISOString() }) });
-    expect(screen.getByText("◌ As of 10:02 · GitHub didn't answer")).toBeTruthy();
+    expect(screen.getByText('◌ As of 10:02 · GitHub did not answer')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain("Showing the last list. GitHub isn't answering (gh: HTTP 502), so new PR items may be missing.");
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(s.calls.at(-1)).toBe('/api/inbox?settle=1'));
@@ -1253,7 +1253,7 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     await waitFor(() => expect(rows().length).toBe(1));
     expect(row('DS-651')).toBeTruthy();
     expect(screen.getByLabelText('Repo').value).toBe('desk-skills');
-    expect(go).toHaveBeenCalledWith('/inbox');
+    expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
   it('AC5 o on SV-3844\'s detail opens the Start sheet in a side panel, and the item\'s question stays visible', async () => {
@@ -1303,7 +1303,8 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     render(<Inbox get={s.get} snapshot={snapshot()} />);
     expect(document.querySelector('[data-skeleton]')).toBeNull();
     expect(rows().length).toBe(25);
-    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    // Seven minutes old at 10:14, past its freshness window: marked ◌ (DS-1732 AC5).
+    expect(screen.getByText(/^◌ As of 10:07/)).toBeTruthy();
     expect(s.calls.length).toBe(2);
   });
 
@@ -1315,7 +1316,7 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     fireEvent.mouseEnter(screen.getByRole('listbox'));
     s.list = listOf([...ITEMS].reverse(), { generated_at: at(10, 9).toISOString() });
     rerender(<Inbox get={s.get} snapshot={snapshot({ inbox: { at: at(10, 9).toISOString(), count: 25, needs_you: 25 } })} />);
-    await waitFor(() => expect(screen.getByText(/^As of 10:09/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/^◌ As of 10:09/)).toBeTruthy());
     expect(rows().map((r) => r.dataset.item)).toEqual(drawn);
     fireEvent.mouseLeave(screen.getByRole('listbox'));
     expect(rows().map((r) => r.dataset.item)).toEqual([...drawn].reverse());

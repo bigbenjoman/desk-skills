@@ -173,7 +173,7 @@ t('a 403 or 404 read with a sign-in Jira accepts is a ticket it can\'t see', (aw
   { state: 'error', text: "Jira has no SV-3846, or studia-web's Jira sign-in can't see it." });
 answer = () => ({ exit: 1, stdout: '', stderr: 'HTTP 503 from GET api/2/issue/SV-3846: Service Unavailable\n' });
 now += 31_000;
-t('Jira not answering says so, and to try again', (await get(api(WEB, 'SV-3846'))).body, { state: 'error', text: "Jira isn't answering, so SV-3846 can't be read. Try Refresh in a minute." });
+t('Jira not answering says so, and to try again', (await get(api(WEB, 'SV-3846'))).body, { state: 'error', text: "Jira isn't answering, so SV-3846 can't be read. Try again in a minute." });
 answer = () => ({ exit: 0, stdout: '<html>Atlassian sign-in</html>', stderr: '' });
 t('an answer that is not JSON reads as Jira not answering', (await get(api(WEB, 'SV-3846'))).body.state, 'error');
 const failedRead = calls.length;

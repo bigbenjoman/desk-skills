@@ -7,7 +7,9 @@
 // its recorded one, else the one open PR whose title or head branch names it, on its branch where it has
 // one) and reads it; one in conflict or red is recorded done on it (batch-state.mjs doneOnPr), as
 // queue.mjs finish and a hand handback record one, so that step lists it and the same pass's fix tries
-// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you.
+// take it (adoptOwnPr). A park is cleared with it, its question kept on needs-you. A triaged ticket
+// handed to a worker at Stage 4b or later whose own PR is green with a clean verdict at its head is
+// recorded done on it too, so it reaches the merge without a worker slot (routeOf, readyToMerge).
 //
 // Some tickets have their PR read but are left as they are (routeOf): a running ticket or one with a fix
 // try under way (its worker takes the PR); a triaged ticket requeued --fresh, or handed back to a worker
@@ -40,6 +42,7 @@ import { evaluateGate } from '../gate.mjs';
 import { owesReopen } from '../queue-store.mjs';
 import { prNames } from '../recoveries.mjs';
 import { priorityRank } from '../spawn-order.mjs';
+import { cleanAtHead } from '../undraft.mjs';
 import {
   PR_STAGE,
   notOwnPr,
@@ -101,17 +104,22 @@ const closedRecorded = (t) => t.result?.pr != null && Number(t.pr_status?.pr) ==
 // is its last worker's, which a requeue leaves as it was, so it never counts. One whose worker finished
 // short of Stage 7 (pass/advance.mjs stoppedShort), parked so or sent back to resume, is left: recorded
 // done on its PR, the stages it skipped would never run (DS-1641).
+// A triaged ticket handed to a worker starting at Stage 4b or later gets `ready: true`: its PR, green
+// with a clean review verdict at its head (readyToMerge), is recorded done on it so it goes to the merge
+// without waiting for a worker slot, the undraft step's Stage 7 rules deciding whether it leaves draft.
 const SENT_BACK = 'sent back to a worker that resumes the stage its last one stopped short of Stage 7 at';
 const STOPPED_PARK = 'parked after its worker stopped short of Stage 7, for the person to resume';
+const fromSelfReview = (stage) => { const s = String(stage ?? '').trim(), n = parseInt(s, 10); return n > 4 || /^4b$/i.test(s); };
 function routeOf(t) {
   if (!t || tryUnderWay(t)) return null;
   if (t.state === 'done') return !t.adopted && !t.merged_at && (t.result?.pr == null || closedRecorded(t)) ? { adopt: true } : null;
   if (t.state === 'triaged') {
     if (t.requeued_fresh) return { left: 'requeued with --fresh to start over from Stage 0' };
     const at = parseInt(String(t.handoff_stage ?? ''), 10);
-    if (t.handoff === 'pending' && !(at >= PR_STAGE)) return { left: `handed to a worker that starts at Stage ${t.handoff_stage ?? '0'}` };
+    const ready = t.handoff === 'pending' && fromSelfReview(t.handoff_stage) && !stoppedShortPark(t.prev_park?.question) ? { ready: true } : {};
+    if (t.handoff === 'pending' && !(at >= PR_STAGE)) return { left: `handed to a worker that starts at Stage ${t.handoff_stage ?? '0'}`, ...ready };
     if (stoppedShortPark(t.prev_park?.question)) return { left: SENT_BACK };
-    return { adopt: true };
+    return { adopt: true, ...ready };
   }
   if (t.state === 'parked') {
     const held = heldWhy(t);
@@ -166,27 +174,54 @@ export function* adoptOwnPr(t, s, read) {
   if (!st?.state) return;
   if (notOwnPr(t, st, s.logins)) { yield* keepStuck(t, null, route, s); return; }
   const why = stuckWhy(st, s.gate);
-  if (!why) { yield* keepStuck(t, null, route, s); return; }
-  if (!route.adopt || (route.conflict && prInConflict(st))) {
+  const ready = !why && route.ready && readyToMerge(st, n, s);
+  if (!why && !ready) { yield* keepStuck(t, null, route, s); return; }
+  if (!ready && (!route.adopt || (route.conflict && prInConflict(st)))) {
     const left = route.left ?? 'parked on a conflict at Stage 7, whose own conflict try the pass sends';
     yield* keepStuck(t, st, { ...route, left }, s);
     return;
   }
   const was = wasOf(t);
-  yield { type: 'out', line: `PR status: ${t.key}'s own PR #${n} is ${why}, and the ticket was ${was}: ${s.dry ? 'would record' : 'recorded'} it done on #${n}, so its fix tries take the PR this pass` };
+  const state = ready ? `green with a clean review verdict at its head ${st.head.slice(0, 9)}` : why;
+  const so = ready ? 'so it goes to the merge without waiting for a worker slot, and the pass makes its tracker steps' : 'so its fix tries take the PR this pass';
+  yield { type: 'out', line: `PR status: ${t.key}'s own PR #${n} is ${state}, and the ticket was ${was}: ${s.dry ? 'would record' : 'recorded'} it done on #${n}, ${so}` };
   if (s.dry) return;
-  const draft = st.isDraft === true, summary = `PR #${n}: recorded by the pass, ${why} while the ticket was ${was}`;
+  const draft = st.isDraft === true, summary = `PR #${n}: recorded by the pass, ${state} while the ticket was ${was}`;
   const branch = t.branch || !st.branch ? {} : { branch: st.branch };
   const park = t.state === 'parked' ? String(t.park?.question ?? '').split('\n')[0] : '';
   const answered = t.state === 'triaged' && !park ? String(t.prev_park?.question ?? '').split('\n')[0] : '';
-  const ask = park ? `${t.key} was parked on "${park}" when the pass recorded it done on its PR #${n} for a fix try (${why}), which cleared the park: answer it here if it still stands`
-    : answered ? `${t.key} was requeued after its park "${answered}" when the pass recorded it done on its PR #${n} for a fix try (${why}), so no worker took up that answer: give it here if it still stands`
+  const purpose = ready ? 'to merge (green and clean at its head)' : `for a fix try (${why})`;
+  const ask = park ? `${t.key} was parked on "${park}" when the pass recorded it done on its PR #${n} ${purpose}, which cleared the park: answer it here if it still stands`
+    : answered ? `${t.key} was requeued after its park "${answered}" when the pass recorded it done on its PR #${n} ${purpose}, so no worker took up that answer: give it here if it still stands`
       : null;
+  // No worker reaches its Stage 8, so the pass's tracker steps (pass/tracker-steps.mjs) make its comment and move.
+  const tracker = ready ? { handoff: null, tracker_steps: 'due', tracker_by: 'pass' } : {};
   yield { type: 'adopt', key: t.key, pr: n,
-    fields: [...doneOnPr(n, { draft, summary }), ...(branch.branch ? [`branch=${branch.branch}`] : []), ...(t.stuck_pr != null ? ['stuck_pr=null'] : [])],
+    fields: [...doneOnPr(n, { draft, summary }), ...(branch.branch ? [`branch=${branch.branch}`] : []), ...(t.stuck_pr != null ? ['stuck_pr=null'] : []),
+      ...Object.entries(tracker).map(([k, v]) => `${k}=${v ?? 'null'}`)],
     // pr_status is this read, for the PR status step's own read to keep its red_since (keptStatus).
-    record: { state: 'done', park: null, handoff_stage: null, result: { ...(t.result ?? {}), pr: n, summary }, pr_status: st, ...(draft ? { draft_pr: n } : {}), ...branch, ...(t.stuck_pr != null ? { stuck_pr: null } : {}) },
+    record: { state: 'done', park: null, handoff_stage: null, result: { ...(t.result ?? {}), pr: n, summary }, pr_status: st, ...(draft ? { draft_pr: n } : {}), ...branch, ...(t.stuck_pr != null ? { stuck_pr: null } : {}), ...tracker },
     ask };
+}
+
+// The head of each PR the pass read (noteCleanAt) that has a clean review verdict at it, by PR number.
+const CLEAN_AT = new Map();
+// Notes whether PR #n's view `v` (gh pr view, with its reviews) has `handle`'s verdict clean at its head
+// under §4 Clean review verdict (`row()`); an unreadable row is not clean. -> v
+export function noteCleanAt(v, n, handle, row) {
+  let clean = false;
+  try { clean = cleanAtHead(v?.reviews, handle, v?.headRefOid, row()); } catch { clean = false; }
+  CLEAN_AT.set(Number(n), clean ? v.headRefOid : null);
+  return v;
+}
+const cleanAtRead = (n, head) => !!head && CLEAN_AT.get(Number(n)) === head;
+
+// Whether PR #n's status `st`, open and neither red nor in conflict (stuckWhy), is green on `s.gate` with a
+// clean review verdict at its head (`s.cleanAt(n, head)`, else the pass's read of its reviews).
+function readyToMerge(st, n, s) {
+  if (st?.state !== 'OPEN' || !st.head || prInConflict(st)) return false;
+  const g = evaluateGate(st.checks ?? [], { required: s.gate?.required ?? [], advisory: s.gate?.advisory ?? [] });
+  return g.state === 'pass' && (s.cleanAt ?? cleanAtRead)(n, st.head) === true;
 }
 
 // ---- needs-you: a ticket's PR stuck in conflict or red ----------------------------------------------

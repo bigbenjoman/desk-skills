@@ -1,6 +1,7 @@
 // A cloud ticket's tracker steps, as a decision, and a Codex-built one's. A cloud session has no tracker
 // access, and a Codex worker only edits files, so once its PR shows (pass.mjs advanceCloud, or
-// publishCodexPatch, sets tracker_steps=due) the pass makes the steps a local worker's Stage 8 would: the PR-link comment under §3 jira-comment (posted once: its marker is looked for first) and
+// publishCodexPatch, sets tracker_steps=due; the PR status step too, for a ticket it records done on a
+// green PR clean at its head before its worker's Stage 8: pass/stuck-prs.mjs) the pass makes the steps a local worker's Stage 8 would: the PR-link comment under §3 jira-comment (posted once: its marker is looked for first) and
 // the move to §4 Review state under §3 jira-transition, by the transition whose target is that state
 // (none: no move; a ticket already in it or in §4 Done state is not moved back). A step whose row is
 // not yes is put to the person once, with its command; a failed read or write leaves the ticket due,
@@ -37,6 +38,12 @@ export const codexMark = (key) => `(${key}/desk-autopilot codex PR)`;
 //   -> { what, mark, targets: the states it moves through in order, opened }
 function flavour(t, s) {
   const given = (x) => !!x && !isNone(x);
+  // One the PR status step recorded done on its green PR, clean at its head, before a worker reached
+  // Stage 8 (pass/stuck-prs.mjs): the comment carries Stage 8's marker, and one already linking the PR stands for it.
+  if (t.tracker_by === 'pass') {
+    return { what: 'PR', mark: `${t.key}/desk-ticket`, seen: `https://github.com/${s.repo}/pull/${t.result?.pr}`, targets: [s.review].filter(given),
+      opened: 'green and clean-reviewed at its head, recorded done by the pass to merge without waiting for a worker' };
+  }
   if (t.tracker_by === 'codex') {
     return { what: 'Codex PR', mark: codexMark(t.key), targets: [s.inProgress, s.review].filter(given),
       opened: `opened by the desk supervisor from a patch coded by ${codedBy(t.codex_built)}` };
@@ -55,7 +62,7 @@ export function* decideTrackerSteps(s) {
     const did = []; const asks = []; let failed = null;
     if (s.comment !== 'yes') asks.push(`config §3 ${s.commentRow} is "${s.comment}": post the PR link with desk-jira comment ${t.key} "${body}"`);
     else {
-      const r = yield { type: 'post-once', key: t.key, mark: f.mark, body };
+      const r = yield { type: 'post-once', key: t.key, mark: f.seen ?? f.mark, body };
       if (!r?.ok) failed = r?.read === false ? `its comments could not be read (${r?.out})` : `the PR-link comment was refused (${r?.out})`;
       else if (r.posted) did.push(`commented the link to PR #${pr}`);
     }

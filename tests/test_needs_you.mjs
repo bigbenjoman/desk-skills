@@ -113,6 +113,7 @@ function put(name, r) {
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
     (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
+    (r.clean ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Clean review verdict | \`${r.clean}\` |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
     (r.evidence ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Evidence workflow | \`${r.evidence}\` |\n` : '') +
     (r.pattern ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`${r.pattern}\` |\n` : '') +
@@ -770,6 +771,51 @@ t('DS-1233 AC3 a review read and found to list no finding at a file:line still s
 t('DS-1233 AC3 a review desk could not read is not said to lack one', r1233['R-4']?.need,
   'PR #1947 is a draft, and its code review found 2 P0 findings, but desk could not read the review to see where it lists them, so read them on the PR. Fix them on its branch and post a fresh review; the next pass then takes it out of draft.');
 
+// ---- DS-1782: a draft recorded as held on a verdict off its head is read again. PR #2810 on 19 Dec: the
+// record said the verdict was off the head, while round 3's verdict at the head 782aeae had p0=1, and the
+// item read "review is for its latest commit, not the head its latest commit", recommending done.
+const HEAD1782 = '782aeaef9300c1d2e3f4a5b6c7d8e9f0a1b2c3d4', OLD1782 = '5f4a0b6120aa11bb22cc33dd44ee55ff66778899', NEW1782 = 'bab3774ce6bce97d982d8845cb0051ca364613fa';
+const verdict1782 = (sha, counts, round, tail = 'unrefuted=0 partial=0') => ({ author: { login: 'me' }, body: `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts.replace(' gaps=', ' deferred=0 gaps=')} ${tail} vendor=codex round=${round} -->\n## desk-review: round ${round}\n` });
+const offHead1782 = (pr, why = `its review verdict is for ${OLD1782.slice(0, 9)}, not the head ${HEAD1782.slice(0, 9)}`) => draftPr(pr, passed, { call: 'person', why, action: `review #${pr} at its head` });
+put('d1782', { handle: 'me', port: 4782, beat: 1, supervised: true, tickets: {
+  'V-1': offHead1782(2810), 'V-2': offHead1782(2811), 'V-3': offHead1782(2812), 'V-4': offHead1782(2813), 'V-5': offHead1782(2814), 'V-6': offHead1782(2815),
+  'V-7': offHead1782(2816, 'its latest review is for an unknown commit, not the head ?'),
+} });
+// A repo whose Clean review verdict row leaves P2s out: the pass undrafts a P2-only verdict there.
+put('e1782', { handle: 'me', port: 4783, beat: 1, supervised: true, clean: 'p0=0 p1=0', tickets: { 'W-1': offHead1782(2817) } });
+// V-1: the newest verdict is at the head, with a P0. V-2: at the head, with P0s, P1s and a gap.
+onGitHub(2810, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(OLD1782, 'p0=0 p1=1 p2=0 gaps=0', 2), verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+onGitHub(2811, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=2 p1=1 p2=0 gaps=1', 3)] });
+// V-3: the head moved past the newest verdict. V-4: GitHub cannot be read, so the record's pair is named.
+onGitHub(2812, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: NEW1782, reviews: [verdict1782(HEAD1782, 'p0=1 p1=0 p2=0 gaps=0', 3)] });
+// V-5: at the head and clean.
+onGitHub(2814, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=0 gaps=0', 4)] });
+// V-6: at the head with no finding, but part of the review did not run, which the pass holds as not clean.
+onGitHub(2815, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=0 gaps=0', 1, 'unrefuted=0 partial=1')] });
+// W-1: P2s at the head, under a row that leaves them out.
+onGitHub(2817, { state: 'OPEN', mergedAt: null, isDraft: true, headRefOid: HEAD1782, reviews: [verdict1782(HEAD1782, 'p0=0 p1=0 p2=2 gaps=0', 2)] });
+const d1782 = Object.fromEntries([...N.collect({ word: 'd1782' }).items, ...N.collect({ word: 'e1782' }).items].map((i) => [i.t.key, i]));
+const recommended = (i) => (i?.actions ?? []).filter((a) => a[1]).map((a) => a[0]).join();
+t('DS-1782 AC1 a draft whose newest verdict is at its head and not clean names its findings', d1782['V-1']?.need,
+  'PR #2810 is a draft, and its code review at its head found 1 P0 finding. A worker on the PR can fix it: send it back to one with resume, saying what to fix; the review of its new head then says whether it is gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1 and recommends resume, a worker to fix it, not done', `${recommended(d1782['V-1'])} | ${d1782['V-1']?.actions.map((a) => a[0]).join()}`, 'resume | resume,done,not-now');
+t('DS-1782 AC1 it names each count of P0, P1 and P2 findings, and a gap beside them', d1782['V-2']?.need,
+  'PR #2811 is a draft, and its code review at its head found 2 P0 and 1 P1 findings and 1 requirement gap. A worker on the PR can fix them: send it back to one with resume, saying what to fix; the review of its new head then says whether they are gone, and the next pass takes it out of draft once that review is clean.');
+t('DS-1782 AC1/AC2 negative: a verdict at the head is never said to be off it, nor a review asked for, nor a commit named', /not (?:its|the) head|its latest commit|[Rr]eview it at its head|review #28\d\d at its head|\b[0-9a-f]{7,40}\b/.test(`${d1782['V-1']?.need} ${d1782['V-2']?.need} ${d1782['V-5']?.need}`), false);
+t('DS-1782 AC2 a verdict off the head, read on GitHub, names both commits', d1782['V-3']?.need,
+  'PR #2812 is a draft, and its newest review is for commit 782aeae, not its head bab3774. Review #2812 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 with GitHub unread, the recorded commits are named, never "its latest commit" twice', d1782['V-4']?.need,
+  'PR #2813 is a draft, and its newest review is for commit 5f4a0b6, not its head 782aeae. Review #2813 at its head; the next pass then picks it up.');
+t('DS-1782 AC2 an off-head verdict keeps done as its step, recommending no worker', `${recommended(d1782['V-3'])} | ${recommended(d1782['V-4'])}`, 'done | done');
+t('DS-1782 a clean verdict at the head asks for no review', d1782['V-5']?.need,
+  'PR #2814 is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it.');
+t('DS-1782 a review at the head that did not finish is not called clean, and asks for a review, not a worker', `${d1782['V-6']?.need} | ${recommended(d1782['V-6'])}`,
+  'PR #2815 is a draft, and its code review at its head did not finish: it left 1 part of the review that did not run. Review #2815 at its head; the next pass then picks it up. | done');
+t('DS-1782 AC2 a record naming no commit is not garbled', d1782['V-7']?.need,
+  'PR #2816 is a draft, and its newest review is for a commit desk cannot read, not its head. Review #2816 at its head; the next pass then picks it up.');
+t('DS-1782 the verdict is judged by the repo\'s Clean review verdict row: P2s it leaves out read as clean', `${d1782['W-1']?.need} | ${recommended(d1782['W-1'])}`,
+  'PR #2817 is a draft, and its review at its head is clean. Nothing is needed from you for it; the next pass takes it out of draft once nothing else holds it. | done');
+
 // ---- An open PR takes the person's instruction for a worker on it; a merged or closed one says why not.
 const readyPr = (pr, extra = {}) => { const d = draftPr(pr, passed); return { ...d, ...extra, pr_status: { ...d.pr_status, isDraft: false } }; };
 // ---- DS-513: a ready PR stuck on gaps only the person can settle takes their call, as a draft does.
@@ -1201,6 +1247,47 @@ ghCalls.length = 0;
 const part = N.record({ word: 'fb1521', ticket: 'F-5', action: 'accept', reads: fbReads({ threads: { threads: [], err: '' } }) });
 t('DS-1521 AC2 accept on findings of which GitHub shows only some open names the one it did not post on', `${part.ok} ${ghCalls.length} ${/Not posted on src\/c\.ts:3 "P1 one; and two": GitHub shows no open thread matching it now/.test(part.line)}`, 'true 1 true');
 t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521 F-3: sent its 2 findings to a worker on PR #100 for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.');
+
+// ---- DS-1781 AC3: F-3 was at its fix-try limit (its own feedback route is stuck there); the person's
+// `fix` above requeued it, and the next pass spawns that try rather than recording it stuck again.
+{
+  const FT = await import('../desk/bin/fix-tries.mjs');
+  const { decidePrStatus } = await import('../desk/bin/pass/pr-status.mjs');
+  const { decideSpawn } = await import('../desk/bin/pass/spawn-loop.mjs');
+  const { readyToStart } = await import('../desk/bin/pass/shared.mjs');
+  const { applyFix } = await import('../desk/bin/pass/fix-tries-run.mjs');
+  const before = greenPr(100, { key: 'F-3', fix_tries: spentTries });
+  const threads = [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }];
+  t('DS-1781 AC3 before the fix, its own tries are spent: its feedback route is stuck', FT.feedbackFix(before, { pr: 100, head: 'h100', threads }).call, 'stuck');
+  // Each decision driven with `answer` giving back what its handler would.
+  const drive = (steps, answer) => { const acts = []; for (let r = steps.next(); !r.done; r = steps.next(answer(r.value))) acts.push(r.value); return acts; };
+  const prActs = drive(decidePrStatus({ tickets: { 'F-3': f3 }, dry: false, passAt: minsAgo(0), base: 'main', gate: { required: [], advisory: [] },
+    openPrs: () => [{ number: 100, headRefName: f3.branch ?? 'fix/F-3', baseRefName: 'main', title: 'F-3: fix' }] }), (a) => (a.type === 'read-pr' ? { ...f3.pr_status, pr: 100 } : undefined));
+  t('DS-1781 AC3 the next pass\'s PR status step neither finishes its try, adopts it nor lists its PR for the fix tries',
+    JSON.stringify([prActs.filter((a) => ['fix-finished', 'adopt'].includes(a.type)).length, prActs.at(-1).undrafted.length]), '[0,0]');
+  t('DS-1781 AC3 it is ready to start, with the person\'s try on it', `${readyToStart(f3)} ${FT.personUnstarted(f3.fix)}`, 'true true');
+  const reads = { 'file-budget': false, 'fix-try-stale': false, shipped: null, fresh: false, placement: null, 'rows-needed': null, busy: null, 'lock-queue': false,
+    'claim-upload': { ok: true, up: null }, 'read-repos': [], login: { login: { name: 'a' }, vars: {}, row: 'login=null', line: '' },
+    setup: { wt: '/wt/F-3', kept: true, renamed: '', ok: true, exitOk: true, out: '', retried: '' } };
+  const spawnActs = drive(decideSpawn({ t: f3, at: minsAgo(0), dry: false, stop: false, attempts: 0, slots: 2, cloudAttempts: 0, cloudSlots: 0, cloudRunning: 0, cloudLimit: 0, cloudHeld: false,
+    rerun: false, resume: false, handoff: false, dbDown: false, dbUp: false, fetchLimit: '60' }), (a) => (Object.hasOwn(reads, a.type) ? reads[a.type] : undefined));
+  t('DS-1781 AC3 and the spawn starts its worker', `${spawnActs.at(-1).type} ${spawnActs.at(-1).how}`, 'start local');
+  // A pass that read F-3 before the record, and reaches its fix tries after it, writes no stuck over it.
+  const log = [];
+  const ctx = { PASS_AT: minsAgo(0), out: [], queue: () => queueOf('fb1521'), q: (...a) => log.push(a), sayWait: (...a) => log.push(a) };
+  applyFix(ctx, before, 100, 'h100', FT.feedbackFix(before, { pr: 100, head: 'h100', threads }));
+  t('DS-1781 AC1 a pass that read it before the fix leaves it to the try, recording no stuck', `${log.length} ${/left to the fix try queued for it/.test(ctx.out[0])}`, '0 true');
+}
+// DS-1781 AC2: a person's try the queue does not read back as sent is said so, with why.
+{
+  const { notQueued } = await import('../desk/bin/fix-tries.mjs');
+  const sent = { kind: 'feedback', person: true };
+  t('DS-1781 AC2 triaged with the try on it, it is sent', notQueued({ state: 'triaged', fix: sent }, sent), null);
+  t('DS-1781 AC2 parked behind a blocker, it says what holds it', notQueued({ state: 'parked', park: { question: 'held by orchestrator: blocked by F-9' }, fix: sent }, sent),
+    'the queue shows it parked after the requeue (held by orchestrator: blocked by F-9), so its worker starts only once that clears');
+  t('DS-1781 AC2 with the try finished, it is not sent', notQueued({ state: 'triaged', fix: { ...sent, finished: 'x' } }, sent), 'the queue shows a finished feedback try on it after the requeue, so no worker takes the one sent');
+  t('DS-1781 AC2 an unread queue is not taken as sent', /could not be read back/.test(notQueued(null, sent)), true);
+}
 
 // ---- DS-351 AC2: an epic admitted with no session waits on its drafted plan as one item, and its
 // children held behind it are not items of their own.
@@ -1843,7 +1930,9 @@ t('DS-415 desk-q shows each waiting PR as moving, naming the fix', `${ev1?.k} ${
 
 // AC3 and AC4 across every PR item any fixture repo lists.
 const prItems =N.collect().items.filter((i) => i.kind === 'pr' || /PR #\d+/.test(i.need));
-t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
+// Bar a draft's off-head review, which names both its commits (DS-1782 AC2, needs-you-draft.mjs offHeadNeed).
+const OFF_HEAD_NEED = /its newest review is for (?:commit [0-9a-f]{7}|a commit desk cannot read), not its head(?: [0-9a-f]{7})?\./;
+t('DS-378 AC3 no PR item names a commit SHA, a fix try or a review verdict', prItems.filter((i) => /\b[0-9a-f]{7,40}\b|fix tr(y|ies)|verdict readable/i.test(i.need.replace(OFF_HEAD_NEED, ''))).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 t('DS-378 AC4 every PR item says what is wrong, then what to do and what happens next', prItems.filter((i) => i.kind === 'pr' && !/^PR #\d+[^]*\. [A-Z][^]*; [^]*?\.(?: \([^]*\))?$/.test(i.need)).map((i) => `${i.t.key}: ${i.need}`).join(' | '), '');
 // AC1: done on a PR still open says so, and the item comes back with that note.
 onGitHub(141, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: sha(141) });
@@ -5531,8 +5620,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('hold1462', { port: 4962, beat: 1, supervised: true, tickets: { 'D-1': { state: 'triaged', lane: 'A' } } });
   put('calm1462', { port: 4963, beat: 1, supervised: true, tickets: { 'C-1': { state: 'triaged', lane: 'A' } } });
   const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  // Dated from Date.now(), the collector's clock: NOW ages by however long the suite has run.
+  const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
   const health = (name, mins) => writeFileSync(join(stateOf(name), 'health.json'), JSON.stringify({
-    at: minsAgo(0), failing: ['database'], holding: ['database'], since: { database: minsAgo(mins) },
+    at: ago(0), failing: ['database'], holding: ['database'], since: { database: ago(mins) },
     results: { database: { ok: false, why: 'docker not found', tried: ['docker did not answer (docker not found), and Docker Desktop.exe was not found under /win/c/ to start it'] } },
     fixes: { database: 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers' } }));
   const items = (w) => N.collect({ word: w }).items.filter((i) => i.kind === 'repo-stalled');
@@ -5549,7 +5640,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1462 desk-q counts it', N.needsCount(standing()).items.some((i) => i.item?.kind === 'repo-stalled' || i.kind === 'repo-stalled'), true);
   const done = N.record({ word: 'hold1462', ticket: 'repo-stalled', action: 'done' });
   t('DS-1462 done records nothing and says what clears it', `${done.ok} ${/goes once what stopped the batch clears/.test(done.line)} ${items('hold1462').length}`, 'true true 1');
-  writeFileSync(join(stateOf('hold1462'), 'health.json'), JSON.stringify({ at: minsAgo(0), failing: [], holding: [], results: {} }));
+  writeFileSync(join(stateOf('hold1462'), 'health.json'), JSON.stringify({ at: ago(0), failing: [], holding: [], results: {} }));
   t('DS-1462 once the check passes, it goes', items('hold1462').length, 0);
 }
 

@@ -46,7 +46,8 @@ needs-you would show the batch stalled) it tells the session's next turn to re-a
 the threshold (the ticket's raised one where the pass raised it, else its `handoff-threshold` lever
 value where its pin has one, on both windows), once the context has also grown 30,000 tokens since
 the session started (`DESK_HANDOFF_MIN_GROWTH` overrides it), from Stage 3 on, it has the worker write its handoff briefing and end its session, and the next pass
-starts a fresh worker at the same stage.
+starts a fresh worker at the same stage, unless it records the ticket done on its own PR, where the
+PR's fix tries or the merge take it, or a hold keeps it waiting for a slot.
 
 With `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` set in Claude Code's environment (a percentage from 1 to 100
 under `env` in `~/.claude/settings.json`; `install.sh` offers to set it at 55 and keeps a value

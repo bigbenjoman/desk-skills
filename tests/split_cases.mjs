@@ -27,6 +27,8 @@ export const SPLITS = [
       ['DS-875', 'Then **Read the `CONFIG` file**.', 1], // read by section through desk-env show, never whole
       ['DS-1294', 'Only two steps change anything on disk: the sweep (the tracker) and worktrees.', 1], // finished design refs on origin are a third (3b)
       ['DS-1294', 'CLEANUP PLAN — awaiting approval', 1], // the plan gained a design refs row
+      ['PR-2857', 'removal always shows the list first, even at `yes`', 1], // worktree-remove yes removes SAFE rows once the agent's checks pass
+      ['PR-2857', 'One table, everything proposed, then wait:', 1], // SAFE rows removed at yes stay in the table, marked [removed]
     ],
   },
   {
@@ -318,6 +320,7 @@ export const SPLITS = [
       // a saved design is published to its design ref, never committed on the ticket's branch
       ['DS-1292', '**A Claude Design canvas is saved into the repo (Stages 0–1).**', 1],
       ['DS-1292', 'Then, on the branch after Stage 1:', 1],
+      ['DS-1756', 'comments and search for it before posting', 1], // other desk comments carry the marker too, so the check matches the PR link
     ],
   },
   {

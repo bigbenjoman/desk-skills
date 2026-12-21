@@ -421,6 +421,12 @@ sleep 3; xb running; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; wai
 out=$(cat "$T/xbf.out")
 check "DS-664 a ticket another batch starts while the pass waits for the borrow lock holds the file" \
   '! spawned XF-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XF-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
+# DS-1771 AC2: a pass that cannot take the borrow lock says why on its passes.jsonl line, not only in why idle.
+xb triaged; fbq xbk '1'; fbt XK-1 triaged src/big.ts
+: > "$T/xlockfile"
+out=$(DESK_LOCK_DIR="$T/xlockfile" node "$B/pass.mjs" 2>&1)
+check "DS-1771 AC2 a pass that cannot take the borrow lock records why on its passes.jsonl line" \
+  '! spawned XK-1 && tail -n 1 "$T/state-xbk/passes.jsonl" | jq -e ".borrow_lock | startswith(\"the borrow lock $T/xlockfile/desk-borrow-\")" >/dev/null'
 # DS-1411 AC5: XO-1 handed off in XB-1 fills its place only while it could start there.
 xh(){ printf '{%s"tickets":{"XO-1":{"key":"XO-1","state":"triaged","handoff":"pending"%s}}}\n' "${1:-}" "${2:-}" > "$XBQ/queue.json"; }
 xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbg '1'; fbt XG-1 triaged src/big.ts

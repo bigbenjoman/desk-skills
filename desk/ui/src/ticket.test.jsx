@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
+import { VisitState } from './kept.js';
 import { NO_FILES, NO_PR, PrTab, TicketPage, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
@@ -112,6 +113,20 @@ describe('the Overview tab', () => {
     for (const v of [DS676.worker.branch, DS676.worker.worktree, '4831', 'ben@studia.example', 'opus · effort high', DS676.worker.session_id]) expect(screen.getByText(v)).toBeTruthy();
   });
 
+  it('keeps the expanded file list when its history visit mounts again', async () => {
+    const files = Array.from({ length: 25 }, (_, i) => `src/file-${i}.js`);
+    const t = { ...DS676, files };
+    const get = vi.fn(async (url) => url === `/api/repos/${SNAP.repos[0].slug}/tickets/${t.key}` ? json(t) : json({}));
+    const entry = { values: {} };
+    const draw = () => <VisitState.Provider value={entry.values}><TicketPage path={`/t/desk-skills/${t.key}`} go={vi.fn()} snapshot={SNAP} get={get} routes={{}} /></VisitState.Provider>;
+    const first = render(draw());
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 5 more' }));
+    expect(screen.getByText('src/file-24.js')).toBeTruthy();
+    first.unmount();
+    render(draw());
+    expect(await screen.findByText('src/file-24.js')).toBeTruthy();
+  });
+
   it('AC4: a ticket with no listed files says the worker decides scope', async () => {
     open({ ...DS676, files: [] });
     await screen.findByText(DS676.title);
@@ -140,7 +155,8 @@ describe('the PR & CI tab', () => {
     expect(window.desk.openExternal).toHaveBeenCalledWith(job);
     get.mockImplementation(async (url) => (url.endsWith('/jobs/9/log') ? json({ job: '9', lines: ['line 1', 'line 2'], as_of: at(10, 7) }) : json(pr)));
     fireEvent.click(screen.getByRole('button', { name: 'install' }));
-    expect((await screen.findByText(/the last 2 lines/)).textContent).toBe('As of 10:07 · the last 2 lines');
+    // The shared AsOf stamp, "◌" once past its freshness window (DS-1732 AC5).
+    expect((await screen.findByText(/the last 2 lines/)).closest('[data-as-of]').textContent).toMatch(/^(◌ )?As of 10:07· the last 2 lines$/);
   });
 });
 
@@ -166,7 +182,7 @@ describe('the Jira tab', () => {
     expect(document.querySelector('[data-jira-description]').textContent).toBe('Totals are off by a penny. See SV-3801.');
     expect([...document.querySelectorAll('[data-jira-comment]')].map((c) => c.textContent.split(' ')[1])).toEqual(['9', '8', '7', '6', '5']);
     expect(screen.getByText('The last 5 of 8 comments. Open in Jira for the rest.')).toBeTruthy();
-    expect(screen.getByText(/^As of 10:07/)).toBeTruthy();
+    expect(screen.getByText(/◌ As of 10:07/)).toBeTruthy();
     fireEvent.click(within(tab()).getByRole('button', { name: 'Open in Jira' }));
     expect(window.desk.openExternal).toHaveBeenCalledWith(READ.issue.url);
     fireEvent.click(screen.getByText('SV-3801'));
@@ -201,11 +217,11 @@ describe('the Jira tab', () => {
 
   it('a failed read can be tried again from the tab', async () => {
     let n = 0;
-    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try Refresh in a minute." };
+    const down = { state: 'error', text: "Jira isn't answering, so SV-3844 can't be read. Try again in a minute." };
     const { get } = open(SV, { path, jira: READ });
     get.mockImplementation(async (url) => (url.endsWith('/jira') ? json(n++ ? READ : down) : json(SV)));
-    expect((await screen.findByRole('alert')).textContent).toBe(down.text);
-    fireEvent.click(within(tab()).getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(`${down.text} Try again`);
+    fireEvent.click(within(tab()).getByRole('button', { name: 'Try again' }));
     expect((await screen.findByText('In Progress')).dataset.jiraStatus).toBe('');
   });
 

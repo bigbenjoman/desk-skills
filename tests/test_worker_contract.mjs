@@ -200,6 +200,36 @@ t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.inc
   t('DS-839 AC1 Stage 8 puts a comment it may not post in the park file\'s approve', read('worker-contract-stage-8.md').replace(/\s+/g, ' ').includes('write the park file with the same body as its `approve`'), true);
 }
 
+// DS-1651: a worker with no per-ticket database goes on to its draft PR and parks after it, on CI's
+// integration run, rather than parking at Stage 4 before a review or PR exists.
+{
+  const s4 = read('worker-contract-stage-4.md').replace(/\s+/g, ' ');
+  t('DS-1651 a blank database does not park at Stage 4', s4.includes('**With a blank database, a suite that needs one does not park you here**'), true);
+  t('DS-1651 CI\'s required check is the evidence in the PR\'s Testing', s4.includes('`not run locally: no per-ticket database; CI\'s "<check>" covers it` (a §4 Required checks item) in the PR\'s Testing'), true);
+  t('DS-1651 it parks last, after the draft PR, clearing on the CI check', s4.includes('open your draft PR, finish the rest and **park last**: `AUTOPILOT_PARK_CLEARS_WHEN: check "<check>" on pr <n> passes`'), true);
+  t('DS-1651 with no required check running the suite, it parks at Stage 4', s4.includes('With no such check, park here naming the suite.'), true);
+  t('DS-1651 the old park-before-PR rule is gone', s4.includes('a suite that needs one is a park naming the suite, not a skip'), false);
+}
+
+// Other desk comments (a priority note) carry the bare marker, so Stage 8 skips its comment only
+// where one carries the marker and the PR link, as desk-jira's Idempotency does.
+{
+  const flat = (s) => s.replace(/\s+/g, ' ');
+  const stage8 = flat(read('worker-contract-stage-8.md'));
+  const jira = flat(readFileSync(join(root, 'skills/desk-jira/SKILL.md'), 'utf8'));
+  const style = flat(readFileSync(join(root, 'skills/desk-ticket/references/desk-ticket-working-style.md'), 'utf8'));
+  const ticket = flat(readFileSync(join(root, 'skills/desk-ticket/SKILL.md'), 'utf8'));
+  t('DS-1756 AC1 and AC3 Stage 8 skips only a comment carrying both the marker and the PR link',
+    stage8.includes('skip only if one carries both the `<TICKET>/desk-ticket` marker and your PR\'s link'), true);
+  t('DS-1756 AC4 Stage 8 writes the marker as the working style does, with no parentheses a search would miss',
+    [stage8.includes('(<TICKET>/desk-ticket)'), style.includes('Then the `<TICKET>/desk-ticket` marker.')].join(' '), 'false true');
+  t('DS-1756 AC2 and the marker alone is not the Stage 8 comment', stage8.includes('the marker alone is not this comment'), true);
+  t('DS-1756 negative control: no Stage 8 check skips on the marker alone', stage8.includes('skip if the `(<TICKET>/desk-ticket)` marker is already there'), false);
+  t('DS-1756 AC4 desk-jira, the working style and desk-ticket all match the PR link with the marker',
+    [jira.includes('Skip the comment if one already carries the PR link'), style.includes('skips only a comment with both the marker and the same PR link'),
+      ticket.includes('search for it with the PR link before posting')].join(' '), 'true true true');
+}
+
 // AC4: each heading and paragraph of the contract before the split is in exactly one of the new
 // files, word for word: the static stage's check (tests/split_cases.mjs).
 

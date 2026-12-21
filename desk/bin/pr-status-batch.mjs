@@ -75,7 +75,7 @@ export function viewOf(node) {
   const contexts = commit?.statusCheckRollup?.contexts?.nodes;
   return {
     state: node.state, url: node.url ?? '', mergedAt: node.mergedAt ?? null, isDraft: !!node.isDraft, reviewDecision: node.reviewDecision ?? '',
-    reviews: (node.reviews?.nodes ?? []).map((r) => ({ id: r.id ?? '', author: { login: r.author?.login ?? '' }, body: r.body ?? '', state: r.state ?? '',
+    reviews: (node.reviews?.nodes ?? []).map((r) => ({ id: r.id ?? '', author: { login: r.author?.login ?? '' }, authorAssociation: r.authorAssociation ?? '', body: r.body ?? '', state: r.state ?? '',
       submittedAt: r.submittedAt ?? null, commit: { oid: r.commit?.oid ?? '' } })),
     mergeable: node.mergeable ?? '', mergeStateStatus: node.mergeStateStatus ?? '', headRefOid: node.headRefOid ?? '', headRefName: node.headRefName ?? '',
     baseRefName: node.baseRefName ?? '', baseRefOid: node.baseRefOid ?? '', author: { login: loginOf(node.author) },

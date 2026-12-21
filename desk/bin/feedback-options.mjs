@@ -226,8 +226,8 @@ export function pickFindings(findings, text, { needsText }) {
 // from GitHub: fix, reply, accept or hand. Its findings are first matched with the PR's open threads
 // now: a thread finding by its id, else its text; one whose thread is resolved since is left out, and a
 // review body's finding has no thread. ctx: { r (its batch), t (the ticket), repo (owner/name), reads
-// (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null or why it was refused,
-// queued() -> the ticket's queue record now, waitOn(login) -> where it was put off, dropCache() }.
+// (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null once the queue
+// reads it back sent, or why not, waitOn(login) -> where it was put off, dropCache() }.
 // The findings a pick named that GitHub shows no open thread for, said rather than passed over.
 const unmatched = (missed) => (missed?.length ? ` Not posted on ${missed.map(findingText).join('; ')}: GitHub shows no open thread matching ${missed.length === 1 ? 'it' : 'them'} now (resolved, or its text changed).` : '');
 
@@ -279,11 +279,10 @@ export function feedbackAnswer(verb, text, item, ctx) {
     if (l.error) return say(false, l.error);
     const fix = personFeedbackFix(t, { pr, head: t.pr_status?.head, threads: l.findings, external: t.fix?.kind === 'feedback' ? t.fix.external ?? null : null });
     if (!fix) return say(false, `GitHub shows no open thread matching PR #${pr}'s findings now (resolved, or their text changed), so nothing was sent; the next pass reads the PR again.`);
+    // send reads the queue back: null only where the ticket is triaged with this try on it, unfinished.
     const no = ctx.send(fix);
-    if (no) return say(false, no);
-    const back = ctx.queued();
-    const shows = back?.fix?.kind === 'feedback' && back.fix.person ? `the queue shows its feedback try recorded and the ticket requeued, ${back.state}` : 'requeued';
-    return say(true, `sent ${l.findings.length === 1 ? 'its finding' : `its ${l.findings.length} findings`} to a worker on PR #${pr} for one more try (${shows}); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.${unmatched(l.missed)}`);
+    if (no) return say(false, `its findings were not sent to a worker on PR #${pr} as asked: ${no}`);
+    return say(true, `sent ${l.findings.length === 1 ? 'its finding' : `its ${l.findings.length} findings`} to a worker on PR #${pr} for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.${unmatched(l.missed)}`);
   }
   // reply "<text>" posts the person's words, accept the accepted-as-built reply, on the findings picked.
   const needsText = verb === 'reply';

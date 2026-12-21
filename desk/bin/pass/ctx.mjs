@@ -69,7 +69,13 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
   let Q, fresh;
   // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
-  // pass by pass/start-login.mjs. `cloudAttempts` is the cloud slots the spawn loop has taken and
+  // pass by pass/start-login.mjs, and `loginHeld` that stall again where the person set it on purpose (a
+  // login set off, a subscription waiting at its usage limit), else null. `loginRefused` is the tickets the
+  // spawn loop stopped at the login step this pass, for `noLoginWhy`, and `heldKeys` those a start waited on
+  // `loginHeld` for (`heldBy`). `loginHeldRec()` is the pass record's `login_held`: that hold and the tickets
+  // it refused a new session, else null, which the promised-flow checks read as the cause of a spawn not
+  // started (promises.mjs spawnHeld). A ticket the login step stopped counts only while the stall said is
+  // that hold: an accident said first leaves its tickets out. `cloudAttempts` is the cloud slots the spawn loop has taken and
   // `cloudSpawned` the cloud sessions started this pass, and `cloudModeRefused` why a start the CLI
   // refused the Auto permission mode on failed this pass (pass/start-cloud.mjs), or null. `uploadedThisPass` is
   // the tickets whose screenshots this pass has put to the upload queue or recorded, `pumpedThisPass` the
@@ -79,9 +85,17 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    repoCheck: null, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
+    loginHeldRec() {
+      if (!this.loginHeld) return null;
+      const stopped = this.noLoginWhy === this.loginHeld ? this.loginRefused : [];
+      return { why: this.loginHeld, tickets: [...new Set([...stopped, ...this.heldKeys])] };
+    },
+    // A start that waits for `why` (limitPreflight's wait, a resume's subscription limit) counts the
+    // ticket among those the login hold refused, where `why` is that hold; any other wait is not one.
+    heldBy(key, why) { if (why && why === this.loginHeld) this.heldKeys.push(key); },
   };
 }
