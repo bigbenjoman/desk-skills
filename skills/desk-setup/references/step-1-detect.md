@@ -529,6 +529,9 @@ How to turn what you find into rows:
 - **Env files.** The `.env*` files the primary checkout has that a fresh worktree lacks
   (`git -C <root> ls-files --others --ignored --exclude-standard | grep -E '(^|/)\.env'`). Names
   only; never read them.
+- **Env placeholder prefixes.** Propose the default, `` `dummy` `placeholder` `test_` ``: a key-named
+  variable whose value starts with one is kept in a worktree's copy. Add another only where the user
+  names it or a tracked `.env.example` shows it (`` `changeme` ``). `none` keeps no placeholder.
 - **Test sign-in.** Always ask, once per app a §4 Dev server item names, the second app of a
   monorepo included: propose one item per app in the Dev server form, `` `<dir>: <email>` `` (bare
   for the root), e.g. `` `apps/portal/apps/web: <email>` ``, and say what the user must hold: an
