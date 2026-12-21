@@ -46,7 +46,7 @@ export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin
   const still = held && !freeSince(reading(repoLogin), prev.since)
     ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
   const walk = fallback.on && fallback.order.length && applies && (stored || pausedHere || still)
-    ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
+    ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin), goConfig: E.parseConfig() })
     : null;
   return { fallback, applies, prev, still, walk };
 }
