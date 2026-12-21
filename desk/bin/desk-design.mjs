@@ -1633,6 +1633,9 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
     .filter((e) => e.path.startsWith(`${relGit}/`));
   let tracked = listed.map((e) => e.path.slice(relGit.length + 1));
   let shadowed = null;
+  // Marked only once the ref is unpacked: a ref whose blobs cannot be read leaves the copy unmarked, so
+  // the next setup tries again rather than taking the stale files for the ref's.
+  const mark = (paths) => gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${paths.join('\0')}\0` });
   if (tracked.includes('source.json')) {
     const left = { state: 'tracked', path: `${rel}/`, ref: refName };
     if (!shadow) return left;
@@ -1643,9 +1646,9 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
       const mine = new Set(tracked);
       if (keptFiles(dest).files.some((f) => !mine.has(f.split(sep).join('/')))) return left;
       if (treeOf(root, dest).tree === gitOut(root, ['rev-parse', `${refName}^{tree}`])) return left;
-      gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${listed.map((e) => e.path).join('\0')}\0` });
       exclude();
       const files = unpackTree(root, refName, dest);
+      mark(listed.map((e) => e.path));
       return { state: 'fetched', path: `${rel}/`, ref: refName, files, shadowed: head, version: sourceAt(root, refName)?.version ?? null };
     }
     shadowed = head;
@@ -1671,11 +1674,11 @@ export function unpackDesign(root, dir, name, { shadow = false } = {}) {
   }
   if (stale.length) {
     shadowed = headTree();
-    gitRaw(root, ['update-index', '-z', '--skip-worktree', '--stdin'], { input: `${stale.map((f) => `${relGit}/${f}`).join('\0')}\0` });
     for (const f of stale) keep.delete(f);
   }
   exclude();
   const files = unpackTree(root, refName, dest, keep);
+  if (stale.length) mark(stale.map((f) => `${relGit}/${f}`));
   return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept(), version: sourceAt(root, refName)?.version ?? null };
 }
 

@@ -879,6 +879,15 @@ t('DS-1291 AC6 prepare: screens already of its version are not rendered again', 
     git(nRoot, 'add', '-f', '-A'); git(nRoot, 'commit', '-q', '-m', 'an old tracked copy with no source.json');
     const nTree = git(nRoot, 'rev-parse', `HEAD:${DIR}/DS-1300`).trim();
     const flags = () => git(nRoot, 'ls-files', '-v', '--', `${DIR}/DS-1300/`).trim().split('\n').filter((l) => l[0] === 'S').map((l) => l.slice(2 + DIR.length + '/DS-1300/'.length)).sort().join();
+    // A ref whose blob this clone cannot read leaves the copy as it was, unmarked, so a later setup shadows it.
+    const blob = git(nRoot, 'rev-parse', `refs/desk/designs/DS-1300:${staleFile}`).trim();
+    const goodRef = git(nRoot, 'rev-parse', 'refs/desk/designs/DS-1300').trim();
+    const lost = blob.replace(/^./, (c) => (c === '0' ? '1' : '0'));
+    const badTree = execFileSync('git', ['-C', nRoot, 'mktree', '--missing'], { input: `100644 blob ${lost}\tsource.json\n100644 blob ${lost}\tcanvas.json\n`, encoding: 'utf8' }).trim();
+    git(nRoot, 'update-ref', 'refs/desk/designs/DS-1300', git(nRoot, 'commit-tree', badTree, '-p', goodRef, '-m', 'a version with a lost blob').trim());
+    const lostSaid = throws(() => unpackDesign(nRoot, DIR, 'DS-1300', { shadow: true }));
+    t('DS-1804 a ref that cannot be read: the tracked copy stays as it was, unmarked', `${/left as it was/.test(lostSaid)} [${flags()}] ${read(join(nDir, staleFile))}`, 'true [] <h1>stale copy</h1>');
+    git(nRoot, 'update-ref', 'refs/desk/designs/DS-1300', goodRef);
     const nRenders = [];
     const go = () => prepare(hIssue, { root: nRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, nRoot, DIR), renderDir: (abs) => { nRenders.push(abs); return okRender(abs); } });
     const isRef = () => files(refDir).filter((f) => f !== 'README.md').every((f) => existsSync(join(nDir, f)) && readFileSync(join(refDir, f)).equals(readFileSync(join(nDir, f))));
