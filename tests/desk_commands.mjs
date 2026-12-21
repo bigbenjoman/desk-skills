@@ -14,6 +14,7 @@ export const COMMANDS = Object.freeze({
   'accept-gaps.mjs': { measure: W },
   'admission.mjs': { judge: W, watch: W, pool: R, grant: W, express: W },
   'adopted-move.mjs': { '': W },
+  'allowance-runs.mjs': { '': R },
   'answer.mjs': { '': W },
   'ask-gate.mjs': { unreviewed: R, review: W },
   'ask-ledger.mjs': { '': R },

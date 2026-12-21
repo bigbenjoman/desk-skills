@@ -244,6 +244,22 @@ export function fullUntilOf(raw) {
   const until = m ? Date.parse(m[2]) : NaN;
   return m && Number.isFinite(until) ? { login: m[1], until } : null;
 }
+// The subscription accounts another computer also spends (allowance-runs.mjs): `<account>[ until
+// <YYYY-MM-DD>]`, comma-separated, or off. A run on one before its date has a window reading that moves
+// for both computers.  -> { accounts: [{ account, until (ms, or null for no end) }], problem }
+export const SHARED_ACCOUNTS_KEY = 'shared-accounts';
+export function sharedAccountsOf(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || v === 'off') return { accounts: [], problem: null };
+  const accounts = [];
+  for (const part of v.split(',').map((s) => s.trim())) {
+    const m = /^(\S+)(?:\s+until\s+(\d{4}-\d{2}-\d{2}))?$/.exec(part);
+    const until = m?.[2] ? Date.parse(`${m[2]}T00:00:00Z`) : null;
+    if (!m || (m[2] && !Number.isFinite(until))) return { accounts: [], problem: `\`${SHARED_ACCOUNTS_KEY}\` is "${v}": want <account>[ until <YYYY-MM-DD>], comma-separated, or off` };
+    accounts.push({ account: m[1].toLowerCase(), until });
+  }
+  return { accounts, problem: null };
+}
 const BENCH_RULES = Object.freeze({
   [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
     why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
@@ -257,6 +273,8 @@ const BENCH_RULES = Object.freeze({
     why: 'preview builds one Vercel team may run at once, read by desk-env lease; set by its user' },
   [FULL_UNTIL_KEY]: { text: true, problem: (v) => (v === 'off' || fullUntilOf(v) ? null : `\`${FULL_UNTIL_KEY}\` is "${v}": want <login> <ISO time>, or off`),
     why: 'the Claude login new work keeps starting on up to 100% of its window, past its usage pacing, until that time; desk-q\'s f on Usage sets it to the login\'s weekly reset and ends it; off when unset' },
+  [SHARED_ACCOUNTS_KEY]: { text: true, problem: (v) => sharedAccountsOf(v).problem,
+    why: 'the subscription accounts another computer also spends, each with the date pooling ends if it does: the allowance report (allowance-runs.mjs) counts a run on one before that date as unknown; off when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
     why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
