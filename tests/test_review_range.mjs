@@ -279,23 +279,26 @@ function repo() {
 // signal that killed it, or its exit status when it printed nothing.
 {
   const r = repo()
-  r.commit('a.txt', 'a\n'); const A = r.commit('b.txt', 'b\n')
+  r.commit('a.txt', `${'a'.repeat(1 << 20)}\n`); const A = r.commit('b.txt', 'b\n')
   r.onMain('upstream.txt', 'u\n')
   r.git('rebase', '-q', 'main')
   r.commit('fix.txt', 'fix\n')
   const message = async (f) => { try { await f(); return '' } catch (e) { return e.message } }
   t('a buffer overflow is named ENOBUFS', /: ENOBUFS, git wrote more than this tool buffers$/.test(await message(() => r.range(A, { maxBuffer: 8 }))), true)
 
-  // A git that stands in for the real one on `git log` alone: killed, or failed without a word.
+  // A git that stands in for the real one on `git log`, killed or failed without a word, or on
+  // `git patch-id`, gone before a late `git log` writes the megabyte of patches it was to read.
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
   const shim = join(T, 'shim')
   mkdirSync(shim)
-  writeFileSync(join(shim, 'git'), `#!/bin/sh\ncase "$1:$FAKE_GIT_LOG" in log:kill) kill -KILL $$ ;; log:exit) exit 3 ;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 })
-  const cli = (mode) => spawnSync(process.execPath, [SCRIPT, A, '--base', 'main'], { cwd: r.dir, encoding: 'utf8', env: { ...process.env, PATH: `${shim}:${process.env.PATH}`, FAKE_GIT_LOG: mode } })
+  writeFileSync(join(shim, 'git'), `#!/bin/sh\ncase "$1:$FAKE_GIT" in log:kill) kill -KILL $$ ;; log:exit) exit 3 ;; log:id-gone) sleep 1 ;; patch-id:id-gone) exit 4 ;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 })
+  const cli = (mode) => spawnSync(process.execPath, [SCRIPT, A, '--base', 'main'], { cwd: r.dir, encoding: 'utf8', timeout: 30000, env: { ...process.env, PATH: `${shim}:${process.env.PATH}`, FAKE_GIT: mode } })
   const killed = cli('kill')
   t('cli: git log killed names the signal, exit 2', [killed.status, killed.stderr], [2, "review-range.mjs: cannot read the branch's patches: git was killed by SIGKILL\n"])
   const silent = cli('exit')
   t('cli: git log failing with no message names its status, exit 2', [silent.status, silent.stderr], [2, "review-range.mjs: cannot read the branch's patches: git exited 3\n"])
+  const idGone = cli('id-gone')
+  t('cli: git patch-id gone early ends the run with its status, never a wait on git log, exit 2', [idGone.status, idGone.stderr], [2, 'review-range.mjs: git patch-id failed: git exited 4\n'])
   t('cli: the stand-in git leaves a working run alone', JSON.parse(cli('').stdout || '{}').kind, 'rebase')
 }
 

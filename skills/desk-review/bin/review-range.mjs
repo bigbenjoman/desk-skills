@@ -195,8 +195,11 @@ async function patchIds(shas, cwd) {
   if (!shas.length) return ids
   const log = stream(cwd, ['log', '-p', '--binary', '--no-walk=unsorted', '--format=commit %H', ...shas])
   const id = stream(cwd, ['patch-id', '--verbatim'], 'pipe')
-  // A patch-id that stops reading ends the log too, so neither waits on the other.
-  id.child.stdin.on('error', () => log.child.stdout.destroy())
+  // Either one ending ends the other, so neither waits on a pipe nobody reads or writes: a patch-id
+  // gone before the log's last byte stops the log, and a log that is gone closes patch-id's input.
+  id.child.stdin.on('error', () => {})
+  id.done.then(() => { if (!log.child.stdout.readableEnded) { log.child.stdout.destroy(); log.child.kill() } })
+  log.done.then(() => id.child.stdin.end())
   log.child.stdout.pipe(id.child.stdin)
   let stdout = ''
   id.child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
