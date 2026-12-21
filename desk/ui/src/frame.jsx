@@ -1,6 +1,6 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
