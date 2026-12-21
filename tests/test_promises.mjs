@@ -830,7 +830,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   // 25h after the shots were captured, as the false ask on 11 Dec was.
   const T25 = Date.parse('2026-12-11T18:57:00Z');
   const owed = one('pr-images', T25);
-  t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z']);
+  t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (no queue holds SV-1682, so no pass uploads them)']);
   // A shot the pass settled without a link (an identical pair, one no cell names): the ticket's queue, live or archived, records images_uploaded.
   const SQ = join(D, 'queue'), sctx = { ...dctx, dirs: { ...dctx.dirs, queue: SQ } };
   mkdirSync(join(SQ, 'batches', 'b1'), { recursive: true });
@@ -852,11 +852,34 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   queue(join(SQ, 'queue.json'), {});
   queue(join(SQ, 'batches', 'b1', 'queue.json'), sv({ state: 'running' }));
   t('DS-1592 AC2 and so it does when it is live in another queue', prImages(), 'never');
+  queue(join(SQ, 'batches', 'b1', 'queue.json'), {});
+  // DS-1821 AC2: the owed call names its ticket, its PR and what keeps the upload back.
+  const owedFor = (fields, { body = null, jobs = [] } = {}) => {
+    queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700, ...fields }));
+    const gh = (a) => (a[1] === 'list' ? [svPr] : a[1] === 'view' && body != null ? { body } : null);
+    const r = check([flow('pr-images')], { ...sctx, gh, uploads: () => jobs }, T25)[0];
+    return [r.state, r.calls?.map((c) => `${c.key} #${c.pr}: ${c.why}`)];
+  };
+  t('DS-1821 AC2 a parked ticket whose PR body has no cell for them says so',
+    owedFor({}, { body: 'no cells' }), ['never', ['SV-1682 #1700: PR #1700\'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them']]);
+  t('DS-1821 AC2 one whose body still has their cell names its state',
+    owedFor({}, { body: '_drag after-1.png_' }), ['never', ['SV-1682 #1700: it is parked, and no upload of them is recorded']]);
+  t('DS-1821 AC2 a crashed upload names the log its output is in',
+    owedFor({ upload_crash: { pr: 1700, tries: 2 } }), ['never', ['SV-1682 #1700: its upload to PR #1700 crashed (2 of its tries spent), its output kept in <state>/images/SV-1682.upload.log']]);
+  t('DS-1821 AC2 a job in the machine\'s upload queue is named as waiting there',
+    owedFor({}, { jobs: [{ key: 'SV-1682', repo: 'o/r', pr: 1700 }] }), ['never', ['SV-1682 #1700: they wait in the machine\'s upload queue']]);
+  {
+    queue(join(SQ, 'queue.json'), sv({ state: 'parked', draft_pr: 1700 }));
+    const r = check([flow('pr-images')], { ...sctx, gh: (a) => (a[1] === 'list' ? [svPr] : { body: 'none' }), uploads: () => [] }, T25)[0];
+    t('DS-1821 AC2 the needs-you item names the ticket, its PR and the reason, not only the glob',
+      watchAskText(r, flow('pr-images'), 'f').includes('called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (PR #1700\'s body has no _drag <file>_ cell naming them'), true);
+  }
+  queue(join(SQ, 'queue.json'), {});
   rmSync(SQ, { recursive: true });
 
   // AC3: the ask names why the flow was due; a broken row with no due condition raises nothing.
   const asked = await raisedBy('pr-images', T25);
-  t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z, but it was called for')], [1, true]);
+  t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z: SV-1682\'s for PR #1700 (no queue holds SV-1682, so no pass uploads them), but it was called for')], [1, true]);
   t('DS-1592 AC3 a flow owed under its config names those conditions', check([flow('supervisor-pass')], dctx, T0 + 3 * H)[0].due, 'batches-run-by is supervisor, supervisor.json\'s idle is unset');
   t('DS-1592 AC3 a flow owed everywhere says so', check([flow('handoff-file')], dctx, T0)[0].due, 'desk promises it on every machine');
   const W = join(D, 'watch-no-due'), none = [];

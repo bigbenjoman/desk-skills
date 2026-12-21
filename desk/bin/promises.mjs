@@ -80,6 +80,7 @@ import {
   SCREENSHOT_FILE,
 } from './desk-env.mjs';
 import { jiraFor } from './desk-findings.mjs';
+import { dragFiles } from './evidence.mjs';
 import {
   lock,
   tryLock,
@@ -111,6 +112,7 @@ import {
   skippedShas,
   tagsPath,
 } from './upload-batches.mjs';
+import { readUploadQueue } from './upload-queue.mjs';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -502,22 +504,66 @@ function owedShots(ev, ctx) {
 // The most open PRs read: every one a repo holds open at once.
 const OPEN_PRS = 1000;
 
-// The newest owed screenshot an open PR can still take, as { at } (null when no open PR names the
-// ticket of any, so there is nothing left to upload it to), or { error }. A PR is the ticket's when its
-// branch or title names it (prNames).
+// The newest owed screenshot an open PR can still take, as { at, owed } (at null when no open PR names
+// the ticket of any, so there is nothing left to upload it to), or { error }. A PR is the ticket's when
+// its branch or title names it (prNames). `owed` is each such ticket, newest first, as { key, pr, at,
+// shots }: its PR, its newest owed screenshot's time and those screenshots' file names.
 function liveShot(ev, ctx) {
   const byKey = new Map();
   for (const p of owedShots(ev, ctx)) byKey.set(basename(dirname(p)), [...(byKey.get(basename(dirname(p))) ?? []), p]);
-  if (!byKey.size) return { at: null };
+  if (!byKey.size) return { at: null, owed: [] };
   if (!ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
   const prs = (ctx.gh ?? ghJson)(['pr', 'list', '--repo', ctx.ghRepo, '--state', 'open', '--limit', String(OPEN_PRS), '--json', 'number,title,headRefName']);
   if (!Array.isArray(prs)) return { error: `GitHub did not answer for the PRs in ${ctx.ghRepo}` };
   let at = null;
+  const owed = [];
   for (const [key, shots] of byKey) {
-    if (!prs.some(prNames(key))) continue;
-    for (const t of shots.map(mtime)) if (t != null) at = Math.max(at ?? t, t);
+    const pr = prs.find(prNames(key));
+    if (!pr) continue;
+    const times = shots.map(mtime).filter((x) => x != null);
+    if (!times.length) continue;
+    owed.push({ key, pr: pr.number, at: Math.max(...times), shots: shots.map((p) => basename(p)) });
+    at = Math.max(at ?? -Infinity, ...times);
   }
-  return { at };
+  return { at, owed: owed.sort((a, b) => b.at - a.at) };
+}
+
+// Each queued ticket's record by key, from every queue in `queueDir` (standing or a batch's), a live
+// copy winning over an archived one.
+function queuedTickets(queueDir) {
+  const recs = new Map();
+  if (!queueDir) return recs;
+  for (const file of filesOf([join(queueDir, 'queue.json'), join(queueDir, 'batches/*/queue.json')])) {
+    const q = attachArchive(readQueueAt(file), file);
+    for (const [key, t] of Object.entries(everyTicket(q))) {
+      if (Object.hasOwn(q?.tickets ?? {}, key) || !recs.has(key)) recs.set(key, t);
+    }
+  }
+  return recs;
+}
+
+// Why owed ticket `o` (liveShot's) is not uploaded yet, in words for its needs-you item: what its queue
+// record, the machine's upload queue and its PR's body say keeps the pass from uploading it.
+function owedWhy(o, ctx, recs, jobs) {
+  const t = recs.get(o.key);
+  if (!t) return `no queue holds ${o.key}, so no pass uploads them`;
+  if (jobs.some((j) => j?.key === o.key && (!ctx.ghRepo || !j.repo || j.repo === ctx.ghRepo))) return 'they wait in the machine\'s upload queue';
+  const c = t.upload_crash;
+  if (c) return `its upload to PR #${c.pr} crashed (${c.tries ?? 1} of its tries spent), its output kept in <state>/images/${o.key}.upload.log`;
+  if (t.state === 'running') return 'its worker is still running';
+  const v = (ctx.gh ?? ghJson)(['pr', 'view', String(o.pr), '--repo', ctx.ghRepo, '--json', 'body']);
+  if (typeof v?.body === 'string' && !dragFiles(v.body).some((f) => o.shots.includes(f))) {
+    return `PR #${o.pr}'s body has no _drag <file>_ cell naming them, so the uploader has nowhere to place them`;
+  }
+  return `it is ${t.state ?? 'in its queue'}, and no upload of them is recorded`;
+}
+
+// The owed tickets' calls for a broken pr-images row: { key, pr, at, why } each.
+function owedCalls(owed, ctx) {
+  let jobs = [];
+  try { jobs = (ctx.uploads ?? (() => readUploadQueue().jobs))() ?? []; } catch { /* unread: not named as waiting */ }
+  const recs = queuedTickets(ctx.dirs.queue);
+  return owed.map((o) => ({ key: o.key, pr: o.pr, at: o.at, why: owedWhy(o, ctx, recs, jobs) }));
 }
 
 // The tickets whose screenshots the pass has settled: a queue in `queueDir`, standing or a batch's,
@@ -790,6 +836,7 @@ function rowsOf(flows, ctx, now) {
         if (waiting) return { ...base, ...seen, state: 'ok', why: waiting };
         hold = everyCallRefused(open, spawnWait);
       }
+      let shotCalls = null;
       if (f.trigger.uploaded) {
         const live = liveShot(f.trigger, ctx);
         if (live.error) return { ...base, ...seen, state: 'unread', why: live.error };
@@ -798,12 +845,15 @@ function rowsOf(flows, ctx, now) {
         const liveWait = dueYet(live.at);
         if (liveWait) return { ...base, ...seen, state: 'ok', why: liveWait };
         called = live.at;
+        // Each ticket still owed past the window, named with its PR and what keeps its upload back.
+        shotCalls = owedCalls(live.owed.filter((o) => !dueYet(o.at) && (e.at == null || o.at > e.at)), ctx);
       }
       const why = `called for ${spanWords(Math.max(0, now - called))} ago (${plainWords({ evidence: f.trigger })}), and no ${plainWords(f)} since`;
       // A spawn held on purpose names its hold as `held` too, so the report says each hold once (heldNotices).
       if (hold) return { ...base, ...seen, state: 'n/a', why: `${hold}, so ${f.trigger.green ? 'no merge is owed yet' : 'nothing has started for it'}: ${why}`, ...(f.spawns && onPurpose.has(hold) ? { held: hold } : {}) };
-      const calls = (unanswered ?? [{ at: called }]).map((c) => ({ ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}) }));
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}`, calls };
+      const calls = (shotCalls ?? unanswered ?? [{ at: called }]).map((c) => ({ ...(c.key ? { key: c.key } : {}), ...(c.pr != null ? { pr: Number(c.pr) } : {}), at: new Date(c.at).toISOString(), ...(c.unread ? { unread: true } : {}), ...(c.why ? { why: c.why } : {}) }));
+      const owedBy = shotCalls?.length ? `: ${shotCalls.map((c) => `${c.key}'s for PR #${c.pr} (${c.why})`).join('; ')}` : '';
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why, due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}${owedBy}`, calls };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${e.searched ?? evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
@@ -868,7 +918,7 @@ function raisedWords(r) {
   const x = r.raised_in;
   const where = x?.home === true ? 'desk\'s home repo' : x?.home === false ? 'another repo than desk\'s home repo' : 'a repo not known to be desk\'s home repo or another';
   if (x) out.push(`raised in ${where}${x.repo ? `, ${x.repo}` : ''}${x.state ? `, whose <state> is ${x.state}` : ''}`);
-  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => (c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at)).join(', ')}`);
+  if (r.calls?.length) out.push(`calls left unanswered: ${r.calls.map((c) => `${c.key ? `${c.key} ` : ''}${c.pr != null ? `PR #${c.pr} at ${c.at}${c.unread ? ' (GitHub did not answer for it)' : ''}` : c.at}${c.why ? ` (${c.why})` : ''}`).join(', ')}`);
   return out;
 }
 
