@@ -18,6 +18,7 @@ import {
   walkChain,
 } from './limit-chain.mjs';
 import {
+  sameLogin,
   toHandoff,
   toResume,
 } from './shared.mjs';
@@ -35,17 +36,25 @@ export { chainPick } from './start-login.mjs';
 // of the login newer than the record that finds no window full lifts it too (`freeSince`): the
 // recorded reset can be days out of date once the account's limit moved or was lifted early. The
 // reading is usage-probe.mjs readLoginUsage's: the login's own probe output alone, no worker logs.
+// A limit on another login holds nothing here: a record, or a stored hold, from before the repo's
+// subscription changed is stale, and chainAfter writes the record lifted. `holdLogin(dir)` gives the
+// login a recorded folder names (pass.mjs storedHoldLogin: undefined is the pass's own login).
 //   -> { fallback, applies, prev, still, walk }
-export async function chainBefore({ subs, repoSub, repoLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
+export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = E.vendorFallback();
   const applies = chainApplies(repoSub);
-  const prev = readFallbackState();
+  const read = readFallbackState();
+  const here = (dir) => sameLogin(repoLogin, holdLogin(dir));
+  const recorded = !!(read.active || read.hold);
+  const stale = recorded && !here(read.claude_login);
+  // A stale record's start time says nothing of this login.
+  const prev = stale ? { ...read, since: null } : read;
   const back = prev.claude_back_at ? Math.floor(Date.parse(prev.claude_back_at) / 1000) : null;
   const resetsAt = Number.isFinite(back) ? back : null;
-  const held = applies && fallback.on && (prev.active || prev.hold) && repoLogin && !lifted({ resetsAt }, repoLogin);
+  const held = applies && fallback.on && recorded && !stale && !lifted({ resetsAt }, repoLogin);
   const still = held && !freeSince(reading(repoLogin), prev.since)
     ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
-  const walk = fallback.on && fallback.order.length && applies && (stored || pausedHere || still)
+  const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored.login_dir)) || pausedHere || still)
     ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
     : null;
   return { fallback, applies, prev, still, walk };

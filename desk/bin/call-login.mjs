@@ -62,6 +62,16 @@ function subscriptionOf(subs, env) {
   return sub.go || sub.codex ? claudeDefaultSubscription(subs) : sub;
 }
 
+// The usage limit holding queue `q`'s batch on the login this repo's new work starts on (holdOn), or
+// null: a hold naming another login, left from before the subscription changed, holds nothing.
+export function batchHold(q, { env = process.env, now = Date.now() } = {}) {
+  const subs = readSubscriptions(subscriptionsPath());
+  const sub = subscriptionOf(subs, env);
+  const own = loginOf(env.CLAUDE_CONFIG_DIR);
+  const login = !subs.exists && sub.source === 'default' ? own : sub.login;
+  return login ? holdOn([q], login, own, now) : null;
+}
+
 // -> { login, env, wait, refuse }: the login new work starts on (null when the call keeps the caller's
 // environment), the environment the call runs in, why the decider waits (null when it starts), and why
 // no call may run at all (null unless the subscription has no login here).

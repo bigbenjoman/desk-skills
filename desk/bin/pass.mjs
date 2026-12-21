@@ -2951,7 +2951,8 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
-const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, lifted, checkLogin, stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
+const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: (dir) => storedHoldLogin({ login_dir: dir }, REPO_LOGIN), lifted, checkLogin,
+  stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
 runSteps({
   name: 'usage limit',
   snapshot: () => {
