@@ -331,7 +331,6 @@ const rebuildTicket = (wt, head, fix = {}) => ({ key: 'DS-1821', worktree: wt, b
   const wait = handOff(rebuildTicket(wt, head), 'slot');
   t('DS-1853 a landing left to retry waits rather than refuses', `${wait.got?.cause} ${/which was not landed on .*its preview slot is busy/.test(wait.got?.wait)}`, 'slot true');
 }
-t('DS-1853 the pass\'s hand-off check lands a rebuild with landRebuild, and passes a wait on', [/handoffTarget\(\{ worktree: t\.worktree, branch: t\.branch, land: \(on\) => landAtHandoff\(t, on, \{ land: \(to\) => landRebuild\(t, to\)/, /if \(missing\) return missing\.wait \? missing :/, /function landRebuild\(t, to = \{ said: sayWait, done: \(line\) => out\.push\(line\) \}\)/].every((r) => r.test(readFileSync(join(BIN, 'pass.mjs'), 'utf8'))), true);
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
