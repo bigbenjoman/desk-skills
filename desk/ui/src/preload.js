@@ -1,5 +1,5 @@
-// Preloading (DS-1734): the reads of the screen Ben is about to open, put in the window's store
-// (resources.js) before he gets there, from signals he already gives: the Inbox items either side of the
+// Preloading: the reads of the screen about to be opened, put in the window's store (resources.js)
+// before it is, from signals the window already has: the Inbox items either side of the
 // one open, a row the pointer rests on or keyboard focus lands on, a ticket page's PR tab and a red
 // check's log, and a notification's item.
 //

@@ -353,7 +353,8 @@ export function createShell(electron, {
   }
   // A clicked notification opens its route as the desk:// link to it does: checked by the same table,
   // so one that is not an app route opens the Inbox.
-  const goTo = (to) => navigate(deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`));
+  const routeOf = (to) => deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`);
+  const goTo = (to) => navigate(routeOf(to));
   const kept = new Set(); // a notification is held until clicked or closed, or its click is lost
   function showNative(e) {
     const title = text(e?.title, 120);
@@ -369,7 +370,7 @@ export function createShell(electron, {
   // click is, so it can preload that screen before the click (desk/ui/src/preload.js).
   function preloadRoute(to) {
     if (!listening || view !== 'app' || !win) return;
-    const r = deepLinkRoute(`${SCHEME}://${String(to ?? '').replace(/^\/+/, '')}`);
+    const r = routeOf(to);
     if (r) win.webContents.send('desk:preload', r);
   }
   if (notifierDir) {

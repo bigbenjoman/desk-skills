@@ -1,6 +1,6 @@
-// suite: desk-ui preloads (DS-1734): reads marked X-Desk-Preload touch no gh, Jira or needs-you child
+// suite: desk-ui preloads: reads marked X-Desk-Preload touch no gh, Jira or needs-you child
 // layer: L1
-// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-preload.mjs desk/bin/desk-ui-ticket.mjs desk/bin/desk-ui-cache.mjs
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-preload.mjs desk/bin/desk-ui-ticket.mjs desk/bin/desk-ui-cache.mjs desk/bin/desk-ui-offthread.mjs
 // The server in this process on a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT and mirror, with stubs in
 // place of gh, desk-jira and the needs-you list child that count their calls, and the preload's model
 // reads made in this process (the low-priority child is tested on its own at the end).
@@ -141,15 +141,29 @@ bnow += P.BUDGET_WINDOW_MS + 1;
 t('AC7 and allowed again once that CPU is an hour old', (await pre(api('DS-564'))).status, 200);
 t('AC7 the budget is 5% of one core over an hour', budget.limit, 0.05 * 60 * 60 * 1000);
 t('AC7 the CPU a preload\'s model read took is charged', budget.spent() >= 2, true);
+// What the server itself spent answering is charged beside the model read's 2 ms.
+const before = budget.spent();
+await pre(api('DS-564', '/pr'));
+t('AC7 the CPU the server spent answering a preload is charged too', budget.spent() - before > 2, true);
 
 server.close();
 
+// ---- AC7: a model read that fails is charged what it cost
+const failing = P.makePreloader({ loader: async () => { throw Object.assign(new Error('no read'), { cpu_ms: 7 }); }, budget });
+const spentBefore = budget.spent();
+const failed = await failing.load(Date.now(), {}).then(() => null, (e) => e.message);
+t('AC7 a model read that fails is charged what it cost', [failed, budget.spent() - spentBefore], ['no read', 7]);
+
 // ---- AC7: the model reads run in a child at the lowest OS priority (nice 19)
-const child = P.lowPriorityLoader();
+const { offProcess } = await import('../desk/bin/desk-ui-offthread.mjs');
+const eventsUrl = new URL('../desk/bin/desk-ui-events.mjs', import.meta.url).href;
+const child = offProcess(eventsUrl, 'loadWire');
 const one = await child(Date.now(), null, { ticket: { slug: SLUG, key: 'DS-564', at: Date.now() } }).catch((e) => ({ error: e.message }));
 t('AC7 the child reads the model and the ticket', [one.error ?? null, one.value?.ticket?.page?.key], [null, 'DS-564']);
-t('AC7 and says what CPU it spent', typeof one.cpu_ms === 'number' && one.cpu_ms > 0, true);
+t('AC7 and says what the read cost', typeof one.cpu_ms === 'number' && one.cpu_ms > 0, true);
 t('AC7 it runs at nice 19, the lowest priority', getPriority(child.pid()), 19);
+const thrown = await offProcess(eventsUrl, 'noSuchExport')().then(() => null, (e) => [/exports no function noSuchExport/.test(e.message), e.cpu_ms >= 0]);
+t('AC7 a call that throws in the child says what it cost too', thrown, [true, true]);
 child.stop();
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

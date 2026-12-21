@@ -385,7 +385,7 @@ await settle();
 listeners['desk:deep-link']({ sender: 'the IPC event' }, '/inbox/x');
 t('a deep link reaches the page as its route alone, never the IPC event', routes, [['/inbox/x']]);
 t('listening for deep links asks for the one waiting', invoked, [['desk:deep-link']]);
-// DS-1734: a notification's route, to preload, reaches the page as the route alone, and asks for nothing.
+// A notification's route, to preload, reaches the page as the route alone, and asks for nothing.
 const preloads = [];
 invoked.length = 0;
 exposed.desk.onPreload((...a) => preloads.push(a));

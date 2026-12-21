@@ -122,10 +122,11 @@ function readAll(Q, H, now, memory) {
 // ({ id, at }), `queue`, that Queue's page and controls (queueView); with `ticket` ({ slug, key, at }),
 // `ticket`, that ticket's page (ticketView), whose wait and forecast ask ps as a Queue's slots do; with
 // `usage` (a time), `usage`, every Claude and Codex login as the Usage view lists them (usageLogins),
-// whose readings walk every Codex rollout log and each batch's logs.
+// whose readings walk every Codex rollout log and each batch's logs. `read` makes the read in place of
+// the worker thread: a preload's low-priority child (desk-ui-preload.mjs).
 let loadThread = null;
-export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null, usage = null } = {}) {
-  const got = await (loadThread ??= offThread(import.meta.url, 'loadWire'))(now, health, { home, queue, ticket, usage });
+export async function loadOffThread(now = Date.now(), { health = null, home = null, queue = null, ticket = null, usage = null } = {}, read = (loadThread ??= offThread(import.meta.url, 'loadWire'))) {
+  const got = await read(now, health, { home, queue, ticket, usage });
   const Q = await import('./desk-q-model.mjs');
   E.forgetReads(); // what the caller reads next itself (a config, the machine profile) is read again too
   return { Q, all: Q.modelRepos(got.wire) ?? [], health: got.health, home: got.home ?? null, queue: got.queue ?? null, ticket: got.ticket ?? null,

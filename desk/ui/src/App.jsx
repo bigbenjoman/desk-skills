@@ -139,7 +139,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
 }
 
 // The screen the latest notification shown names (Desk.app's preload sends each route as it shows, checked
-// as a click's is), preloaded until Ben goes to any screen, that one included (preload.js).
+// as a click's is), preloaded until the window goes to any screen, that one included (preload.js).
 function useNotifiedPreload(desk, get, path, known, snapshot) {
   const [notified, setNotified] = useState(null);
   const heard = useRef(false);

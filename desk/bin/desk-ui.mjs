@@ -2534,6 +2534,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (!preloadOn()) return refuse(res, 403, 'preload_off', "Preloading is off on this computer: its desk-ui-cache setting isn't on.");
         if (preloader.over()) return refuse(res, 429, 'preload_budget', "Preloading has used this hour's CPU budget.");
       }
+      // The CPU this process spends until a preload is answered is charged to that budget too: an upper
+      // bound, as it holds whatever else the server did meanwhile.
+      const cpuFrom = pre ? process.cpuUsage() : null;
+      const charged = (answer) => (pre ? Promise.resolve(answer).finally(() => preloader.charge(cpuFrom)) : answer);
       // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
       // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
       // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
@@ -2599,15 +2603,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
-      if (tk) return !tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2], undefined, undefined, { preload: pre }), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4], { preload: pre });
+      if (tk) return charged(!tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2], undefined, undefined, { preload: pre }), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4], { preload: pre }));
       if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
-      if (qu) return pane((out) => queueRead(out, qu[1], { preload: pre }), queueId(qu[1])?.slug ?? null);
+      if (qu) return charged(pane((out) => queueRead(out, qu[1], { preload: pre }), queueId(qu[1])?.slug ?? null));
       if (path === '/api/workers') return pane((out) => workersList(out), null, TICK_TTL_MS); // the codex registry and ps
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
-      if (path === '/api/inbox') return inbox(res, new URLSearchParams(query), { preload: pre });
+      if (path === '/api/inbox') return charged(inbox(res, new URLSearchParams(query), { preload: pre }));
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
       if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
