@@ -155,7 +155,16 @@ desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
 desk-env subscription plan 6 "Go Plus"          # a plan the newest bench report's plan table names; sets its allowance
 desk-env subscription account 6 you@example.com # OpenCode gives a Go key no email or plan, so you record them
 desk-env subscription remove 8                  # its folder or key file is kept, and not read again
+desk-env subscription owner 2 work              # whose a Claude account is, work or personal (- for none)
 ```
+
+A Claude subscription's owner is its account's, so every folder signed in to one account shows the
+same owner. The machine profile's `login-owners` row says which owners this computer's repos may draw
+on, and until when: `desk-env machine set login-owners='owner=work owners=work,personal until=2027-01-04'`
+pools both owners until that day, and from it permits only this computer's own (`owner=`). A
+subscription with no owner is never permitted, and while the row is set needs-you names each one.
+`desk-env subscription list` and desk-q's Usage show each owner beside its account, and desk-q says
+when the pooling has ended. desk shows the rule only: it never picks a login by it.
 
 Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
 and an OpenCode Go subscription with no model or no key.
