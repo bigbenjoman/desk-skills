@@ -414,12 +414,12 @@
         "path": "skills/docker-expert"
       },
       "pin": {
-        "commit": "bbfc66fe6",
-        "date": "2026-10-23"
+        "commit": "9a276e9b7",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 8 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 7). Installed via `npx ski",
-      "tree_sha256": "7f96ee3d4a7e877c367d5171bdf772ca81b20296a5c6595811bb64746776d94a"
+      "tree_sha256": "5175bdafba2ebf43894eb28009f23df4281923c1179897bc2a0cef94a6142889"
     },
     "fastapi-pro": {
       "source": {
