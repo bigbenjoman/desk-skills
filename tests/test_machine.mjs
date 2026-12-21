@@ -394,8 +394,8 @@ t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'v
 {
   const held = { sizing: { 'paused-login-move': { value: 'on' }, 'job-tokens': { value: 'on' } } };
   const [line] = removedRows(held);
-  t('DS-1838 AC3 the removed row is named, with why and how to take it out', [removedRows(held).length, line.startsWith('`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits'), line.endsWith('. It is ignored; desk-env machine set paused-login-move= takes it out')], [1, true, true]);
-  t('DS-1838 AC3 it is no profile problem, and a profile without it names nothing', [profileProblems(held), removedRows({ sizing: { 'job-tokens': { value: 'on' } } })], [[], []]);
+  t('DS-1838 AC3 the removed row is named, with why and how to take it out', [removedRows(held).length, line.startsWith('`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits'), line.endsWith('. It is ignored; desk-env machine set paused-login-move= takes it out')].join(' '), '1 true true');
+  t('DS-1838 AC3 it is no profile problem, and a profile without it names nothing', JSON.stringify([profileProblems(held), removedRows({ sizing: { 'job-tokens': { value: 'on' } } })]), '[[],[]]');
   t('DS-1838 AC3 benchSettingError refuses it with the same reason', benchSettingError('paused-login-move', 'on'), removedLine('paused-login-move'));
 }
 {
