@@ -578,7 +578,7 @@ q set CW-40 state=done
 # The subscription moved from b to c: b, at its limit, is no longer the login new work starts on.
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `unused` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n| `claude` | `c` | `~/.claude-logins/c` | `default` |\n' > "$T/subs-fb.md"
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
-# not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
+# not sent there, nor moved to a new writer on c: it stays queued for that session until b's limit lifts.
 # AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
 # id is the one the stub CLI answers a send for.
 cw4x_fix(){ printf 'fix={"try":1,"of":2,"pr":%s,"kind":"checks","what":"red: Lint","head":"x","checks":[{"name":"Lint","runId":"7"}]}' "$1"; }
@@ -587,10 +587,21 @@ cloud_ticket CW-41; q set CW-41 result.pr=81 "$(cw4x_fix 81)" "$(cw4x_cloud 41 b
 cloud_ticket CW-42; q set CW-42 result.pr=82 "$(cw4x_fix 82)" "$(cw4x_cloud 42 c session_01Vy49H7Z4T3CSgAhSxsuhqj)"
 rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login" "$T/cloud-prompt"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
-check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit doesn't go to that session" '! grep -q "^session_cw41|" "$T/cloud-sent" 2>/dev/null && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && [ "$(field CW-41 state)" = "\"triaged\"" ] && [ "$(field CW-41 cloud.abandoned_at)" != null ] && [ "$(field CW-41 cloud.fix)" = null ]'
-check "issue-1965 AC2 the pass line says why, naming both logins, and that the try waits for the archive" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -F "new work starts on login c" | grep -qF "needs-you asks you to archive it" && jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null'
+check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit doesn't go to that session" '! grep -q "^session_cw41|" "$T/cloud-sent" 2>/dev/null && [ "$(wc -l < "$T/cloud-sent")" -eq 1 ] && [ "$(field CW-41 state)" = "\"triaged\"" ] && [ "$(field CW-41 cloud.abandoned_at)" = null ] && [ "$(field CW-41 fix.try)" = 1 ]'
+check "DS-1838 AC1 the pass line says why, and that the try waits for that session's login" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -qF "It stays queued for that session until the limit lifts" && ! jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null 2>&1'
 check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_01Vy49H7Z4T3CSgAhSxsuhqj|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
 q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
+# DS-1838 AC1: CW-43's fix try went to its session on b, which has been quiet past the window a sent fix is
+# given while b is at its limit. It waits for b's reset: it is not recorded abandoned for a new writer on c.
+cloud_ticket CW-43
+cw43_cloud=$(node -e 'console.log(JSON.stringify({ session: "session_cw43", url: "https://claude.ai/code/session_cw43", pr_at: "2026-11-20T10:00:00Z",
+  login: { name: "b", email: "b@example.com", config_dir: process.argv[1] },
+  fix: { try: 1, of: 2, pr: 83, kind: "checks", what: "red: Lint", head: "x", sent_at: new Date(Date.now() - 3 * 3600e3).toISOString() } }))' "$HOME/.claude-logins/b")
+q set CW-43 state=running stage=cloud result.pr=83 "cloud=$cw43_cloud"
+echo '{"number":83,"state":"OPEN","headRefOid":"x","headRefName":"feat/CW-43","title":"feat: CW-43","url":"u","createdAt":"2026-11-20T10:00:00Z","comments":[]}' > "$T/cloud-fixpr.json"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 a quiet session at its login's limit waits for that reset, not for a new writer" '[ "$(field CW-43 state)" = "\"running\"" ] && [ "$(field CW-43 cloud.abandoned_at)" = null ] && echo "$out" | grep -F "CW-43: its fix try 1 of 2 out to cloud session" | grep -F "but its login b is " | grep -qF "so it waits for that reset rather than going to a new writer"'
+q set CW-43 state=done; rm -f "$T/cloud-fixpr.json"
 rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
 # #1564: a cloud session takes none of the batch's local slots, only one of §3b "Cloud sessions at once".
 # The whole pass, so its loop goes on past a local ticket with no slot to the cloud one behind it.

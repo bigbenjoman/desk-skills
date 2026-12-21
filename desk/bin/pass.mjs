@@ -2569,10 +2569,10 @@ const cloudEnv = (c) => (c.login && 'config_dir' in c.login ? loginEnv({ tool: '
 const cloudLoginOf = (c) => (c.login && 'config_dir' in c.login ? loginOf(c.login.config_dir) : OWN_LOGIN);
 // " on login <name> (<email>)": the account a message to cloud session `c` went on, for its report line.
 const cloudOn = (c) => ` on login ${c.login?.name ?? cloudLoginOf(c).name}${c.login?.email ? ` (${c.login.email})` : ''}`;
-// Why a fix try is not sent to cloud session `c`, or null (issue-1965): its login is not the one new work
-// starts on (REPO_LOGIN), and its newest reading has it at a limit. A message there would run on a login
-// new work has moved off, at its limit. Another login with no reading is not held, and with no login for
-// new work (REPO_LOGIN null) nothing is: no new writer could take the try.
+// Why cloud session `c` waits rather than being sent a fix try or handed to a new writer, or null
+// (issue-1965): its login is not the one new work starts on (REPO_LOGIN), and its newest reading has it at
+// a limit. Another login with no reading is not held, and with no login for new work (REPO_LOGIN null)
+// nothing is.
 function cloudLoginPast(c) {
   const login = cloudLoginOf(c);
   if (!login || !REPO_LOGIN || sameLogin(REPO_LOGIN, login)) return null;

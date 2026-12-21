@@ -254,6 +254,13 @@ export function cloudFixPr(ctx, t, c, where) {
     return null;
   }
   const quiet = reply ? `no push to PR #${f.pr} and no reply in ${wallTime(waited)} since its last reply` : `no push to PR #${f.pr} and no reply in ${wallTime(waited)}`;
+  // A session quiet because its login is at a limit waits for that login's reset: a new writer would run
+  // on another Claude login.
+  const past = ctx.cloudLoginPast?.(c);
+  if (past) {
+    report.quiet.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}, but its ${past}, so it waits for that reset rather than going to a new writer`);
+    return null;
+  }
   if (DRY) { report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet} (dry run: nothing recorded)`); return null; }
   // Counted gone: queued again with the try kept, so the next pass routes it to a new cloud session, or
   // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
@@ -331,6 +338,12 @@ export function cloudUnfinished(ctx, t, c, pr, view, mark, where) {
   const d = cloudIdle({ prior: c.unfinished ?? null, pr: pr.number, head, pushedAt, checks });
   const keep = (record) => q('set', t.key, 'stage=cloud', `branch=${pr.headRefName}`, `cloud=${JSON.stringify({ ...c, unfinished: record })}`);
   const idle = `idle since ${d.record.pushed_at ?? 'its PR opened'}`;
+  const past = d.act === 'park' ? ctx.cloudLoginPast?.(c) : null;
+  if (past) {
+    // Idle at its login's limit: it waits for that reset, since a local worker would run on another login.
+    sayWait('usage-reset', `${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}) and is ${idle}, but its ${past}, so it waits for that reset rather than moving to this computer`);
+    return;
+  }
   if (d.act === 'park') {
     // No fix try is out to the session any more: the ticket goes on in a local worker.
     const { unfinished: _u, fix: _f, ...rest } = c;
