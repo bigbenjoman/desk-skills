@@ -3378,6 +3378,20 @@ if (PART === 2) {
   t('DS-685 AC5 DS-1376 AC3 the held ticket is a step row, drawn under Waiting', `${N.needsCount(xi()).stepRows.map((x) => x.t.key).join()} ${xiGroup()}`, 'H-6 Waiting');
   const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now', text: 'Ben Lavender' });
   t('DS-685 AC5 the step put off, the ticket it holds is drawn under Put off and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Put off');
+  // DS-1802 AC3: Put off counts one per put-off, however many lines the register held for it, and a ticket
+  // held behind one is headed apart.
+  {
+    const dir = join(env.HOME, '.desk-autopilot', 'acme__xi685');
+    const line = `${JSON.stringify([...NN.readRegister(dir).entries.values()][0])}\n`;
+    writeFileSync(NN.notNowPath(dir), line.repeat(3));
+    const lines = strip(repoScreen(xi())).split('\n');
+    const headed = (name) => Number(lines.find((l) => l.startsWith(`  ${name} · `))?.split(' · ')[1] ?? 0);
+    const unique = NN.readRegister(dir).entries.size;
+    const { repoJson } = await import('../desk/bin/desk-q-json.mjs');
+    t('DS-1802 AC3 desk-q\'s Put off heading and count equal the register\'s unique entries', `${unique} ${headed('Put off')} ${N.needsCount(xi()).putOff}`, '1 1 1');
+    t('DS-1802 AC3 the ticket held behind it is under a heading of its own', headed('Behind what you put off'), 1);
+    t('DS-1802 the ticket\'s group in the JSON is still putoff', repoJson(loadRepos(), xi()).tickets.map((x) => `${x.key} ${x.group}`).join(), 'H-6 putoff');
+  }
   // DS-1113 AC1: the digest lists it from putOffItems, with who put it off, when, and what it holds.
   t('DS-1113 AC1 putOffItems lists the put-off step with its key, kind, owner, date and held count',
     N.putOffItems(xi()).map((i) => `${i.key} ${i.kind} ${i.by} ${typeof i.at} ${i.held}`).join(' | '), 'OPS-7 step Ben Lavender string 1');

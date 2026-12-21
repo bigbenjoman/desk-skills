@@ -547,6 +547,7 @@ import {
   changes,
   clearClaim,
   inputsHash,
+  lastPutOff,
   lookup,
   notNowPath,
   putOffEntry,
@@ -3224,7 +3225,7 @@ function lookupItem(register, key) {
 // records them. Every way of putting an item off records them since (stampActions), so one written
 // since without them is an item no batch listed when it was put off: it stays put off on its inputs.
 const ACTIONS_SINCE = Date.parse('2026-11-01T15:00:00Z');
-const recordedBefore = (e) => !(Date.parse(e.at) >= ACTIONS_SINCE);
+const recordedBefore = (e) => !(Date.parse(lastPutOff(e)) >= ACTIONS_SINCE);
 // How many held tickets of r's batch wait behind `key`: held by it, or by a ticket held behind it.
 export const heldBehind = (r, key) => heldBehindOf(r.q, key).size;
 // How many held tickets wait behind a repo-level item, over the [batch, ticket] pairs it stands for:

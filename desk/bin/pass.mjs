@@ -1797,10 +1797,13 @@ if (!REGISTER.ok) sayWait('step',`not-now register: unreadable (${REGISTER.why})
 // A migration of the register is reported once, by the first pass to read it written, whichever reader wrote it.
 const entriesWord = (n) => `${n} entr${n === 1 ? 'y' : 'ies'}`;
 if (DRY && REGISTER.migrated) report.advanced.push(`not-now register (dry run): would move ${entriesWord(REGISTER.migrated)} keyed by question alone to keys by ticket, cause and subject`);
+const mergedWord = (n) => `${n} duplicate line${n === 1 ? '' : 's'}`;
+if (DRY && REGISTER.merged) report.advanced.push(`not-now register (dry run): would merge ${mergedWord(REGISTER.merged)}`);
 if (!DRY) {
   for (const m of REGISTER.unreported ?? []) {
     try { markMigrationReported(m, STATE, PASS_AT); } catch (err) { report.failed.push(`not-now register: its migration's report not recorded (${err.message})`); continue; }
-    report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+    if (m.entries) report.advanced.push(`not-now register: ${entriesWord(m.entries)} keyed by question alone moved to keys by ticket, cause and subject, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`);
+    if (m.merged) report.advanced.push(`not-now register: ${mergedWord(m.merged)} merged, so each put-off has one, with its earliest date and latest inputs; the file from before the first merge is kept as ${m.unmerged}`);
   }
 }
 // A put-off past its deadline no longer hides its item, which is asked again where it stands: said once,

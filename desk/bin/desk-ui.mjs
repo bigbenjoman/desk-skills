@@ -904,14 +904,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // batches', and desk's own for machine-level items such as the screenshot uploader's page), put off in
   // the last UNDO_MS: cleared in the register that holds it, by its question as the register keeps it.
   async function planUndo(batches, repo, key) {
-    const { readRegister } = await import('./not-now.mjs');
+    const { lastPutOff, readRegister } = await import('./not-now.mjs');
     const now = clock();
     let best = null;
     for (const dir of new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
-        const at = Date.parse(e.at);
+        const at = Date.parse(lastPutOff(e));
         if (e.ticket !== key || e.dismissed || !(now - at <= UNDO_MS) || !e.question) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
