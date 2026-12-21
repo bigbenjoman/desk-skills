@@ -1309,4 +1309,32 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   log(null, quiet);
 }
 
+// DS-1820: findings filing runs only while a finding waits, in the repo's state folder or a named batch's.
+{
+  const D = join(S, '1820'), st = join(D, 'state'), named = join(st, 'batches', 'b1');
+  mkdirSync(named, { recursive: true });
+  const T0 = Date.parse('2026-12-21T07:00:00Z'), H = 3600_000;
+  const fctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'client/app', homeRepo: 'o/desk', row: () => null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = (x = T0) => check([flow('findings-filing')], fctx, x)[0];
+  const finding = (dir, iso) => { const p = join(dir, 'findings.jsonl'); writeFileSync(p, `${JSON.stringify({ id: 'f1', at: iso, what: 'x' })}\n`); utimesSync(p, ...at(iso)); };
+  const runs = (dir, lines) => writeFileSync(join(dir, 'findings-runs.jsonl'), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+  t('DS-1820 AC3 a non-home repo with no finding recorded owes no filing run', [one().state, /^nothing has called for it here/.test(one().why)], ['n/a', true]);
+  finding(st, '2026-12-18T09:00:00Z');
+  t('DS-1820 AC3 a finding waiting past the window with no run since still raises', [one().state, one().due], ['never', 'a finding recorded in findings.jsonl called for it at 2026-12-18T09:00:00.000Z']);
+  runs(st, [{ run: '2026-12-19T09:00:00.000Z', at: '2026-12-19T09:00:01.000Z', kind: 'run', repo: 'o/desk', filed: 1, commented: 0, failed: [], left: 0 }]);
+  t('DS-1820 AC3 a run within the window after it passes', [one().state, one().last], ['ok', '2026-12-19T09:00:01.000Z']);
+  t('DS-1820 AC3 days later, with nothing recorded since, it still passes', one(T0 + 5 * 24 * H).state, 'ok');
+  // An admit retry writes the runs log hourly without a run: not evidence of one.
+  finding(st, '2026-12-19T10:00:00Z');
+  runs(st, [{ run: '2026-12-19T09:00:00.000Z', at: '2026-12-19T09:00:01.000Z', kind: 'run' }, { run: '2026-12-19T09:00:00.000Z', at: '2026-12-21T06:00:00.000Z', kind: 'admit', key: 'DS-1', admitted: false, retry: true }]);
+  t('DS-1820 AC3 an admit retry after the finding is no run', [one(T0 + 12 * H).state, one(T0 + 12 * H).last], ['late', '2026-12-19T09:00:01.000Z']);
+  rmSync(join(st, 'findings.jsonl')); rmSync(join(st, 'findings-runs.jsonl'));
+  // A named batch files from its own folder, and its run counts.
+  finding(named, '2026-12-18T09:00:00Z');
+  t('DS-1820 AC2 a named batch\'s finding calls for a run too', one().state, 'never');
+  runs(named, [{ run: '2026-12-20T09:00:00.000Z', at: '2026-12-20T09:00:02.000Z', kind: 'run', repo: 'o/desk' }]);
+  t('DS-1820 AC2 and its own run is the evidence', [one().state, one().last], ['ok', '2026-12-20T09:00:02.000Z']);
+  t('DS-1820 under §3 desk-file-findings only', check([flow('findings-filing')], { ...fctx, perm: () => 'ask' }, T0)[0].state, 'n/a');
+}
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
