@@ -1883,8 +1883,23 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   const spent = [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: 'b'.repeat(40), kind: 'checks' }];
   const after = fixCall(tk({ fix_tries: spent }), stale, reads);
   t('DS-1799 AC2 tries already spent at this head still get the base merge first', `${after?.call} | ${after?.fix?.kind} | ${after?.fix?.extra} | ${after?.fix?.try}/${after?.fix?.of}`, `requeue | sync | true | 2/${FIX_TRIES_MAX}`);
-  const synced = fixCall(tk({ fix_tries: [...spent, { try: 2, head: HEAD, kind: 'sync', extra: true }] }), stale, reads);
+  const synced = fixCall(tk({ fix_tries: [...spent, { try: 2, head: HEAD, kind: 'sync', extra: true, red: true }] }), stale, reads);
   t('DS-1799 AC2 the extra base merge is one per head', synced?.call, 'stuck');
+
+  // A base that moves again under the merged head gets a red-check try before the next base merge.
+  const moved = [{ try: 1, head: 'c'.repeat(40), kind: 'sync', extra: true, red: true }];
+  const between = fixCall(tk({ fix_tries: moved }), stale, reads);
+  t('DS-1799 no two base merges in a row while the base keeps moving', `${between?.call} | ${between?.fix?.kind}`, 'requeue | checks');
+  const again = fixCall(tk({ fix_tries: [...moved, { try: 1, head: 'd'.repeat(40), kind: 'checks' }] }), stale, reads);
+  t('DS-1799 after a red-check try, the next red head behind its base merges it again', `${again?.call} | ${again?.fix?.kind}`, 'requeue | sync');
+  t('DS-1799 a waived flake still needs no worker', fixCall(tk(), stale, { ...reads, waived: () => true }), null);
+  t('DS-1799 the brief says to abort a conflicting merge and name the files', fixBrief(tk({ fix: first.fix })).includes('If the merge conflicts, run git merge --abort, push nothing, and name the conflicting files'), true);
+  t('DS-1799 the brief says the base merge is outside the fix tries', fixBrief(tk({ fix: first.fix })).includes('This sync try comes before the next red-check fix try, so it is not one of the PR\'s fix tries.'), true);
+
+  // A red draft behind its base takes the same base merge first.
+  const draft = draftChecksFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }] }), { pr: 702, head: HEAD, failing: [red('tests', '901')] }, reads);
+  t('DS-1799 AC1 AC2 a red draft behind its base merges it first', `${draft?.call} | ${draft?.fix?.kind} | ${draft?.fix?.draft} | ${draft?.fix?.extra}`, 'requeue | sync | true | true');
+  t('DS-1799 the draft brief calls it a draft', fixBrief(tk({ fix: draft.fix })).includes('Your PR #702 is a draft on this branch'), true);
 
   const conflict = fixCall(tk({ fix_tries: spent }), pr([red('tests', '901')], { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), reads);
   t('DS-1799 AC3 a conflict keeps its own try', `${conflict?.call} | ${conflict?.fix.kind}`, 'requeue | conflict');
