@@ -1762,6 +1762,22 @@ t('DS-436 AC4 and it can go back to a worker for one more try', p0['Q-9']?.actio
   const s = Object.fromEntries(N.collect({ word: 'psi2' }).items.map((i) => [i.t.key, i]));
   t('DS-1796 AC1 a ticket PR out of review tries names the keys of the tickets it holds, once', [s['S-1']?.need.endsWith('It holds 2 tickets behind S-1: S-2 and S-3.'), /wait behind this/.test(s['S-1']?.need ?? ''), s['S-1']?.behind].join(), 'true,false,2');
   t('DS-1796 AC4 one that holds none says so', s['S-4']?.need.endsWith('the next pass then takes it on. It holds no tickets behind S-4.'), true);
+  // Tickets held in the repo's named batch count too, one held behind another batch's held ticket included.
+  const bq = join(env.DESK_HOME, 'repos', 'acme__psi2', 'batches', 'S-9', 'queue.json');
+  const bs = join(env.HOME, '.desk-autopilot', 'acme__psi2', 'batches', 'S-9');
+  mkdirSync(dirname(bq), { recursive: true });
+  mkdirSync(join(bs, 'orchestrators'), { recursive: true });
+  writeFileSync(bq, JSON.stringify({ version: 1, batch: 's9-batch', concurrency: 1, supervised: true,
+    tickets: { 'S-91': { key: 'S-91', ...heldBy('S-4') }, 'S-92': { key: 'S-92', ...heldBy('S-3') } } }));
+  writeFileSync(join(bs, 'orchestrators', 'q.json'), JSON.stringify({ queue: bq, batch: 's9-batch', pid: 1, at: minsAgo(1) }));
+  const s2 = Object.fromEntries(N.collect({ word: 'psi2' }).items.map((i) => [i.t.key, i]));
+  t('DS-1796 AC1 a ticket PR whose only waiting ticket is in another batch names it, and ranks by it',
+    `${s2['S-4']?.need.endsWith('It holds 1 ticket behind S-4: S-91.')} ${/wait(s)? behind this/.test(s2['S-4']?.need ?? '')} ${s2['S-4']?.behind}`, 'true false 1');
+  t('DS-1796 AC1 a chain that runs into another batch is followed', `${s2['S-1']?.need.endsWith('It holds 3 tickets behind S-1: S-2, S-3 and S-92.')} ${s2['S-1']?.behind}`, 'true 3');
+  // desk-q's screen reads the listing back from desk-ui (modelRepos): the same tickets, in each batch's own view too.
+  const { modelRepos, modelWire } = await import('../desk/bin/desk-q-model.mjs');
+  const wired = modelRepos(JSON.parse(JSON.stringify(modelWire(loadRepos(), Date.now())))).filter((r) => r.slug === 'acme__psi2');
+  t('DS-1796 AC1 a listing read back from desk-ui names them too', N.collect({ repos: wired, reads: null }).items.find((i) => i.t.key === 'S-4')?.need.endsWith('It holds 1 ticket behind S-4: S-91.'), true);
 }
 t('DS-406 AC3 a review stuck on findings in the code recommends a fix worker, never that only the person can do it',
   `${p0['Q-7']?.actions.map(([a]) => a).join()} ${/worker/.test(p0['Q-7']?.actions[0][1] ?? '')} ${p0['Q-7']?.actions.some(([, why]) => /only you/.test(why ?? ''))}`, 'fix,done,resume,not-now true false');
@@ -4095,6 +4111,23 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   // AC3: the pass records the person's acceptance on the record, and the item goes.
   put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: { ...kids, ...chain }, ...batch({ pr: 7001, review_stuck: { ...stuck, accepted: { by: 'bigben', at: minsAgo(5), url: null, gaps: ['AC2'] } } }) });
   t('DS-1796 AC3 once the acceptance is recorded it leaves Needs you', `${items().some((i) => i.t.key === 'epic-review:7001')} ${count().items.some((s) => s.t.key === 'epic-review:7001')}`, 'false false');
+  // Nor does it come back as its owner's item, the step a day unmoved, while the acceptance waits on its
+  // review try or that try runs; it does once neither holds.
+  const owner = { pr: 7001, owner: 'pass', next: 'a clean review stands at its head', owned: true, head, since: minsAgo(25 * 60), mode: 'on' };
+  const accepted = { by: 'bigben', at: minsAgo(5), url: null, gaps: ['AC2'] };
+  const promo = (promotion, base_fix = null) => {
+    const b = batch({ pr: 7001, owner, ...promotion });
+    put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: { ...kids, ...chain }, batch: { ...b.batch, base_fix } });
+    const mine = (k) => /^(epic-review|promotion-owner):/.test(k);
+    return `${items().map((i) => i.t.key).filter(mine).join()}|${count().items.map((i) => i.t.key).filter(mine).join()}`;
+  };
+  const tryOf = (x) => ({ kind: 'review', try: 3, head, pr: 7001, at: minsAgo(3), ...x });
+  t('DS-1796 AC3 control: a stale owner and no acceptance is listed', promo({}), 'promotion-owner:7001|promotion-owner:7001');
+  t('DS-1796 AC3 a recorded acceptance hides the stale owner item too', promo({ review_stuck: { ...stuck, accepted } }), '|');
+  t('DS-1796 AC3 and so does the review try it started, running', promo({}, { running: 'sess-1', tries: [tryOf({ accepted: accepted.at })] }), '|');
+  t('DS-1796 AC3 negative: that try over, the owner item is back', promo({}, { running: null, tries: [tryOf({ accepted: accepted.at })] }), 'promotion-owner:7001|promotion-owner:7001');
+  t('DS-1796 AC3 negative: a running review try that carries no acceptance hides nothing', promo({}, { running: 'sess-1', tries: [tryOf({})] }), 'promotion-owner:7001|promotion-owner:7001');
+  t('DS-1796 AC3 negative: nor does an acceptance recorded for an earlier epic PR', promo({ review_stuck: { ...stuck, pr: 6999, accepted } }), 'promotion-owner:7001|promotion-owner:7001');
   // AC4: one holding nothing is still listed, saying so.
   writeFileSync(sq, JSON.stringify({ version: 1, batch: 's1-batch', concurrency: 1, supervised: true, tickets: {} }));
   put('epic1796', { port: 4179, beat: 1, supervised: true, tickets: kids, ...batch({ pr: 7001, review_stuck: stuck }) });

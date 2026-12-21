@@ -490,6 +490,23 @@ export function heldBehindOf(q, key, { merges = false } = {}) {
   return behind;
 }
 
+// The queues of every readable batch of a repo, by each one's queue, as a listing binds them
+// (desk-q-model.mjs loadRepos): -> `batches`, each { slug, q, error }.
+const repoQueues = new WeakMap();
+export function bindRepoQueues(batches) {
+  const bySlug = new Map();
+  for (const b of batches) {
+    if (b.error || !b.q) continue;
+    if (!bySlug.has(b.slug)) bySlug.set(b.slug, []);
+    bySlug.get(b.slug).push(b.q);
+    repoQueues.set(b.q, bySlug.get(b.slug));
+  }
+  return batches;
+}
+// The keys of the held tickets that wait behind `key` in any batch of `q`'s repo, sorted, a chain that
+// runs from one batch into another included. A queue no listing bound is read alone.
+export const heldInRepo = (q, key) => [...heldBehindOf({ tickets: (repoQueues.get(q) ?? [q]).flatMap((o) => Object.values(o?.tickets ?? {})) }, key)].sort();
+
 // A label that holds a ticket until a calendar day, read on this machine's local date.
 const UNTIL_LABEL = /^blocked-until-(.*)$/i;
 export { localDay };

@@ -222,6 +222,7 @@ import {
   gitHeld,
   gitHold,
   heldBehindOf,
+  heldInRepo,
   holdsKept,
   isHeld,
   mergedTailPr,
@@ -1018,8 +1019,8 @@ function stuckPlain(r, n, s, t, reads = null) {
   const toAccept = accepts.length && t?.result?.pr ? `${accepts.length === 1 ? 'a requirement gap' : 'requirement gaps'} only you can accept: ${acceptNeed(t.result.pr, ghRepoOf(r), accepts.map(one), prEvidence(r, t, reads, accepts))}` : '';
   const settleYours = personGaps ? `requirement gaps only you can settle: ${personGaps}. Say how to settle them; a worker on the PR carries out your call.` : '';
   const yours = [settleYours, toAccept && (settleYours ? `It also left ${toAccept}` : toAccept)].filter(Boolean).join(' ');
-  // Out of review tries, it says which tickets it holds, or that it holds none.
-  const holds = t?.key && r.q ? ` ${holdsLine([...heldBehindOf(r.q, t.key)].sort(), t.key)}` : '';
+  // Out of review tries, it says which tickets it holds in any batch of its repo, or that it holds none.
+  const holds = t?.key && r.q ? ` ${holdsLine(heldInRepo(r.q, t.key), t.key)}` : '';
   if (yours && !/^review not clean/.test(why)) return `${n}'s code review left ${yours}${holds}`;
   // Before the conflict test: a review reason names the conflict tries it was made after.
   if (/^review not clean/.test(why)) {
@@ -3202,10 +3203,11 @@ const stillListed = (r, key) => stillWords(heldBehind(r, key));
 function judged(r, x, register, reads = null) {
   const item = itemOf(r, x, reads);
   const l = lookupItem(register, putOffKey(r, x.t, item));
-  const behind = heldBehind(r, x.t.key);
   // A listed item says how many held tickets wait behind it, and ranks by that (collect). One out of
-  // review tries names them already (stuckPlain), so it only ranks.
-  const named = behind > 0 && String(item.need ?? '').includes(holdsLine([...heldBehindOf(r.q, x.t.key)].sort(), x.t.key));
+  // review tries names them already, in every batch of its repo (stuckPlain), so it only ranks, by those.
+  const holds = heldInRepo(r.q, x.t.key);
+  const named = holds.length > 0 && String(item.need ?? '').includes(holdsLine(holds, x.t.key));
+  const behind = named ? holds.length : heldBehind(r, x.t.key);
   const counted = behind > 0 ? { ...item, need: named ? item.need : `${item.need} (${behindWords(behind)})`, behind } : item;
   if (l.status !== 'put_off') return { item: counted, l };
   const shown = behind >= HOLDS_BACK ? { ...item, need: `${item.need} (${holdingWords(behind)})`, behind } : item;
@@ -3299,7 +3301,7 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b, r.batches ?? [r]), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...epicReviewItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
@@ -3455,7 +3457,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
   for (const f of inScope.flatMap(promotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the tickets it holds in every batch of its repo.
-  for (const f of inScope.flatMap((b) => epicReviewItems(b, repos.filter((x) => x.slug === b.slug && !x.error && x.q)))) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap(epicReviewItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(ownerItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(prodGateItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);

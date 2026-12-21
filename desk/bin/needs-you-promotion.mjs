@@ -1,7 +1,7 @@
 // The needs-you items of a batch's promotion or epic PR, for needs-you.mjs: a red promotion PR
 // (promotionItems), an epic PR out of review tries (epicReviewItems) and one its owner has not moved
 // (ownerItems), and when a batch child's code is out (outAt, which needs-you.mjs exports as its own).
-import { epicBatch, heldBehindOf, promotedAt } from './batch-state.mjs';
+import { epicBatch, heldInRepo, promotedAt } from './batch-state.mjs';
 import { andList, timeOf } from './desk-q-model.mjs';
 import { followOnPending } from './harvest.mjs';
 import { plainWords } from './needs-you-shared.mjs';
@@ -43,17 +43,17 @@ export function promotionItems(r) {
 
 // ---- an epic PR out of review tries (pass/promotion-pr.mjs, promotion.review_stuck) -----------------
 // A draft epic PR with no clean review once its review tries are spent is one `pr` item,
-// `epic-review:<n>`, naming the tickets held behind the epic key in any of the repo's batches (`all`,
-// the batch's own included), or that it holds none, and ranked by them. It goes once the pass records
+// `epic-review:<n>`, naming the tickets held behind the epic key in any of the repo's batches
+// (heldInRepo), or that it holds none, and ranked by them. It goes once the pass records
 // the person's comment accepting the gaps its review lists (`accepted`), the PR leaves draft or merges,
 // or the record is cleared. done records nothing: the next pass reads the PR and its comments again.
 export const EPIC_REVIEW = 'epic-review:';
 // What a PR out of review tries holds, by key: the held tickets waiting behind `key`, or none.
 export const holdsLine = (keys, key) => (keys.length ? `It holds ${keys.length} ticket${keys.length === 1 ? '' : 's'} behind ${key}: ${andList(keys)}.` : `It holds no tickets behind ${key}.`);
-export function epicReviewItems(r, all = [r]) {
+export function epicReviewItems(r) {
   const p = r.q?.promotion, st = p?.review_stuck;
   if (!epicBatch(r.q) || !st || st.pr == null || st.pr !== p.pr || p.merged_at || st.accepted) return [];
-  const holds = [...new Set(all.filter((b) => b.q).flatMap((b) => [...heldBehindOf(b.q, r.q.epic)]))].sort();
+  const holds = heldInRepo(r.q, r.q.epic);
   const base = r.q.base ?? 'the base';
   return [{ r, t: { key: `${EPIC_REVIEW}${st.pr}` }, behind: holds.length,
     item: { kind: 'pr', epicReview: st.pr, head: st.head ?? '', holds,
@@ -67,11 +67,18 @@ export function epicReviewItems(r, all = [r]) {
 // step is the owner's to take and has not moved (owner, step and head unchanged) for OWNER_STALE_H hours,
 // under §3b "Promotion owner" on, is one `pr` item, `promotion-owner:<n>`, naming the owner and the
 // step. done records nothing: the item goes once the driver records the state moving. A PR that already
-// has a `promotion:<n>` item (red, its check tries spent) or an `epic-review:<n>` one gets no second one.
+// has a `promotion:<n>` item (red, its check tries spent) or an `epic-review:<n>` one gets no second one,
+// and an epic PR whose gaps the person accepted gets none until the review try that starts has ended.
 export const PROMOTION_OWNER = 'promotion-owner:';
+// The acceptance is on promotion.review_stuck until the try starts, then on the running base_fix try.
+function acceptanceTry(q) {
+  const p = q.promotion, st = p.review_stuck, bf = q.base_fix;
+  const live = bf?.running ? bf.tries?.at(-1) : null;
+  return (st?.pr === p.pr && !!st.accepted) || (live?.kind === 'review' && live.pr === p.pr && !!live.accepted);
+}
 export function ownerItems(r) {
   const o = staleOwner(r.q);
-  if (!o || promotionItems(r).length || epicReviewItems(r).length) return [];
+  if (!o || promotionItems(r).length || epicReviewItems(r).length || acceptanceTry(r.q)) return [];
   const base = r.q.base ?? 'the base';
   return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
     item: { kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
