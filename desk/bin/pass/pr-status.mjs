@@ -38,8 +38,8 @@
 //   follow-on {key, fields, expect, pr, url, by}   as below, and only while the ticket is done on PR
 //                                      #pr of url's repo (onThisPr) and, with `by` ({key, archived, url})
 //                                      not archived, while by.key still holds them (tookPostMerge)
-//   pr-status {key, status}            keep status on the ticket as pr_status
-//   round-seen {key, seen}             fix.seen=seen: the PR as read first after a review try ended
+//   pr-status {key, status, seen}      keep status on the ticket as pr_status; with seen (the PR as read
+//                                      first after a review try ended), fix.seen=seen too
 //   set {key, fields}                  -> queue.mjs set's result
 //   merged {key, pr, at, merge}        -> queue.mjs merged's record, or '' (at: GitHub's merge time, or null).
 //                                      pr is the ticket's own PR (result.pr), recorded as the merge's PR
@@ -332,10 +332,9 @@ export function* decidePrStatus(s) {
       // A closed PR still owed its reopen counts as open, so the batch is not idle and no ticket held
       // behind it reads as stuck while the reopen is outstanding.
       if (!again || (owed && st.state === 'CLOSED')) prStates[n] = owed && st.state === 'CLOSED' ? 'OPEN' : st.state;
-      yield { type: 'pr-status', key: t.key, status: st };
       // A finished review try's round is marked from the first read after it ended (fix-tries.mjs roundUnchanged).
       const seen = s.dry ? null : roundSeenOwed(t, st);
-      if (seen) yield { type: 'round-seen', key: t.key, seen };
+      yield { type: 'pr-status', key: t.key, status: st, ...(seen ? { seen } : {}) };
       if (!again) {
         // A finished preview frees its PR's preview-build unit for the next build, not at its TTL.
         const preview = s.previews && !s.dry ? previewFinished(st.checks) : null;

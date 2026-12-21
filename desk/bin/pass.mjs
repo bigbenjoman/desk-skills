@@ -8686,8 +8686,7 @@ runSteps({
       prStatusReads[a.pr] = s;
       return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
-    'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
-    'round-seen': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `fix.seen=${JSON.stringify(a.seen)}`); if (t?.fix) t.fix.seen = a.seen; },
+    'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
     // A PR merged by hand has no merger's record (a.merge), but its PR is still the ticket's own (a.pr).
     merged: (a) => q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', String(a.pr),

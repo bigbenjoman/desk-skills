@@ -70,6 +70,17 @@ const lists = (acts) => acts.at(-1);
   t('AC1 and is in the merges the metrics count', lists(acts).merges.length, 1);
   t('AC1 its status is kept on the ticket', j(ofType(acts, 'pr-status').map((a) => a.key)), j(['A']));
 }
+// ---- DS-1834: a finished review try's round is marked on the status kept from the first read after it
+{
+  const fix = { kind: 'rereview', try: 1, of: 2, pr: 12, head: 'h1', what: 'review its head', at: '2026-11-19T09:00:00.000Z', finished: '2026-11-19T09:30:00.000Z' };
+  const read = { 12: status(12, 'OPEN', { head: 'h1', checks: [{ workflow: 'ci', name: 'tests', status: 'completed', conclusion: 'SUCCESS' }], review_mark: { n: 1, at: '2026-11-19T09:20:00Z' } }) };
+  const seenOf = (acts) => ofType(acts, 'pr-status').map((a) => a.seen ?? null);
+  t('DS-1834 the kept status carries the round as first read after the try ended', j(seenOf(run(snap([done('R', 12, { fix })]), read))),
+    j([{ head: 'h1', checks: ['ci/tests=success'], reviews: { n: 1, at: '2026-11-19T09:20:00Z' } }]));
+  t('DS-1834 a round already marked is not marked again', j(seenOf(run(snap([done('R', 12, { fix: { ...fix, seen: { head: 'h1', checks: [], reviews: null } } })]), read))), j([null]));
+  t('DS-1834 a try that was not a review marks none', j(seenOf(run(snap([done('R', 12, { fix: { ...fix, kind: 'fix' } })]), read))), j([null]));
+  t('DS-1834 a dry run marks none', j(seenOf(run(snap([done('R', 12, { fix })], { dry: true }), read))), j([null]));
+}
 {
   // Recorded merged, merged_at missing on the ticket: the kept status is used, not read again.
   const kept = status(12, 'MERGED', { merged_at: '2026-11-18T09:00:00Z' });
