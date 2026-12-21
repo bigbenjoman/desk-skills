@@ -183,7 +183,7 @@ const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: 
 
 // A row's accessible name: its key and the first line of its need. macOS reads a listbox option as
 // untitled static text, so each row is a named button that computer use and VoiceOver can press.
-export const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
+const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
 
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
 function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
