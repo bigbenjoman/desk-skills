@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendPassDecisions, decisionsPath, holdCode, launchKind, launchOutcome, notingEnd, passRecord, REASONS, scrub, verdictRow, whyCode, HOLD_CHARS } from '../desk/bin/pass-decisions.mjs';
-import { holdsKept } from '../desk/bin/batch-state.mjs';
+import { PACE_HELD } from '../desk/bin/pass/eligibility.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -11,18 +11,22 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 const root = scratch('desk-pass-decisions-');
 const AT = '2026-12-21T10:00:00.000Z';
 // A fixture queue as the pass ends: the candidates, a ticket behind a dependency, one parked for the
-// person, one done with its PR open and one merged.
+// person, one put off to a date (neither), one done with its PR open, one merged, one merged and
+// reworked with its new PR open, and one whose PR was closed unmerged.
 const queue = {
   'A-1': { key: 'A-1', state: 'running', summary: 'Ship the checkout flow for ben@example.com' },
   'A-2': { key: 'A-2', state: 'failed', fix: { pr: 7, finished: false } },
   'A-3': { key: 'A-3', state: 'triaged' },
   'B-1': { key: 'B-1', state: 'parked', park: { kind: 'hold', question: 'held behind A-1' }, held_by: 'A-1' },
   'P-1': { key: 'P-1', state: 'parked', park: { kind: 'question', question: 'Which price applies, £10 or £12?' } },
+  'X-1': { key: 'X-1', state: 'parked', park: { kind: 'date', question: 'put off until 2027-01-05' } },
   'D-1': { key: 'D-1', state: 'done', result: { pr: 41 } },
   'D-2': { key: 'D-2', state: 'done', result: { pr: 42 }, merged_at: AT },
+  'D-3': { key: 'D-3', state: 'done', result: { pr: 44 }, merged_at: '2026-12-01T00:00:00.000Z', pr_status: { pr: 44, state: 'OPEN', at: AT } },
+  'D-4': { key: 'D-4', state: 'done', result: { pr: 45 }, pr_status: { pr: 45, state: 'CLOSED', at: AT } },
 };
 const tickets = Object.values(queue);
-const counted = { tickets, blocked: holdsKept, parked: (x) => x.state === 'parked' };
+const counted = { tickets };
 const lineOf = (state) => readFileSync(decisionsPath(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
 // AC1: one starts, one is refused at preflight, one is held; one line appended, a row each.
@@ -50,6 +54,9 @@ t('AC1 a full cloud is cloud-slots', JSON.stringify(verdictRow({ type: 'skip', f
 t('AC1 a full local slot with no other hold is slots', JSON.stringify(verdictRow({ type: 'skip', full: true })), '{"verdict":"held","reason":"slots"}');
 t('AC1 a memory share refused after the preflight is held on memory', JSON.stringify(launchOutcome('memory_held')), '{"verdict":"held","reason":"memory"}');
 t('AC1 a refused spawn is refused', launchOutcome('spawn_refused').verdict, 'refused');
+t('AC1 a resume or handoff that ends parked, failed, or waiting on an outage is never started',
+  ['parked', 'failed', 'env_outage'].map((o) => JSON.stringify(launchOutcome(o))).join(' '), '{"verdict":"skipped","reason":"question"} {"verdict":"refused","reason":"setup-failed"} {"verdict":"held","reason":"environment"}');
+t('AC1 a start that returned no outcome is unknown, never started', launchOutcome(undefined).verdict, 'held');
 t('AC1 the launch kinds', [launchKind({ resume: true }), launchKind({ handoff: true }), launchKind({ fix: true }), launchKind()].join(','), 'resume,handoff,fix,new');
 // Every way a local start ends is noted, and the evidence's own end still runs.
 const ends = [];
@@ -75,7 +82,9 @@ const ac3 = join(root, 'ac3');
 appendPassDecisions(ac3, () => passRecord({ at: AT, repo: 'acme__w', candidates: [], ...counted }));
 const [l3] = lineOf(ac3);
 t('AC3 a record is written with an empty candidate list', JSON.stringify(l3.candidates), '[]');
-t('AC3 counts blocked on a dependency, parked for a person and waiting on an open PR', JSON.stringify(l3.counts), '{"blocked":1,"parked":1,"open_pr":1}');
+t('AC3 counts blocked on a dependency, parked for a person and waiting on an open PR', JSON.stringify(l3.counts), '{"blocked":1,"parked":1,"open_pr":2}');
+t('AC3 a reworked ticket\'s new open PR counts, and a PR closed unmerged does not', passRecord({ at: AT, tickets: [queue['D-3'], queue['D-4']] }).counts.open_pr, 1);
+t('AC3 a park put off to a date is neither blocked nor the person\'s', JSON.stringify(passRecord({ at: AT, tickets: [queue['X-1']] }).counts), '{"blocked":0,"parked":0,"open_pr":0}');
 t('AC3 no rooms on a pass with no candidates', 'rooms' in l3, false);
 
 // AC4: a hold the pass cannot match is unknown, with its own text cut to 120 characters.
@@ -90,8 +99,9 @@ t('AC4 the row carries the hold text', l4.candidates[0].hold.startsWith('a brand
 t('AC4 the binding is unknown, with the text beside it', `${l4.binding} ${l4.binding_hold.length <= HOLD_CHARS}`, 'unknown true');
 t('AC4 a reason off the list is unknown, never other', passRecord({ at: AT, candidates: [{ key: 'A-3', kind: 'new', verdict: 'held', reason: 'other' }] }).candidates[0].reason, 'unknown');
 t('AC4 a skip the loop gave no reason for is unknown', whyCode(undefined).reason, 'unknown');
-t('AC4 the known whole-pass holds keep their codes', ['the maintenance window holds every spawn', 'the weekly usage limit holds every spawn and resume, until it lifts', '7-day usage ahead of pace holds every spawn', 'the batch budget holds every spawn', 'a timed spawn hold holds every spawn on this computer until 12:00']
-  .map((h) => holdCode(h).reason).join(','), 'maintenance,usage,pacing,budget,timed-hold');
+t('AC4 the known whole-pass holds keep their codes', ['the maintenance window holds every spawn', 'the weekly usage limit holds every spawn and resume, until it lifts', PACE_HELD, 'the batch budget holds every spawn', 'a timed spawn hold holds every spawn on this computer until 12:00', 'memory harm: SWAP-HIGH']
+  .map((h) => holdCode(h).reason).join(','), 'maintenance,usage,pacing,budget,spawn-hold,memory');
+t('AC4 a bad pacing row is a config hold, not pacing', holdCode('config §3b "Usage pacing headroom (points)" holds every spawn').reason, 'config');
 
 // AC5: no ticket prose, prompt text, email address or key.
 const leaky = holdCode('auth for ben@example.com failed with sk-ant-api03-abcdefghijklmnop and https://user:pa55@host/x');

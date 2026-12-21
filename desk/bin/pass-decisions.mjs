@@ -17,8 +17,12 @@
 //            with their PR still open
 //
 // A line holds keys, codes and numbers only: no ticket prose, prompt text, email address or key. The
-// one free text, an unmatched hold's, is scrubbed of anything that reads as an address or a secret.
+// one free text, an unmatched hold's, goes through desk-findings.mjs publicText first.
+import { holdsKept, isHeld, parkKind, ticketFinished } from './batch-state.mjs';
 import { clipText } from './cut-text.mjs';
+import { publicText } from './desk-findings.mjs';
+import { PACE_HELD } from './pass/eligibility.mjs';
+import { heldHoldOf } from './pass/report.mjs';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -28,8 +32,8 @@ export const VERDICTS = ['started', 'refused', 'held', 'skipped'];
 export const REASONS = [
   // started
   'started',
-  // what holds every spawn on this computer
-  'usage', 'pacing', 'memory', 'lock', 'maintenance', 'budget', 'config', 'health', 'grant', 'timed-hold', 'github-budget', 'base', 'environment',
+  // what holds every spawn on this computer (the causes pass/report.mjs heldHoldOf reads, memory harm as memory)
+  'usage', 'pacing', 'memory', 'lock', 'maintenance', 'budget', 'config', 'health', 'spawn-hold', 'github-budget', 'base', 'environment',
   // the slots
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
@@ -42,39 +46,17 @@ export const HOLD_CHARS = 120;
 // How a ticket would start, as the spawn loop reads it.
 export const launchKind = ({ resume = false, handoff = false, fix = false } = {}) => (resume ? 'resume' : handoff ? 'handoff' : fix ? 'fix' : 'new');
 
-// The hold texts that hold every spawn (pass/eligibility.mjs holdOf, the pass's own), by code. A text
-// none matches is `unknown`, never slots or another code.
-const HOLD_CODES = [
-  [/7-day usage ahead of pace|usage-pacing|pacing/i, 'pacing'],
-  [/usage limit/i, 'usage'],
-  [/maintenance window/i, 'maintenance'],
-  [/batch budget/i, 'budget'],
-  [/config §3b/i, 'config'],
-  [/health check/i, 'health'],
-  [/config §3 /i, 'grant'],
-  [/timed spawn hold/i, 'timed-hold'],
-  [/github|api budget|rate limit/i, 'github-budget'],
-  [/memory|swap|\bharm\b/i, 'memory'],
-];
+// Free text made fit for a record (publicText: secrets, emails, links and paths taken out), on one line
+// and cut to `n` characters.
+export const scrub = (text, n = HOLD_CHARS) => clipText(publicText(text).replace(/\s+/g, ' ').trim(), n);
 
-// Free text scrubbed for a record: an email address, a URL's credentials, or a token that reads as a key
-// is replaced, and the rest cut to `n` characters.
-const SECRET = /\b(?:sk-[\w-]{8,}|whsec_\w+|xox[abp]-[\w-]+|AKIA[0-9A-Z]{12,}|gh[pousr]_\w{20,}|eyJ[\w-]{10,}\.[\w-]+\.[\w-]+|[A-Fa-f0-9]{32,}|[A-Za-z0-9+/_-]{40,})\b/g;
-export function scrub(text, n = HOLD_CHARS) {
-  const s = String(text ?? '')
-    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>')
-    .replace(/\/\/[^/\s:@]+:[^/\s@]+@/g, '//<credentials>@')
-    .replace(SECRET, '<key>')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return clipText(s, n);
-}
-
-// The code of a hold's text: { reason } for one it matches, else { reason: 'unknown', hold: the text }.
+// The code of a hold that holds every spawn (pass/eligibility.mjs's words, as heldHoldOf reads them; the
+// pacing hold by its own words, and memory by the words desk-q-model reads it by): { reason }, else
+// { reason: 'unknown', hold: the text }, never slots or another code.
 export function holdCode(text) {
   const s = String(text ?? '');
-  const hit = HOLD_CODES.find(([re]) => re.test(s));
-  return hit ? { reason: hit[1] } : { reason: 'unknown', hold: scrub(s) };
+  const cause = s === PACE_HELD ? 'pacing' : /^memory( harm)?:/.test(s) ? 'memory' : heldHoldOf(s)?.cause;
+  return REASONS.includes(cause) && cause !== 'unknown' ? { reason: cause } : { reason: 'unknown', hold: scrub(s) };
 }
 
 // A skip verdict's `why` (pass/spawn-loop.mjs) as a code, through its words: the loop's whys are fixed
@@ -100,14 +82,17 @@ export function whyCode(why) {
   return hit ? { reason: hit[1] } : { reason: 'unknown', hold: scrub(why) };
 }
 
-// The outcome of a local start after its `start` verdict (model-router-evidence.mjs launch outcomes), as
-// a verdict and a code.
+// The outcome of a start after its `start` verdict (model-router-evidence.mjs launch outcomes, and what
+// pass/start-local.mjs resumeKilled and spawnHandoff return), as a verdict and a code.
 const LAUNCH = {
   spawned: ['started', 'started'],
   preflight_failed: ['refused', 'preflight'],
   spawn_refused: ['refused', 'spawn-refused'],
+  failed: ['refused', 'setup-failed'],
+  parked: ['skipped', 'question'],
   memory_held: ['held', 'memory'],
   usage_limit: ['held', 'usage'],
+  env_outage: ['held', 'environment'],
   no_login: ['held', 'no-login'],
   not_recorded: ['held', 'not-recorded'],
 };
@@ -125,8 +110,7 @@ export const notingEnd = (launch, note) => ({
 
 // The row of the spawn loop's verdict for a ticket (pass/spawn-loop.mjs decideSpawn): a skip by its
 // `why`, one with its local slots spent (`full`) by `slots`, the code of what spent them ({ reason[, hold] },
-// else `slots`), a start as started (a local one is written again once its outcome is known), the rest
-// as skipped.
+// else `slots`), a start as started (written again once its outcome is known), the rest as skipped.
 export function verdictRow(verdict, { slots = null } = {}) {
   const v = verdict ?? {};
   switch (v.type) {
@@ -160,18 +144,22 @@ function bindingOf(b) {
   return { binding: 'unknown', binding_hold: scrub(r.hold ?? r.reason) };
 }
 
+// Waiting on a blocker: held behind one (a `hold` park), or parked at triage with holds kept beside the
+// park. A stop, a date, an until or a capacity hold is neither this nor a person's park.
+const onBlocker = (t) => (isHeld(t) ? parkKind(t) === 'hold' : holdsKept(t));
+
 // The pass's line. `candidates` [{ key, kind, verdict, reason, hold? }] in the order considered;
 // `rooms` { machine, repo, memory } and `binding` written only where it had candidates and started
-// none; `tickets` the queue's tickets as the pass ends, counted for `counts` by `blocked(t)` and
-// `parked(t)`.
-export function passRecord({ at, repo, batch = null, candidates = [], rooms = {}, binding = null, tickets = [], blocked = () => false, parked = () => false }) {
+// none; `tickets` the queue's tickets as the pass ends, counted for `counts`: on a blocker, parked for
+// the person, and done with a PR not yet finished (batch-state.mjs ticketFinished).
+export function passRecord({ at, repo, batch = null, candidates = [], rooms = {}, binding = null, tickets = [] }) {
   const rows = candidates.map((c) => row(c.key, c.kind, c));
   const idle = rows.length > 0 && !rows.some((r) => r.verdict === 'started');
   const counts = { blocked: 0, parked: 0, open_pr: 0 };
   for (const t of tickets) {
-    if (blocked(t)) counts.blocked += 1;
-    else if (parked(t)) counts.parked += 1;
-    if (t?.state === 'done' && t.result?.pr != null && !t.merged_at) counts.open_pr += 1;
+    if (onBlocker(t)) counts.blocked += 1;
+    else if (t?.state === 'parked' && !isHeld(t)) counts.parked += 1;
+    if (t?.state === 'done' && t.result?.pr != null && !ticketFinished(t)) counts.open_pr += 1;
   }
   return {
     at, repo, batch, candidates: rows,

@@ -6282,7 +6282,7 @@ const SLOTS_SNAP = {
 };
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
-const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT, capRoom: CAP_ROOM = Infinity } = SLOTS;
+const { machine: MACHINE, workerRoom: WORKER_ROOM, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT, capRoom: CAP_ROOM = Infinity } = SLOTS;
 borrowLock?.claimSlots({ n: slots + (auditDue ? 1 : 0) + (gateFixDue || epicReviewDue || promotionChecksDue ? 1 : 0) + (EXPEDITE_SLOT ? 1 : 0), running: runningIn(queue(), null, { claim: false }), write: qRun, dry: DRY });
 // What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
@@ -7577,13 +7577,18 @@ const startedNow = new Set();
 // records them under `priority` (pass-metrics.mjs heldBy), and desk-q names the higher key from it.
 const priorityHeld = {};
 // Each candidate's row for the pass's decision record (pass-decisions.mjs), by key: its last verdict in
-// the loop, a local start's written again once that start ends.
+// the loop, a start's written again once that start ends.
 const DECIDED = new Map();
-const decided = (t, r) => { DECIDED.set(t.key, { kind: launchKind({ resume: !!toResume(t), handoff: !!toHandoff(t), fix: !!(t.fix && !t.fix.finished) }), ...r }); };
+const kindOf = (t) => launchKind({ resume: !!toResume(t), handoff: !!toHandoff(t), fix: !!(t.fix && !t.fix.finished) });
+const decided = (t, r) => { DECIDED.set(t.key, { kind: kindOf(t), ...r }); };
+// A cloud start returns nothing: it started where it was recorded running this pass.
+const cloudEnded = (t) => decided(t, runningKeys.has(t.key) ? launchOutcome('spawned') : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' });
 // What holds every spawn this pass, as a code, or null; and what spent a ticket's local slots: that hold,
-// else the machine's or the repo's room as the pass counted it less its starts, else the batch's own slots.
+// else the machine's worker room or the repo's as the pass counted it less its starts, else the memory
+// reservations, else the batch's own slots.
 const passWideCode = () => (spawnHeld ? holdCode(spawnHeld) : memStop || lowMemory ? { reason: 'memory' } : MAINT.hold ? { reason: 'maintenance' } : repoUnlocked ? { reason: 'lock' } : null);
-const slotsCode = () => passWideCode() ?? (MACHINE.room - localSpawned() <= 0 ? { reason: 'machine-cap' } : REPO.room - localSpawned() <= 0 ? { reason: 'repo-cap' } : { reason: 'slots' });
+const slotsCode = () => passWideCode() ?? (WORKER_ROOM - localSpawned() <= 0 ? { reason: 'machine-cap' } : REPO.room - localSpawned() <= 0 ? { reason: 'repo-cap' }
+  : memBudget(MEM_POOL).room <= 0 ? { reason: 'memory' } : { reason: 'slots' });
 const blockerSucc = {};
 for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (blockerSucc[p] ??= []).push(x.key);
 // A front ticket goes first for a file ahead of the pending handoffs it names here (#1667), so a higher
@@ -7684,28 +7689,31 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   startedNow.add(t.key);
   if (verdict.how === 'resume') {
     // eslint-disable-next-line no-await-in-loop
-    await resumeKilled(CTX, t);
+    decided(t, launchOutcome(await resumeKilled(CTX, t)));
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
   if (verdict.how === 'handoff') {
     // eslint-disable-next-line no-await-in-loop
-    await spawnHandoff(CTX, t, verdict.pick);
+    decided(t, launchOutcome(await spawnHandoff(CTX, t, verdict.pick)));
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
   if (verdict.how === 'send') {
     sendCloudFix(CTX, t);
+    cloudEnded(t);
     continue;
   }
   if (verdict.how === 'cloud') {
     spawnCloud(CTX, t, verdict.pick);
+    cloudEnded(t);
     if (envStop) break;
     continue;
   }
   // A handoff in a new cloud session from its pushed branch.
   if (verdict.how === 'cloud-handoff') {
     spawnCloud(CTX, t, verdict.pick, { handoff: true });
+    cloudEnded(t);
     continue;
   }
   const { setup: { wt, kept, renamed, out: setup } } = verdict;
@@ -10656,16 +10664,17 @@ if (!DRY) {
     const unreached = (t) => (!spawnable.includes(t) ? (CHAIN ? { reason: 'usage' } : PACED ? { reason: 'pacing' } : passWideCode() ?? { reason: 'unknown', hold: held ?? 'not a spawn candidate this pass' })
       : loopStop ?? passWideCode() ?? { reason: 'unknown', hold: 'the spawn loop did not reach it' });
     const candidates = [
-      ...eligible.map((t) => ({ key: t.key, ...(DECIDED.get(t.key) ?? { kind: launchKind({ resume: !!toResume(t), handoff: !!toHandoff(t), fix: !!(t.fix && !t.fix.finished) }), verdict: 'held', ...unreached(t) }) })),
-      ...heldBack.filter((r) => !DECIDED.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, kind: launchKind({ fix: !!(r.fix && !r.fix.finished) }), verdict: 'held', reason: 'collision' })),
+      ...eligible.map((t) => ({ key: t.key, ...(DECIDED.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }) })),
+      ...heldBack.filter((r) => !DECIDED.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, kind: kindOf(r), verdict: 'held', reason: 'collision' })),
     ];
     const memRoom = memBudget(MEM_POOL).room;
     // Whichever limit bound a pass with candidates and no start: a hold on every spawn, what stopped the
-    // loop, the machine's, repo's or memory's room, the batch's own slots, else the first candidate's reason.
-    const binding = passWideCode() ?? loopStop ?? (MACHINE.room <= 0 ? 'machine-cap' : REPO.room <= 0 ? 'repo-cap' : memRoom <= 0 ? 'memory'
+    // loop, the machine's worker room, the repo's or memory's room, the batch's own slots, else the first
+    // candidate's reason.
+    const binding = passWideCode() ?? loopStop ?? (WORKER_ROOM <= 0 ? 'machine-cap' : REPO.room <= 0 ? 'repo-cap' : memRoom <= 0 ? 'memory'
       : running.length >= concurrency ? 'slots' : candidates[0] ?? null);
-    return passRecord({ at: PASS_AT, repo: SLUG, batch, candidates, rooms: { machine: MACHINE.room, repo: REPO.room, memory: memRoom }, binding,
-      tickets: Object.values(qEnd.tickets), blocked: holdsKept, parked: (t) => t.state === 'parked' });
+    return passRecord({ at: PASS_AT, repo: SLUG, batch, candidates, rooms: { machine: WORKER_ROOM, repo: REPO.room, memory: memRoom }, binding,
+      tickets: Object.values(qEnd.tickets) });
   });
   if (!decidedWrote.ok) lines.push(`pass decisions: this pass's record was not written to ${decisionsPath(STATE)} (${decidedWrote.why})`);
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
