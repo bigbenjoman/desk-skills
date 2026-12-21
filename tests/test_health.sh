@@ -569,8 +569,8 @@ unset DESK_SUBSCRIPTIONS
 
 # ---- DS-589: the local Postgres container ------------------------------------------------------
 # docker answers pg_isready per $T/mode.docker (ok, down, stuck: down and `docker start` does not bring
-# it up, or hang: the engine does not answer) and logs each call. `docker ps` answers unless hung;
-# `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
+# it up, slow: down, then refusing two calls after `docker start`, or hang: the engine does not answer)
+# and logs each call. `docker ps` answers unless hung; `docker start` brings a down container up; `docker context show` always answers, $T/ctx.docker or orbstack.
 cat > "$T/stub/docker" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/calls.docker"
@@ -580,8 +580,10 @@ m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = nodaemon ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; }
 [ "\$1" = compose ] && { echo ok > "$T/mode.docker"; exit 0; }
 [ "\$1" = ps ] && exit 0
-[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
-case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
+[ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; [ "\$m" = slow ] && echo starting2 > "$T/mode.docker"; echo "\$2"; exit 0; }
+[ "\$m" = starting2 ] && { echo starting1 > "$T/mode.docker"; echo "/var/run/postgresql:5432 - rejecting connections"; exit 1; }
+[ "\$m" = starting1 ] && { echo ok > "$T/mode.docker"; echo "/var/run/postgresql:5432 - rejecting connections"; exit 1; }
+case "\$m" in down|stuck|slow) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
 echo "/var/run/postgresql:5432 - accepting connections"
 EOF
 chmod +x "$T/stub/docker"
@@ -769,6 +771,13 @@ mode docker down; pj
 check "DS-1800 AC1 the first failing run runs the configured fix once, then the check again" '[ "$(starts)" = 1 ] && [ "$(grep -c "^exec acme-pg pg_isready$" "$T/calls.docker")" = 2 ]'
 check "DS-1800 AC2 it passes: the ticket spawns that pass, nothing is pushed, and the line logs the fix" '[ "$(field H-60 state)" = running ] && [ -z "$(pushes)" ] && grep -qF "health: all checks pass (checked now; fixed: local database, by its §4 Health fixes command (docker start acme-pg), so it holds no spawn)" <<< "$out"'
 q set H-60 state=done
+# Postgres still starting when docker start returns: it refuses the first two calls, then accepts.
+rm -f "$T/state/health.json" "$T/state/db-restarts.json"; : > "$T/calls.docker"
+q add H-64; q set H-64 state=triaged branch=fix/H-64
+mode docker slow; pj
+check "DS-1800 AC1 a database still starting after its fix is asked again until it answers" '[ "$(starts)" = 1 ] && [ "$(grep -c "^exec acme-pg pg_isready$" "$T/calls.docker")" = 4 ]'
+check "DS-1800 AC2 so the fix is told as working: the ticket spawns, nothing is pushed" '[ "$(field H-64 state)" = running ] && [ -z "$(pushes)" ] && grep -qF "health: all checks pass (checked now; fixed: local database, by its §4 Health fixes command (docker start acme-pg), so it holds no spawn)" <<< "$out"'
+q set H-64 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"; : > "$T/calls.fix"
 EXTRA="| Health fixes | \`database: echo ran >> $T/calls.fix\` |" DBROW="postgres container acme-pg" config yes yes
 q add H-61; q set H-61 state=triaged branch=fix/H-61

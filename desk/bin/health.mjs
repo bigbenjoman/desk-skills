@@ -121,7 +121,8 @@
 //
 // A check failing in a way that holds spawns, where config §4 Health fixes names a command for it
 // (`<check id>: <command>`, healthFixes), has that command run once for its failure streak, in the main
-// checkout and never on a dry run, and is then checked again (DS-1800). Passing, it holds nothing and
+// checkout and never on a dry run, and is then checked again (DS-1800), the database until it answers,
+// as after desk's own restart. Passing, it holds nothing and
 // the health line says `fixed:`; failing, what desk ran is in its `tried`, named in its stall and push
 // and kept while the streak lasts. The run is kept in health.json's `fix_runs` ({ <id>: { since, at,
 // command, ok, passed, tried } }), so a later run of the same streak runs nothing; the check passing
@@ -464,7 +465,8 @@ function diskCheck(env) {
 // `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
 // left today. `now` is the run's clock, which a mirror budget figure is judged by.
 // `remedy.engine`: Docker Desktop may be started this run (engineStartsOn, never on a dry run);
-// `remedy.services`: the §4 Local services may be started (never on a dry run).
+// `remedy.services`: the §4 Local services may be started (never on a dry run);
+// `remedy.started`: a §4 Health fixes command has just succeeded, so the database is given time to answer.
 async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now(), remedy = {}) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
@@ -500,13 +502,20 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
     }
     const withTried = (x) => (tried.length ? { ...x, tried } : x);
     const named = (x) => { const y = withTried(x); return y.ok ? y : { ...y, container }; };
+    // A container just started runs before its Postgres takes connections. A hung engine stays named.
+    const untilReady = async () => {
+      const { engine: hung } = r;
+      for (let i = 0; !r.ok && i < DB_READY_POLLS; i++) {
+        await new Promise((res) => setTimeout(res, retryMs));
+        r = await again();
+      }
+      if (!r.ok && hung) r.engine = hung;
+    };
+    if (remedy.started) await untilReady();
     // Only an engine that answers can start the container.
     if (r.ok || !engineUp || !mayRestart) return named(r);
     const started = await runCommand(['docker', 'start', container], timeoutMs);
-    for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
-      await new Promise((res) => setTimeout(res, retryMs));
-      r = await again();
-    }
+    if (started.ok) await untilReady();
     // A restart that brought it back is named by the health line's own note.
     if (!r.ok) tried.push(started.ok ? `desk started the container ${container} (docker start), and pg_isready still failed` : `docker start ${container} failed: ${started.why}`);
     return named({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
@@ -841,10 +850,10 @@ const dbCmd = (env = process.env) => ['docker', 'exec', perTicketDb(env).contain
 const DOCKER_PROBE = ['docker', 'ps', '-q'];
 // A stopped container is started on the database check's second failing run in a row, the streak a
 // remote check is told at, at most twice a local calendar day; pg_isready is then asked again up to
-// four times, the retry delay apart. A dry-run pass starts nothing.
+// four times, the retry delay apart, as it is after a §4 Health fixes command. A dry-run pass starts nothing.
 const DB_RESTART_AFTER = 2;
 const DB_RESTARTS_PER_DAY = 2;
-const DB_RESTART_POLLS = 4;
+const DB_READY_POLLS = 4;
 // The day's restarts, { day, at }, in the repo's own state folder: every batch's pass checks the one
 // container, so they share its allowance.
 const restartsFile = (state) => join(E.repoStateOf(state), 'db-restarts.json');
@@ -1220,7 +1229,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
       // never kept, so this one is made afresh), and a failing database still capped where it was. The
       // container restart this run made stays on the database's result, which the health line reads.
-      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, {});
+      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, { started: f.ok });
       const again = id === 'claude' ? real('claude', own, ran)
         : id === 'database' ? { ...ran, ...(!ran.ok && r.capped ? { capped: true } : {}), ...(r.restart ? { restart: r.restart } : {}) } : ran;
       const tried = `desk ran its §4 Health fixes command (${command})${f.ok ? '' : `, which failed (${f.why})`}, and the check ${again.ok ? 'passed' : `still failed (${again.why})`}`;
