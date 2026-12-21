@@ -1,18 +1,21 @@
-// The model router's launch evidence: one versioned line per start attempt pass.mjs makes in its spawn
-// loop, appended to <state>/workers/<KEY>.launch.jsonl and never rewritten, and the reader that pairs each
-// line with the worker's own init record.
+// The model router's launch evidence: one versioned line per start attempt the pass makes, from whichever
+// start path made it (PATHS), appended to <state>/workers/<KEY>.launch.jsonl and never rewritten, and the
+// reader that pairs each line with the worker's own init record.
 //
 // A line holds the attempt's id, its ticket and session, the triage record's revision (`inputs_hash`),
-// what kind of start it was, the configured, drawn and preflight-selected models, the outcome, the time
-// from the attempt's start to its outcome, a fallback reason code, and, with a known revision, the
-// pilot's bounded projection (model-router-classify.mjs project) and its version. Nothing else: no ticket
-// text, no path, no reason in words.
+// what kind of start it was and the path that made it, the configured, drawn and preflight-selected
+// models, the outcome, the time from the attempt's start to its outcome, the fallback (`none`, or what it
+// fell back from and why, as codes), and, with a known revision, the pilot's bounded projection
+// (model-router-classify.mjs project) and its version. Nothing else: no ticket text, no path, no reason in
+// words.
 //
 // Recording is one stat and one append, best effort: a sink it cannot write, a file past MAX_FILE_BYTES or
 // DESK_LAUNCH_EVIDENCE=off records nothing and changes nothing about the start.
 //
 // The effective model is only ever the one a worker log's init event names for the attempt's session; a
-// session with no such event has an unknown effective model, whatever was attempted. A start recorded
+// session with no such event has an unknown effective model, whatever was attempted, and a cloud start's,
+// whose session log never reaches this computer, is `unobserved`. A line written before every start named
+// its fallback has a null one, read as unknown. A start recorded
 // before this evidence existed (a runs.jsonl line with no launch line) is not read as a fresh local
 // build, and its routes stay unknown.
 // Run by hand, `node model-router-evidence.mjs <TICKET>` prints that ticket's launch evidence as read.
@@ -34,8 +37,13 @@ export const MAX_FILE_BYTES = 1 << 20;
 export const UNKNOWN = 'unknown';
 // `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
 export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
+// `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff, pass/holds-run.mjs
+// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud.
+export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
+export const UNOBSERVED = 'unobserved';
+export const NO_FALLBACK = 'none';
 export const OUTCOMES = Object.freeze(['spawned', 'no_login', 'usage_limit', 'preflight_failed', 'memory_held', 'not_recorded', 'spawn_refused']);
-const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused' });
+const FALLBACKS = Object.freeze({ model: 'model_rejected', endpoint: 'endpoint_refused', limit: 'usage_limit' });
 
 const REVISION = /^[0-9a-f]{8,64}$/;
 const model = (m) => (m === '' || m == null ? 'default' : MODEL_ID.test(m) && !m.includes('..') ? m : UNKNOWN);
@@ -53,8 +61,10 @@ export function caseOf(state, t) {
   return { revision, pilot: validProjection(projection) ? { projection_version: PROJECTION_VERSION, projection } : null };
 }
 
-// The fallback a preflight made, as a code.  -> null | one of FALLBACKS
-export const fallbackOf = (pre) => (!pre?.fellBack ? null : pre.fellBackWhy ? FALLBACKS.endpoint : FALLBACKS.model);
+// The fallback a preflight made: the drawn model it fell back from, and why as a code.  -> null | { from, reason }
+export const fallbackOf = (pre) => (!pre?.fellBack ? null : { from: model(pre.fellBack), reason: pre.fellBackWhy ? FALLBACKS.endpoint : FALLBACKS.model });
+// A start the usage-limit fallback order (pass/limit-chain.mjs) gave to another vendor, Claude being at its limit.
+export const chainFallback = (pick) => (pick?.chain ? { from: 'claude', reason: FALLBACKS.limit } : null);
 
 // One line appended, or false where it was not.
 export function append(state, key, line) {
@@ -71,16 +81,17 @@ export function append(state, key, line) {
   } catch { return false; }
 }
 
-// An attempt begun now, for ticket `t`: `end(outcome, { preflight, pre, session })` records it once.
-//   opts: kind (KINDS), configured (the row's model), drawn (the model the start was set to try), on
-//   (false records nothing), now (the clock)
-export function launchAttempt(state, t, { kind, configured, drawn, on = true, now = Date.now }) {
+// An attempt begun now, for ticket `t`: `end(outcome, { preflight, pre, pick, session })` records it once.
+// Its fallback is the fallback order's where `pick` came from it, else the preflight's, else `none`.
+//   opts: kind (KINDS), path (PATHS), configured (the row's model), drawn (the model the start was set to
+//   try), effective (UNOBSERVED where no init event can name it), on (false records nothing), now (the clock)
+export function launchAttempt(state, t, { kind, path = 'main', configured, drawn, effective = null, on = true, now = Date.now }) {
   const started = now();
   const attempt = randomUUID();
   let done = false;
   return {
     attempt,
-    end(outcome, { preflight = undefined, pre = null, session = null } = {}) {
+    end(outcome, { preflight = undefined, pre = null, pick = null, session = null } = {}) {
       if (done || !on || !captureOn()) return false;
       done = true;
       try {
@@ -88,11 +99,12 @@ export function launchAttempt(state, t, { kind, configured, drawn, on = true, no
         return append(state, t.key, {
           type: 'launch', v: EVIDENCE_VERSION, attempt, at: new Date(started).toISOString(), ticket: t.key,
           session: typeof session === 'string' && session ? session : null,
-          case_revision: c.revision, kind: KINDS.includes(kind) ? kind : UNKNOWN,
+          case_revision: c.revision, kind: KINDS.includes(kind) ? kind : UNKNOWN, path: PATHS.includes(path) ? path : UNKNOWN,
           routes: { configured: model(configured), drawn: model(drawn), preflight: preflight === undefined ? null : model(preflight) },
           outcome: OUTCOMES.includes(outcome) ? outcome : UNKNOWN,
           elapsed_ms: Math.max(0, Math.round(now() - started)),
-          fallback: fallbackOf(pre),
+          fallback: chainFallback(pick) ?? fallbackOf(pre) ?? NO_FALLBACK,
+          ...(effective === UNOBSERVED ? { effective_model: UNOBSERVED } : {}),
           pilot: c.pilot,
         });
       } catch { return false; }
@@ -125,16 +137,18 @@ export function initModels(state, key) {
   return out;
 }
 
-// One launch line read: the routes as recorded, and the effective model from its session's init or unknown.
+// One launch line read: the routes as recorded, and the effective model from its session's init, else
+// unobserved where the line says no init can name it, else unknown. A line with no path is the spawn loop's.
 export function classify(line, inits) {
   const init = line.session ? inits.get(line.session) : undefined;
+  const path = line.path ?? 'main';
   return {
-    attempt: line.attempt, session: line.session ?? null, at: line.at, kind: line.kind,
-    fresh_local: line.kind === 'fresh',
+    attempt: line.attempt, session: line.session ?? null, at: line.at, kind: line.kind, path,
+    fresh_local: line.kind === 'fresh' && path === 'main',
     case_revision: line.case_revision ?? null,
     configured: line.routes?.configured ?? UNKNOWN, drawn: line.routes?.drawn ?? UNKNOWN, preflight: line.routes?.preflight ?? UNKNOWN,
-    effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed',
-    outcome: line.outcome, elapsed_ms: line.elapsed_ms ?? null, fallback: line.fallback ?? null, pilot: line.pilot ?? null,
+    effective: init ?? (line.effective_model === UNOBSERVED ? UNOBSERVED : UNKNOWN), init: init === undefined ? UNKNOWN : 'confirmed',
+    outcome: line.outcome, elapsed_ms: line.elapsed_ms ?? null, fallback: line.fallback ?? UNKNOWN, pilot: line.pilot ?? null,
   };
 }
 

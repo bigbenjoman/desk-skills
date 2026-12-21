@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
 // layer: L1
+import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
   setUpWorktree,
@@ -286,6 +287,20 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-7 fresh session from Stage 4b (handed off) port=3238 model=opus login=spare; preflight $0.01, 1 turn(s)']));
   t('AC4 it counts as running', ctx.runningKeys.has('DS-7'), true);
+  const lines = launchLines(state, 'DS-7');
+  t('DS-1831 AC1 a handoff start records one launch line, naming the handoff path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
+    j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
+}
+
+// DS-1831 AC2: a handoff the usage-limit fallback order started on another vendor says so on its line.
+{
+  const { state, wt } = dirs();
+  mkdirSync(join(state, 'handoffs'), { recursive: true });
+  writeFileSync(join(state, 'handoffs', 'DS-17.json'), j({ ticket: 'DS-17', criteria: ['AC1: it works'] }));
+  const { ctx } = spawnCtx(state);
+  await spawnHandoff(ctx, { key: 'DS-17', worktree: wt, branch: 'task/DS-17-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' }, chain: true, codex: { label: 'Codex' } });
+  t('DS-1831 AC2 its fallback names Claude and the usage limit', j(launchLines(state, 'DS-17').map((l) => l.fallback)), j([{ from: 'claude', reason: 'usage_limit' }]));
 }
 
 // DS-1551: a Stage 7 start on the text-model lever runs on its model and effort, against the row's text
@@ -378,6 +393,7 @@ const spawnCtx = (state, extra = {}) => {
     t(`${w} the handoff asks whether it is one, at its handoff stage`, j(asked), j([['DS-9', '4b']]));
     t(`${w} the handoff is ${outage ? 'held, not failed' : 'failed as before'}`, rec.failed.length, outage ? 0 : 1);
     t(`${w} nothing is written to the queue or started for it`, `${rec.q.length} ${rec.running.length} ${rec.spawns.length}`, '0 0 0');
+    t(`${w} its launch line records the refused preflight`, j(launchLines(state, 'DS-9').map((l) => [l.path, l.outcome])), j([['handoff', 'preflight_failed']]));
   }
   const loginDir = join(T, 'login-ds1427');
   mkdirSync(loginDir, { recursive: true });
