@@ -406,21 +406,23 @@ caller_gone() {
   pp="$(ps -o ppid= -p "$$" 2>/dev/null)"; pp="${pp//[!0-9]/}"
   { [ -n "$pp" ] && [ "$pp" != "$PPID" ]; } || ! kill -0 "$PPID" 2>/dev/null
 }
-# Ends child $1, with SIGKILL after about 2 s. Never bash's `wait`: where the child died as the TERM
-# arrived, bash can miss its exit, and `wait` then blocks for as long as another child lives, as the
-# caller watch does, which ignores TERM. Disowned, it is reaped with no "Terminated" line. It has ended
-# once ps shows it a zombie or gone (and `kill -0` agrees): bash reaps a disowned child only at its next fork or wait, so
-# `kill -0` still finds the zombie and would hold every stop for the whole 2 s.
+# Ends child $1, with SIGKILL after about 2 s. Where the child died as the TERM arrived, bash can miss
+# its exit, and `wait` on it then blocks for as long as another child lives, as the caller watch does,
+# which ignores TERM: so a child already gone is never waited on, only disowned, which also keeps bash
+# from saying "Terminated" for it. One still there (alive, or a zombie bash has yet to reap) is waited
+# on, a watchdog ending it with SIGKILL after 2 s should it ignore the TERM.
 end_child() {
-  local n=0 st
+  local dog
   {
-    disown "$1"; kill "$1"
-    while :; do
-      st="$(ps -o stat= -p "$1")"; st="${st//[[:space:]]/}"
-      case "$st" in Z*) break ;; '') kill -0 "$1" || break ;; esac
-      [ "$n" -lt 40 ] || { kill -KILL "$1"; break; }
-      sleep 0.05; n=$((n + 1))
-    done
+    kill "$1"
+    if kill -0 "$1"; then
+      (sleep 2; kill -KILL "$1") </dev/null >/dev/null 2>&1 9>&- &
+      dog=$!
+      wait "$1"
+      kill "$dog"; wait "$dog"
+    else
+      disown "$1"
+    fi
   } 2>/dev/null
 }
 # Leaves the wait without running the command, exiting $1: out of the queue (its marker, which the
