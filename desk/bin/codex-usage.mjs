@@ -230,20 +230,22 @@ export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() })
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
-      if (own.length === 1) tokens = codexTokens(own[0].text);
+      const t = own.length === 1 ? codexTokens(own[0].text) : null;
+      if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
   return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
 }
 
-// A session's input and output tokens, from its log's last token_count total, or null where it has none.
+// The session's tokens by kind from its last token_count event's running total, in the shape the
+// Claude runs record: input_tokens includes the cached input, so uncached is the rest.
 export function codexTokens(text) {
-  const events = eventsOf(text);
-  for (let i = events.length - 1; i >= 0; i--) {
-    const u = events[i]?.payload?.type === 'token_count' ? events[i].payload.info?.total_token_usage : null;
-    if (u && Number.isFinite(u.input_tokens) && Number.isFinite(u.output_tokens)) return { input: u.input_tokens, output: u.output_tokens };
-  }
-  return null;
+  let total = null;
+  for (const e of eventsOf(text)) if (e?.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
+  if (!total) return null;
+  const n = (v) => Number(v) || 0;
+  return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
+    output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
 }
 // A session log's name, the same once Codex has compressed it.
 export const rolloutName = (path) => basename(path).replace(/\.zst$/, '');
@@ -273,7 +275,7 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance, ...(tokens ? { tokens } : {}) });
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
   return { ran, mismatch };
 }
 
