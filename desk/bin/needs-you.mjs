@@ -3393,6 +3393,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
+  // Every item `putOff` counts, each with the not-now entry that holds it (`entry`), ticket rows included.
+  const offList = [];
   let putOff = 0;
   const seen = new Map();
   const unsetIn = (slug, k) => { const id = `${slug}\t${k}`; if (!seen.has(id)) seen.set(id, repoPermissionUnset(slug, k)); return seen.get(id); };
@@ -3420,7 +3422,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const l = lookupItem(readRegister(dir), key);
     const holding = (l.status === 'put_off' || l.status === 'dismissed') && holds && behind >= HOLDS_BACK;
     if (l.status === 'dismissed' && !holding) return;
-    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); return; }
+    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); offList.push({ r, t, ...item, entry: l.entry }); return; }
     if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
@@ -3437,7 +3439,12 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       const { item, l } = judged(r, x, register, reads);
       if (l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
-      if (l.status === 'put_off') { putOff++; if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
+      if (l.status === 'put_off') {
+        putOff++;
+        offList.push({ r, t: x.t, ...item, entry: l.entry });
+        if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir });
+        continue;
+      }
       const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.approveBatch ? timeOf(r.q.merge_tap.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
       const row = item.kind === 'parked' ? unsetRowOf(r, x.t, unsetIn) : null;
       if (row) {
@@ -3560,7 +3567,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage, claimed };
+  return { repos, scope, items, named, putOff, off, offList, moving, checking, waiting, held, usage, claimed };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3710,6 +3717,10 @@ function itemJson(i, now) {
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
+// An item put off, as `list --json` gives it: `put_off_at` and `until` are its not-now entry's `at` and
+// deadline, and `key` the item key desk-ui's bring-back route takes.
+const offJson = (i) => ({ id: `${i.r.word}:${i.t.key}:${i.kind}`, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key,
+  ticket: itemTicket(i), question: i.need, by: i.entry?.by ?? null, put_off_at: i.entry?.at ?? null, until: i.entry?.deadline ?? null });
 // One action `[action, why, note]` of item `i`, as `list --json` gives it.
 const actionJson = (i, [action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) });
 
@@ -3717,6 +3728,7 @@ const actionJson = (i, [action, why, note]) => ({ action, recommended: why != nu
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
+// `put_off_items` lists the `put_off` items, apart from `items` (offJson).
 // `only`, an item key, lists only the items keyed so (collect's `only`).
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS, only = null } = {}) {
   NM.forgetFacts();
@@ -3734,6 +3746,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
     scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json),
+    put_off_items: c.offList.map(offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),

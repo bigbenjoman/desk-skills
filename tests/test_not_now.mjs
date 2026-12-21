@@ -432,6 +432,16 @@ t('DS-1110 migrate --dry-run prints the counts', run(['migrate', '--dry-run']).o
   t('DS-1111 AC4 add --for 30d puts it off for thirty days', Math.round((Date.parse(e?.deadline) - Date.parse(e?.at)) / 86400000), 30);
   t('DS-1111 add --for refuses what is not a length', run(['add', 'V-9', Q, '--for', 'soon']).code, 11);
 }
+// DS-1842: clear --key lifts the entry kept under that key, a needs-you item's (no park) included.
+{
+  const of = { ticket: 'step:V-10', cause: 'step', subject: '', question: 'step:V-10 step', inputs: { waiting: 'V-11' } };
+  const e = addPutOff(putOffEntry({ ...of, at: '2026-12-18T09:00:00.000Z', days: LONG }), sdir);
+  t('DS-1842 the question alone is refused with the usage, clearing nothing', `${run(['clear', of.question]).code} ${lookup(readRegister(sdir), of).status}`, '11 put_off');
+  const cleared = run(['clear', '--key', e.key]);
+  t('DS-1842 clear --key clears that entry, so it is asked again', `${cleared.code} ${/^cleared: /.test(cleared.out)} ${lookup(readRegister(sdir), of).status}`, '0 true ask');
+  t('DS-1842 clear --key of a key the register does not hold is refused', run(['clear', '--key', e.key]).code, 11);
+  t('DS-1842 clear --key with a question as well is refused with the usage', run(['clear', '--key', e.key, 'V-7', Q]).code, 11);
+}
 
 // issue-1687: a session's claim on a needs-you item is an entry of its own, read by claimOf, cleared by
 // clearClaim, never put off, and left out of `list`.
