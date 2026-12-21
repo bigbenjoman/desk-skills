@@ -32,7 +32,10 @@ diff deletes: a finding about removed code cites the head line where it was, or 
 using it, since Phase 4 rejects unrefuted any anchor not at `<TIP>`. Every seat, codex's brief too,
 carries that rule. Every seat, codex included, ends its answer, after its blocks or
 `NO FINDINGS`, with one line `FILES READ: <path>, <path>, …`: every repo-relative file it opened,
-the diff's included. They make the results file's `rests_on` (the core's *The verdict*).
+the diff's included. They make the results file's `rests_on` (the core's *The verdict*). Each finder
+seat that ran also records its own in the results file as `files_read`, beside `routed`: the changed
+files Phase 2 routed it, every changed file for correctness, simplicity and codex. Either unknown,
+leave both out. `verdict.mjs --findings` counts what it read outside its route (`seat-report.mjs`).
 Every Claude finder's prompt, the simplicity finder's included, then carries the paragraph under
 *Tracing a server-set value* (below), word for word; codex's brief carries it too.
 

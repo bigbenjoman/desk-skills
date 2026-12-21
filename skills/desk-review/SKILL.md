@@ -216,9 +216,6 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
   each role's calls ran (Phases 3 and 4); left out otherwise.
 - `seats`: every seat dispatched, Bea and simplicity included, each `ran`, `died` or `shadow` (Phase 3). The
   `codex` seat's `vendor` is the `<v>` of any `vendor <v>` desk-codex printed.
-- `files_read` and `routed`, on each finder seat that ran: its `FILES READ` paths (Phase 3), and the
-  changed files Phase 2 routed it, every changed file for correctness, simplicity and codex. Either
-  unknown, leave both out. `--findings` counts how many it read outside its route (`seat-report.mjs`).
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
   simplicity or domain: general-purpose by design).
