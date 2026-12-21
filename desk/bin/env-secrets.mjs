@@ -541,21 +541,27 @@ const CLERK_DEV_VALUE = /^(["']?)sk_test_[A-Za-z0-9_-]+\1$/;
 const keptDevKey = (name, value, block) => block.length === 1 && WORKER_DEV_KEY.test(name) && CLERK_DEV_VALUE.test(value.trim());
 
 // What a placeholder starts with where config §4 Env placeholder prefixes is unset (config-schema.mjs
-// holds the same default), and the form of one: a shorter or stranger item is no prefix, and keeps nothing.
+// holds the same default), and the form of one: any other item is no prefix, keeps nothing, and strip says so.
 export const PLACEHOLDER_PREFIXES = Object.freeze(['dummy', 'placeholder', 'test_']);
-const PLACEHOLDER_PREFIX = /^[A-Za-z0-9][A-Za-z0-9_-]{2,}$/;
-// Whether a value is a placeholder someone typed, not a key: one word, quoted or not, that starts with
-// one of `prefixes` in any case and does not go on like a generated key. `test_` starts some providers'
-// real keys, so once its filler is cut (cutFiller) it holds no provider's key (keyPrefixesIn), no
-// unbroken run of RUN_MAX letters and digits, and under CODED_MAX characters in the parts with a digit.
+const PLACEHOLDER_PREFIX = /^[^\s"'`#]{3,}$/;
+// A one-line value as dotenv reads it, in quotes or not, and the comment that may follow it.
+const VALUE = /^(?:(["'`])(.*)\1|([^"'`#\r\n]*))[ \t]*(?:#.*)?$/;
+// Whether a value is a placeholder someone typed, not a key: it starts with one of `prefixes` in any
+// case, and nothing on its line, a comment included, reads like a key. `test_` starts some providers'
+// real keys, so once its filler is cut (cutFiller) the line holds no provider's key (keyPrefixesIn), no
+// unbroken run of RUN_MAX letters and digits, and under CODED_MAX characters in the parts with a digit;
+// nor does it set another variable that isSecret names (`dummy # API_KEY=…`).
 const RUN_MAX = 24;
 const CODED_MAX = 12;
 export function isPlaceholder(value, prefixes = PLACEHOLDER_PREFIXES) {
-  const v = /^(["'`]?)([^\s"'`#]+)\1$/.exec(String(value ?? '').trim())?.[2];
-  if (!v || !prefixes.some((p) => PLACEHOLDER_PREFIX.test(p) && v.toLowerCase().startsWith(p.toLowerCase()))) return false;
-  const parts = cutFiller(v).split(/[^A-Za-z0-9]+/);
-  return !keyPrefixesIn(v).length && parts.every((p) => p.length < RUN_MAX)
-    && parts.filter((p) => /[0-9]/.test(p)).join('').length < CODED_MAX;
+  const line = String(value ?? '').trim();
+  const m = VALUE.exec(line);
+  const v = (m?.[2] ?? m?.[3] ?? '').trim().toLowerCase();
+  if (!prefixes.some((p) => PLACEHOLDER_PREFIX.test(p) && v.startsWith(p.toLowerCase()))) return false;
+  const parts = cutFiller(line).split(/[^A-Za-z0-9]+/);
+  return !keyPrefixesIn(line).length && parts.every((p) => p.length < RUN_MAX)
+    && parts.filter((p) => /[0-9]/.test(p)).join('').length < CODED_MAX
+    && ![...line.matchAll(/([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(\S+)/g)].some(([, name, set]) => isSecret(name, set));
 }
 
 // The comment that stands where a variable was left out, and the names such comments in a file give.
@@ -661,6 +667,7 @@ function cli([cmd, ...args]) {
   if (cmd === 'strip' && (args.length === 2 || (args.length > 3 && args[2] === '--placeholders'))) {
     const [src, dest, , ...given] = args;
     const placeholders = !given.length ? PLACEHOLDER_PREFIXES : /^none$/i.test(given[0]) ? [] : given;
+    for (const p of placeholders.filter((x) => !PLACEHOLDER_PREFIX.test(x))) console.error(`env-secrets.mjs: "${p}" is no placeholder prefix (3 characters or more, no space, quote or #): ignored`);
     // The copy is written only inside this directory (the worktree), never through a link: a link to
     // the primary checkout's file would otherwise have its keys taken out of the original. A directory
     // that resolves outside is exit 4, and the file is left alone.
