@@ -658,7 +658,8 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
 }
 
 // The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
-// days: what desk recorded as each worker session ended, counted from when the log began.
+// days: what desk recorded as each worker session ended, counted from when the log began, and each
+// session it lacks read from its worker log.
 export function tokenLogLine(t) {
   if (!t.rounds) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
@@ -711,7 +712,8 @@ export function report({
     : `unreadable: no 7-day usage reading in any worker log or usage probe output since ${new Date(since).toISOString()}`;
   out.push('', `total${ciRuns ? ' (red CI counts every failed run in the repo, not only batch branches)' : ''}:`);
   out.push(...figureLines(total, { ci: ciNote, quotaMissing: missing }).map((l) => `  ${l}`));
-  out.push(`  ${tokenLogLine(tokensView({ rounds: readTokenLog(tokenLog), repo: slug, days, now }).total)}`);
+  const states = batches.map((b) => b.state);
+  out.push(`  ${tokenLogLine(tokensView({ rounds: readTokenLog(tokenLog), repo: slug, days, now, statesOf: (s) => (s === slug ? states : []) }).total)}`);
   const admitted = batches.flatMap((b) => {
     const got = existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until: now }) : { rows: [] };
     return got.rows ?? [];
