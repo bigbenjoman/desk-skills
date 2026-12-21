@@ -486,6 +486,7 @@ import {
   lostAt,
   readRearm,
 } from './loop-tick.mjs';
+import { ownerCommand, ownerRule, unowned, unownedName } from './login-owners.mjs';
 import { LEASE_KINDS } from './machine.mjs';
 import {
   MACOS_WORKFLOW,
@@ -2372,6 +2373,28 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
   actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
   since: null } });
 
+// ---- Claude subscriptions with no owner while an owner rule is set (login-owners.mjs): one item -----
+// A subscription with no owner is never permitted for pooling, so one item names every one, with the
+// command that sets it. It is listed in the first readable batch; done records nothing: the first read
+// that finds each with an owner, or no rule set, drops it.
+const OWNER_UNSET = 'login-owner';
+export function ownerItems(batches, now = Date.now()) {
+  const live = batches.filter((x) => !x.error && x.q);
+  if (!live.length) return [];
+  let list;
+  try {
+    const pool = ownerRule(now);
+    if (!pool || pool.problem) return [];
+    list = unowned(readSubscriptions(subscriptionsPath()));
+  } catch { return []; }
+  return list.length ? [ownerItem(live[0], list)] : [];
+}
+// The item, in batch `r`, for the Claude subscriptions `list` (login-owners.mjs unowned's) with no owner.
+export const ownerItem = (r, list) => ({ r, dir: r.stateDir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
+  need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule permits ${list.length === 1 ? 'it' : 'none of them'} for pooling. Only you know whose each account is: run ${ownerCommand()} for each`,
+  actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
+  since: null } });
+
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
 // newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
@@ -3506,6 +3529,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of ownerItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -4433,6 +4457,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === 'routed') return say(true, `noted: the next pass that reads their answer on ${i.ticket} brings it back to you and drops this item; done records nothing.`);
   if (i.kind === SIGNIN) return say(true, 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.');
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
+  if (i.kind === OWNER_UNSET) return say(true, 'noted: the next read checks the owners again; once every Claude subscription has one this item goes; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once the upload queue works; done records nothing.');
