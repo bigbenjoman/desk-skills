@@ -13,6 +13,7 @@ import {
   localDay,
   loginOwnersOf,
 } from './machine.mjs';
+import { andList } from './needs-you-contract.mjs';
 
 // The rule `raw` as read at `now`: null where unset or off, { problem } where it does not read, else
 // { owner, owners, until, ended, permitted }: before `until` every owner it pools is permitted; on or
@@ -25,9 +26,6 @@ export function poolingOf(raw, now = Date.now()) {
 }
 // This computer's rule, from its machine profile.
 export const ownerRule = (now = Date.now()) => poolingOf(machineValue(LOGIN_OWNERS_KEY), now);
-
-// Whether a subscription owned by `owner` may be drawn on under rule `pool`: one with no owner never is.
-export const permitted = (pool, owner) => !!pool && !pool.problem && !!owner && pool.permitted.includes(owner);
 
 // The Claude subscriptions with no owner, numbered, one per account (its first folder): a folder whose
 // account cannot be read stands alone.
@@ -46,7 +44,6 @@ export function dayText(day) {
   const [y, m, d] = day.split('-').map(Number);
   return `${DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]} ${y}`;
 }
-const andWords = (ws) => (ws.length > 1 ? `${ws.slice(0, -1).join(', ')} and ${ws.at(-1)}` : ws[0]);
 
 // What the rule says, in one line, or null with none: its problem, that pooling ended, or what it permits.
 export function ruleLine(pool) {
@@ -55,7 +52,7 @@ export function ruleLine(pool) {
   const own = `only on ${pool.owner} subscriptions, this computer's own`;
   if (pool.ended) return `Pooling ended on ${dayText(pool.until)}: this computer's repos may draw ${own}.`;
   if (pool.owners.length === 1) return `This computer's repos may draw ${own}.`;
-  const all = `${andWords(pool.owners)} subscriptions`;
+  const all = `${andList(pool.owners)} subscriptions`;
   return pool.until ? `Pooled until ${dayText(pool.until)}: this computer's repos may draw on ${all}; from then, ${own}.`
     : `This computer's repos may draw on ${all}.`;
 }

@@ -76,12 +76,11 @@ t('AC2 before it pooling has not ended', before.ended, false);
 const on = O.poolingOf(RULE, at(2027, 1, 4, 0));
 t('AC2 on 4 Jan 2027 only the computer\'s own owner is permitted', JSON.stringify(on.permitted), JSON.stringify(['work']));
 t('AC2 after it too', JSON.stringify(O.poolingOf(RULE, at(2027, 3, 1)).permitted), JSON.stringify(['work']));
-t('AC2 personal is permitted before and not after', [O.permitted(before, 'personal'), O.permitted(on, 'personal')].join(), 'true,false');
+t('AC2 personal is permitted before and not after', [before.permitted.includes('personal'), on.permitted.includes('personal')].join(), 'true,false');
 t('AC2 the line says the pooling ended', O.ruleLine(on), 'Pooling ended on Mon 4 Jan 2027: this computer\'s repos may draw only on work subscriptions, this computer\'s own.');
 t('AC2 the line before it says until when', O.ruleLine(before), 'Pooled until Mon 4 Jan 2027: this computer\'s repos may draw on work and personal subscriptions; from then, only on work subscriptions, this computer\'s own.');
 
 // ---- AC3: a subscription with no owner is never permitted, and is named ----------------------------
-t('AC3 no owner is never permitted, even while pooled', O.permitted(before, null), false);
 let subs = L.readSubscriptions(env.DESK_SUBSCRIPTIONS);
 t('AC3 every Claude account with no owner is named once: work2 is the work account\'s second folder', JSON.stringify(O.unowned(subs).map(O.unownedName)),
   JSON.stringify(['#1 (work@example.test)', '#3 (me@example.test)']));
@@ -119,7 +118,7 @@ t('AC3 with every subscription owned there is no item', NY.loginOwnerItems([batc
 deskEnv('subscription', 'owner', '3', '-');
 let items = NY.loginOwnerItems([batch], at(2027, 1, 2));
 t('AC3 one item names the subscription with no owner', items.length, 1);
-t('AC3 it names it and the command', /^#3 \(me@example\.test\) has no owner, .*desk-env subscription owner <n> work\|personal for each$/.test(items[0]?.item.need ?? ''), true);
+t('AC3 it names it and the command', /^#3 \(me@example\.test\) has no owner, so this computer's login-owners rule does not permit it for pooling\. .*desk-env subscription owner <n> work\|personal for each$/.test(items[0]?.item.need ?? ''), true);
 profile(null);
 t('AC3 with no rule set there is no item', NY.loginOwnerItems([batch], at(2027, 1, 2)).length, 0);
 profile(RULE);
