@@ -17,7 +17,6 @@ import { useKept } from './kept.js';
 import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { usePreload } from './preload.js';
-import { ticketPath } from './routes.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
