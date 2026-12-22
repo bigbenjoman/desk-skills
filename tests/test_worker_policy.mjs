@@ -3,8 +3,7 @@
 // covers: desk/bin/worker-policy.mjs desk/bin/spawn-worker.sh desk/bin/codex-exec.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/usage-limit.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendCloud, startCloud } from '../desk/bin/cloud-worker.mjs';
@@ -16,9 +15,10 @@ import { usageLimit } from '../desk/bin/usage-limit.mjs';
 import { probeNow } from '../desk/bin/usage-probe.mjs';
 import { HOLD, workerHold, nativeModel, fixedExec } from '../desk/bin/worker-policy.mjs';
 import { fixedClaude } from '../desk/bin/claude-policy.mjs';
+import { scratch } from './scratch.mjs';
 
 const FIXED_MODEL = 'gpt-6.2-sol';
-const dir = mkdtempSync(join(tmpdir(), 'worker-policy-'));
+const dir = scratch('worker-policy-');
 try {
   const env = { HOME: dir, CODEX_HOME: dir, PATH: [dir, dirname(process.execPath), '/usr/bin', '/bin'].join(':') };
   const calls = join(dir, 'calls');

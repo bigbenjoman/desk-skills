@@ -464,20 +464,20 @@ const calling = (env) => {
   try { return { ...JSON.parse(r.stdout.trim().split('\n').pop()), triage: d.stdout.trim() }; } catch { return { error: `${r.stdout}${r.stderr}` }; }
 };
 
-// A pinned Claude subscription is not qualified for headless calls. The different
-// account-cap cases still determine the reason the decider waits.
+// The decider and epic planner can use the pinned Claude subscription via their fixed-model adapters.
+// The generic call-login CLI remains held and cannot open an arbitrary adapter.
 const ROOMY_DEFAULT = [['b', 'default', 10, 10], ['c', 'unused', 90, 90]];
 env = world(ROOMY_DEFAULT, {}, { sub: 'c@example.com' });
 let got = calling(env);
-t('DS-1856 the unqualified pinned route starts no triage, decider or epic planning call',
-  [got.triage, got.decider, got.line, got.epic, got.wait], [REFUSE, 'none', null, 'none', HOLD]);
+t('DS-1856 fixed headless calls use the pinned subscription and the generic call stays held',
+  [got.triage, got.decider, got.line, got.epic, got.wait], [REFUSE, dirOf('c'), 'c', dirOf('c'), null]);
 const ROOMY_OTHER = [['b', 'default', 100, 100], ['c', 'unused', 10, 10]];
 env = world(ROOMY_OTHER, {});
 preset({ usage_hold: holdRow() });
 got = calling(env);
 t('DS-621 AC4 no decider starts', got.decider, 'none');
 t('DS-621 AC4 the account hold still names its reset', got.wait, `the repo's subscription, b, is held on the 5-hour usage limit until ${resetText(RESET)}`);
-t('DS-1856 triage and epic planning cannot start or move to a different subscription', [got.triage, got.epic], [REFUSE, 'none']);
+t('DS-1856 the generic call stays held and epic planning stays on login b', [got.triage, got.epic], [REFUSE, dirOf('b')]);
 env = world(ROOMY_OTHER, {});
 const OTHER = join(dirname(QF), 'batches', 'EPIC-1', 'queue.json');
 mkdirSync(dirname(OTHER), { recursive: true });
@@ -488,11 +488,11 @@ t('DS-621 a hold in another batch of the repo still holds the pinned decider', [
 rmSync(dirname(OTHER), { recursive: true, force: true });
 env = world(ROOMY_OTHER, {});
 preset({ usage_hold: holdRow(Math.round(Date.now() / 1000) - 60) });
-t('DS-621 a hold past its reset no longer supplies the wait reason', calling(env).wait, HOLD);
+t('DS-621 a hold past its reset no longer supplies the wait reason', calling(env).wait, null);
 env = world(ROOMY_OTHER, {});
 preset({ usage_hold: holdRow(null, 'c') });
 got = calling(env);
-t('DS-621 a hold left on another subscription no longer supplies the wait reason', [got.decider, got.wait], ['none', HOLD]);
+t('DS-621 a hold left on another subscription no longer supplies the wait reason', [got.decider, got.wait], [dirOf('b'), null]);
 
 // DS-1486 AC1: accounts pinned, the repo on worker login b, and a hold the pass recorded on its own
 // ~/.claude (no login_dir). With ~/.claude signed in to b's account the hold is the account's, so it
@@ -512,7 +512,7 @@ for (const [own, want] of [['b@example.com', `triaged 0 Y-1 ${dirOf('b')}`], ['o
 env = world(ROOMY_DEFAULT, {});
 preset({ benched: { b: benchRow('b', null) } });
 got = calling(env);
-t('DS-621 a stale bench opens no other route', [got.decider, got.triage, got.epic], ['none', REFUSE, 'none']);
+t('DS-621 a stale bench opens no other route', [got.decider, got.triage, got.epic], [dirOf('b'), REFUSE, dirOf('b')]);
 out = pass(env);
 t('a pass clears a bench left from before the upgrade', batchOf().benched ?? null, null);
 env = world(ROOMY_DEFAULT, {});
@@ -520,7 +520,7 @@ got = calling({ ...env, DESK_SUBSCRIPTION: 'c@example.com' });
 t('DS-1856 an override cannot open an unqualified triage route', got.triage, REFUSE);
 env = world(ROOMY_DEFAULT, {}, { sub: 'c@example.com' });
 got = calling({ ...env, CLAUDE_CONFIG_DIR: dirOf('c') });
-t('DS-1856 even a caller on the selected login needs a qualified adapter', [got.decider, got.triage, got.epic], ['none', REFUSE, 'none']);
+t('DS-1856 fixed headless calls use the selected login; an arbitrary adapter is still held', [got.decider, got.triage, got.epic], [dirOf('c'), REFUSE, dirOf('c')]);
 env = world(ROOMY_DEFAULT, {}, { sub: 'nobody@example.com' });
 got = calling(env);
 t('DS-621 an unknown subscription: no decider, no triage, no epic planning', `${got.decider} ${got.triage} ${got.epic}`,
@@ -546,10 +546,10 @@ const limitNote = (env2) => spawnSync('node', ['--input-type=module', '-e',
 env = world(FB, {});
 writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
 got = calling(env);
-t('DS-1856 a full default cannot cause a headless call to another login', [got.triage, got.decider, got.line, got.epic], [REFUSE, 'none', null, 'none']);
+t('DS-1856 a full default cannot cause a headless call to another login', [got.triage, got.decider, got.line, got.epic], [REFUSE, dirOf('b'), 'b', dirOf('b')]);
 preset({ login_fallback: { from: 'b', to: 'c' } });
 got = calling(env);
-t('DS-1724 a switch an older pass recorded opens no call', [got.triage, got.decider, got.epic], [REFUSE, 'none', 'none']);
+t('DS-1724 a switch an older pass recorded cannot move fixed calls', [got.triage, got.decider, got.epic], [REFUSE, dirOf('b'), dirOf('b')]);
 preset({ usage_hold: holdRow() });
 got = calling(env);
 t('DS-1724 the default account hold still names its reset', got.wait,
@@ -557,13 +557,13 @@ t('DS-1724 the default account hold still names its reset', got.wait,
 t('DS-1724 a limit on the default names only the login it ran on', limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('b') }), 'on login b');
 env = world(null, {});
 got = calling(env);
-t('DS-1856 a sole unqualified login starts no headless call', [got.triage, got.decider, got.epic], [REFUSE, 'none', 'none']);
+t('DS-1856 fixed headless calls inherit the sole login without opening the generic call', [got.triage, got.decider, got.epic], [REFUSE, 'unset', 'unset']);
 mkdirSync(join(T, 'own'), { recursive: true });
 got = calling({ ...env, CLAUDE_CONFIG_DIR: join(T, 'own') });
-t('DS-1856 a caller under a different config folder also starts nothing', [got.decider, got.triage, got.epic], ['none', REFUSE, 'none']);
+t('DS-1856 fixed calls inherit the caller folder when no subscriptions are listed', [got.decider, got.triage, got.epic], [join(T, 'own'), REFUSE, join(T, 'own')]);
 env = world([['default', 'default', 50, 50]], {});
 got = calling(env);
-t('DS-1856 listing a sole login does not qualify it', [got.decider, got.triage, got.epic], ['none', REFUSE, 'none']);
+t('DS-1856 listing a sole login enables fixed calls while the generic adapter stays held', [got.decider, got.triage, got.epic], ['unset', REFUSE, 'unset']);
 
 // DS-783 AC5: a blind audit whose preflight the repo's subscription refuses at its limit holds the batch,
 // and the hold the pass saves names it: no ticket spawns, so the audit's is the pass's only preflight.

@@ -51,7 +51,7 @@ export function resumeOnModel(ctx, t, model, limit, { rows = processRows, end = 
   return true;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   if (process.argv[2] === 'safe') console.log(safeWorkerModel(process.argv[3]));
   else {
     const limit = usageLimit(readFileSync(0, 'utf8')).last;
