@@ -16,6 +16,7 @@ import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 import { syncTryNext } from '../spawn-order.mjs';
+import { verdictReadAt } from '../undraft.mjs';
 import { parseVerdict } from '../../templates/scripts/desk/review-gate.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
@@ -359,6 +360,14 @@ export const verdictHandle = (t, pr, handle, reviews = null) => {
   const extra = [...new Set([opener, reviews ? cloudPoster(t, pr, reviews) : null].filter((l) => l && !loginIn(l, handle)))];
   if (!extra.length) return handle;
   return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), ...extra];
+};
+// Whether ticket t's review try `f`, which no worker has started, has its verdict already: a desk-format
+// one, clean or not, at the head `v` (a live gh pr view) gives. The try itself does not count as one made
+// at that head, so the login a cloud session posted its verdict as is still read (cloudPoster).
+export const verdictPosted = (t, f, v, handle) => {
+  if (f?.kind !== 'rereview') return false;
+  const before = { ...t, fix: null, fix_tries: (t.fix_tries ?? []).filter((x) => !(x.at === f.at && x.kind === f.kind && !x.finished)) };
+  return verdictReadAt(v?.reviews, verdictHandle(before, f.pr, handle, v?.reviews), v?.headRefOid) !== null;
 };
 // The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
 // so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a
