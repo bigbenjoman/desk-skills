@@ -1,6 +1,6 @@
 // suite: desk-q eta history (spawn to merge, per merged ticket) and ship forecast
 // layer: L2
-// budget: 75 DS-1418 (60 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 115 DS-1858 (92 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // The eta history against a fixture queue, fixture worker logs and a temporary state directory, with
 // a fake gh on PATH; then the forecast against fixture repos under a temporary HOME and DESK_HOME.
 // Nothing touches your real queue, state or GitHub.
