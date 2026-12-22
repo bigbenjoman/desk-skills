@@ -270,7 +270,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
         {asOf != null && <span title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0"><AsOf at={asOf} /></span>}
-        {compact && m && <span key={m.running} data-count="running" title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
+        {compact && m && <span key={m.running} data-count="running" title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" /><span className="min-w-[2ch] text-right">{m.running}</span></span>}
         <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
     </header>
@@ -457,8 +457,9 @@ function Sidebar({ snapshot, sized, path, routes, go, reach, folds, nav: { scree
         })}
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
       </ul>
-      {sized && <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>}
-      {sized && settings && <ul className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
+      {/* Rows drawn with no snapshot to go by are drawn afresh once one comes, never pushed down by its repos. */}
+      {sized && <ul key={snapshot ? 'under' : 'early'} className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>}
+      {sized && settings && <ul key={snapshot ? 'last' : 'early-last'} className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
     </nav>
   );
 }

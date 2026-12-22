@@ -312,8 +312,9 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is. It
 // is a style, not a class: theme.css's own min-height on a hold wins over a class's.
 const BUDGET_ROW = { minHeight: 'calc(1lh + 0.625rem)' };
-// The body, padding included, as tall as `held` rows, so a read that fails shrinks it no more than one that answers.
-const budgetsTall = (held) => (held ? { minHeight: `calc(${held} * (1lh + 0.625rem) + ${(held - 1) * 0.75 + 1.5}rem)` } : undefined);
+// The body, padding included, as tall as `held` rows, and never shorter than a failed read's message on three
+// lines, so neither an answer nor a failure moves what is under it.
+const budgetsTall = (held) => ({ minHeight: `max(5.5rem, calc(${held} * (1lh + 1.375rem) + 0.75rem))` });
 export function Budgets({ read, retry, held = 0 }) {
   const rows = read?.budgets;
   return (
@@ -325,13 +326,14 @@ export function Budgets({ read, retry, held = 0 }) {
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {
-                if (b.error) return <p key={b.slug} data-budget={b.name} className="m-0" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
-                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className="m-0" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
+                // One line each, cut where it is longer (its title has the rest), as tall as its hold.
+                if (b.error) return <p key={b.slug} data-budget={b.name} title={`its budget can't be read: ${b.error}`} className="m-0 truncate" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
+                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} title={`${b.name} · No budget set. Add one with /desk-setup.`} className="m-0 truncate" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
                 const tone = level(b.used, false).tone;
                 return (
                   <div key={b.slug} data-budget={b.name} className="flex flex-col gap-1">
-                    <span className="flex items-baseline gap-2">
-                      <span className="grow">{`${b.name} · per batch ${dollarsOf(b.budget_usd)} · `}<span className={BUDGET_TEXT[tone]}>{`used ${b.used}%`}</span></span>
+                    <span className="flex items-baseline whitespace-pre">
+                      <span className="min-w-0 truncate" title={b.name}>{b.name}</span><span className="shrink-0">{` · per batch ${dollarsOf(b.budget_usd)} · `}<span className={BUDGET_TEXT[tone]}>{`used ${b.used}%`}</span></span>
                     </span>
                     <span role="meter" aria-label={`${b.name} budget used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, b.used)}
                       className="relative block h-1.5 overflow-hidden rounded-full bg-muted">
@@ -417,7 +419,7 @@ function triedLine(tried, label) {
 export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [tries, tryAgain] = useTryAgain(get, refresh, read);
   const [zeros, setZeros] = useState(false);
-  if (!read) return <div className="m-5"><Hold className="h-40 w-full" /></div>;
+  if (!read) return <div className="flex max-w-[900px] flex-col p-5"><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
   if (!b) return <Unanswered className="m-5" error={read.error ?? UNREADABLE} retry={refresh} />;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
@@ -430,7 +432,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const rows = zeros ? b.rows : b.rows.filter((r) => !zero.includes(r));
   return (
     <div className="flex max-w-[900px] flex-col gap-3 p-5">
-      <h2 className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
+      <h2 key={b.header} className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
         <span className="text-[22px] font-semibold tracking-tight text-foreground tabular-nums">{b.header.slice(0, cut)}</span>{b.header.slice(cut)}
       </h2>
       {settled.map(([s, t]) => (t.phase === 'done' && t.result === 'read' && t.at ? (
@@ -467,12 +469,12 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             {rows.map((r) => (
               <tr key={r.name} data-bill={r.name} className="h-9 border-t border-border">
                 <td className="px-3">{r.name}</td>
-                <td className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
+                <td key={`charged ${r.total}`} className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
                 <td className={`px-3 ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>
               </tr>
             ))}
             <tr className="h-9 border-t border-border font-semibold" data-bill="total">
-              <td className="px-3">total</td><td className="px-3 text-right tabular-nums">{usd(b.total)}</td>
+              <td className="px-3">total</td><td key={b.total} className="px-3 text-right tabular-nums">{usd(b.total)}</td>
               <td className="px-3 font-normal text-muted-fg">{b.total_note ?? ''}</td>
             </tr>
           </tbody>

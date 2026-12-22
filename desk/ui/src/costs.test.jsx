@@ -237,7 +237,8 @@ describe('Usage: tokens by day and top tickets', () => {
     const body = () => document.querySelector('[data-budgets-body]');
     const { rerender } = render(<Budgets read={null} held={3} />);
     const tall = body().style.minHeight;
-    expect(tall).toContain('3rem');
+    // Three rows, and never less than the failure's own message on three lines.
+    expect(tall).toMatch(/^max\(5\.5rem, calc\(3 \* /);
     rerender(<Budgets read={{ budgets: null }} held={3} />);
     expect(within(body()).getByRole('alert')).toBeTruthy();
     expect(body().style.minHeight).toBe(tall);

@@ -89,6 +89,15 @@ describe('Usage & costs', () => {
     expect(within(hero).getByText('Watch')).toBeTruthy();
   });
 
+  it('DS-1851 a newer reading draws the hero line and the probe stamp afresh, so nothing in them moves along', () => {
+    const { rerender } = draw(subscriptions({ d7: 9, at: NOW - 60 * MIN }));
+    const parts = () => ['[data-hero-line]', '[data-stamp]'].map((q) => document.querySelector(q));
+    const before = parts();
+    rerender(<Usage snapshot={snapshotOf(subscriptions({ d7: 12 }))} path="/usage" get={noWrite} />);
+    expect(parts().every(Boolean)).toBe(true);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
+  });
+
   it('DS-1851 with no 7-day reading yet, the hero holds the height of the figure and bar to come', () => {
     const subs = subscriptions();
     subs.claude[0].reading = null;

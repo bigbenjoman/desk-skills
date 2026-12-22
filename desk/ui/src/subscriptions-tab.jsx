@@ -36,7 +36,8 @@ function LimitCell({ s, k, now }) {
   const w = r?.[k] ?? null;
   if (!w) return <td className="px-3 text-muted-fg">{r?.none?.includes(k) ? 'n/a' : 'no data'}</td>;
   return (
-    <td className="px-3 whitespace-nowrap tabular-nums" data-window={k}>
+    // Drawn afresh as its reading changes: the reset follows a share of one to three digits.
+    <td key={`${w.pct} ${w.resets_at}`} className="px-3 whitespace-nowrap tabular-nums" data-window={k}>
       <b className={`font-semibold ${w.pct >= 90 || s.limit?.type === k ? 'text-needs' : ''}`}>{`${w.pct}%`}</b>
       {w.resets_at != null && <>{' '}<span className="ml-1 text-muted-fg">{resetOf(w.resets_at, now)}</span></>}
     </td>
@@ -167,9 +168,9 @@ function SubRow({ s, rows, now, use, get, choose, bench }) {
   return (
     <tr className="h-11 border-t border-border" data-sub-row={s.n}>
       <td className="px-3 text-muted-fg tabular-nums">{s.n}</td>
-      <td className="px-3 font-medium">{nameOf(s)}</td>
+      <td className="truncate px-3 font-medium" title={nameOf(s)}>{nameOf(s)}</td>
       <td className="px-3">{s.plan_label}</td>
-      <td className="px-3 text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
+      <td className="px-3 wrap-anywhere text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
       <td className="px-3"><RoleCell s={s} role="coding" /></td>
       <td className="px-3"><RoleCell s={s} role="reviews" /></td>
       {s.unusable ? (
@@ -355,11 +356,13 @@ export function SubscriptionsTab({ get, snapshot, now }) {
               {`Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}`}
               {workers ? ` · ${plural(workers, 'worker')} running` : ''}
             </span>
-            <ResourceStamp url="/api/subscriptions" />
+            <ResourceStamp key={`${coding?.n} ${reviews?.n} ${workers}`} url="/api/subscriptions" />
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-[13px]">
+            {/* Fixed columns, each as wide as its longest figure ("100% Wed 23:58"), so a newer reading moves none. */}
+            <table className="w-full min-w-[1120px] table-fixed text-[13px]">
+              <colgroup>{['w-10', '', 'w-20', 'w-30', 'w-24', 'w-24', 'w-33', 'w-33', 'w-33', 'w-20', 'w-10'].map((w, i) => <col key={i} className={w} />)}</colgroup>
               <thead className="bg-subtle text-left text-xs text-muted-fg">
                 <tr className="h-9">
                   {['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers'].map((h) => <th key={h} className="px-3 font-medium">{h}</th>)}
@@ -380,10 +383,10 @@ export function SubscriptionsTab({ get, snapshot, now }) {
             <span className="text-[13px] text-muted-fg">Each repo uses the defaults unless you pin it to a subscription</span>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-[13px]">
+            <table className="w-full min-w-[720px] table-fixed text-[13px]">
               <thead className="bg-subtle text-left text-xs text-muted-fg">
-                <tr className="h-9"><th className="px-3 font-medium">Repo</th><th className="px-3 font-medium">Codes on</th><th className="px-3 font-medium">Reviewed by</th>
-                  <th className="px-3 text-right font-medium">Workers</th><th className="px-3 text-right font-medium">Ready</th></tr>
+                <tr className="h-9"><th className="w-[20%] px-3 font-medium">Repo</th><th className="px-3 font-medium">Codes on</th><th className="w-[28%] px-3 font-medium">Reviewed by</th>
+                  <th className="w-20 px-3 text-right font-medium">Workers</th><th className="w-20 px-3 text-right font-medium">Ready</th></tr>
               </thead>
               <tbody>
                 {repos.map((r) => {
@@ -410,8 +413,8 @@ export function SubscriptionsTab({ get, snapshot, now }) {
                           {r.same_reviewer && <Badge tone="needs">Same reviewer</Badge>}
                         </span>
                       </td>
-                      <td className="px-3 text-right tabular-nums">{sr?.workers ?? 0}</td>
-                      <td className="px-3 text-right tabular-nums">{sr?.ready ?? 0}</td>
+                      <td key={`workers ${sr?.workers}`} className="px-3 text-right tabular-nums">{sr?.workers ?? 0}</td>
+                      <td key={`ready ${sr?.ready}`} className="px-3 text-right tabular-nums">{sr?.ready ?? 0}</td>
                     </tr>
                   );
                 })}

@@ -676,7 +676,12 @@ describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
     expect(answer).toBeTruthy();
     expect(workers()).toBeNull();
     await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+    const early = workers();
+    expect(early).toBeTruthy();
+    // The stream's first snapshot brings the repos: the rows are drawn afresh under them, not pushed down.
+    s.send('snapshot', fixture());
     expect(workers()).toBeTruthy();
+    expect(early.isConnected).toBe(false);
   });
 });
 

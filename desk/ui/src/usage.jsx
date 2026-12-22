@@ -39,11 +39,12 @@ function Bar({ label, pct, tone, full = false, projection = null, className = 'h
   );
 }
 
-// One window's line on a card or under the hero: its label, bar, use and reset.
+// One window's line on a card: its label, bar, use and reset. The reset's column fits "resets Wed 23:58", so
+// neither a first reading nor a newer one moves the bar and the figure beside it.
 function Meter({ label, w, off = false, tight = false, now }) {
   if (!w) {
     return (
-      <div className="grid grid-cols-[28px_1fr_40px_auto] items-center gap-2 text-[12.5px]">
+      <div className="grid grid-cols-[28px_1fr_40px_6.75rem] items-center gap-2 text-[12.5px]">
         <span className="text-muted-fg">{label}</span><Bar label={`${label} not read`} pct={0} tone="done" />
         <b className="text-right font-medium text-muted-fg">—</b><span className="text-muted-fg">not read</span>
       </div>
@@ -51,7 +52,7 @@ function Meter({ label, w, off = false, tight = false, now }) {
   }
   const l = level(w.pct, tight);
   return (
-    <div className={`grid grid-cols-[28px_1fr_40px_auto] items-center gap-2 text-[12.5px] ${off ? 'opacity-55' : ''}`}>
+    <div className={`grid grid-cols-[28px_1fr_40px_6.75rem] items-center gap-2 text-[12.5px] ${off ? 'opacity-55' : ''}`}>
       <span className="text-muted-fg">{label}</span><Bar label={`${label} ${w.pct}%`} pct={w.pct} tone={l.tone} full={tight} />
       <b key={w.pct} className={`text-right font-medium tabular-nums ${l.tone === 'done' ? '' : TEXT[l.tone]}`}>{w.pct}%</b>
       <span className="text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
@@ -62,8 +63,9 @@ function Meter({ label, w, off = false, tight = false, now }) {
 // A reset today reads as its time, a later one with its weekday.
 const resetText = (ms, now) => (new Date(ms).toDateString() === new Date(now).toDateString() ? dayTime(ms).split(' ')[1] : dayTime(ms));
 
-// A share in a line of text, as wide at one digit as at two, so a newer reading moves nothing after it.
-const Pct = ({ pct }) => <span className="inline-block min-w-[3.4ch] tabular-nums">{pct == null ? '—' : `${pct}%`}</span>;
+const pctText = (pct) => (pct == null ? '—' : `${pct}%`);
+// A share in a line of text, as wide at one digit as at "100%", so a newer reading moves nothing after it.
+const Pct = ({ pct }) => <span className="inline-block min-w-[4.5ch] tabular-nums">{pctText(pct)}</span>;
 
 function Hero({ subs, chain, now }) {
   const def = defaultSub(subs);
@@ -89,18 +91,19 @@ function Hero({ subs, chain, now }) {
   return (
     <section aria-label="Claude default" className="flex flex-col gap-3 rounded-lg border border-border p-4" data-hero="">
       <div className="flex items-baseline gap-2.5">
-        <h2 className="text-[14px] font-semibold" data-hero-line="">
-          {`Claude ${email} (default) · 7d `}<Pct pct={pct} />{resets != null && ` · resets ${dayTime(resets)}`}
+        {/* Its figures sit inside the line, so a newer one draws the line afresh. */}
+        <h2 key={`${pct} ${resets}`} className="text-[14px] font-semibold" data-hero-line="">
+          {`Claude ${email} (default) · 7d ${pctText(pct)}${resets != null ? ` · resets ${dayTime(resets)}` : ''}`}
         </h2>
-        {pct != null && <Badge key={`${pct} ${resets}`} tone={l.tone}>{l.word}</Badge>}
+        {pct != null && <Badge key={`badge ${pct} ${resets}`} tone={l.tone}>{l.word}</Badge>}
       </div>
       {pct == null ? (
         // As tall as the figure and the bar it waits for, so the first reading moves nothing under the hero.
         <p className="min-h-19 text-[13px] text-muted-fg">No 7-day reading yet. The server reads it every few minutes while it runs.</p>
       ) : (
         <>
-          <div className="flex items-baseline gap-2.5">
-            <span className="text-5xl leading-[52px] font-semibold tracking-tighter"><Pct pct={pct} /></span>
+          <div key={pct} className="flex items-baseline gap-2.5">
+            <span className="text-5xl leading-[52px] font-semibold tracking-tighter tabular-nums">{pctText(pct)}</span>
             {pace && <span className="text-[13.5px] text-muted-fg" data-pace="">{`At this pace: 100% ${dayTime(pace.at)}, ${pace.hours} h before reset.`}</span>}
           </div>
           <Bar label={`7-day window ${pct}%`} pct={pct} tone={l.tone} full={!!limit} projection={projected} className="h-3" />
@@ -127,14 +130,14 @@ function Hero({ subs, chain, now }) {
 
 // A window not read yet takes the room of one that is, so its first reading wraps nothing onto another line.
 function Secondary({ label, w, tight, now }) {
-  if (!w) return <span key="unread" className="inline-flex items-center gap-2 text-muted-fg"><span>{label}</span><span className="min-w-[calc(72px+0.5rem+3.4ch+0.5rem+6.5rem)]">not read</span></span>;
+  if (!w) return <span key="unread" className="inline-flex items-center gap-2 text-muted-fg"><span>{label}</span><span className="min-w-[calc(72px+0.5rem+4.5ch+0.5rem+7rem)]">not read</span></span>;
   const l = level(w.pct, tight);
   return (
     <span className="inline-flex items-center gap-2">
       <span>{label}</span>
       <span className="w-[72px]"><Bar label={`${label} ${w.pct}%`} pct={w.pct} tone={l.tone} full={tight} /></span>
       <b className="font-semibold"><Pct pct={w.pct} /></b>
-      <span className="min-w-26 text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
+      <span className="min-w-28 text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
     </span>
   );
 }
@@ -262,10 +265,10 @@ function ReposTable({ subs, picks, onAdd }) {
   if (!rows.length) return <p className="text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>;
   return (
     <div className="overflow-hidden rounded-lg border border-border">
-      <table className="w-full text-[13px]">
+      <table className="w-full table-fixed text-[13px] wrap-anywhere">
         <thead className="bg-subtle text-left text-xs text-muted-fg">
           <tr className="h-9"><th className="w-[200px] px-3 font-medium">Repo</th><th className="px-3 font-medium">Runs on</th>
-            <th className="w-[130px] px-3 text-right font-medium">Its 7-day window</th><th className="px-3 font-medium">Now</th></tr>
+            <th className="w-[130px] px-3 text-right font-medium">Its 7-day window</th><th className="w-[230px] px-3 font-medium">Now</th></tr>
         </thead>
         <tbody>{rows}</tbody>
       </table>
@@ -310,9 +313,9 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
   const onAdd = () => setAdding(true);
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read, once the
-  // hero over it has its size.
+  // hero over it has its size. Drawn with no snapshot to go by, it is drawn afresh once one brings the hero.
   const spend = sized && (
-    <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
+    <div key={snapshot ? 'under' : 'early'} className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
         drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
@@ -325,9 +328,10 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        {/* In a narrow window the read stamp's empty room gives way to the probe's stamp, never the title. */}
-        <h1 className="shrink-0 text-lg font-semibold tracking-tight whitespace-nowrap">Usage &amp; costs</h1><ResourceStamp className="shrink!" url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
-        {stamp && tab === 'usage' && <span className={`shrink-0 text-[13px] whitespace-nowrap tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
+        {/* In a narrow window the read stamp's empty room gives way to the probe's stamp, never the title. How much
+            it gives turns on the probe's words, so new words draw both afresh. */}
+        <h1 className="shrink-0 text-lg font-semibold tracking-tight whitespace-nowrap">Usage &amp; costs</h1><ResourceStamp key={`read ${stamp?.text}`} className="shrink!" url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
+        {stamp && tab === 'usage' && <span key={stamp.text} className={`shrink-0 text-[13px] whitespace-nowrap tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
         <nav aria-label="Usage & costs" className="ml-auto flex shrink-0 gap-1 rounded-md bg-muted p-0.5 text-[13px]">
           {TABS.map(([id, label, to]) => (
             <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}

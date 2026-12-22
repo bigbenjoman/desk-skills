@@ -248,7 +248,7 @@ const modelLine = (w, log) => [modelWord(log?.model) ?? modelWord(w?.model), log
 function Mini({ label }) {
   const n = Number.parseInt(String(label ?? ''), 10);
   return (
-    <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+    <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-0.5">
       {Array.from({ length: 10 }, (_, i) => <i key={i} className={`block h-1.5 w-1 rounded-[1px] ${i < n ? 'bg-run opacity-55' : i === n ? 'bg-run' : 'bg-border'}`} />)}
     </span>
   );
@@ -290,11 +290,11 @@ function Tile({ w, log, now, open, get, held, stopped }) {
       className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
       <div className="flex items-center gap-2">
         {held ? <span className="text-needs" aria-label="held">◆ held</span> : <span className="text-run" aria-label="running">●</span>}
-        <span className="font-mono font-semibold">{w.key}</span>
-        <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
-        {/* The stage ends the line, so a longer or shorter one moves nothing. */}
+        <span className="shrink-0 font-mono font-semibold">{w.key}</span>
+        <span className="max-w-[40%] shrink-0 truncate text-[12.5px] text-muted-fg" title={w.repo}>{w.repo}</span>
+        {/* The stage ends the line and is cut where there is no room, so a longer or shorter one moves nothing. */}
         <Mini label={label} />
-        <span className="text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
+        <span className="min-w-0 truncate text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
       </div>
       <div className="-mt-1 text-xs text-muted-fg tabular-nums">
         {[since != null && `${took(now - since)} in stage`, start != null && `${took(now - start)} total`].filter(Boolean).join(' · ')}
