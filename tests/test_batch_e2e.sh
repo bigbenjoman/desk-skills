@@ -40,7 +40,7 @@ REFS="$SRC/skills/desk-autopilot/references"
 check "a ticket worker's system prompt holds the core contract, and its first message the briefing" 'run_has "$T/runs/T-1.1" system "Stage sections: read each one when you reach it" && run_has "$T/runs/T-1.1" prompt "# Briefing for this ticket" && ! run_has "$T/runs/T-1.1" system "# Briefing for this ticket"'
 check "and no stage section: verification, command forms, the orchestrator's part, Jira, the task" '! grep -qE "## 3\. Verification|### Self-review|## 6\. Command forms|## 5\. What the orchestrator|### Jira comments|## 0\. If you were given a task|## Review-sweep" "$T/runs/T-1.1"'
 check "and the directory its stage sections are read from" 'grep -q "in \`$REFS\`" "$T/runs/T-1.1" && ! grep -q "{{STAGE_DIR}}" "$T/runs/T-1.1"'
-check "DS-1856 with no Worker models row, workers and preflights explicitly use Opus" '[ "$(ran_on T-1 1)" = opus ] && [ "$(ran_on T-2 1)" = opus ] && [ "$(grep -c "^claude preflight model=opus$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"opus\"" ]'
+check "DS-1856 with no Worker models row, workers and preflights explicitly use Opus" '[ "$(ran_on T-1 1)" = claude-opus-5-5 ] && [ "$(ran_on T-2 1)" = claude-opus-5-5 ] && [ "$(grep -c "^claude preflight model=claude-opus-5-5$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"opus\"" ]'
 
 pass
 check "a pass while both run spawns nothing more, and exits 10" '[ $rc -eq 10 ] && [ "$(state T-3)" = triaged ] && [ ! -e "$T/runs/T-3.1" ]'
@@ -119,19 +119,19 @@ pass
 check "DS-155 AC2 after a handoff the real spawn-worker starts a new session in the same worktree, told to start at Stage 4b" '[ "$(state T-80)" = running ] && [ -e "$T/runs/T-80.2" ] && grep -q "This session starts at Stage 4b" "$T/runs/T-80.2" && grep -q "\"cwd\":\"$T/wt/T-80\"" "$T/runs/T-80.2" && [ "$(node -e "const r = (n) => JSON.parse(require(\"fs\").readFileSync(process.argv[1] + n, \"utf8\")).sid; console.log(r(1) !== r(2))" "$T/runs/T-80.")" = true ]'
 check "a worker whose §1 Git author name / email is TODO is given no git author or committer" 'grep -qF "\"git\":\"-|-|-|-\"" "$T/runs/T-80.1"'
 check "#1382 AC2 a worker's Node compile cache is the repo's cache folder on disk, made before it starts" 'grep -qF "\"compileCache\":\"$T/state/cache/node-compile-cache\"" "$T/runs/T-80.1" && [ -d "$T/state/cache/jest" ] && [ -d "$T/state/cache/runs" ]'
-check "DS-155 AC2 with the handoff briefing in its first message" 'run_has "$T/runs/T-80.2" prompt "# Briefing for this ticket" && run_has "$T/runs/T-80.2" prompt "## Handoff: this session starts at Stage 4b" && grep -q "AC1: h saves" "$T/runs/T-80.2" && grep -q "fix/T-80" "$T/runs/T-80.2" && [ "$(ran_on T-80 2)" = sonnet ]'
+check "DS-155 AC2 with the handoff briefing in its first message" 'run_has "$T/runs/T-80.2" prompt "# Briefing for this ticket" && run_has "$T/runs/T-80.2" prompt "## Handoff: this session starts at Stage 4b" && grep -q "AC1: h saves" "$T/runs/T-80.2" && grep -q "fix/T-80" "$T/runs/T-80.2" && [ "$(ran_on T-80 2)" = claude-sonnet-5-5 ]'
 finish T-80
 pass
 out=$(node "$B/queue.mjs" requeue T-80 2>&1)
 pass
-check "DS-155 AC8 a failed handoff session, requeued, starts at Stage 4b again, on the model the requeue raised it to" '[ "$(state T-80)" = running ] && grep -q "This session starts at Stage 4b" "$T/runs/T-80.3" && [ "$(ran_on T-80 3)" = opus ] && [ "$(field T-80 model)" = "\"opus\"" ]'
+check "DS-155 AC8 a failed handoff session, requeued, starts at Stage 4b again, on the model the requeue raised it to" '[ "$(state T-80)" = running ] && grep -q "This session starts at Stage 4b" "$T/runs/T-80.3" && [ "$(ran_on T-80 3)" = claude-opus-5-5 ] && [ "$(field T-80 model)" = "\"opus\"" ]'
 printf '{"ticket": "T-80", "stage": "7", "criteria": ["AC1: h saves"], "lane": "A", "verification": ["bash tests/run.sh: pass"], "review": ["P2 src/h.txt:1 fixed in abc1234"], "evidence": []}\n' > "$T/state/handoffs/T-80.json"
 finish T-80
 pass
 check "DS-155 AC3 a handoff at the end of Stage 6 starts a new session at Stage 7 through the real spawn-worker" '[ "$(state T-80)" = running ] && grep -q "This session starts at Stage 7" "$T/runs/T-80.4" && grep -q "## Handoff: this session starts at Stage 7" "$T/runs/T-80.4" && grep -q "P2 src/h.txt:1 fixed in abc1234" "$T/runs/T-80.4"'
 check "DS-338 AC2 a session resumed at Stage 4b or 7 is told to read the Stage 3 file, which holds the dev server's form" 'grep -q "for Stage 4b and its Stage 3 file" "$T/runs/T-80.2" && grep -q "for Stage 7 and its Stage 3 file" "$T/runs/T-80.4"'
-check "DS-157 AC3 the Stage 7 session runs on the text model, and the batch report shows it" '[ "$(ran_on T-80 4)" = haiku ] && [ "$(field T-80 model)" = "\"haiku\"" ] && echo "$out" | grep -q "T-80 fresh session from Stage 7 (handed off) .*model=haiku"'
-check "DS-696 AC1 every preflight proved the text model from the CLI's list, spending no model turn on it" '[ "$(grep -c "^claude model-list$" "$T/calls.log")" = 4 ] && ! grep -q "^claude model-check model=haiku$" "$T/calls.log"'
+check "DS-157 AC3 the Stage 7 session runs on the text model, and the batch report shows it" '[ "$(ran_on T-80 4)" = claude-haiku-5-5 ] && [ "$(field T-80 model)" = "\"haiku\"" ] && echo "$out" | grep -q "T-80 fresh session from Stage 7 (handed off) .*model=haiku"'
+check "DS-696 AC1 every preflight proved the text model from the CLI's list, spending no model turn on it" '[ "$(grep -c "^claude model-list$" "$T/calls.log")" = 4 ] && ! grep -q "^claude model-check model=claude-haiku-5-5$" "$T/calls.log"'
 finish T-80
 pass
 check "DS-155 the handoff session's DONE finishes the ticket, and a later rework requeue starts from Stage 0" '[ "$(state T-80)" = done ] && [ "$(field T-80 result.pr)" = 180 ] && [ "$(field T-80 handoff_stage)" = null ] && node "$B/queue.mjs" requeue T-80 --fresh >/dev/null 2>&1 && [ "$(field T-80 handoff)" = null ]'
@@ -171,9 +171,9 @@ printf 'WAIT\nAUTOPILOT_DONE: pr=109 jira=none\n' > "$T/scripts/T-9.1"
 printf 'WAIT\nAUTOPILOT_DONE: pr=110 jira=none follow_on={"x": 1}\n' > "$T/scripts/T-10.1"
 q admit T-8; q admit T-9; q admit T-10
 pass
-check "a lane A ticket sized S runs on the standard model, and so does its preflight" '[ "$(ran_on T-8 1)" = sonnet ] && [ "$(field T-8 model_tier)" = "\"standard\"" ] && grep -q "^claude preflight model=sonnet$" "$T/calls.log"'
-check "a lane B ticket runs on the high model"                  '[ "$(ran_on T-9 1)" = opus ] && [ "$(field T-9 model_tier)" = "\"high\"" ]'
-check "a ticket sized M runs on the high model"                 '[ "$(ran_on T-10 1)" = opus ]'
+check "a lane A ticket sized S runs on the standard model, and so does its preflight" '[ "$(ran_on T-8 1)" = claude-sonnet-5-5 ] && [ "$(field T-8 model_tier)" = "\"standard\"" ] && grep -q "^claude preflight model=claude-sonnet-5-5$" "$T/calls.log"'
+check "a lane B ticket runs on the high model"                  '[ "$(ran_on T-9 1)" = claude-opus-5-5 ] && [ "$(field T-9 model_tier)" = "\"high\"" ]'
+check "a ticket sized M runs on the high model"                 '[ "$(ran_on T-10 1)" = claude-opus-5-5 ]'
 check "the status table shows each running worker's model"      'echo "$out" | grep -qE "RUNNING +T-8 +stage .*model sonnet" && echo "$out" | grep -qE "RUNNING +T-9 +stage .*model opus"'
 finish T-8; finish T-9; finish T-10
 pass
@@ -186,7 +186,7 @@ check "requeueing a failed standard-model ticket raises it to high" '[ "$(field 
 out=$(node "$B/queue.mjs" render 2>&1)
 check "the status table shows the change"                       'echo "$out" | grep -qE "TRIAGED +T-8 .*standard → high after a failed worker"'
 pass
-check "its next worker runs on the high model"                  '[ "$(ran_on T-8 2)" = opus ] && echo "$out" | grep -qE "RUNNING +T-8 .*model opus .*standard → high"'
+check "its next worker runs on the high model"                  '[ "$(ran_on T-8 2)" = claude-opus-5-5 ] && echo "$out" | grep -qE "RUNNING +T-8 .*model opus .*standard → high"'
 finish T-8
 pass
 check "the raised ticket finishes"                              '[ "$(state T-8)" = done ] && [ "$(field T-8 result.pr)" = 108 ]'
@@ -198,15 +198,15 @@ printf 'WAIT\nAUTOPILOT_PARK: which helper should the spec use?\n' > "$T/scripts
 printf 'WAIT\nAUTOPILOT_DONE: pr=112 jira=none\n' > "$T/scripts/T-12.2"
 q admit T-11; q admit T-12
 pass
-check "a ticket with no size runs on the high model"            '[ "$(ran_on T-11 1)" = opus ]'
-check "a lane A ticket sized XS runs on the standard model"     '[ "$(ran_on T-12 1)" = sonnet ]'
+check "a ticket with no size runs on the high model"            '[ "$(ran_on T-11 1)" = claude-opus-5-5 ]'
+check "a lane A ticket sized XS runs on the standard model"     '[ "$(ran_on T-12 1)" = claude-sonnet-5-5 ]'
 finish T-11; finish T-12
 pass
 out=$(node "$B/answer.mjs" T-12 "use makeFixture" 2>&1)
 out=$(node "$B/queue.mjs" requeue T-12 2>&1)
 check "a requeue after a park with a question keeps the model"  '[ "$(field T-12 model_tier)" = "\"standard\"" ] && [ "$(field T-12 model_note)" = null ] && ! echo "$out" | grep -q "high model"'
 pass
-check "its next worker runs on the same model"                  '[ "$(ran_on T-12 2)" = sonnet ]'
+check "its next worker runs on the same model"                  '[ "$(ran_on T-12 2)" = claude-sonnet-5-5 ]'
 finish T-12
 pass
 
@@ -216,7 +216,7 @@ record T-13 src/l.txt A S
 printf 'WAIT\n' > "$T/scripts/T-13.1"
 q admit T-13
 pass
-check "the silent worker spawns on the standard model"          '[ "$(ran_on T-13 1)" = sonnet ] && live T-13'
+check "the silent worker spawns on the standard model"          '[ "$(ran_on T-13 1)" = claude-sonnet-5-5 ] && live T-13'
 for _ in 1 2 3 4 5 6; do pass; done
 check "pass.mjs stops the silent worker and parks it as stalled" '[ "$(state T-13)" = parked ] && echo "$out" | grep -q "T-13: no output for 6 passes"'
 out=$(node "$B/queue.mjs" requeue T-13 2>&1)
@@ -228,7 +228,7 @@ q drop T-13
 config "standard=no-such-model high=opus"
 record T-14 src/m.txt A S; q admit T-14; q set T-14 model_tier=standard
 pass
-check "a rejected model fails the preflight with a message naming the value" '[ "$(state T-14)" = failed ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: preflight failed" && echo "$out" | grep -q "MODEL .*no-such-model"'
+check "a rejected model fails the preflight with a message naming the value" '[ "$(state T-14)" = failed ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: preflight failed" && echo "$out" | grep -q "Worker models names worker=\"no-such-model\""'
 out=$(node "$B/queue.mjs" requeue T-14 2>&1)
 check "a requeue after a failed preflight keeps the model"      '[ "$(field T-14 model_tier)" = "\"standard\"" ] && [ "$(field T-14 model_note)" = null ]'
 q drop T-14
@@ -238,12 +238,12 @@ q drop T-14
 config "standard=sonnet high=opus finder=nosuchalias"
 record T-16 src/o.txt A S; q admit T-16
 pass
-check "DS-157 AC4 and DS-696 AC2 a finder model the CLI does not list, and rejects, fails the preflight, naming the row and the value" '[ "$(state T-16)" = failed ] && [ ! -e "$T/runs/T-16.1" ] && echo "$out" | grep -q "T-16: preflight failed" && echo "$out" | grep -q "FINDER  FAIL .*Worker models names finder=\"nosuchalias\""'
+check "DS-157 AC4 and DS-696 AC2 a finder model the CLI does not list, and rejects, fails the preflight, naming the row and the value" '[ "$(state T-16)" = failed ] && [ ! -e "$T/runs/T-16.1" ] && echo "$out" | grep -q "T-16: preflight failed" && echo "$out" | grep -q "Worker models names finder=\"nosuchalias\""'
 q drop T-16
 config "default text=no-such-model"
 record T-17 src/p.txt A S; q admit T-17
 pass
-check "DS-157 AC4 a rejected text model fails it too"            '[ "$(state T-17)" = failed ] && [ ! -e "$T/runs/T-17.1" ] && echo "$out" | grep -q "TEXT  FAIL .*Worker models names text=\"no-such-model\""'
+check "DS-157 AC4 a rejected text model fails it too"            '[ "$(state T-17)" = failed ] && [ ! -e "$T/runs/T-17.1" ] && echo "$out" | grep -q "Worker models names text=\"no-such-model\""'
 q drop T-17
 
 # DS-367 AC2: a named review agent that is not installed fails the preflight, naming it, and no

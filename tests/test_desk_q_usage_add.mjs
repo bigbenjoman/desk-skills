@@ -352,12 +352,16 @@ t('DS-1281 AC7 the row is removed', rowOf(f, 'work-kimi'), null);
 t('DS-1281 AC7 the line says the key file is kept on disk', hasWrapped(f,`#${goN} Go (work-kimi) is removed from this computer's subscriptions. Its key file ~/.config/desk/opencode-logins/work-kimi.key is kept on disk.`), true);
 t('DS-1281 AC7 and it is', existsSync(KEY), true);
 
-// ---- DS-1281: esc while the key is awaited writes nothing
-await G.press('a', '3', ...'spare-go', '\r');
-await G.until((x) => has(x, 'Add #'));
-await G.press('x');
-f = await G.until((x) => has(x, 'Cancelled:'));
-t('x cancels the pending add and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+// Escape and x both cancel a pending key without writing a subscription.
+const beforeGo = G.frame().find((l) => l.startsWith('›'));
+for (const cancel of [ESC, 'x']) {
+  await G.press('a', '3', ...'spare-go', '\r');
+  await G.until((x) => has(x, 'Add #'));
+  await G.press(cancel);
+  f = await G.until((x) => has(x, 'Cancelled:'));
+  t(`${cancel === ESC ? 'esc' : 'x'} cancels the pending add and writes nothing`, `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+  t('cancelling selects the same subscription as before a', f.find((l) => l.startsWith('›')), beforeGo);
+}
 // A name that is not one is refused before any wait.
 await G.press('a', '3', ...'bad name', '\r');
 t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" is not a name: use letters, digits, dots, dashes or underscores. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');

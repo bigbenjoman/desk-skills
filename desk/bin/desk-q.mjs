@@ -713,10 +713,10 @@ export function interactive({
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding) {
-        const selectedAdd = selId === 'adding';
-        const remove = selectedAdd ? 'x cancel add' : 'x remove';
+        const row = s.rows.find((x) => x.id === selId);
+        const remove = selId === 'adding' ? 'x cancel add · ' : row?.sub ? 'x remove · ' : '';
         const copy = adding.tool === GO ? 'y copy the path' : 'y copy command';
-        return { badge: '', ...s, keys: `↑↓ select · ${remove} · 1 2 3 choose a kind · ${copy} · esc stop adding` };
+        return { badge: '', ...s, keys: `↑↓ select · ${remove}1 2 3 choose a kind · ${copy} · esc stop adding` };
       }
       if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.

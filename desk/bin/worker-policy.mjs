@@ -139,6 +139,14 @@ export function routeGuard(env) {
 
 if (import.meta.main) {
   const why = workerHold(process.env);
-  if (why) { console.error('FAIL: ' + why); process.exitCode = 1; }
+  if (why) {
+    const env = process.env;
+    const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
+      ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
+      ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
+    ].find(([, value]) => value && !claudeModel(value));
+    console.error('FAIL: ' + why + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
+    process.exitCode = 1;
+  }
   else console.log(process.env.AUTOPILOT_CODEX_HOME ? nativeModel(process.env.AUTOPILOT_CODEX_HOME) : process.env.AUTOPILOT_MODEL);
 }
