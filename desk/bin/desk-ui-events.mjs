@@ -227,7 +227,7 @@ const homeOf = (body) => ({ needs_you: body.needs_you, machine: body.machine, no
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions, fallback_chain: body.fallback_chain });
 // The fallback chain without the pass's write time, which moves every pass whatever it decided.
 const chainKey = (c) => (c ? { ...c, state: c.state && { ...c.state, updated_at: undefined } } : c);
-const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, cap: body.machine?.cap, lockHeld: body.machine?.ready_held_test_lock, none: body.no_batch,
+const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, paused: body.machine?.paused, cap: body.machine?.cap, lockHeld: body.machine?.ready_held_test_lock, none: body.no_batch,
   usage: body.usage, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures, built: body.levers.built?.as_of },
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions, fallback_chain: chainKey(body.fallback_chain) });
 
