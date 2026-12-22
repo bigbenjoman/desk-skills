@@ -276,7 +276,7 @@ import {
   conflictTriesMade,
   personCall,
   prInConflict,
-  stuckWhy,
+  stuckLeft,
   treeConflicting,
   triesMade,
 } from './fix-tries.mjs';
@@ -905,9 +905,7 @@ export function stuckOf(t, ctx = NOBODY) {
     return s.head && head && s.head !== head ? null : { why: s.why, checks: [], outside: [] };
   }
   const gate = evaluateGate(prStatusOf(t)?.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
-  const red = new Set(gate.failing.map((f) => f.name));
-  const left = s.checks.filter((c) => red.has(c.name));
-  return left.length ? { why: stuckWhy({ lead: s.lead, checks: left }), checks: left, outside: left.filter((c) => c.command) } : null;
+  return stuckLeft(s, new Set(gate.failing.map((f) => f.name)));
 }
 
 export const segText = (segs) => segs.map((s) => s[0]).join('');

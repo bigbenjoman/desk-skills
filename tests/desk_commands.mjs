@@ -220,6 +220,7 @@ export const COMMANDS = Object.freeze({
   'run-by.mjs': { offer: R, ensure: W, stage4: W },
   'run-for.mjs': { '': R },
   'scope-precision.mjs': { '': R },
+  'seat-report.mjs': { '': R },
   'sentry-watch.mjs': { run: W, clear: W },
   'setup-worktree.sh': { '': W },
   'shadow-review.mjs': { summary: R, held: R, file: R },
