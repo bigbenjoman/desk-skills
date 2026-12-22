@@ -37,7 +37,7 @@ function FailingCheck({ row }) {
       <Glyph state="failed" />
       <span className="w-20 shrink-0 font-semibold">{row.name}</span>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <p key={row.why} className="m-0 text-[13.5px] leading-5" data-line=""><b className="font-semibold">{row.why}</b>{said}</p>
+        <p className="m-0 text-[13.5px] leading-5" data-line=""><b className="font-semibold">{row.why}</b>{said}</p>
         {(row.fix || row.run) && <span className="text-xs font-medium">Fix</span>}
         {row.fix && <p className="m-0 text-[13px] text-muted-fg">{row.fix}</p>}
         {row.run && <div className="flex items-center gap-2 text-[13px]" data-run=""><span className="shrink-0">Run:</span><div className="min-w-0 flex-1"><Command text={row.run} /></div></div>}
@@ -59,8 +59,7 @@ function DeskRow({ row }) {
           className="font-medium whitespace-nowrap text-foreground underline decoration-ring underline-offset-3">See the check ↗</a></>}
         {row.run && <div className="mt-2" data-run=""><Command text={row.run} /></div>}
       </span>
-      {/* Right-aligned, so new words are drawn afresh, never moved. */}
-      <span key={when} className="shrink-0 text-xs text-muted-fg tabular-nums" data-when="">{when}</span>
+      <span className="shrink-0 text-xs text-muted-fg tabular-nums" data-when="">{when}</span>
     </li>
   );
 }
@@ -74,6 +73,11 @@ function PassingCheck({ row }) {
     </li>
   );
 }
+
+// What the rows say, but for the digits, which are all one width. A row that says something new can take
+// another line or lose its command, moving every row under it, so the rows are then drawn afresh together;
+// a time, a count or the disk's GB moving on by a digit leaves them be.
+const shapeOf = (rows) => JSON.stringify(rows).replace(/\d/g, '0');
 
 export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
   // A read that fails after one answered keeps that answer and says nothing (connection.jsx useRead).
@@ -89,14 +93,16 @@ export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
       <div className="flex max-w-[1080px] flex-col gap-4 overflow-auto p-5">
         {!h && !error && <Hold className="h-9 w-full" />}
         {error && <Unanswered error={error} retry={() => readAgain('/api/health')} />}
-        {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
         {h && (
-          // desk's own row is first unless it passes, then last, so the list is drawn afresh as it changes ends.
-          <ul key={desk?.state === 'ok' ? 'desk last' : 'desk first'} className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">
-            {desk && desk.state !== 'ok' && <DeskRow row={desk} />}
-            {rest.map((r) => <PassingCheck key={r.id} row={r} />)}
-            {desk && desk.state === 'ok' && <DeskRow row={desk} />}
-          </ul>
+          <div key={shapeOf(h.rows)} className="flex flex-col gap-4 tabular-nums" data-checks="">
+            {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
+            {/* desk's own row is first unless it passes, then last. */}
+            <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">
+              {desk && desk.state !== 'ok' && <DeskRow row={desk} />}
+              {rest.map((r) => <PassingCheck key={r.id} row={r} />)}
+              {desk && desk.state === 'ok' && <DeskRow row={desk} />}
+            </ul>
+          </div>
         )}
       </div>
     </main>

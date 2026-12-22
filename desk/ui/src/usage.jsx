@@ -165,6 +165,7 @@ function cardNote(s, codex, subs) {
 function SubCard({ s, codex = false, subs, now, write }) {
   const off = s.off;
   const tight = (k) => s.limit?.type === k;
+  const note = cardNote(s, codex, subs);
   return (
     <article aria-label={s.email ?? s.label} data-sub={s.name}
       className={`flex flex-col gap-3 rounded-lg border p-4 ${s.is_default && !s.off ? 'border-ring' : 'border-border'}`}>
@@ -179,7 +180,8 @@ function SubCard({ s, codex = false, subs, now, write }) {
         <Meter label="5h" w={s.reading?.five_hour} off={off} tight={tight('five_hour')} now={now} />
         <Meter label="7d" w={s.reading?.seven_day} off={off} tight={tight('seven_day')} now={now} />
       </div>
-      <p className="text-[12.5px] leading-[18px] text-muted-fg">{cardNote(s, codex, subs)}</p>
+      {/* Held at two lines, so another pinned repo moves nothing under it. */}
+      <p className="line-clamp-2 h-[2lh] text-[12.5px] leading-[18px] text-muted-fg" title={note} data-note="">{note}</p>
       {!codex && <CardActions s={s} subs={subs} write={write} />}
     </article>
   );
@@ -277,11 +279,12 @@ function ReposTable({ subs, picks, onAdd }) {
   );
 }
 
-function SectionHead({ id, title, children }) {
+// `held` is for a line whose words change: it keeps two lines' height, and what does not fit is in its tooltip.
+function SectionHead({ id, title, held = false, children }) {
   return (
     <div className="flex flex-col gap-1">
       <h2 id={id} className="text-[15px] font-semibold tracking-tight">{title}</h2>
-      {children && <p className="text-[13px] text-muted-fg">{children}</p>}
+      {children && <p className={`text-[13px] text-muted-fg ${held ? 'line-clamp-2 h-[2lh]' : ''}`} title={held ? children : undefined}>{children}</p>}
     </div>
   );
 }
@@ -358,9 +361,8 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
           {spend}
           <section aria-labelledby="subscriptions" className="flex flex-col gap-3">
             <div className="flex items-start gap-3">
-              <SectionHead id="subscriptions" title="Subscriptions">
-                {"Each repo runs on this computer's default, or on the one it's pinned to. "}
-                {fallbackLine(chain, now) ?? 'desk never switches subscriptions on its own.'}
+              <SectionHead id="subscriptions" title="Subscriptions" held>
+                {`Each repo runs on this computer's default, or on the one it's pinned to. ${fallbackLine(chain, now) ?? 'desk never switches subscriptions on its own.'}`}
               </SectionHead>
               <Button variant="primary" className="ml-auto" onClick={onAdd}>Add subscription</Button>
             </div>

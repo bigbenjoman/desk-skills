@@ -145,6 +145,16 @@ describe('When Claude is full (board 1)', () => {
     expect(screen.getByRole('checkbox', { name: 'Use #4 Codex Plus' }).checked).toBe(true);
   });
 
+  it('DS-1851 a vendor row keeps the place of its last line while it has nothing to say, so being skipped moves no row under it', async () => {
+    await tab(serve(), CHAIN({ vendors: [{ vendor: 'go', label: 'OpenCode Go', usable: false, why: 'its key file is missing' }, { vendor: 'codex', label: 'Codex', usable: true, why: null }] }));
+    const [go, codex] = ['go', 'codex'].map((v) => document.querySelector(`[data-fallback-row="${v}"]`).children[1].lastElementChild);
+    expect(text(go)).toBe('Skipped for now: its key file is missing');
+    expect(go.title).toBe(text(go));
+    expect(text(codex)).toBe('');
+    expect(codex.className).toBe(go.className);
+    expect(go.className).toContain('h-5 truncate');
+  });
+
   it('with the order off, the rows give way to the off note', async () => {
     await tab(serve(), CHAIN({ on: false }));
     expect(document.querySelector('[data-fallback-list]')).toBe(null);
@@ -198,6 +208,16 @@ describe('Claude at its limit (boards 2 and 3)', () => {
     expect([...card.querySelectorAll('li:not([aria-hidden])')].map(text)).toEqual(['1 Claude · full', '2 OpenCode Go · in use · 7 day 40%', '3 Codex · next if OpenCode Go fills']);
     expect(text(card.querySelector('[data-verdict-note]'))).toBe('2 workers running on OpenCode Go. Commits, reviews and resumes wait for Claude.');
     expect(document.querySelector('[data-limit-banner]')).toBe(null);
+  });
+
+  it('DS-1851 the title keeps two lines and the note three, whole in their tooltips, why a vendor was skipped last', () => {
+    const chain = CHAIN({ order: ['codex', 'go'], state: { active: 'go', claude_back_at: new Date(FRI).toISOString(), skipped: [{ vendor: 'codex', why: 'signed out' }] } });
+    render(<FallbackVerdict chain={chain} now={NOW} onOrder={() => {}} rows={limited} />);
+    const [title, note] = [screen.getByRole('heading'), document.querySelector('[data-verdict-note]')];
+    expect(title.className).toContain('line-clamp-2 h-[2lh]');
+    expect(note.className).toContain('line-clamp-3 h-[3lh]');
+    expect([title.title, note.title]).toEqual([title.textContent, note.textContent]);
+    expect(note.textContent).toBe('2 workers running on OpenCode Go. Commits, reviews and resumes wait for Claude. If OpenCode Go fills too, new work waits for the first reset. Codex was skipped: signed out.');
   });
 
   it('DS-1851 a chip that says something new draws every chip afresh, as each starts where the one before it ends', () => {

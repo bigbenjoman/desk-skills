@@ -133,6 +133,27 @@ describe('Usage & costs', () => {
     expect(screen.getByText(/^No 7-day reading yet/).className).toContain('min-h-19');
   });
 
+  it("DS-1851 a card's middle button is as wide whether it turns the subscription off, on or to unused", () => {
+    const wide = (name) => within(screen.getByRole('article', { name })).getByRole('button', { name: /^(Turn off|Turn on|Set to unused)$/ });
+    draw(subscriptions());
+    const [on, off] = [wide('ops@studia.example'), wide('ben@personal.example')];
+    expect([on.textContent, off.textContent]).toEqual(['Turn off', 'Set to unused']);
+    expect(on.className).toBe(off.className);
+    expect(on.className).toContain('min-w-28');
+    expect(document.querySelector('[data-actions]').className).toContain('@max-[19rem]:min-h-16');
+  });
+
+  it("DS-1851 the line under Subscriptions and each card's note keep two lines, whole in their tooltips, however long they are", () => {
+    draw(subscriptions());
+    const line = screen.getByText(/^Each repo runs on this computer's default/);
+    const notes = [...document.querySelectorAll('[data-note]')];
+    expect(notes.length).toBe(4);
+    for (const p of [line, ...notes]) {
+      expect(p.className).toContain('line-clamp-2 h-[2lh]');
+      expect(p.title).toBe(p.textContent);
+    }
+  });
+
   it('AC2 lists each repo with its subscription, and ops@studia.example reads Pinned · 2 repos', () => {
     draw(subscriptions());
     const card = screen.getByRole('article', { name: 'ops@studia.example' });
@@ -486,6 +507,15 @@ describe('the Subscriptions tab', () => {
     expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
     expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+  });
+
+  it('DS-1851 the line of defaults stays on one line as the worker count joins it: the read stamp takes only the room it leaves', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const roles = document.querySelector('[data-roles]');
+    expect(roles.className).toContain('min-w-0 truncate');
+    expect(roles.title).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+    expect(roles.nextElementSibling.className).toBe('desk-resource-stamp flex-[1_0_0%]!');
   });
 
   it('DS-1851 each select keeps its text on one line, whole in its title, in a width the text does not set', async () => {

@@ -176,7 +176,8 @@ function Banner({ b, more = null }) {
       {b.sub
         ? <span className="flex min-w-0 flex-col"><span className="truncate">{b.body}</span><span className="truncate text-[12.5px] text-muted-fg">{b.sub}</span></span>
         : <span className="min-w-0 truncate">{b.body}</span>}
-      <span className="ml-auto flex items-center gap-1.5">
+      {/* Never squeezed, so a longer body is cut and the buttons stay where they are. */}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         {actions.map((a, i) => (
           <button key={a.label} type="button" onClick={a.run}
             className={`inline-flex h-7 items-center rounded-md px-2.5 text-[12.5px] font-medium ${i === 0 ? 'border border-border bg-background' : 'text-muted-fg hover:bg-muted'}`}>{a.label}</button>

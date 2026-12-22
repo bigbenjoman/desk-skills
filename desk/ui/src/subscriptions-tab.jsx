@@ -242,12 +242,14 @@ function LimitBanner({ rows, subs, chain, now, use, onPin }) {
   const said = waiting.length
     ? `${waits}${ready ? `, with ${plural(ready, 'ticket')} ready` : ''}. desk won't move ${waiting.length === 1 ? 'it' : 'them'} to another subscription.`
     : `No repo is waiting on it${until ? `; it lifts ${resetOf(cs.limit.at, now)}` : ''}.`;
+  const full = `${tagOf(cs)} has used its ${kind ? `${kind} ` : ''}allowance.`;
   const other = rows.find((x) => x.kind === 'opencode-go' && x.n !== cs.n && !x.limit && !x.unusable);
   return (
     <div role="alert" data-limit-banner={cs.n} className="flex items-center gap-3 border-b border-needs-bd bg-needs-bg px-5 py-3 text-[13px]">
       <span className="text-needs"><Icon name="triangle-alert" size={15} /></span>
-      <p className="flex-1">
-        <b className="font-semibold">{`${tagOf(cs)} has used its ${kind ? `${kind} ` : ''}allowance.`}</b>
+      {/* Held at two lines, so another ticket or repo waiting moves nothing under the banner. */}
+      <p className="line-clamp-2 h-[2lh] flex-1" title={`${full} ${said}`}>
+        <b className="font-semibold">{full}</b>
         {` ${said}`}
       </p>
       <Button variant="outline" onClick={onPin}>Pin a repo elsewhere</Button>
@@ -346,6 +348,7 @@ export function SubscriptionsTab({ get, snapshot, now }) {
   const coding = roleLine(rows, 'coding');
   const reviews = roleLine(rows, 'reviews');
   const workers = rows.reduce((n, s) => n + running(s.workers), 0);
+  const roles = `Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}${workers ? ` · ${plural(workers, 'worker')} running` : ''}`;
   return (
     <>
       <LimitBanner rows={rows} subs={subs} chain={chain} now={now} use={use}
@@ -358,11 +361,10 @@ export function SubscriptionsTab({ get, snapshot, now }) {
         <section aria-labelledby="subs-title" className="flex flex-col gap-3">
           <div className="flex items-baseline gap-3">
             <h2 id="subs-title" className="text-[15px] font-semibold tracking-tight">Subscriptions</h2>
-            <span className="text-[13px] text-muted-fg" data-roles="">
-              {`Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}`}
-              {workers ? ` · ${plural(workers, 'worker')} running` : ''}
-            </span>
-            <ResourceStamp key={`${coding?.n} ${reviews?.n} ${workers}`} url="/api/subscriptions" />
+            {/* One line, whatever joins it. The read stamp takes only the room the text leaves, so the text is cut
+                just where the two do not fit. */}
+            <span className="min-w-0 truncate text-[13px] text-muted-fg" title={roles} data-roles="">{roles}</span>
+            <ResourceStamp key={roles} className="flex-[1_0_0%]!" url="/api/subscriptions" />
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">

@@ -60,6 +60,24 @@ describe('Decisions', () => {
     expect(document.querySelector('[data-sub]').textContent).toBe('0 since the 08:00 check-in');
   });
 
+  it('DS-1851 a call overridden since the last read draws the cards under it afresh, and an unchanged answer leaves them', async () => {
+    const [one, two] = [call(1, 'DS-1', 9, 5), call(2, 'DS-2', 9, 0)];
+    const answers = [[one, two], [one, two], [{ ...one, chose: 'change 1', was: 'keep 1', by: 'ben' }, two]];
+    const get = vi.fn(async () => json({ since: SINCE, checkin: true, items: answers.shift() }));
+    const page = (rev) => <Decisions snapshot={{ at: at(10, 8), decisions: { rev } }} get={get} />;
+    const under = () => document.querySelector('[data-decision="d2"]');
+    const { rerender } = render(page('a'));
+    await screen.findByText(/2 since/);
+    const was = under();
+    rerender(page('b'));
+    await vi.waitFor(() => expect(answers.length).toBe(1));
+    await new Promise((done) => { setTimeout(done, 0); });
+    expect(under()).toBe(was);
+    rerender(page('c'));
+    await screen.findByText(/overridden by ben/);
+    expect(was.isConnected).toBe(false);
+  });
+
   it('an overridden call shows the person\'s choice and what desk chose', async () => {
     open({ since: SINCE, checkin: true, items: [call(1, 'DS-1', 9, 0, { chose: 'change 1', was: 'keep 1', by: 'ben' })] });
     await screen.findByText(/1 since/);

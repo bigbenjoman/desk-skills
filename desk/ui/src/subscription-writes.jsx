@@ -95,6 +95,9 @@ function defaultBody(s, subs) {
 // Make default · Turn off (Set to unused while off) · Remove…, under a Claude card. `write(op, rule)`
 // runs one and answers with its result. The default set off is turned back on by making it the default
 // again, as desk refuses any other rule for the default.
+// The width of "Set to unused", the longest of the three.
+const ONE_WIDTH = 'min-w-28 justify-center';
+
 export function CardActions({ s, subs, write }) {
   const [asking, setAsking] = useState(null); // 'default' | 'remove'
   const [res, setRes] = useState(null); // { action, phase, message, command }
@@ -110,12 +113,16 @@ export function CardActions({ s, subs, write }) {
   };
   return (
     <div className="flex flex-col gap-2.5" data-card-actions={s.name}>
-      <div className="flex flex-wrap gap-2">
-        {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
-        {s.off && s.is_default ? <WriteButton variant="outline" disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
-          : s.off ? <WriteButton variant="outline" disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
-          : <WriteButton variant="outline" disabled={busy} onClick={() => go('off')}>Turn off</WriteButton>}
-        <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('remove')}>Remove…</WriteButton>
+      {/* The middle button is as wide whatever it says, and a card too narrow for three on a line keeps two
+          lines, so a subscription turned off or on elsewhere moves nothing. */}
+      <div className="@container">
+        <div className="flex flex-wrap content-start gap-2 @max-[19rem]:min-h-16" data-actions="">
+          {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
+          {s.off && s.is_default ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
+            : s.off ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
+            : <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('off')}>Turn off</WriteButton>}
+          <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('remove')}>Remove…</WriteButton>
+        </div>
       </div>
       {asking === 'default' && (
         <Confirm title={`Make ${s.name} the default Claude subscription?`} body={defaultBody(s, subs)} runs={loginCommand('default', s.name)}
