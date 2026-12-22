@@ -153,16 +153,14 @@ export function supervisorState(run = supervisorRun) {
   return { state: !m ? 'none' : m[2] === 'loaded' ? 'loaded' : 'installed', every: m?.[1] ?? null, last: at < 0 || at === s.out.length - 1 ? null : s.out.at(-1).trim() };
 }
 
-// Install's arguments for an agent in state `was`: one already installed keeps its interval, and with none
-// installed supervisor.mjs install picks it (the one last removed, else the default).
-export const installArgs = (was) => (/^\d+$/.test(was.every ?? '') ? ['--interval', was.every] : []);
 // Whether an install that exited `code` leaves an agent file to take away: a failed load can leave a new
 // one behind, and with none before, it goes again.
 export const undoInstall = (was, code) => code !== 0 && was.state !== 'installed';
 
-// Install an agent that is not loaded, by installArgs and undoInstall.  -> install's { code, out, err }
+// Install an agent that is not loaded, at the interval supervisor.mjs install picks, taken away again by
+// undoInstall.  -> install's { code, out, err }
 export function turnOn(was, run = supervisorRun) {
-  const s = run('install', installArgs(was));
+  const s = run('install');
   if (undoInstall(was, s.code)) run('uninstall');
   return s;
 }
@@ -201,7 +199,7 @@ function ensureSupervisor() {
     // A loaded agent whose PATH names a release folder is rewritten with its PATH through ~/.claude/desk/bin.
     const stale = staleAgent();
     if (!stale) return { ok: true, installed: false, error: null, retry: null };
-    const r = supervisorRun('install', ['--reload', ...installArgs(was)],
+    const r = supervisorRun('install', ['--reload'],
       { cwd: stale.cwd || undefined, env: { ...process.env, ...stale.env, PATH: E.stablePath(stale.env.PATH) } });
     return r.code === 0 ? { ok: true, installed: false, rewritten: true, error: null, retry: null }
       : { ok: true, installed: false, rewritten: false, error: `its PATH names a release folder, and rewriting it failed: ${r.err}`, retry: retryIn() };

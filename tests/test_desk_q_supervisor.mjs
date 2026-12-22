@@ -35,9 +35,9 @@ appendFileSync(join(dir, 'calls'), sub + ' ' + process.env.DESK_REPO_DIR + ' ' +
 appendFileSync(join(dir, 'pins'), (process.env.DESK_REPO_OVERRIDE ?? '-') + ' ' + (process.env.GIT_DIR ?? '-') + '\\n');
 const fail = join(dir, sub + '.exit');
 if (sub === 'install') {
-  // As install does, the agent file is written with the interval given, else the default, before it loads.
+  // As install does, the agent file is written with the interval given, else an installed agent's own, else the default, before it loads.
   const i = rest.indexOf('--interval');
-  const n = i < 0 ? '180' : rest[i + 1];
+  const n = i >= 0 ? rest[i + 1] : state === 'none' ? '180' : every;
   writeFileSync(everyFile, n);
   if (existsSync(fail)) { writeFileSync(file, 'installed'); console.error('supervisor: launchctl bootstrap failed: Bootstrap failed: 5: Input/output error'); process.exit(Number(readFileSync(fail, 'utf8'))); }
   writeFileSync(file, 'loaded');

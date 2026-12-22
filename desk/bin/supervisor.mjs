@@ -251,7 +251,7 @@ function lastInterval() {
 function recordInterval() {
   const n = Number(installedInterval(E.repoSlug()));
   if (!validInterval(n)) return;
-  try { mkdirSync(dirname(intervalFile()), { recursive: true }); writeFileSync(intervalFile(), `${n}\n`); } catch { /* the next install uses the default */ }
+  try { mkdirSync(dirname(intervalFile()), { recursive: true }); writeFileSync(intervalFile(), `${n}\n`); } catch { /* the next install uses an older record, else the default */ }
 }
 const sleep = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 

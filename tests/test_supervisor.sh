@@ -1625,7 +1625,7 @@ check "AC10: the agent is booted out" 'grep -q "^bootout gui/[0-9]*/com.desk-ski
 check "AC10: the agent's plist is removed" '[ ! -f "$PL" ]'
 out=$(sup status); rc=$?
 check "status says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
-# DS-1843: Desk's Turn off then Turn on is uninstall then an install naming no interval.
+# Desk's Turn off then Turn on is uninstall then an install naming no interval.
 out=$(sup install --interval 600); out=$(sup uninstall); out=$(sup uninstall); out=$(sup install); rc=$?
 check "DS-1843 AC1: turned off and on, the agent runs at the interval it ran at before, not the default" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>600</integer>"'
 rm -f "$T/state/supervisor.interval"; out=$(sup install); rc=$?
