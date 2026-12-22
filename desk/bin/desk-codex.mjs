@@ -8,14 +8,13 @@
 //
 // Every call is `codex exec --sandbox read-only --skip-git-repo-check` with the model and effort config
 // §3b "Codex review" names for its role, passed on the command line so ~/.codex/config.toml's own
-// never apply; a model of `default` is passed as none, so codex runs at the login's own default. Before
+// never apply; `default` pins the login's verified native model. Before
 // any call each role's model is checked against the Codex login's catalog (codex-catalog.mjs): a role
 // whose model it does not list runs at its fallback (codex-catalog.mjs fallbackModel: the other role's
 // model where the catalog lists it, else the catalog's first), said on stderr as `desk-codex: model
 // fallback: <the row, the role, the model and the models the login offers>, so the <role> runs at
 // <model>`; settings prints the model it falls back to. With no model left to fall back to it is a
-// config fault, exit 78. With the catalog unreadable it says so and
-// every role runs at the login's own default model. Where §3b "Codex risky paths" names globs, the finder runs at the row's
+// config fault, exit 78. An unreadable catalog also holds the call. Where §3b "Codex risky paths" names globs, the finder runs at the row's
 // `risky` effort when the diff from --base's merge base to HEAD in --cd touches one; settings then adds
 // `risky=<the file that chose it>` or `risky=no`, and the finder says which on stderr. Without --base
 // no diff is read and the finder runs at its own effort. Its stdin is /dev/null, so it never waits on a terminal. Stdout is
@@ -44,7 +43,7 @@
 // subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
 // records the seat as died.
 //
-// A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
+// A Claude or Go review subscription waits until its adapter is qualified. Its former harness used the
 // read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
 // the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
 // (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
@@ -81,6 +80,7 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, routeGuard } from './worker-policy.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -153,6 +153,7 @@ const choose = (role) => {
   if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
+  if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);
 };
 // A Claude or Go reviewer's login is named with its kind, so a probe passed on one never stands for a
 // Codex login of the same name.
@@ -163,22 +164,33 @@ const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
 const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
 // Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
-const runAt = (at) => (pick.runner !== 'claude' ? (catalogGone ? { ...at, model: null } : at)
+const runAt = (at) => (pick.runner !== 'claude' ? at
   : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }
     : { ...at, model: CLAUDE_REVIEW_MODEL, effort: at.effort === 'minimal' ? 'low' : at.effort });
-// A model passed as none (the row's `default`, or any with the catalog unreadable), as settings prints it.
+// A role's unresolved model, as settings prints it.
 const shown = (model) => model ?? 'default';
-// Set where the Codex login's catalog is unreadable: every role then runs at the login's own default.
-let catalogGone = false;
+// Pin a role's default before calculating the probe key or starting a call.
+function pinDefaults(env, roles) {
+  const defaults = ['finder', 'refuter'].filter((role) => !conf[role].model);
+  if (!defaults.length) return [];
+  const model = nativeModel(codexHome(env), cdDir ?? process.cwd());
+  if (!model) return defaults.filter((role) => roles.includes(role)).map((role) => `${REVIEW_ROW} ${role} default model cannot be verified`);
+  for (const role of defaults) cfg = { ...cfg, [role]: { ...cfg[role], model } };
+  return [];
+}
 // Each role whose configured model the catalog `cat` does not list, or codex refused (one of
 // `refused`), runs at its fallback in `cfg`; for each of `roles` that is said on stderr.
 // -> the fault line for each of `roles` left with no fallback
 function fallBack(cat, refused, roles) {
-  const gone = (m) => !cat.models.includes(m) || refused.includes(m);
+  const gone = (m) => !isFixedNativeModel(m) || !cat.models.includes(m) || refused.includes(m);
   const faults = [];
   for (const role of ['finder', 'refuter']) {
     const m = conf[role].model;
     if (!m || !gone(m)) continue;
+    if (!isFixedNativeModel(m)) {
+      if (roles.includes(role)) faults.push(`${REVIEW_ROW} ${role} model ${m} is not qualified`);
+      continue;
+    }
     const why = notListed(cat, m, `${REVIEW_ROW} ${role} model`) ?? unservableLine(role, m);
     const to = fallbackModel(cat, conf, role, gone);
     if (to) cfg = { ...cfg, [role]: { ...cfg[role], model: to } };
@@ -189,12 +201,15 @@ function fallBack(cat, refused, roles) {
   return faults;
 }
 // The models `roles` run at, checked against the Codex login's catalog and `refused` before any call:
-// one with no fallback is a config fault, exit 78; an unreadable catalog is said, and sets catalogGone.
+// one with no safe route is a configuration fault, exit 78.
 function vetModels(roles, refused = []) {
   if (pick.runner === 'claude') return;
   const cat = readCatalog(pick.env);
-  if (cat.unreadable) { catalogGone = true; say(`${unreadableLine(cat)}, so codex runs at the login's own default model`); return; }
-  const faults = fallBack(cat, refused.map((x) => x.model), roles);
+  if (cat.unreadable) { say(`${unreadableLine(cat)}; ${HOLD}`); process.exit(78); }
+  const faults = [...pinDefaults(pick.env, roles), ...fallBack(cat, refused.map((x) => x.model), roles)];
+  if (!faults.length) for (const role of roles) {
+    if (!nativeConfig(codexHome(pick.env), cdDir ?? process.cwd(), cfg[role].model)) faults.push(`${REVIEW_ROW} ${role} model ${shown(cfg[role].model)} cannot be verified`);
+  }
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
 }
@@ -265,7 +280,7 @@ const writeRecord = (ok, refused = [], fault = false) => {
 const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
 const where = () => (pick.label ? `subscription ${pick.label}` : onLogin() ? `Codex login ${onLogin()}` : 'this Codex login');
 const unservableLine = (role, model) => `${REVIEW_ROW} ${role} model ${shown(model)} is not servable on ${where()}`;
-// The roles running at a model (runAt: the login's default where the catalog is unreadable): a probe
+// The roles running at a pinned model: a probe
 // call stands for every role on its model.
 const rolesOn = (model) => ['finder', 'refuter'].filter((role) => runAt(cfg[role]).model === model);
 // Says each refused model as a configuration fault, records them, and exits 78 with no answer printed.
@@ -279,20 +294,28 @@ function faultExit(refused) {
 // refused). Each refusal rules a model out, so the retries end within the catalog.
 function refusedFallback(roles, model) {
   refusedNow.push(...roles.map((role) => ({ role, model })));
-  if (catalogGone || !model) return false;
+  if (!model || roles.some((role) => !conf[role].model)) return false;
   const cat = readCatalog(pick.env);
   return !cat.unreadable && !fallBack(cat, mergeRefused(known, refusedNow).map((x) => x.model), roles).length;
 }
 
 // The probe proves the finder's model too, where it differs, before the refuter's call that answers
-// it: only its refusal counts there, as any other failure shows on the refuter's call as well. runAt,
-// so an unreadable catalog proves the login's default rather than the row's model.
+// it. Both models must pass, and each session is checked for drift.
 function probe() {
   const finder = runAt(cfg.finder);
-  if (pick.runner === 'claude' || finder.model === runAt(cfg.refuter).model) return run('probe', PROBE_PROMPT);
-  readOnlyCall({ prompt: PROBE_PROMPT, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout }).then((f) => {
-    if (!refusedModel(f)) run('probe', PROBE_PROMPT);
-    else if (refusedFallback(['finder'], finder.model)) probe();
+  if (pick.runner === 'claude' || finder.model === runAt(cfg.refuter).model) return run('probe', PROBE_PROMPT, cdDir);
+  const since = Date.now();
+  readOnlyCall({ prompt: PROBE_PROMPT, cd: cdDir, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout, review: true }).then((f) => {
+    const answered = !f.error && !f.timedOut && f.code === 0 && f.message.includes('CODEX_OK');
+    const ok = !f.error && observed('finder', { model: f.model, effort: finder.effort }, cdDir, since, PROBE_PROMPT, answered);
+    if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
+    if (!refusedModel(f)) {
+      if (ok) run('probe', PROBE_PROMPT, cdDir);
+      else {
+        writeRecord(false, refusedNow);
+        reportCall({ ...f, message: '' }, { say, timeout: cfg.timeout, refuse: () => 'without CODEX_OK' });
+      }
+    } else if (refusedFallback(['finder'], finder.model)) probe();
     else faultExit(refusedNow);
   });
 }
@@ -306,7 +329,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
   const since = Date.now();
-  const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
+  const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout, review: true })
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
@@ -314,13 +337,14 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
       writeRecord(false);
       waitExit(r.error ? `could not start claude (${r.error})` : r.refused ? `could not start: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)');
     }
+    const answered = !r.error && !r.timedOut && r.code === 0 && !refuse(r.message);
+    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model: r.model, effort }, cd, since, prompt, answered);
+    if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
     if (refusedModel(r)) {
       if (!refusedFallback(role === 'probe' ? rolesOn(model) : [role], model)) return faultExit(refusedNow);
       return role === 'probe' ? probe() : run(role, prompt, cd, { ...at, model: cfg[role].model }, base);
     }
-    const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
-    // A role at `default` (model null) names no model, so whatever the login's default is cannot mismatch.
-    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, prompt, answered);
+    reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
     writeRecord(ok, refusedNow);
     if (ok && role === 'probe') say(describe());
   });
@@ -333,6 +357,7 @@ function observed(role, want, cd, since, prompt, answered) {
   const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, prompt, answered, say,
     fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
   if (!mismatch) return answered;
+  routeGuard(pick.env)?.();
   say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
   process.exitCode = 77;
   return false;
@@ -351,8 +376,9 @@ if (role === 'settings') {
   const refused = pick.runner === 'claude' ? [] : readRecord()?.refused ?? [];
   if (pick.runner !== 'claude') {
     const cat = readCatalog(codexEnv);
-    if (cat.unreadable) catalogGone = true;
-    else fallBack(cat, refused.map((x) => x?.model), ['finder', 'refuter']);
+    if (cat.unreadable) { say(`${unreadableLine(cat)}; ${HOLD}`); process.exit(78); }
+    for (const f of pinDefaults(codexEnv, ['finder', 'refuter'])) say(`config fault: ${f}`);
+    fallBack(cat, refused.map((x) => x?.model), ['finder', 'refuter']);
   }
   const at = runAt(finderFor(cd, base));
   const ref = runAt(cfg.refuter);

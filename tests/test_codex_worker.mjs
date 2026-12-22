@@ -115,6 +115,7 @@ writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
 const fs = require('fs'), path = require('path'), cp = require('child_process');
 const ctl = fs.existsSync(${j(stubCtl)}) ? JSON.parse(fs.readFileSync(${j(stubCtl)}, 'utf8')) : {};
 const a = process.argv.slice(2);
+if (a[0] === 'mcp') { console.log('[]'); process.exit(0); }
 if (a[0] === 'login') { process.stdout.write(ctl.STUB_SIGNIN || 'Logged in'); process.exit(ctl.STUB_SIGNIN ? 1 : 0); }
 process.stderr.write('provider: openai\\nmodel: ' + a[a.indexOf('-m') + 1] + '\\n');
 fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
@@ -214,7 +215,7 @@ const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').t
   const p2 = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
   const f = worker('run', { STUB_FAIL: 'panic' });
-  t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+  t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: .*panic/.test(f.stdout)}`, '1 true');
   // DS-1274: it closes with a result event, so the pass reads it as ended, not as a worker killed mid-run
   // that it would start again (harvest.mjs endedNormally, errorSubtype).
   t('DS-1274 a failed build ends with an error result the pass reads as ended, not killed', `${endedNormally(f.stdout)} ${errorSubtype(f.stdout)}`, 'true codex_failed');

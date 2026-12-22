@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { isAbsolute, join } from 'node:path';
 
 export const FIXED_MODEL = 'gpt-6.1-sol';
+export const isFixedNativeModel = (model) => /^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(model ?? '');
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
@@ -31,13 +32,13 @@ export function qualifiedRoute(route, home) {
 
 // Resolve the selected adapter's native model, never a guessed CLI default. The
 // config reader returns only a validated model and server names, never credentials.
-export function nativeConfig(home, cwd = process.cwd()) {
+export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
   if (!isAbsolute(home || '')) return null;
   try {
     const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
-    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
     if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
-    if (!/^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
+    if (!isFixedNativeModel(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
     return cfg;
   } catch { return null; }
 }
@@ -58,12 +59,29 @@ function inheritedHold(env) {
   return Object.keys(env).some((k) => env[k] && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
 }
 
+// The CLI reports its effective MCP configuration without starting a model or a server. A
+// root-table override would be merged with existing servers, so disable and verify each effective
+// server using the very same CLI and subscription that will run the requested model.
+function mcpRestrictions(home, cwd, env) {
+  const list = (overrides = []) => {
+    const args = ['mcp', 'list', '--json', ...overrides.flatMap((value) => ['-c', value])];
+    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    if (!Array.isArray(rows) || rows.some((row) => !/^[A-Za-z0-9_-]+$/.test(row?.name ?? '') || typeof row.enabled !== 'boolean')) throw new Error(HOLD);
+    return rows;
+  };
+  try {
+    const overrides = list().map(({ name }) => `mcp_servers.${name}.enabled=false`);
+    return list(overrides).every(({ enabled }) => !enabled) ? overrides : null;
+  } catch { return null; }
+}
+
 // Reject competing switches, including overrides supplied by JSON callers.
 // The prompt after -- is data. Only the verified native adapter and model can run, with
 // the existing policy layers and delegated inference tools disabled.
-export function fixedExec(args, env, cwd) {
+export function fixedExec(args, env, cwd, review = false) {
   if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
-  if (env.DESK_AUTOPILOT_WORKER === '1' && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
+  const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
+  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
   let model;
   let sandbox;
   for (let i = 1; i < args.length - 2; i++) {
@@ -81,12 +99,14 @@ export function fixedExec(args, env, cwd) {
     else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return null;
   }
   const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
-  const cfg = nativeConfig(home, cwd);
-  if (!sandbox) return null;
-  if (!cfg || !/^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(model || '') || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
-  if (env.DESK_AUTOPILOT_WORKER === '1' && model !== cfg.model) return null;
+  const cfg = nativeConfig(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
+  if (!sandbox || (review && sandbox !== 'read-only')) return null;
+  if (!cfg || !isFixedNativeModel(model) || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
+  if (codingWorker && model !== cfg.model) return null;
   // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
-  const restrictions = ['model_provider="openai"', 'notify=[]', ...cfg.servers.map((name) => `mcp_servers.${name}.enabled=false`)];
+  const mcp = mcpRestrictions(home, cwd, env);
+  if (!mcp) return null;
+  const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp];
   return ['exec', '--no-subagents', '--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins', ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
 }
 

@@ -256,7 +256,7 @@ export function logReviewCall(state, rec) {
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
   const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
-  const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
+  const mismatch = !!(fields.want && ran.model != null && ran.model !== fields.want);
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
   // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
   if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
@@ -266,7 +266,7 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered: answered && !mismatch, mismatch, allowance });
   return { ran, mismatch };
 }
 

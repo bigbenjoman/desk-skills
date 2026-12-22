@@ -6051,7 +6051,6 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
 const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
-const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
 // §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.

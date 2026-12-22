@@ -58,8 +58,8 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
 //      why it did not start (code 127), else null.
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout }) {
-  const pinned = fixedExec(args, env, cwd);
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false }) {
+  const pinned = fixedExec(args, env, cwd, review);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
   const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine });
@@ -173,11 +173,11 @@ export function finderRun(review, globs, files) {
 
 // One read-only review call, its final message read from a scratch file removed afterwards. With no
 // model the policy holds the call. -> codexExec's result.
-export async function readOnlyCall({ prompt, cd = null, model = null, effort, env = process.env, timeout }) {
+export async function readOnlyCall({ prompt, cd = null, model = null, effort, env = process.env, timeout, review = false }) {
   model ??= nativeModel(env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex')), cd ?? process.cwd());
   const dir = mkdtempSync(join(tmpdir(), 'codex-review-'));
   const last = join(dir, 'last-message.txt');
-  try { return await codexExec({ args: execArgs({ sandbox: 'read-only', cd, model, effort, last, prompt }), last, env, timeout }); }
+  try { return { ...await codexExec({ args: execArgs({ sandbox: 'read-only', cd, model, effort, last, prompt }), last, env, timeout, review }), model }; }
   finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -243,8 +243,9 @@ export function reportCall({ code, timedOut, message, tail, error }, { say, time
 async function review(rest) {
   const say = (m) => process.stderr.write(`codex-exec: ${m}\n`);
   const { cd, prompt } = cdAndPrompt(rest, say, () => { say('usage: codex-exec.mjs review [--cd <dir>] <prompt>'); process.exit(2); });
-  let timeout, E;
-  try { E = await import('./desk-env.mjs'); timeout = E.codexReview().timeout; } catch (e) { say(e.message); process.exit(2); }
+  let timeout, E, model;
+  try { E = await import('./desk-env.mjs'); ({ timeout, finder: { model } } = E.codexReview());
+    if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no'); process.exit(3); } } catch (e) { say(e.message); process.exit(2); }
   const { codexCallLogin } = await import('./codex-login.mjs');
   const pick = codexCallLogin({ slug: E.repoSlug() });
   if (pick.dead || pick.wait || pick.runner !== 'codex') {
@@ -252,15 +253,24 @@ async function review(rest) {
     process.exitCode = 1;
     return;
   }
+  if (pick.login) say(`on Codex login ${pick.login.name}`);
+  if (pick.label) say(`on subscription ${pick.label}`);
   const since = Date.now();
-  const r = await readOnlyCall({ prompt, cd, env: pick.env, timeout });
-  const answered = reportCall(r, { say, timeout });
-  // On codex's own model, so nothing to mismatch: recorded so a review with the lever off has the reading too.
-  if (r.error) return;
-  const U = await import('./codex-usage.mjs');
-  const wt = cd ?? process.cwd();
-  U.recordReviewCall({ dir: pick.env.CODEX_HOME ?? U.codexHome(), wt, since, prompt, answered, say,
-    fields: { role: 'review', checkout: wt, login: null, subscription: null, want: null, want_effort: null } });
+  const r = await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true });
+  if (!r.error) {
+    const U = await import('./codex-usage.mjs');
+    const wt = cd ?? process.cwd();
+    const answered = r.code === 0 && !r.timedOut && !!r.message.trim();
+    const { ran, mismatch } = U.recordReviewCall({ dir: U.codexHome(pick.env), wt, since, prompt, answered, say,
+      fields: { role: 'review', checkout: wt, login: pick.login?.name ?? null, subscription: pick.label ?? null, want: r.model, want_effort: null } });
+    if (mismatch) {
+      routeGuard(pick.env)?.();
+      say(`codex ran ${ran.model}, not ${r.model}: this call failed`);
+      process.exitCode = 77;
+      return;
+    }
+  }
+  reportCall(r, { say, timeout });
 }
 
 if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));
@@ -273,5 +283,5 @@ else if (isMain) {
     console.error(`codex-exec: ${e.message}`);
     process.exit(2);
   }
-  codexExec({ ...call, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+  codexExec({ ...call, review: false, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
 }

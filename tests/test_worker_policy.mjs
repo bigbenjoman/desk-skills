@@ -27,6 +27,10 @@ try {
   assert.equal(nativeModel(dir, dir), FIXED_MODEL);
   const last = join(dir, 'last');
   for (const bin of ['claude', 'codex']) writeFileSync(join(dir, bin), `#!/bin/sh
+if [ "$1" = mcp ]; then
+  case "$*" in *mcp_servers.aws-mcp.enabled=false*) echo '[{"name":"aws-mcp","enabled":false}]';; *) echo '[{"name":"aws-mcp","enabled":true}]';; esac
+  exit 0
+fi
 echo "$0 $*" >> "$HOME/calls"
 echo "provider: openai" >&2
 echo "model: $OBSERVED" >&2

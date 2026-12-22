@@ -84,9 +84,9 @@ export function batchHold(q, { env = process.env, now = Date.now() } = {}) {
 // environment), the environment the call runs in, why the decider waits (null when it starts), and why
 // no call may run at all (null unless the subscription has no login here).
 export function callLogin({ env = process.env, now = Date.now() } = {}) {
-  if (claudeHold()) return { login: null, env, wait: claudeHold(), refuse: claudeHold() };
+  const refuse = claudeHold();
   const { sub, keeps } = repoWork(env);
-  if (keeps) return { login: null, env, wait: null, refuse: null };
+  if (keeps) return { login: null, env, wait: refuse, refuse };
   if (!sub.login) {
     const why = `the repo's subscription, ${sub.email}, is not signed in to any login here`;
     return { login: null, env, wait: why, refuse: why };
@@ -95,6 +95,7 @@ export function callLogin({ env = process.env, now = Date.now() } = {}) {
   const login = sub.login;
   const hold = holdOn(repoQueues(), login, own, now);
   const wait = hold ? `the repo's subscription, ${login.name}, is held on ${limitName(hold.type)}${hold.resets_at != null ? ` until ${resetText(hold.resets_at)}` : ''}` : null;
+  if (refuse) return { login: null, env, wait: wait ?? refuse, refuse };
   if (login.dir === own.dir) return { login: null, env, wait, refuse: null };
   return { login, env: loginEnv(login, env), wait, refuse: null };
 }
