@@ -1,6 +1,6 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
@@ -287,14 +287,62 @@ function Counts({ running, needs }) {
   );
 }
 
-// A repo's row, or with `under` (its repo's id) one of its named batches, indented beneath it.
-function RepoRow({ name, title, running, needs, under = null, open, on }) {
+// The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.
+const FOLDED_KEY = 'desk.sidebar-folded';
+const readFolded = () => {
+  try { const v = JSON.parse(window.localStorage.getItem(FOLDED_KEY) ?? '[]'); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); }
+};
+const writeFolded = (set) => { try { window.localStorage.setItem(FOLDED_KEY, JSON.stringify([...set])); } catch { /* private mode: for this load only */ } };
+
+// Which repos are folded, and `toggle(id, every)` to fold or open one, or with `every` all of them
+// the way `id` goes. A folded repo opens itself when the window moves to one of its batches.
+function useFolds(snapshot, path) {
+  const [folded, setFolded] = useState(readFolded);
+  const save = (next) => { writeFolded(next); setFolded(next); };
+  const toggle = (id, every = false) => {
+    const fold = !folded.has(id);
+    if (every) return save(new Set(fold ? (snapshot?.repos ?? []).filter((r) => r.batches?.length).map((r) => r.id) : []));
+    const next = new Set(folded);
+    if (fold) next.add(id); else next.delete(id);
+    return save(next);
+  };
+  const seen = useRef(path);
+  useEffect(() => {
+    if (seen.current === path || !snapshot) return;
+    seen.current = path;
+    const owner = (snapshot.repos ?? []).find((r) => (r.batches ?? []).some((b) => path === `/repos/${b.id}`));
+    if (owner && folded.has(owner.id)) toggle(owner.id);
+  }, [path, snapshot]);
+  return { folded, toggle };
+}
+
+// A repo's row, or with `under` (its repo's id) one of its named batches, indented beneath it. `fold`
+// ({ open, toggle, controls }) gives a repo with batches its chevron, which shows or hides the list
+// whose id is `controls`; the row's ← folds it and → opens it.
+function RepoRow({ name, title, running, needs, under = null, open, on, fold = null, children }) {
   const sub = under != null;
-  const cls = `${ITEM} ${sub ? 'h-[26px] pl-8 text-[12.5px] text-muted-fg' : 'h-7 pl-4 text-[13px]'} pr-2 ${on ? ON : ''} ${open ? 'hover:bg-sidebar-accent' : ''}`;
+  const cls = `${ITEM} ${sub ? 'h-[26px] pl-8 text-[12.5px] text-muted-fg' : 'h-7 pl-5.5 text-[13px]'} pr-2 ${on ? ON : ''} ${open ? (sub ? 'hover:bg-sidebar-accent' : 'group-hover:bg-sidebar-accent') : ''}`;
   const body = <><span className="min-w-0 truncate">{shortName(name)}</span><Counts running={running} needs={needs} /></>;
+  const row = open ? <button type="button" onClick={open} className={cls}>{body}</button> : <div className={cls}>{body}</div>;
+  if (sub) return <li title={title} data-under={under}>{row}</li>;
+  const key = (e) => {
+    if (!fold || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    if (fold.open === (e.key === 'ArrowLeft')) fold.toggle();
+  };
   return (
-    <li title={title} data-under={under ?? undefined}>
-      {open ? <button type="button" onClick={open} className={cls}>{body}</button> : <div className={cls}>{body}</div>}
+    <li title={title} className="flex flex-col gap-px">
+      <div onKeyDown={key} className="group relative">
+        {fold && (
+          <button type="button" aria-expanded={fold.open} aria-controls={fold.controls} aria-label={`${fold.open ? 'Hide' : 'Show'} ${name} tickets`}
+            title={`${fold.open ? 'Hide' : 'Show'} tickets · ⌥-click for every repo`} onClick={(e) => fold.toggle(e.altKey)}
+            className="absolute top-1.5 left-1 z-10 flex size-4 items-center justify-center rounded-sm text-muted-fg group-hover:text-foreground hover:bg-foreground/7">
+            <Icon name="chevron-right" size={12} className={`[stroke-width:2.25] transition-transform duration-150 ease-[cubic-bezier(.2,0,0,1)] motion-reduce:transition-none ${fold.open ? 'rotate-90' : ''}`} />
+          </button>
+        )}
+        {row}
+      </div>
+      {children}
     </li>
   );
 }
@@ -338,7 +386,7 @@ function UsageFigure({ u, rail = false }) {
 const INERT = 'Opens once the server is back';
 const inert = (reach, to) => reach != null && !reach(to);
 
-function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, badge, usage } }) {
+function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
   // A repo set up with no batch yet: home lists it by name in no_batch, with nothing to count.
   const idle = (snapshot?.no_batch ?? []).filter((name) => !repos.some((r) => r.name === name));
@@ -374,12 +422,24 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
       ) : <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>}
       <ul aria-labelledby="repos-label" className="flex flex-col gap-px" data-repos="">
         {repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
-        {repos.flatMap((r) => [
-          <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={path === `/repos/${r.id}`} />,
-          ...(r.batches ?? []).map((b) => (
-            <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={path === `/repos/${b.id}`} />
-          )),
-        ])}
+        {repos.map((r) => {
+          const batches = r.batches ?? [];
+          const shut = batches.length > 0 && folds.folded.has(r.id);
+          const fold = batches.length ? { open: !shut, toggle: (every) => folds.toggle(r.id, every), controls: `repo-tickets-${r.id}` } : null;
+          // Folded over the open batch, the repo's own row is the selected one.
+          const on = path === `/repos/${r.id}` || (shut && batches.some((b) => path === `/repos/${b.id}`));
+          return (
+            <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={on} fold={fold}>
+              {fold && (
+                <ul id={fold.controls} hidden={shut} className={shut ? undefined : 'relative flex flex-col gap-px before:absolute before:top-0.5 before:bottom-0.5 before:left-3 before:w-px before:bg-border'}>
+                  {batches.map((b) => (
+                    <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={path === `/repos/${b.id}`} />
+                  ))}
+                </ul>
+              )}
+            </RepoRow>
+          );
+        })}
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
       </ul>
       <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>
@@ -451,12 +511,13 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
     return () => window.removeEventListener('keydown', key);
   }, [routes, go]);
 
+  const folds = useFolds(snapshot, path);
   const side = { snapshot, path, routes, go, reach, nav: navOf(snapshot, routes) };
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
       <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} asOf={asOf} />
       <div className="flex min-h-0 flex-1">
-        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} />)}
+        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} folds={folds} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
           <div className="min-h-0 flex-1 overflow-auto">{children}</div>
