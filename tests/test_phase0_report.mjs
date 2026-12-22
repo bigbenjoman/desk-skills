@@ -10,6 +10,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, pinMismatches } from '../desk/bin/phase0-report.mjs';
+import { roundLine } from '../desk/bin/token-log.mjs';
 import { preflightLine } from '../desk/bin/worker-cost.mjs';
 import { parseLevers, LEVERS, HOME } from '../desk/bin/desk-env.mjs';
 import { REGISTRY, leverFingerprints, installedPath, isValued } from '../desk/bin/lever-registry.mjs';
@@ -66,7 +67,7 @@ const use = (id, name, input) => JSON.stringify({ type: 'assistant', message: { 
 const deniedEvent = (id, tool) => JSON.stringify({ type: 'system', subtype: 'permission_denied', tool_name: tool, tool_use_id: id, message: `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode.` });
 const deniedResult = (id, tool) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode.` }] } });
 const reading = (u, resetsAt) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day: { utilization: u, resetsAt } } } });
-const result = (cost, input, output) => JSON.stringify({ type: 'result', is_error: false, duration_ms: 1000, total_cost_usd: cost, modelUsage: { m: { inputTokens: input, outputTokens: output } } });
+const result = (cost, input, output) => JSON.stringify({ type: 'result', is_error: false, duration_ms: 1000, total_cost_usd: cost, session_id: `result-${Math.random()}`, modelUsage: { m: { inputTokens: input, outputTokens: output } } });
 const RESET = Math.floor(Date.now() / 1000) + 3 * 86400;
 
 const one = [
@@ -109,13 +110,17 @@ const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
 const S = join(T, 'state');
 mkdirSync(join(S, 'logs'), { recursive: true });
 mkdirSync(join(S, 'workers'), { recursive: true });
-const log = (name, ...lines) => writeFileSync(join(S, 'logs', name), `${lines.join('\n')}\n`);
+const log = (name, ...lines) => {
+  const path = join(S, 'logs', name);
+  writeFileSync(path, `${lines.join('\n')}\n`);
+  utimesSync(path, NOW / 1000, NOW / 1000);
+};
 const init = (sid) => JSON.stringify({ type: 'system', subtype: 'init', session_id: sid });
 log('A-1.log', init('s1'), say('AUTOPILOT_STAGE: 4b/9 self-review'), use('x', 'Bash', { command: 'git stash list' }), deniedEvent('x', 'Bash'),
   say('AUTOPILOT_PARK: what copy?'), reading(0.30, RESET), reading(0.42, RESET), result(2, 1000, 100));
 // A-2's log holds a start from before records existed (s0) and a recorded one after it (s2).
 log('A-2.log', init('s0'), say('AUTOPILOT_STAGE: 3/9 implement'), init('s2'), say('AUTOPILOT_DONE: pr=2'), result(1, 3000, 300));
-log('A-3.log', say('AUTOPILOT_STAGE: 3/9 implement'));
+log('A-3.log', JSON.stringify({ type: 'desk_spawn', session: 's3' }), say('AUTOPILOT_STAGE: 3/9 implement'));
 log('A-4.log', result(9, 9, 9));
 utimesSync(join(S, 'logs', 'A-4.log'), (NOW - 10 * DAY_MS) / 1000, (NOW - 10 * DAY_MS) / 1000);
 const queue = join(S, 'queue.json');
@@ -218,6 +223,7 @@ const base = {
   slug: 'o__r', batches: [{ name: null, queue, state: S }], days: 7, now: NOW, gh, repo: 'o/r', root: null,
   installed: { commit: 'abcdef1234567890', at: '2026-11-06T00:00:00Z' }, levers: { on: [], unknown: ['turbo'] },
   answered: { 'o__r/A-1/aaa': iso(DAY_MS), 'o__r/A-1/bbb': iso(30 * DAY_MS), 'x__y/A-1/ccc': iso(DAY_MS) },
+  tokenLog: join(T, 'no-token-log.jsonl'),
   contract: join(ROOT, 'skills', 'desk-autopilot', 'references', 'autopilot-worker-contract.md'), memoryIndex: join(T, 'no-memory.md'),
 };
 const out = report(base);
@@ -244,6 +250,36 @@ has('AC7: the levers on for the batch', batch, /levers on: codex \(1 start\(s\)\
 has('AC6: the report names an unknown lever as off', out, /^levers row now: on none; unknown, read as off: turbo$/);
 t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c)), true);
 
+// DS-1859: logs without queue rows still belong to the batch and the repo's window spend.
+{
+  const state = join(T, 'batches', 'spend');
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  const queue = join(state, 'queue.json');
+  writeFileSync(queue, JSON.stringify({ tickets: {
+    'Q-1': { key: 'Q-1', added_at: iso(DAY_MS), merged_at: iso(DAY_MS / 2) },
+  } }));
+  const ledger = [];
+  for (const [key, cost] of [['Q-1', 1], ['base-feat-Q-2', 2], ['DROPPED-1', 3]]) {
+    const path = join(state, 'logs', `${key}.log`);
+    const text = result(cost, cost * 100, cost * 10);
+    writeFileSync(path, `${text}\n`);
+    if (key === 'DROPPED-1') ledger.push(roundLine({ text, repo: 'o__r', batch: 'spend',
+      ticket: key, session: JSON.parse(text).session_id, at: new Date(NOW) }));
+    utimesSync(path, NOW / 1000, NOW / 1000);
+  }
+  const tokenLog = join(state, 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const lines = report({ ...base, tokenLog, batches: [{ name: 'spend', state, queue }], ci: false });
+  t('DS-1859 AC1 AC2: batch and total include base-sync and dropped spend',
+    lines.filter((l) => /spent in the window: 600 input tokens · 60 output tokens · \$6.00/.test(l)).length, 2);
+  has('DS-1859 AC3: accepted average excludes spend without queue rows', lines,
+    /per accepted ticket: 100 input tokens · 10 output tokens · \$1.00/);
+  t('DS-1859 AC3: excluded amount is named in batch and total', lines.filter((l) =>
+    /left out of per accepted ticket figures \(no queue row\): 500 input tokens · 50 output tokens · \$5.00/.test(l)).length, 2);
+  has('DS-1859 AC4: token log agrees with window spend', lines,
+    /token log, rounds recorded in the window: 660 tokens .* · \$6.00 notional/);
+}
+
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.
 const S2 = join(T, 'state2');
 mkdirSync(join(S2, 'logs'), { recursive: true });
@@ -251,11 +287,12 @@ writeFileSync(join(S2, 'logs', 'B-1.log'), `${result(1, 10, 10)}\n`);
 // B-2 merged after a finished run and a retry that left no result event: its finished run still
 // counts in the spend, and it is left out of the per-ticket figure, said so, never a zero.
 writeFileSync(join(S2, 'logs', 'B-2.log'), `${result(1, 10, 10)}\n`);
-writeFileSync(join(S2, 'logs', 'B-2.log.round1'), `${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
+writeFileSync(join(S2, 'logs', 'B-2.log.round1'), `${JSON.stringify({ type: 'desk_spawn', session: 'b2-unknown' })}\n${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
 writeFileSync(join(S2, 'queue.json'), JSON.stringify({ tickets: {
   'B-1': { key: 'B-1', state: 'running', added_at: iso(DAY_MS) },
   'B-2': { key: 'B-2', state: 'done', added_at: iso(DAY_MS), merged_at: iso(DAY_MS / 24) },
 } }));
+for (const name of readdirSync(join(S2, 'logs'))) utimesSync(join(S2, 'logs', name), NOW / 1000, NOW / 1000);
 const bare = report({ ...base, batches: [{ name: 'E-1', queue: join(S2, 'queue.json'), state: S2 }], ci: false });
 has('a ticket with one run unfinished keeps its finished run\'s spend', bare, /^ {2}spent in the window: 20 input tokens · 20 output tokens · \$2\.00 API-equivalent \(1 run\(s\) with no result event not counted\)$/);
 has('an accepted ticket with spend not fully recorded is left out, said so', bare, /^ {2}per accepted ticket: not recorded: no accepted ticket has its spend fully recorded; 1 accepted ticket\(s\) left out/);
@@ -353,6 +390,7 @@ for (let i = 1; i <= 36; i++) {
     say('AUTOPILOT_PARK: worktree setup failed'), use('pd', 'Bash', { command: 'gh api x' }), deniedEvent('pd', 'Bash'));
   if (i % 4 === 0) lines.unshift(preflightLine({ usd: 0.05 * i, turns: 1 }).trim());
   if (i !== 36) writeFileSync(join(s, 'logs', `${key}.log`), `${lines.join('\n')}\n`);
+  if (i !== 36) utimesSync(join(s, 'logs', `${key}.log`), NOW / 1000, NOW / 1000);
   // P-5's second run left no result event.
   if (i === 5) writeFileSync(join(s, 'logs', `${key}.log.round1`), `${init('ps-5b')}\n${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
   if (i === 1) writeFileSync(join(s, 'workers', `${key}.runs.jsonl`), `${spawnLine({ ticket: key, session: 'ps-1', installed: { commit: 'feedface00112233' }, levers: { on: ['codex'], unknown: [] }, claude: '2.1.0 (Claude Code)' })}\n`);
