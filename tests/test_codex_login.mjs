@@ -23,7 +23,11 @@ const T = scratch('desk-codex-login-');
 const H = join(T, 'home');
 for (const d of ['bin', 'state', H]) mkdirSync(join(T, d), { recursive: true });
 writeFileSync(join(T, 'bin', 'codex'), `#!/usr/bin/env bash
+if [ "$1 $2" = "mcp list" ]; then echo '[]'; exit 0; fi
 if [ "$1" = login ]; then echo x >> "${T}/statuses"; [ -e "\${CODEX_HOME:-$HOME/.codex}/signed-out" ] && exit 1; exit 0; fi
+m="$(printf '%s\\n' "$@" | grep -A1 -x -- -m | tail -1)"
+echo "provider: openai" >&2
+echo "model: $m" >&2
 printf '%s' "\${CODEX_HOME-unset}" > "${T}/codex-home"
 echo x >> "${T}/calls"
 if [ -e "\${CODEX_HOME:-$HOME/.codex}/at-limit" ]; then echo "You've hit your usage limit." >&2; exit 1; fi
@@ -48,22 +52,21 @@ writeFileSync(CFG, `## 0. Repo
 | Field | Recommended | Your setting |
 |---|---|---|
 | Phase 0 levers | \`none\` | \`codex\` |
-| Codex review | \`none\` | \`finder=m-find:medium refuter=m-ref:low timeout=5\` |
+| Codex review | \`none\` | \`finder=gpt-6.2-sol:medium refuter=gpt-6.1-sol:low timeout=5\` |
 `);
 const SUBS = join(T, 'subscriptions.md');
 const env = () => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k) || ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY'].includes(k)) delete e[k];
   return { ...e, HOME: H, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: CFG, DESK_AUTOPILOT_STATE: join(T, 'state'),
-    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets',
-    // As in a worker coding on an OpenCode Go subscription: its proxy, which a Claude reviewer must not use.
-    ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'proxy-token' };
+    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets' };
 };
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
+let asWorker = false;
 const codex = (...args) => {
   for (const f of ['calls', 'statuses', 'codex-home']) rmSync(join(T, f), { force: true });
-  const r = spawnSync('node', [SCRIPT, ...args], { env: env(), encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('node', [SCRIPT, ...args], { env: { ...env(), ...(asWorker ? { DESK_AUTOPILOT_WORKER: '1' } : {}) }, encoding: 'utf8', timeout: 30000 });
   const on = r.stderr.match(/on Codex login ([^\s,]+)/)?.[1] ?? null;
   const sub = r.stderr.match(/on subscription (.+)$/m)?.[1] ?? null;
   const until = r.stderr.match(/waits until (\S+)$/m)?.[1] ?? null;
@@ -82,8 +85,12 @@ const dir = (name) => (name === 'default' ? DEFAULT : join(H, '.codex-logins', n
 // A login's folder and its newest reading: a token_count event with the windows given.
 // `reached` is Codex's rate_limit_reached_type: it puts a window under 100% at its limit.
 const reading = (name, primary, secondary = null, reached = null) => {
-  const d = join(dir(name), 'sessions', '2026', '11', '07');
+  const home = dir(name);
+  const d = join(home, 'sessions', '2026', '11', '07');
   mkdirSync(d, { recursive: true });
+  writeFileSync(join(home, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  writeFileSync(join(home, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+  if (!existsSync(join(home, 'models_cache.json'))) writeFileSync(join(home, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.1-sol' }] }));
   writeFileSync(join(d, 'rollout-2026-11-07T10-00-00-a.jsonl'), `${JSON.stringify({ timestamp: new Date(now - 60000).toISOString(), type: 'event_msg',
     payload: { type: 'token_count', rate_limits: { primary, secondary, plan_type: 'pro', rate_limit_reached_type: reached } } })}\n`);
 };
@@ -162,6 +169,10 @@ r = codex('refuter', 'x');
 t('DS-1278 AC2 a reviewer pin: the call runs on the pinned subscription', [r.status, r.home, r.on, r.sub], [0, dir('codex-3'), 'codex-3', '#2 Codex Pro']);
 r = codex('probe');
 t('DS-1278 AC2 and so does the probe', [r.status, r.on], [0, 'codex-3']);
+asWorker = true;
+r = codex('refuter', 'review from a coding worker');
+t('DS-1856 coding worker reviews on the separately configured review subscription', [r.status, r.home, r.calls], [0, dir('codex-3'), 1]);
+asWorker = false;
 newReview();
 pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
 r = codex('refuter', 'x');
@@ -191,48 +202,13 @@ newReview();
 rmSync(join(T, 'claude-calls'), { force: true });
 withClaude('claude rev');
 r = codex('probe');
-const claudeArgv = () => read('claude-argv').trim().split('\n');
-t('DS-1279 AC1 the probe runs on claude, on the pinned login\'s folder, and codex is not run', [r.status, r.out, r.calls, read('claude-dir'), count('claude-calls')], [0, 'CODEX_OK\n', 0, CL, 1]);
-t('DS-1279 AC1 it names the subscription and the vendor the verdict records', [r.sub, /^desk-codex: vendor claude$/m.test(r.err)], ['#2 Claude Ultra', true]);
+t('DS-1856 the configured Claude reviewer is held without starting Claude or Codex', [r.status, r.out, r.calls, count('claude-calls')], [76, '', 0, 0]);
 r = codex('refuter', 'Refute: a.ts:1');
-const pairOf = (flag) => claudeArgv()[claudeArgv().indexOf(flag) + 1];
-t('DS-1279 AC1 the refuter runs read-only on claude, at opus and the refuter\'s effort, the prompt after --',
-  [r.status, r.out, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
-  [0, 'CODEX_OK\n', '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
-t('DS-1279 AC1 it runs on that login alone: the caller\'s endpoint proxy and token are not passed on', read('claude-reach'), 'unset unset');
-t('DS-1279 AC1 its tools may not read the login\'s own credentials', JSON.parse(pairOf('--settings')).permissions.deny.includes(`Read(/${join(CL, '.credentials.json')})`), true);
-t('DS-1279 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
+t('DS-1856 the refuter also refuses an unqualified configured method', [r.status, r.calls, count('claude-calls')], [76, 0, 0]);
 r = codex('finder', '--base', 'HEAD', 'Find bugs');
-t('DS-1279 AC1 a finder there, with no shell, is given the diff from --base as a file to Read',
-  [r.status, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff HEAD\.\.\.HEAD`/.test(l)), claudeArgv().some((l) => /^- \S+commits\.patch: each commit of `HEAD\.\.HEAD`/.test(l)),
-    claudeArgv().at(-1).startsWith('Where the brief names a range `<sha>..HEAD`, read only the commits after <sha>')], [0, true, true, true]);
-// A base merge's conflict resolution is in the commits file, so a round from 2 on reads it.
-const MG = join(T, 'merged');
-mkdirSync(MG, { recursive: true });
-const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x.io', '-c', 'init.defaultBranch=main', ...a], { cwd: MG, encoding: 'utf8' });
-g('init', '-q');
-writeFileSync(join(MG, 'a.txt'), 'one\n');
-g('add', '.'); g('commit', '-qm', 'base');
-g('checkout', '-qb', 'feat');
-writeFileSync(join(MG, 'a.txt'), 'ours\n');
-g('commit', '-qam', 'ours');
-g('checkout', '-q', 'main');
-writeFileSync(join(MG, 'a.txt'), 'theirs\n');
-g('commit', '-qam', 'theirs');
-g('checkout', '-q', 'feat');
-g('merge', '-q', 'main');
-writeFileSync(join(MG, 'a.txt'), 'RESOLVED-BOTH\n');
-g('commit', '-qam', 'merge main');
-rmSync(join(T, 'claude-commits'), { force: true });
-r = codex('finder', '--cd', MG, '--base', 'main', 'Find bugs');
-t('DS-1279 a finder\'s commits file carries a base merge\'s conflict resolution', [r.status, read('claude-commits').includes('RESOLVED-BOTH'), read('claude-commits').includes('    merge main')], [0, true, true]);
-// DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
-writeFileSync(join(CL, 'at-limit'), '');
-r = codex('refuter', 'x');
-t('DS-1279 AC3 an account answering 429: exit 76, the review waits, codex is not run', [r.status, r.calls, /the review waits: answered that it is at its usage limit/.test(r.err)], [76, 0, true]);
+t('DS-1856 the finder does not send the diff to an unqualified reviewer', [r.status, r.calls, count('claude-calls')], [76, 0, 0]);
 const claudeQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
-t('DS-1279 AC3 its park question is a review wait naming the Claude subscription', [reviewWaitOf({ question: claudeQ })?.subscription, parkCauseOf({ question: claudeQ }).cause], ['#2 Claude Ultra', REVIEW_WAIT]);
-rmSync(join(CL, 'at-limit'));
+t('DS-1279 the wait names the Claude subscription', [reviewWaitOf({ question: claudeQ })?.subscription, parkCauseOf({ question: claudeQ }).cause], ['#2 Claude Ultra', REVIEW_WAIT]);
 writeFileSync(join(CL, 'signed-out'), '');
 newReview();
 r = codex('probe');
@@ -250,7 +226,7 @@ t('DS-1279 AC3 a Claude reviewer signed in to another account than its pin: exit
 newReview();
 accountPinned('r@x.io');
 r = codex('probe');
-t('DS-1279 AC1 signed in to its own pinned account, it reviews', [r.status, r.out, count('claude-calls')], [0, 'CODEX_OK\n', 1]);
+t('DS-1279 AC1 signed in to its own pinned account, the unqualified adapter still waits', [r.status, r.out, count('claude-calls')], [76, '', 0]);
 // DS-1279 AC2: an OpenCode Go reviews default with no model reviews on nothing, not on Codex.
 newReview();
 writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
@@ -286,10 +262,10 @@ const cat = (arg) => spawnSync('node', [CAT, arg], { env: env(), encoding: 'utf8
 const models = (name, ...slugs) => writeFileSync(join(dir(name), 'models_cache.json'), JSON.stringify({ models: slugs.map((slug, i) => ({ slug, priority: i + 1 })) }));
 subs(['codex-2', 'default'], ['codex-3', 'unused']);
 models('default', 'other');
-models('codex-2', 'm-ref', 'm-find');
+models('codex-2', 'gpt-6.1-sol', 'gpt-6.2-sol');
 r = cat('check');
-t('DS-1481 the preflight checks the reviews login\'s catalog, not ~/.codex\'s', [r.status, r.stdout], [0, '  CODEXCAT ok       (finder m-find, refuter m-ref)\n']);
-t('DS-1481 AC5 /desk-setup\'s default is the reviews login\'s catalog default', cat('default').stdout, 'm-ref\n');
+t('DS-1481 the preflight checks the reviews login\'s catalog, not ~/.codex\'s', [r.status, r.stdout], [0, '  CODEXCAT ok       (finder gpt-6.2-sol, refuter gpt-6.1-sol)\n']);
+t('DS-1481 AC5 /desk-setup\'s default is the reviews login\'s catalog default', cat('default').stdout, 'gpt-6.1-sol\n');
 
 // AC2, DS-1278 AC5: codex-2, the default, at its weekly limit and codex-3 with room: the review waits
 // for codex-2, and no call runs on codex-3.
@@ -297,7 +273,7 @@ subs(['codex-2', 'default'], ['codex-3', 'unused']);
 reading('codex-2', five(40), week(100, 20), 'secondary');
 r = cat('check');
 t('DS-1481 a reviews login at its limit is checked against no other login\'s catalog: the preflight says the review waits', [r.status, /CODEXCAT skipped {2}\(the Codex default, codex-2, is at its limit until .*so the review waits/.test(r.stdout)], [0, true]);
-t('DS-1481 AC5 and /desk-setup still reads that login\'s catalog', cat('default').stdout, 'm-ref\n');
+t('DS-1481 AC5 and /desk-setup still reads that login\'s catalog', cat('default').stdout, 'gpt-6.1-sol\n');
 rmSync(join(DEFAULT, 'models_cache.json'));
 rmSync(join(dir('codex-2'), 'models_cache.json'));
 r = codex('refuter', 'x');
@@ -321,7 +297,7 @@ t('DS-1278 AC3 and so does its finder', [r.status, r.on], [0, 'codex-2']);
 // DS-1278 AC4: the next review's probe starts on the new default, and its calls follow.
 writeFileSync(record, JSON.stringify({ ok: true, at: new Date().toISOString(), login: 'codex-2' }));
 // codex-3's catalog lists both models, so each is probed (with none, both run at its default: one call).
-models('codex-3', 'm-find', 'm-ref');
+models('codex-3', 'gpt-6.2-sol', 'gpt-6.1-sol');
 r = codex('probe');
 t('AC3 the probe runs on codex-3 and records it, a pass on codex-2 not standing, once for each configured model',[r.status, r.calls, r.on, JSON.parse(readFileSync(record, 'utf8')).login], [0, 2, 'codex-3', 'codex-3']);
 r = codex('refuter', 'x');

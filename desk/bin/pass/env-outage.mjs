@@ -7,6 +7,8 @@
 // Past OUTAGE_TELL_MS it is one needs-you ask and one push, each naming the error line and when it began;
 // the pass that finds the probe start succeeding again removes the ask.
 
+import { HOLD } from '../worker-policy.mjs';
+
 const OUTAGE_TELL_MS = 15 * 60e3;
 
 // A preflight check line (spawn-worker.sh check/run_checks): `  W_IN   ?        FAIL (wanted OK)`,
@@ -24,7 +26,7 @@ export function everyCheckFailed(out) {
 // The machine-level error a probe start names, or null where it does not read as an outage: it started,
 // or it was turned away by the usage limit or the API (a login's, handled where those are).
 function outageError(probe) {
-  if (!probe || probe.ok || probe.limit || probe.refused) return null;
+  if (!probe || probe.ok || probe.limit || probe.refused || probe.policyRefused) return null;
   return String(probe.why ?? '').trim() || 'claude did not start';
 }
 
@@ -87,6 +89,7 @@ function liftedLine(hold) {
 // What a pass does with a stored hold, given this pass's probe start: lift it, removing its needs-you ask
 // (`ask`), or keep it, nothing spawning.  -> { lift, ask, line }
 export function heldPass(hold, probe) {
+  if (hold.error === HOLD && probe?.policyRefused) return { lift: true, ask: hold.ask ?? null, line: "environment: model-policy refusal was misclassified as a machine outage; each configured route now passes its own launch guard" };
   if (probe?.ok) return { lift: true, ask: hold.ask ?? null, line: liftedLine(hold) };
   return { lift: false, ask: null,
     line: `environment: claude cannot start on this computer since ${hold.since} (${outageError(probe) ?? probe?.why ?? hold.error}), so nothing spawns this pass; the next pass probes again` };
