@@ -107,8 +107,9 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     let facts;
     try { facts = jira.facts(draft); } catch (e) { fail(firstLine(e)); return; }
     const repair = repairDuplicateFieldLines(draft, facts);
-    // The description is written when the hand-off adds a line or desk-jira would refuse one it holds.
-    const edits = want.link || want.ref || facts.length > 0;
+    // The description is written when the hand-off adds a line, or when a line it holds is to be removed:
+    // one desk-jira would refuse, or a repeated design line. A blocked repair removes nothing.
+    const edits = want.link || want.ref || facts.length > 0 || repair.removed.length > 0;
     let pending = null;
     // Screens are checked before the edit only when there is no edit: a pending one renders after it.
     if (some && !edits) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
@@ -123,19 +124,36 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     const wrote = [];
     try {
       if (edits) {
-        jira.edit(key, repair.text);
         // The removal is written with the edit, so a rerun has nothing to comment on: until the comment
         // is posted, every failure carries its text for the ask.
         let note = repair.removed.length ? repairComment(repair.removed) : null;
+        const removal = `the removal of ${repair.removed.length === 1 ? 'a line' : `${repair.removed.length} lines`}`;
+        // Whether a description still holds lines a rerun would remove, and so comment on.
+        const stillHeld = (s) => repairDuplicateFieldLines(s, jira.facts(s)).removed.length > 0;
+        try { jira.edit(key, repair.text); } catch (e) {
+          if (!note) throw e;
+          // desk-jira edit can fail after its write landed (its own read-back failing), so the ticket says.
+          let still;
+          try {
+            const now = jira.read(key);
+            if (!now) throw new Error(`Jira could not return ${key}`);
+            still = stillHeld(String(now.description ?? ''));
+          } catch (e2) {
+            throw new Error(`${firstLine(e)}, and whether it was written could not be checked (${firstLine(e2)}); if the lines this comment names are gone from the description, post it by hand: ${note}`);
+          }
+          if (still) throw e;
+          wrote.push(removal);
+          throw new Error(`${firstLine(e)}, though its description was written; the comment naming the lines removed is not posted, so post it by hand: ${note}`);
+        }
         try {
           const backText = String(jira.read(key)?.description ?? '');
           const back = designSection(backText) ?? '';
           if (note) {
             let still;
-            try { still = repairDuplicateFieldLines(backText, jira.facts(backText)).removed.length > 0; } catch (e) { throw new Error(`written, but its read-back could not be checked (${firstLine(e)})`); }
+            try { still = stillHeld(backText); } catch (e) { throw new Error(`written, but its read-back could not be checked (${firstLine(e)})`); }
             // The lines are still there, so a rerun repairs and comments: nothing to post by hand.
             if (still) { note = null; throw new Error('written, but its description reads back with the lines removed still in it'); }
-            wrote.push(`the removal of ${repair.removed.length === 1 ? 'a line' : `${repair.removed.length} lines`}`);
+            wrote.push(removal);
           }
           if (want.link && !hasLink(back)) throw new Error(`written, but its Design section reads back without ${source.url}`);
           if (want.ref && !back.includes(d.ref)) throw new Error(`written, but its Design section reads back without ${d.ref}`);

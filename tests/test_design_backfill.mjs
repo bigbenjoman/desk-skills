@@ -217,6 +217,41 @@ let factCalls = 0;
 const rf = await run({ designs: [design('FACT', { tickets: [{ key: 'DS-117', boards: [] }] })], jira: { ...jf, facts: (text) => { if (factCalls++) throw new Error('desk-jira facts failed (503)'); return jf.facts(text); } } });
 t('AC2: a facts check failing after the edit names the comment to post by hand', `${rf.failed[0]?.why.includes('desk-jira facts failed (503)')} ${rf.failed[0]?.why.includes('post it by hand: design hand-off: removed')}`, 'true true');
 
+// An edit that throws: desk-jira edit reads back after its write, so it can fail with the lines already gone.
+const BYHAND = 'post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"';
+const editThrows = async (name, key, { lands, unread = false }) => {
+  const j = fakeJira({ [key]: { description: `Size: S\n${RECORDED.description}` } });
+  let threw = false;
+  const failing = { ...j, edit: (k, text) => { if (lands) j.edit(k, text); threw = true; throw new Error('desk-jira edit failed (503)'); }, read: (k) => (unread && threw ? null : j.read(k)) };
+  const d = design(name, { tickets: [{ key, boards: [] }] });
+  const r = await run({ designs: [d], jira: failing });
+  return { j, d, why: r.failed[0]?.why ?? '' };
+};
+const landed = await editThrows('LAND', 'DS-119', { lands: true });
+t('AC2: an edit that lands and then throws names the comment to post by hand, and the removal', landed.why, `desk-jira edit failed (503), though its description was written; the comment naming the lines removed is not posted, so ${BYHAND}; the removal of a line went on before it`);
+const unlanded = await editThrows('NOLAND', 'DS-120', { lands: false });
+t('an edit that throws without landing asks for no comment', unlanded.why, 'desk-jira edit failed (503)');
+const again = await run({ designs: [unlanded.d], jira: unlanded.j });
+t('AC2: its rerun repairs the ticket and comments', `${again.written.length} ${unlanded.j.calls.map((c) => c[0]).join(' ')}`, '1 edit comment');
+const unread = await editThrows('UNREAD', 'DS-121', { lands: true, unread: true });
+t('AC2: an edit that throws and cannot be read back names the comment, on a condition', unread.why, `desk-jira edit failed (503), and whether it was written could not be checked (Jira could not return DS-121); if the lines this comment names are gone from the description, ${BYHAND}`);
+
+// AC1: a ticket already holding this design's link and ref, one of them twice, is repaired though the
+// hand-off has no line of its own to add; a second run then has nothing to write.
+const onlyLink = linkLine('https://claude.ai/design/p/ONLY');
+const onlyRef = refLine('refs/desk/designs/ONLY', 'ONLY');
+const ONLY = design('ONLY', { tickets: [{ key: 'DS-122', boards: [] }, { key: 'DS-123', boards: ['Home'] }] });
+const jo = fakeJira({
+  'DS-122': { description: withDesign([onlyLink, onlyRef, onlyLink, onlyRef]) },
+  'DS-123': { description: withDesign([onlyLink, onlyLink]), attachment: [{ id: '1', filename: 'design-ONLY@home@390.png' }] },
+});
+const ro = await run({ designs: [ONLY], jira: jo });
+t('AC1: a repeated design line alone is repaired, with its comment', `${ro.written.map((w) => `${w.key}: ${w.wrote.join(', ')}`).join(' | ')} | ${jo.calls.map((c) => c[0]).join(' ')}`, 'DS-122: the removal of 2 lines, a comment naming what was removed | DS-123: the removal of a line, a comment naming what was removed | edit comment edit comment');
+t('AC1: the last copy of each repeated design line is kept', `${jo.store.get('DS-122').description === withDesign([onlyLink, onlyRef])} ${jo.store.get('DS-123').description === withDesign([onlyLink])}`, 'true true');
+const onlyCalls = jo.calls.length;
+const ro2 = await run({ designs: [ONLY], jira: jo });
+t('AC1: the run after that repair writes nothing', `${jo.calls.length - onlyCalls} ${ro2.skipped.map((s) => s.why).join(', ')}`, '0 already handed off, already handed off');
+
 // A repair on a ticket already carrying some screens: the screens render only after the edit.
 const SOME = design('SOME', { tickets: [{ key: 'DS-118', boards: ['Home', 'Cart'] }], screens: false });
 const js = fakeJira({ 'DS-118': { description: `Size: S\n${withDesign([linkLine('https://claude.ai/design/p/SOME')])}`, attachment: [{ id: '1', filename: 'design-SOME@home@390.png' }] } });
