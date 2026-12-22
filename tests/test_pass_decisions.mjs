@@ -2,7 +2,7 @@
 // layer: L1
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendPassDecisions, decisionsPath, holdCode, launchKind, launchOutcome, notingEnd, passRecord, REASONS, scrub, verdictRow, whyCode, HOLD_CHARS } from '../desk/bin/pass-decisions.mjs';
+import { appendPassDecisions, decisionLog, decisionsPath, holdCode, launchKind, launchOutcome, notingEnd, passRecord, REASONS, scrub, verdictRow, whyCode, HOLD_CHARS } from '../desk/bin/pass-decisions.mjs';
 import { PACE_HELD } from '../desk/bin/pass/eligibility.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -130,6 +130,37 @@ const bad = join(root, 'bad');
 mkdirSync(decisionsPath(bad), { recursive: true });
 t('AC6 a file that cannot be appended says why, and throws nothing', appendPassDecisions(bad, passRecord({ at: AT })).ok, false);
 t('AC6 an append that throws says why', appendPassDecisions(join(root, 'ac6b'), passRecord({ at: AT }), { append: () => { throw new Error('disk full'); } }).why, 'disk full');
+
+// The pass's own log (decisionLog): rows as the loop decides them, and the line written from them.
+{
+const st ={ spawnHeld: null, memory: false, maintenance: false, lock: false, rooms: { machine: 2, repo: 3, memory: 4 }, spawned: 0, running: new Set() };
+const logOf = () => decisionLog({ resume: (x) => x.resume, handoff: (x) => x.handoff, started: (k) => st.running.has(k), holds: () => st, rooms: () => st.rooms, spawned: () => st.spawned });
+const T = (key, more = {}) => ({ key, ...more });
+const log = logOf();
+const [a, b, c, d, e, f] = ['L-1', 'L-2', 'L-3', 'L-4', 'L-5', 'L-6'].map((k) => T(k));
+log.verdict(a, { type: 'start' }); log.launched(a, 'spawned');
+st.spawned = 2;
+log.verdict(b, { type: 'skip', full: true });
+t('log: a skip that stops the loop is not recorded, and says so', log.verdict(c, { type: 'skip', stop: true }), true);
+log.verdict(d, { type: 'skip' }, 'conversation');
+st.running.add('L-5'); log.cloud(e); log.cloud(f);
+const wrote = (dir, l, more = {}) => { const out = l.write(join(root, dir), { at: AT, repo: 'acme__w', batch: null, eligible: [a, b, c, d, e, f], heldBack: [], spawnable: [a, b, c, d, e, f], tickets: [], ...more }); return [out, out.length ? null : lineOf(join(root, dir)).pop()]; };
+const [none, l1] = wrote('log1', log, { loopStop: 'usage' });
+t('log: a written line returns nothing to say', none.length, 0);
+t('log: each candidate carries its last verdict; full slots are the machine\'s once its room is spent; one the stopped loop left is held by what stopped it; a cloud start is started only where it ran',
+  l1.candidates.map((r) => `${r.key}:${r.verdict}/${r.reason}`).join(' '), 'L-1:started/started L-2:held/machine-cap L-3:held/usage L-4:held/worktree L-5:started/started L-6:held/unknown');
+const idle = logOf();
+st.spawned = 0; st.rooms = { machine: 2, repo: 0, memory: 4 };
+const g = T('L-7', { resume: 'r' }), h = T('L-8', { fix: { pr: 1 } }), i = T('L-9');
+const [, l2] = wrote('log2', idle, { eligible: [g, h], heldBack: [i], spawnable: [g] });
+t('log: an idle pass names the repo\'s room as binding, a ticket kept from the loop by its text, and one a collision held back',
+  JSON.stringify([l2.binding, l2.rooms, l2.candidates.map((r) => `${r.key}:${r.kind}:${r.reason}`)]), '["repo-cap",{"machine":2,"repo":0,"memory":4},["L-7:resume:unknown","L-8:fix:unknown","L-9:new:collision"]]');
+st.spawnHeld = PACE_HELD;
+const [, l3b] = wrote('log3', logOf(), { eligible: [g], spawnable: [g] });
+t('log: a hold on every spawn is the unreached ticket\'s reason and the binding limit', `${l3b.candidates[0].reason} ${l3b.binding}`, 'pacing pacing');
+mkdirSync(decisionsPath(join(root, 'log4')), { recursive: true });
+t('AC6 log: a line that cannot be written is one line naming the file', /^pass decisions: this pass's record was not written to .*pass-decisions\.jsonl \(/.test(logOf().write(join(root, 'log4'), { at: AT, repo: 'acme__w', eligible: [], heldBack: [], spawnable: [], tickets: [] })[0]), true);
+}
 
 rmSync(root, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');

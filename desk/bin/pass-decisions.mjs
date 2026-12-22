@@ -183,3 +183,66 @@ export function appendPassDecisions(state, build, { append = appendFileSync } = 
     return { ok: true };
   } catch (e) { return { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
 }
+
+// The pass's rows as its spawn loop decides them (pass.mjs), each candidate's last verdict by key, and
+// the line written from them. The pass gives what only it knows, each read when a row is made:
+//   resume(t), handoff(t)  what the ticket would resume or hand off from, if anything (its launch kind)
+//   started(key)           whether the ticket was recorded running this pass (a cloud start returns nothing)
+//   holds()                { spawnHeld, memory, maintenance, lock }: what holds every spawn this pass
+//   rooms()                { machine, repo, memory }: the free worker slots each limit left, as counted
+//   spawned()              the local starts so far, which the machine's and the repo's room are less
+export function decisionLog({ resume, handoff, started, holds, rooms, spawned }) {
+  const rows = new Map();
+  const kindOf = (t) => launchKind({ resume: !!resume(t), handoff: !!handoff(t), fix: !!(t.fix && !t.fix.finished) });
+  const decided = (t, r) => { rows.set(t.key, { kind: kindOf(t), ...r }); };
+  // What holds every spawn this pass, as a code, or null.
+  const passWide = () => {
+    const h = holds();
+    return h.spawnHeld ? holdCode(h.spawnHeld) : h.memory ? { reason: 'memory' } : h.maintenance ? { reason: 'maintenance' } : h.lock ? { reason: 'lock' } : null;
+  };
+  // What spent a ticket's local slots: that hold, else the machine's worker room or the repo's less the
+  // pass's starts, else the memory reservations, else the batch's own slots.
+  const slots = () => {
+    const r = rooms(), n = spawned();
+    return passWide() ?? { reason: r.machine - n <= 0 ? 'machine-cap' : r.repo - n <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : 'slots' };
+  };
+  return {
+    decided,
+    // The spawn loop's verdict on `t`, `busy` the cause its worktree was held for. A skip that stops the
+    // loop is recorded with the rest it left unreached, by `write`: -> whether it is that skip.
+    verdict(t, v, busy) {
+      const stop = v?.type === 'skip' && !!v.stop;
+      if (!stop) decided(t, verdictRow(v, { slots: v?.full ? slots() : null, busy }));
+      return stop;
+    },
+    // How a start ended (launchOutcome): a resume's or a handoff's return, or a local start's launch outcome.
+    launched(t, outcome) { decided(t, launchOutcome(outcome)); },
+    // A cloud start returns nothing: it started where it was recorded running this pass.
+    cloud(t) { decided(t, started(t.key) ? launchOutcome('spawned') : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' }); },
+    // A launch attempt whose end also records the start's outcome (notingEnd).
+    noting(launch, t) { return notingEnd(launch, (o) => decided(t, launchOutcome(o))); },
+    // Appends the pass's line: [] once written, else the one line saying it was not. `eligible` the
+    // tickets it considered, `heldBack` those a collision held back, `spawnable` those the loop was given,
+    // `loopStop` the code of what stopped the loop early, `outside` the code of what kept a ticket from the
+    // loop (else the pass-wide hold, else `held`, its text), `full` whether the batch's own slots were spent.
+    write(state, { at, repo, batch, eligible, heldBack, spawnable, loopStop = null, outside = null, held = null, full = false, tickets }) {
+      const wrote = appendPassDecisions(state, () => {
+        const stopped = loopStop ? { reason: loopStop } : null;
+        // One the loop never reached is held by what kept it from the loop, or what stopped the loop before it.
+        const unreached = (t) => (!spawnable.includes(t) ? (outside ? { reason: outside } : passWide() ?? { reason: 'unknown', hold: held ?? 'not a spawn candidate this pass' })
+          : stopped ?? passWide() ?? { reason: 'unknown', hold: 'the spawn loop did not reach it' });
+        const candidates = [
+          ...eligible.map((t) => ({ key: t.key, ...(rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }) })),
+          ...heldBack.filter((r) => !rows.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, kind: kindOf(r), verdict: 'held', reason: 'collision' })),
+        ];
+        const r = rooms();
+        // Whichever limit bound a pass with candidates and no start: a hold on every spawn, what stopped the
+        // loop, the machine's worker room, the repo's or memory's room, the batch's own slots, else the
+        // first candidate's reason.
+        const binding = passWide() ?? stopped ?? (r.machine <= 0 ? 'machine-cap' : r.repo <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : full ? 'slots' : candidates[0] ?? null);
+        return passRecord({ at, repo, batch, candidates, rooms: r, binding, tickets });
+      });
+      return wrote.ok ? [] : [`pass decisions: this pass's record was not written to ${decisionsPath(state)} (${wrote.why})`];
+    },
+  };
+}
