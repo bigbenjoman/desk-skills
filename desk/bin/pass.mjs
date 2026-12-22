@@ -384,6 +384,7 @@ import {
   keysOf,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
@@ -1384,8 +1385,6 @@ import {
   limitModel,
   limitName,
 } from './usage-limit.mjs';
-import * as WM from './worker-model.mjs';
-import { diagnose } from './diagnose.mjs';
 import {
   fullWindow,
   newestReading,
@@ -1436,6 +1435,7 @@ import {
   subscriptionAccount,
   subscriptionFullWhy,
 } from './worker-endpoint.mjs';
+import * as WM from './worker-model.mjs';
 import {
   endProcs,
   processRows,
