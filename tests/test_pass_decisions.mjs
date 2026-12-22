@@ -55,7 +55,11 @@ t('AC1 a worktree whose push waits on the preview-build slots is held on preview
 t('AC1 a fix try waiting on its cloud session is held on archive, as passes.jsonl codes it',
   JSON.stringify(verdictRow({ type: 'skip', why: 'its cloud session is still to be archived' })), '{"verdict":"held","reason":"archive"}');
 t('AC4 a start that ends a way no code names is held as unknown with that outcome as its text',
-  JSON.stringify(launchOutcome('rebuild_landing_waits')), '{"verdict":"held","reason":"unknown","hold":"rebuild_landing_waits"}');
+  JSON.stringify(launchOutcome('rebuild landing waits: its worktree is on a rebuild branch not yet landed')), '{"verdict":"held","reason":"unknown","hold":"rebuild landing waits: its worktree is on a rebuild branch not yet landed"}');
+t('AC4 a start\'s own text is cut to 120 characters', launchOutcome(`rebuild landing waits: ${'x'.repeat(300)}`).hold.length <= 120, true);
+t('AC1 a worktree a conversation held during setup, a skip with no reason, is held on its worktree',
+  JSON.stringify(verdictRow({ type: 'skip' }, { busy: 'conversation' })), '{"verdict":"held","reason":"worktree"}');
+t('AC4 a skip with no reason and no held worktree stays unknown', verdictRow({ type: 'skip' }).reason, 'unknown');
 t('AC1 a full cloud is cloud-slots', JSON.stringify(verdictRow({ type: 'skip', full: true, cloud: true })), '{"verdict":"held","reason":"cloud-slots"}');
 t('AC1 a full local slot with no other hold is slots', JSON.stringify(verdictRow({ type: 'skip', full: true })), '{"verdict":"held","reason":"slots"}');
 t('AC1 a memory share refused after the preflight is held on memory', JSON.stringify(launchOutcome('memory_held')), '{"verdict":"held","reason":"memory"}');

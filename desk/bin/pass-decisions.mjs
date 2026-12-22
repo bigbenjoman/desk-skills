@@ -116,7 +116,8 @@ export const notingEnd = (launch, note) => ({
 // (pass-metrics.mjs busyReason).
 export function verdictRow(verdict, { slots = null, busy = null } = {}) {
   const v = verdict ?? {};
-  const byWhy = () => { const c = whyCode(v.why); return c.reason === 'worktree' ? { reason: busyReason(busy) } : c; };
+  // A skip with no `why` whose worktree the pass held (its setup met a Desk conversation) is that hold.
+  const byWhy = () => { const c = whyCode(v.why); return c.reason === 'worktree' || (!v.why && busy) ? { reason: busyReason(busy) } : c; };
   switch (v.type) {
     case 'start': return { verdict: 'started', reason: 'started' };
     case 'record-done': return { verdict: 'skipped', reason: 'shipped' };
