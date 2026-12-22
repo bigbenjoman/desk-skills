@@ -141,9 +141,9 @@ unchanged; while a pass or a batch move holds the batch's lock, only the file's 
 it waits between loops.
 
 ```
-node ~/.claude/desk/bin/supervisor.mjs install [--interval <s>]   write and load the agent (default 180s)
+node ~/.claude/desk/bin/supervisor.mjs install [--interval <s>]   write and load the agent (default: the interval it last ran at, else 180s)
 node ~/.claude/desk/bin/supervisor.mjs status                     the agent, then each batch and its log's tail
-node ~/.claude/desk/bin/supervisor.mjs uninstall                  remove it; no further passes for the repo
+node ~/.claude/desk/bin/supervisor.mjs uninstall                  remove it, keeping its interval for the next install; no further passes for the repo
 ```
 
 desk-q does the same for any repo set up here, from anywhere: `desk-q <repo> supervisor on|off`, bare

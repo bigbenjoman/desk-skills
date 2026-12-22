@@ -1024,6 +1024,7 @@ export const ROWS = Object.freeze([
   v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
+  v('review-round-change', '3b', 'Review tries: only on a change', 'off-report-on', 'report', dflt('report')),
   v('fix-repeat-stop', '3b', 'Stop a repeated fix try', 'off-report-on', 'report', dflt('report')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
   v('apply-recorded-answers', '3b', 'Apply recorded answers', 'off-shadow-on', 'shadow', dflt('off')),
