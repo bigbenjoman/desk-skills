@@ -188,6 +188,14 @@ asked('11-30-00-mine', 'Refute one', 'm-mine', 2, `\n${tc(800, 70)}`);
 asked('11-30-00-other', 'Refute two', 'm-other', 1);
 const evidence = (prompt, dir = two) => { const e = C.reviewCallEvidence({ dir, wt: T, since: now - 10 * 60 * 1000, prompt, now }); return [e.log, e.ran.model]; };
 tj('DS-1627 a call\'s log is the one that holds its prompt, not the last written', evidence('Refute one'), ['rollout-2026-11-06T11-30-00-mine.jsonl', 'm-mine']);
+const laterTurn = (model) => '\n' + JSON.stringify({ type: 'turn_context', payload: { model, effort: 'low' } });
+asked('11-32-00-drift', 'Check drift', 'gpt-6.1-sol', 1, laterTurn('gpt-other') + laterTurn('gpt-6.1-sol'));
+const drift = C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Check drift', wantModel: 'gpt-6.1-sol', now }).drift;
+tj('DS-1856 a later unexpected model in the exact session remains a mismatch even after it changes back', drift, { field: 'model', actual: 'gpt-other' });
+asked('11-33-00-provider', 'Check provider', 'gpt-6.1-sol', 1, '\n' + JSON.stringify({ type: 'event_msg', payload: { type: 'thread_settings_applied', thread_settings: { model: 'gpt-6.1-sol', model_provider_id: 'other' } } }));
+tj('DS-1856 a later provider change in the exact session is a mismatch', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Check provider', wantModel: 'gpt-6.1-sol', now }).drift, { field: 'provider', actual: 'other' });
+tj('DS-1856 a concurrent session with different settings is not attributed to this call', C.reviewCallEvidence({ dir: two, wt: T, since: now - 10 * 60 * 1000, prompt: 'Refute one', wantModel: 'm-mine', now }).drift, null);
+
 tj('DS-1627 with no log holding it none is named, and with no log at all it is null', [evidence('Refute three')[0] === undefined, evidence('x', join(T, 'no-codex'))[0]], [true, null]);
 // DS-1835: the call's own tokens, from its log's last token_count total.
 tj('DS-1835 a session\'s tokens by kind are its last token_count total', C.codexTokens([tc(10, 1), tc(5000, 320, 4000), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: null } })].join('\n')),

@@ -73,7 +73,7 @@ if [ "\$1" = --cloud ]; then
 fi
 # A follow-up to a session: recorded, and answered as the CLI queues one.
 if [ "\$1" = -p ] && [ "\$3" = --cloud ]; then
-  printf '%s|%s|%s\n' "\$4" "\$5" "\$6" >> "$T/cloud-sent"
+  (shift 3; IFS='|'; printf '%s\n' "\$*") >> "$T/cloud-sent"
   printf '%s\n' "\$2" >> "$T/cloud-sent-msg"
   printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-send-login"
   # A failure file with text in it is the CLI's error for that send; an empty one is a refusal.

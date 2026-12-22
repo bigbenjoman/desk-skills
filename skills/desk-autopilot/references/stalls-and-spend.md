@@ -203,7 +203,9 @@ budget and brake, and each drift check made in the last 24 hours with both figur
 raises a budget, and its own model usage is not counted here.
 
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
-is absent) no `--model` is passed and every worker runs on the session default. At
+is absent) every worker runs on Opus. No worker runs on Fable: a row naming it is refused. At a
+model's own weekly limit, workers on it run on the next model the login still has (Opus, then Sonnet,
+or Sonnet, then Opus), on the same login; only every model at its limit holds the batch. At
 `standard=<model> high=<model>`, `pass.mjs` picks a tier per ticket at spawn: a lane A or E ticket
 sized XS or S runs on `standard`; lane B, size M and an unsized ticket run on `high`. The preflight
 runs on the same model, so a value the CLI rejects fails that ticket's preflight with a `MODEL` line
