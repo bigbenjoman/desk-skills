@@ -14,6 +14,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
+import { ticketPath } from './routes.js';
 import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
 import { usePreload } from './preload.js';
 import { ticketPath } from './routes.js';
@@ -502,7 +503,7 @@ function DropConfirm({ name, busy, keep, drop }) {
   );
 }
 
-function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse }) {
+function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse, openTicket }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
@@ -614,7 +615,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
       <header className="flex shrink-0 flex-col gap-1.5 border-b border-border px-5 pt-3.5 pb-3">
         <div className="flex items-center gap-2 text-[12.5px] whitespace-nowrap text-muted-fg">
           <span className={`font-mono text-[13px] font-semibold ${item.production_broken ? 'text-fail' : 'text-needs'}`}>
-            {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} /> : item.key}
+            {item.production_broken ? '!' : '◆'} {ticket ? <TicketLink ticket={ticket} browse={repo?.jira_browse ?? null} open={openTicket} /> : item.key}
           </span>
           <Kind kind={item.kind} />
           <span>{item.repo}</span>
@@ -1449,7 +1450,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
                 result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
                 next={results[current.id]?.next ?? null}
-                nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse} />
+                nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse}
+                openTicket={routes.ticket && current.ticket ? () => go(ticketPath(current.repo, current.ticket)) : null} />
                 : gone ? <Gone gone={gone} next={gone.next && items.some((i) => i.id === gone.next.id) ? gone.next : (items[0] ?? null)} step={step} />
                   : <p className="m-auto max-w-[36ch] text-center text-[13px] text-muted-fg">Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
           </div>

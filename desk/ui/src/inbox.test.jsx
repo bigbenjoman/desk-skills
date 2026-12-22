@@ -1282,6 +1282,19 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     expect(document.querySelector('[data-empty-links]')).toBeNull();
   });
 
+  it("the detail's ticket key opens its page in Desk on a plain click, once the ticket page exists", async () => {
+    const { go } = mount({ routes: { ...ROUTES, ticket: () => null } });
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    fireEvent.click(within(detail().querySelector('header')).getByRole('link', { name: 'SV-3844' }));
+    expect(go).toHaveBeenCalledWith('/t/studia-web/SV-3844');
+    cleanup();
+    mount();
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    expect(within(detail().querySelector('header')).getByRole('link', { name: 'SV-3844' }).title).toBe('⌘-click to open SV-3844 in Jira');
+  });
+
   it('AC3 /inbox/repo/desk-skills opens the Inbox filtered to desk-skills, then the route goes back to the Inbox', async () => {
     const { go } = mount({ path: '/inbox/repo/desk-skills' });
     await waitFor(() => expect(rows().length).toBe(1));

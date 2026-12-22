@@ -333,6 +333,36 @@ out = pass(env);
 t('a resume refused on its own login waits for it, and the batch goes on', `${row('K-1').state} ${row('K-1').resume} ${row('Y-1').state} ${on('Y-1')} ${batchOf().usage_hold ?? null}`, 'triaged pending running c null');
 t('and the report says it waits for that login', out.includes('K-1: its preflight was refused at the usage limit on its own login b, so it waits for that login'), true);
 
+// The fallback order recorded Claude at its limit while b was the default, and the batch's
+// stored hold names b. With the default now c, neither holds the batch: the record is written lifted,
+// the stored hold cleared, new work starts on c, and the worker paused on b waits there alone.
+{
+  const FALLBACK = join(state, 'fallback-state.json');
+  const record = (name) => writeFileSync(FALLBACK, JSON.stringify({ active: 'codex', since: new Date(Date.now() - 600_000).toISOString(), claude_back_at: new Date(RESET * 1000).toISOString(),
+    claude_login: dirOf(name), hold: null, skipped: [], updated_at: new Date().toISOString() }));
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | test |\n| `vendor-fallback-order` | `codex` | test |\n');
+  // c has no reading since the record, so only the record's login says the limit is not c's.
+  env = world([['b', 'unused', 10, 10], ['c', 'default']], { 'K-2': PAUSED, 'Y-1': NEW('Y-1') });
+  writeFileSync(join(state, 'logs', 'K-2.log'), rejected(RESET));
+  atLimit(dirOf('b'));
+  record('b');
+  writeFileSync(QF, JSON.stringify({ ...batchOf(), usage_hold: { since: '2026-11-07T00:00:00.000Z', type: 'unknown', resets_at: RESET, preflight: null, paused: [], login_dir: dirOf('b') } }));
+  out = pass(env);
+  const after = JSON.parse(readFileSync(FALLBACK, 'utf8'));
+  t('DS-1848 AC1/AC3 a limit recorded and stored for the old default holds nothing: the stored hold is cleared', `${batchOf().usage_hold ?? null}`, 'null');
+  t('DS-1848 AC2 the record is written lifted, and said', `${after.active} ${after.claude_back_at} ${out.includes('fallback: Claude\'s limit lifted: new coding work goes back to Claude')}`, 'null null true');
+  t('DS-1848 AC2 a new ticket starts on the new default, on Claude', `${row('Y-1').state} ${on('Y-1')} ${loginArg(calls('Y-1').at(-1) ?? '')}`, `running c ${dirOf('c')}`);
+  t('DS-1848 AC4 the worker paused on the old default stays paused there', `${row('K-2').state} ${on('K-2')} ${calls('K-2').length} ${out.includes(`K-2 on the 5-hour usage limit until ${resetText(RESET)}, then it resumes`)}`, 'running b 0 true');
+  t('DS-1848 AC7 and the report names no hold on every spawn', out.includes('holds every spawn and resume'), false);
+  // AC5: the same record for the login that is still the default holds the batch as before.
+  env = world([['b', 'default', 100, 100], ['c', 'unused', 10, 10]], fresh);
+  record('b');
+  out = pass(env);
+  t('DS-1848 AC5 a limit recorded for the current default still holds the batch', `${row('Y-1').state} ${calls('Y-1').length} ${batchOf().usage_hold?.resets_at === RESET} ${batchOf().usage_hold?.login_dir} ${out.includes('holds every spawn and resume')}`,
+    `triaged 0 true ${dirOf('b')} true`);
+  rmSync(process.env.DESK_MACHINE);
+}
+
 // AC11: the row names an email no login here is signed in to.
 env = world(THREE, fresh, { sub: 'nobody@example.com' });
 out = pass(env);

@@ -38,7 +38,8 @@
 //   follow-on {key, fields, expect, pr, url, by}   as below, and only while the ticket is done on PR
 //                                      #pr of url's repo (onThisPr) and, with `by` ({key, archived, url})
 //                                      not archived, while by.key still holds them (tookPostMerge)
-//   pr-status {key, status}            keep status on the ticket as pr_status
+//   pr-status {key, status, seen}      keep status on the ticket as pr_status; with seen (the PR as read
+//                                      first after a review try ended), fix.seen=seen too
 //   set {key, fields}                  -> queue.mjs set's result
 //   merged {key, pr, at, merge}        -> queue.mjs merged's record, or '' (at: GitHub's merge time, or null).
 //                                      pr is the ticket's own PR (result.pr), recorded as the merge's PR
@@ -74,6 +75,7 @@ import { cutText } from '../cut-text.mjs';
 import {
   finishedTries,
   personSending,
+  roundSeenOwed,
 } from '../fix-tries.mjs';
 import {
   FAILED,
@@ -133,8 +135,12 @@ export function statusOfView(v, n, { handle = null, now = new Date(), cleanRow =
   // The criteria its last desk-review left for after the merge, kept as follow-on steps once it merges
   // (decidePrStatus). Read while it is open too, so a merge recorded from the kept status still has them.
   const postMerge = handle ? postMergeSteps(latestReview(v.reviews, handle)?.body) : [];
+  // The PR's reviews as a review round compares them (fix-tries.mjs roundMark): how many, and the latest's time.
+  const reviews = v.reviews ?? [];
+  const reviewMark = reviews.length ? `${reviews.length}@${reviews.map((r) => r?.submittedAt ?? '').sort().at(-1)}` : null;
   return {
     ...(postMerge.length ? { post_merge: postMerge } : {}),
+    ...(reviewMark ? { review_mark: reviewMark } : {}),
     pr: n, state: v.state, url: v.url ?? null, merged_at: time(v.mergedAt), merge_commit: v.mergeCommit?.oid ?? null,
     isDraft: v.isDraft ?? null, reviewDecision: v.reviewDecision || null, approvals, mergeable: v.mergeable ?? null,
     mergeState: v.mergeStateStatus ?? null, head: v.headRefOid ?? null, head_at: time(headCommit?.committedDate),
@@ -327,7 +333,9 @@ export function* decidePrStatus(s) {
       // A closed PR still owed its reopen counts as open, so the batch is not idle and no ticket held
       // behind it reads as stuck while the reopen is outstanding.
       if (!again || (owed && st.state === 'CLOSED')) prStates[n] = owed && st.state === 'CLOSED' ? 'OPEN' : st.state;
-      yield { type: 'pr-status', key: t.key, status: st };
+      // A finished review try's round is marked from the first read after it ended (fix-tries.mjs roundUnchanged).
+      const seen = s.dry ? null : roundSeenOwed(t, st);
+      yield { type: 'pr-status', key: t.key, status: st, ...(seen ? { seen } : {}) };
       if (!again) {
         // A finished preview frees its PR's preview-build unit for the next build, not at its TTL.
         const preview = s.previews && !s.dry ? previewFinished(st.checks) : null;

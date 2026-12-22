@@ -103,8 +103,11 @@ function Body({ c, get, routes, reload, desk, Events }) {
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    desk?.onDeepLink?.((route) => opener.current(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => { setJumped({}); opener.current(linkTarget(route, known.current)); });
   }, []);
+  // A new object at each open from a link or the palette, which the sidebar shows even where the window
+  // is already on that page (frame.jsx useFolds).
+  const [jumped, setJumped] = useState(null);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
   const down = c.view === 'unreachable';
@@ -123,7 +126,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const Screen = screen ? routes[screen.id] : null;
   return (
     <>
-      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} jumped={jumped} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
         banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
         {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
@@ -133,7 +136,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
           </main>
         )}
       </Frame>
-      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={(to) => { setJumped({}); open(to); }} recent={recent} />
     </>
   );
 }
