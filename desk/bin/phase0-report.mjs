@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
 import { workerLogs, ticketCost, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
@@ -711,16 +712,38 @@ export function report({
 
   const { ciRuns, ciNote } = readCi({ ci, repo, since, gh });
 
+  const batchRows = batches.map((b) => {
+    let tickets = {};
+    try { tickets = everyTicket(readQueueFile(b.queue)); } catch { /* unreadable queue */ }
+    return { b, tickets, created: Date.parse(b.created ?? batchIdentity(b.state)?.created) };
+  });
+  const sources = new Map();
   let allRounds = readTokenLog(tokenLog);
   for (const b of batches) {
     const previous = new Set(allRounds);
     allRounds = withUnrecorded(allRounds, {
       repos: [slug], statesOf: () => [b.state], since, until: now + 1,
-    }).map((r) => previous.has(r) ? r : { ...r, batch: b.archived ?? batchOf(b.state) });
+    }).map((r) => {
+      if (previous.has(r)) return r;
+      const round = { ...r, batch: b.archived ?? batchOf(b.state) };
+      sources.set(round, b);
+      return round;
+    });
   }
   const rounds = roundsInWindow(allRounds, { repo: slug, since, until: now + 1 });
+  const owner = (r) => {
+    const holders = batchRows.filter((x) => Object.hasOwn(x.tickets, r.ticket));
+    if (holders.length === 1) return holders[0].b;
+    const candidates = holders.length ? holders : batchRows.filter(({ b }) => (b.archived ?? batchOf(b.state)) === r.batch);
+    const source = sources.get(r);
+    if (candidates.some(({ b }) => b === source)) return source;
+    // Creation times distinguish successive archives and a new live batch of the same name.
+    const dated = candidates.filter((x) => x.created <= Date.parse(r.at)).sort((a, b) => b.created - a.created);
+    return (dated[0] ?? candidates.find((x) => !Number.isFinite(x.created)))?.b;
+  };
+  const owners = new Map(rounds.map((r) => [r, owner(r)]));
   const figures = batches.map((b) => {
-    const f = existsSync(b.queue) ? batchFigures({ queue: b.queue, state: b.state, slug, since, answered, rounds: rounds.filter((r) => r.batch === (b.archived ?? batchOf(b.state))) }) : { unreadable: `no queue at ${b.queue}` };
+    const f = existsSync(b.queue) ? batchFigures({ queue: b.queue, state: b.state, slug, since, answered, rounds: rounds.filter((r) => owners.get(r) === b) }) : { unreadable: `no queue at ${b.queue}` };
     if (!f.unreadable && ciRuns) { const mine = new Set(f.branches ?? []); f.ci = ciCounts(ciRuns.filter((r) => mine.has(r.branch))); }
     return { b, f };
   });
@@ -731,10 +754,7 @@ export function report({
   }
   const total = totalOf(figures.map((x) => x.f));
   setSpend(total, rounds);
-  const queued = new Map(batches.map((b) => {
-    try { return [b.archived ?? batchOf(b.state), everyTicket(readQueueFile(b.queue))]; } catch { return [b.archived ?? batchOf(b.state), {}]; }
-  }));
-  setUnqueued(total, rounds.filter((r) => !Object.hasOwn(queued.get(r.batch) ?? {}, r.ticket)));
+  setUnqueued(total, rounds.filter((r) => !batchRows.some((x) => Object.hasOwn(x.tickets, r.ticket))));
   if (ciRuns) total.ci = ciCounts(ciRuns);
   for (const file of usageFiles) {
     let text = '';

@@ -280,6 +280,31 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     /token log, rounds recorded in the window: 660 tokens .* · \$6.00 notional/);
 }
 
+// Reused batch names and moved tickets must not duplicate or lose queue attribution.
+{
+  const batches = [0, 1, 2].map((i) => {
+    const state = join(T, 'reused', String(i));
+    mkdirSync(state, { recursive: true });
+    const queue = join(state, 'queue.json');
+    writeFileSync(queue, JSON.stringify({ tickets: { [`R-${i}`]: { key: `R-${i}` } } }));
+    return { name: `reused-${i}`, archived: 'reused', state, queue, created: iso((3 - i) * DAY_MS) };
+  });
+  batches[2].created = new Date(NOW + DAY_MS).toISOString();
+  const ledger = batches.map((b, i) => roundLine({ text: result(i + 1, (i + 1) * 100, 10), repo: 'o__r',
+    batch: i === 2 ? 'before-move' : 'reused', ticket: `R-${i}`, session: `reused-${i}`, at: new Date(NOW) }));
+  ledger.push(roundLine({ text: result(4, 400, 10), repo: 'o__r', batch: 'reused',
+    ticket: 'DROPPED', session: 'dropped-reused', at: new Date(NOW - 1.5 * DAY_MS) }));
+  const tokenLog = join(T, 'reused', 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches, ci: false });
+  const spend = lines.filter((l) => /spent in the window:/.test(l));
+  t('reused names: each round belongs to one batch, including dropped spend by creation time',
+    spend.map((l) => l.match(/\$[\d.]+/)[0]).join(','), '$1.00,$6.00,$3.00,$10.00');
+  t('moved and reused-name tickets keep their queue attribution', lines.filter((l) => /no queue row/.test(l)).length, 2);
+  has('only the dropped round is excluded from the total average', lines,
+    /left out of per accepted ticket figures \(no queue row\): 400 input tokens · 10 output tokens · \$4.00/);
+}
+
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.
 const S2 = join(T, 'state2');
 mkdirSync(join(S2, 'logs'), { recursive: true });
