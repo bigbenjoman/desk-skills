@@ -28,7 +28,9 @@ try {
   const last = join(dir, 'last');
   for (const bin of ['claude', 'codex']) writeFileSync(join(dir, bin), `#!/bin/sh
 if [ "$1" = mcp ]; then
-  case "$*" in *mcp_servers.aws-mcp.enabled=false*) echo '[{"name":"aws-mcp","enabled":false}]';; *) echo '[{"name":"aws-mcp","enabled":true}]';; esac
+  case "$*" in *"--disable plugins"*) ;; *) exit 1 ;; esac
+  case "$*" in *mcp_servers.codex_app.enabled=false*) exit 1 ;; esac
+  case "$*" in *mcp_servers.aws-mcp.enabled=false*) echo '[{"name":"aws-mcp","enabled":false},{"name":"codex_app","enabled":false}]';; *) echo '[{"name":"aws-mcp","enabled":true},{"name":"codex_app","enabled":false}]';; esac
   exit 0
 fi
 echo "$0 $*" >> "$HOME/calls"

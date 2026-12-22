@@ -63,15 +63,16 @@ function inheritedHold(env) {
 // The CLI reports its effective MCP configuration without starting a model or a server. A
 // root-table override would be merged with existing servers, so disable and verify each effective
 // server using the very same CLI and subscription that will run the requested model.
+const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins'];
 function mcpRestrictions(home, cwd, env) {
   const list = (overrides = []) => {
-    const args = ['mcp', 'list', '--json', ...overrides.flatMap((value) => ['-c', value])];
+    const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];
     const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
     if (!Array.isArray(rows) || rows.some((row) => !/^[A-Za-z0-9_-]+$/.test(row?.name ?? '') || typeof row.enabled !== 'boolean')) throw new Error(HOLD);
     return rows;
   };
   try {
-    const overrides = list().map(({ name }) => `mcp_servers.${name}.enabled=false`);
+    const overrides = list().filter(({ enabled }) => enabled).map(({ name }) => `mcp_servers.${name}.enabled=false`);
     return list(overrides).every(({ enabled }) => !enabled) ? overrides : null;
   } catch { return null; }
 }
@@ -108,7 +109,7 @@ export function fixedExec(args, env, cwd, review = false) {
   const mcp = mcpRestrictions(home, cwd, env);
   if (!mcp) return null;
   const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp];
-  return ['exec', '--no-subagents', '--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins', ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
+  return ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
 }
 
 const quarantined = new Set();
