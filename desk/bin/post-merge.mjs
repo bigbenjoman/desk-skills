@@ -1,8 +1,9 @@
 // The post-merge watch. For WATCH_DAYS after a ticket's PR merges, a revert of it on the default
 // branch, or a default-branch run that fails within RED_HOURS of the merge, is recorded against the
 // ticket in <state>/post-merge.jsonl. A merge's runs are the default branch's push runs on its merge
-// commit, read one merge at a time, so a busy branch costs no more than a quiet one: a scheduled or
-// workflow_run run on that commit is not the merge's doing. A failure its workflow has since gone green
+// commit, matched by commit in one paged list of the branch's push runs since the earliest merge still
+// read, so the reads do not grow with the merges: a scheduled or workflow_run run on that commit is not
+// the merge's doing. A failure its workflow has since gone green
 // on, in a later push run on the default branch, is recorded as recovered rather than red.
 // The queue maps a PR to its ticket and its merge time. Appended only, one line per record:
 //   {kind: 'revert',   ticket, pr, merged_at, commit, subject, at}
@@ -233,7 +234,9 @@ export function postMergeDue({ state, queue, now = Date.now() }) {
 }
 
 // One scan, if one is due: `log(sinceIso)` gives the default branch's commits since then,
-// `runs(sha)` the default branch's runs on one commit, each throwing when it cannot read all of them,
+// `runs(sha, { wanted, over })` the default branch's runs on one commit (`wanted` is every commit this
+// scan asks for with when it landed, so a reader can list them together), each throwing when it cannot
+// read all of them,
 // and `latest(workflowId)` that workflow's newest completed push run on the default branch, or null.
 // Each merge's runs are read on the commit that put its code there (landing). A batch child merged into
 // another branch (`branch` names the default) whose promotion has not merged is not there yet: it has
@@ -288,14 +291,26 @@ function scan({ state, queue, have, at, now, append, log, runs, latest = () => n
     const shipping = targets.length && deploys ? merges.map((m) => ({ ...m, shas: shas(m), from: watchFrom(m) })) : [];
     const reader = shipping.length ? shipReader({ merges: shipping, have, targets, deploys, at, over: () => clock() >= stopAt, final: readShipDeploys(state) }) : null;
     const unread = [];
+    // Where each merge landed: undefined for one not on the default branch yet, null for one with no commit there.
+    const lands = merges.map((m) => (branch && m.base && m.base !== branch && !m.promotion ? undefined : logged ? landing(m, commits) : null));
+    // A reworked ticket's first merge can be months back: its runs are read on their own, so the list of
+    // the rest never reaches back past the watch.
+    const listFrom = now - (WATCH_DAYS + 1) * DAY_MS;
+    // The run list is one read, inside the first merge's that needs its runs: it takes no more than half
+    // the time left once it is under way, so a long one still leaves the deployments, and the merges it
+    // did reach, their share of the scan.
+    let listStop = null;
+    const ask = { wanted: merges.flatMap((m, i) => (lands[i]?.sha && Date.parse(lands[i].at) >= listFrom && !runsDone.has(runsKey({ ...m, sha: lands[i].sha }))
+      ? [{ sha: lands[i].sha, at: lands[i].at }] : [])),
+      over: () => clock() >= (listStop ??= (clock() + stopAt) / 2) };
     merges.forEach((m, i) => {
       if (clock() >= stopAt) { left.push(m); return; }
-      if (!(branch && m.base && m.base !== branch && !m.promotion)) {
-        const l = logged ? landing(m, commits) : null;
+      if (lands[i] !== undefined) {
+        const l = lands[i];
         m.sha = l?.sha ?? null; m.landed_at = l?.at ?? null;
         if (!m.sha) unread.push(`#${m.pr}: no merge commit${logged ? ' on the default branch' : ' (the log was not read)'}`);
         else if (!runsDone.has(runsKey(m))) {
-          try { (runList ??= []).push(...runs(m.sha).map((r) => ({ ...r, sha: m.sha }))); runsRead.push(m); }
+          try { (runList ??= []).push(...runs(m.sha, ask).map((r) => ({ ...r, sha: m.sha }))); runsRead.push(m); }
           catch (e) { unread.push(`#${m.pr} at ${m.sha.slice(0, 12)}: ${firstLine(e)}`); }
         }
       }
@@ -374,10 +389,75 @@ export function gitLog(cwd, ref, since) {
 // The default branch's push runs on GitHub on commit `sha`. A merge commit has a few runs, so one
 // page holds them; one with more than a page throws rather than pass for a complete read.
 export function ghRuns(repo, branch, sha, gh = ghRead) {
-  const page = JSON.parse(gh(['api', `repos/${repo}/actions/runs?head_sha=${sha}&branch=${encodeURIComponent(branch)}&event=push&per_page=${RUN_PAGE}`]));
+  const page = runsPage(repo, branch, `head_sha=${sha}`, gh);
   const list = page.workflow_runs ?? [];
   if (Number(page.total_count) > list.length) throw new Error(`${page.total_count} runs on ${sha.slice(0, 12)}, more than one page read`);
-  return list.map((r) => ({ id: r.id, name: r.name, url: r.html_url, status: r.status, conclusion: r.conclusion, attempt: r.run_attempt, created_at: r.created_at, event: r.event, workflow_id: r.workflow_id }));
+  return list.map(runRow);
+}
+
+// One page of the default branch's push runs on GitHub that match `query`.
+const runsPage = (repo, branch, query, gh) => JSON.parse(gh(['api', `repos/${repo}/actions/runs?${query}&branch=${encodeURIComponent(branch)}&event=push&per_page=${RUN_PAGE}`]));
+const runRow = (r) => ({ id: r.id, name: r.name, url: r.html_url, status: r.status, conclusion: r.conclusion, attempt: r.run_attempt, created_at: r.created_at, event: r.event, workflow_id: r.workflow_id });
+// GitHub lists no more than this many results of a filtered run list, whatever its total_count says.
+const RUN_LIST_CAP = 1000;
+const MAX_RUN_PAGES = 50;
+// A run can be on a clock a little behind its merge's: a commit's runs are looked for from this long
+// before it landed, and the list covers the commit only where it was read back that far.
+const RUN_EARLY_MS = 3_600_000;
+const noMs = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+
+// The default branch's push runs created since `since` (epoch ms), newest first, a page a call. Past
+// GitHub's cap the list goes on from the oldest run read. -> { rows, back, why }: the list holds every
+// run created after `back` (epoch ms; -Infinity where it was read whole, Infinity where none of it was),
+// and `why` says what stopped it short.
+function pushRuns(repo, branch, since, gh, over) {
+  const byId = new Map();
+  let back = Infinity, until = null, pagesRead = 0;
+  const stop = (why) => ({ rows: [...byId.values()], back, why });
+  for (;;) {
+    const had = byId.size;
+    const created = until == null ? `>=${noMs(since)}` : `${noMs(since)}..${noMs(until)}`;
+    for (let page = 1; page <= RUN_LIST_CAP / RUN_PAGE; page++) {
+      if (pagesRead && over()) return stop('the scan reached its time budget');
+      if (pagesRead >= MAX_RUN_PAGES) return stop(`more than ${MAX_RUN_PAGES} pages of push runs`);
+      let rows, counted;
+      try {
+        const answer = runsPage(repo, branch, `created=${encodeURIComponent(created)}&page=${page}`, gh);
+        rows = answer.workflow_runs;
+        counted = Number(answer.total_count);
+        if (!Array.isArray(rows) || rows.some((r) => !Number.isFinite(Date.parse(r?.created_at)))) throw new Error('no run list in the answer');
+      } catch (e) { return stop(firstLine(e)); }
+      pagesRead++;
+      for (const r of rows) byId.set(r.id, r);
+      back = Math.min(back, ...rows.map((r) => Date.parse(r.created_at)));
+      if (rows.length < RUN_PAGE) {
+        // A short page ends the list only where GitHub counts no more runs than it has listed, as ghRuns checks.
+        const listed = (page - 1) * RUN_PAGE + rows.length;
+        if (counted > listed) return stop(`${counted} push runs counted and ${listed} listed`);
+        back = -Infinity;
+        return stop(null);
+      }
+    }
+    if (byId.size === had) return stop(`more than ${RUN_LIST_CAP} push runs created at ${noMs(back)}`);
+    until = back;
+  }
+}
+
+// The default branch's push runs for every commit a scan asks about, from one paged list rather than a
+// read a commit: (sha, { wanted: [{sha, at}], over }) -> that commit's runs, as ghRuns gives them.
+// `wanted` names each commit the scan will ask for and when it landed: the list is read once, back to
+// the earliest, and no page starts once `over()` is true. A commit the list was not read back
+// to throws, so it is never taken for one with no failed run. One not in `wanted` is read on its own.
+export function ghRunsBulk(repo, branch, gh = ghRead) {
+  let list = null;
+  return (sha, { wanted = [], over = () => false } = {}) => {
+    const want = wanted.find((w) => w.sha === sha);
+    if (!want) return ghRuns(repo, branch, sha, gh);
+    if (!Number.isFinite(Date.parse(want.at))) throw new Error('no time it landed at');
+    list ??= pushRuns(repo, branch, Math.min(...wanted.map((w) => Date.parse(w.at)).filter(Number.isFinite)) - RUN_EARLY_MS, gh, over);
+    if (!(Date.parse(want.at) - RUN_EARLY_MS > list.back)) throw new Error(`push runs not read back to its merge (${list.why})`);
+    return list.rows.filter((r) => r.head_sha === sha).map(runRow);
+  };
 }
 
 // Workflow `id`'s newest completed push run on the default branch, or null when it has none.
@@ -402,7 +482,7 @@ export function postMergeWatch({ state, queue, repo, branch, cwd, deadline = nul
         execFileSync('git', ['-C', cwd, 'fetch', '-q', 'origin', branch], { stdio: 'ignore' });
         return gitLog(cwd, `origin/${branch}`, since);
       },
-      runs: (sha) => ghRuns(repo, branch, sha),
+      runs: ghRunsBulk(repo, branch),
       latest: (id) => ghLatest(repo, branch, id),
     });
     return [line, unset].filter(Boolean).join('; ') || null;
