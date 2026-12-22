@@ -46,7 +46,11 @@ import {
   lockGate,
   lockQueue,
 } from '../desk/bin/suite-wait.mjs';
+import * as SO from '../desk/bin/step-owner.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -634,6 +638,29 @@ const vsnap = (tickets, fields = {}) => {
   const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
   t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
     j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));
+
+  // DS-1861: a held green PR waiting on someone else is not pushed: an approval of the person's own PR, a
+  // ticket assigned to another person, or a hold needing credentials the person lacks.
+  const root = scratch('desk-held-owner-');
+  process.env.DESK_CONFIG_ROOT = root;
+  mkdirSync(join(root, 'repos', 'acme__w'), { recursive: true });
+  const config = (reviewer) => writeFileSync(join(root, 'repos', 'acme__w', 'config.md'), `## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | \`Avery Dev\` |\n| GitHub handle | \`acme-dev\` |\n\n## 4. Stack\n\n| Field | Value |\n|---|---|\n| Code reviewer | \`${reviewer}\` |\n`);
+  config('Avery Dev (@acme-dev), Chris Anthony (@mousedown)');
+  const approve = 'merge hold: a code owner must approve it — db/**';
+  const heldOn = (author, note, approvals = []) => ({ ...tickets['H-1'], merge_blocked: note, pr_status: { pr: 41, state: 'OPEN', isDraft: false, author, approvals } });
+  const heldWait = (rec) => (x) => SO.heldWait('acme__w', { ...x, rec });
+  const sent = (ticket, rec = null) => decideVerdict(vsnap([ticket], { slug: 'acme__w', heldWait: heldWait(rec) })).filter((a) => a.type === 'push').length;
+  t('DS-1861 AC1 a green PR held for an approval is pushed on another\'s PR, not on the person\'s own until someone has approved it',
+    j([sent(heldOn('someone-else', approve)), sent(heldOn('acme-dev', approve)), sent(heldOn('acme-dev', approve, ['mousedown']))]), '[1,0,1]');
+  t('DS-1861 AC1 their own PR held for a step that is not an approval is still pushed', sent(heldOn('acme-dev', hold)), 1);
+  t('DS-1861 AC2 a held PR on a ticket assigned to someone else is not pushed, and one on the person\'s is', j([sent(heldOn('acme-dev', hold), { assignee: 'Chris Anthony' }), sent(heldOn('acme-dev', hold), { assignee: 'Avery Dev' })]), '[0,1]');
+  const free = (note, more = {}) => heldGreenPushes({ tickets: {}, ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold: note } }, ticketless_prs: [{ pr: 80, ...more }] }, 'acme__w', undefined, heldWait(null)).map((p) => p.text);
+  t('DS-1861 AC1 the person\'s PR no ticket owns, held for an approval, is not pushed once a review is asked for', j(free(approve, { waiting_on: ['mousedown'] })), '[]');
+  t('DS-1861 AC1 and before that it is pushed as asking the reviewers, never as theirs to approve', free(approve)[0],
+    `A desk PR no ticket owns: PR #80 is green at ababababa and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`);
+  config('you');
+  t('DS-1861 AC1 or as naming a reviewer where config names no other', free(approve)[0].includes('name another reviewer in config §4 Code reviewer with /desk-setup and ask them, then merge it'), true);
+  t('DS-1861 one held for another step is pushed as before', free(hold)[0].includes('waits on you to merge it, under its'), true);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -195,16 +195,32 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
     return handItem(item, { name: who.length ? andList(who) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
   }
   if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
+  // A draft whose evidence run needs one fix for the whole repo (pass/evidence-failures.mjs) asks for that fix, not for a step on t.
+  if (t.pr_status?.isDraft === true && t.undraft?.repo_step) return item;
   const step = w ? [w.code === 'hold' ? w.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
   const o = ownerOfStep(r.slug, { key: t.key, assignee, text: step });
   return o && !mine() ? handItem(item, o) : item;
 }
-// The cause (pass/causes.mjs) of a pass line putting ticket t's PR to the person: another's step where its
-// item would be handed to them. `rec` is t's triage record, `stuck` a stuck fix call's { why, checks }.
+// Ticket t's PR handed as its needs-you item would be, `w` standing in for prWhy's, `rec` its triage record.
+const handedPr = (slug, t, rec, w) => handed({ slug }, t, { need: '', actions: [] }, { w, assignee: rec?.assignee });
+// The cause (pass/causes.mjs) of a pass line putting ticket t's PR to the person: another's step, as { cause,
+// who }, where its item would be handed to them. `stuck` is a stuck fix call's { why, checks }.
 export function prCause(slug, t, rec, stuck = null) {
   if (!slug) return 'step';
   const checks = stuck?.checks ?? [], w = stuck ? { code: 'stuck', stuck: { why: stuck.why, checks, outside: checks.filter((c) => c.command) } } : {};
-  return handed({ slug }, t, { need: '', actions: [] }, { w, assignee: rec?.assignee }).theirs ? 'others-step' : 'step';
+  const i = handedPr(slug, t, rec, w);
+  return i.theirs ? { cause: 'others-step', who: i.owner ?? 'someone else' } : 'step';
+}
+// What a green PR under merge hold note `hold` waits on, where it is not the person's merge: { theirs } where
+// its step is someone else's, { ask } where it wants an approval of the person's own PR and desk has no record
+// of a review asked for, else null. `t` is its ticket and `rec` that ticket's triage record; `ticketless` is
+// instead the record of a PR no ticket owns, which is under the person's account (pass/ticketless-prs.mjs).
+export function heldWait(slug, { hold, t = null, rec = null, ticketless = null }) {
+  if (t) return handedPr(slug, t, rec, { code: 'hold', why: parseHoldNote(hold)?.why }).theirs ? { theirs: true } : null;
+  if (!ticketless || !holdApproval(hold)) return null;
+  if (ticketless.waiting_on?.length) return { theirs: true };
+  const who = reviewersOf(slug).map((p) => p.name);
+  return { ask: `its approval, which you cannot give, as your account opened it: ${who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'}` };
 }
 // The keys of the parks among `tickets` that are another person's step (`isTheirs(t)`), less those answered
 // since they parked (`answered(t)`): an answer is acted on whoever's step it was.

@@ -5,12 +5,15 @@ import {
   markGateHold,
   outageRerunRun,
   readOutageHold,
+  rerunBuilt,
   rerunDraft,
   saveUndraft,
+  startCheckBuild,
+  startEvidence,
   updateBranch,
 } from '../desk/bin/pass/undraft-run.mjs';
 import { scratch } from './scratch.mjs';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -134,6 +137,30 @@ const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1'
   const no = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
   cancelStuck(no.ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['tests'], why: 'w' }, {});
   t('DS-1267 AC5 a refused cancel is not', j(no.log.wrote), j([]));
+}
+
+// DS-1861: each DRAFT line for a step that could not start is the person's on their ticket, and another's,
+// by name, on one its triage record gives someone else.
+{
+  const state = scratch('desk-draft-owner-');
+  for (const d of ['triage', 'builds']) mkdirSync(join(state, d), { recursive: true });
+  process.env.DESK_CONFIG_ROOT = join(state, 'config');
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r'), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
+  const causeOf = (assignee, start) => {
+    writeFileSync(join(state, 'triage', 'K-1.json'), JSON.stringify({ assignee }));
+    const { ctx, log } = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
+    Object.assign(ctx, { state, BUILD_DIR: join(state, 'builds'), READ_DIR: join(state, 'reads'), EVIDENCE_DIR: join(state, 'evidence'), REPO_DEFAULT: 'main', readCheckout: { ok: false, why: 'no origin' }, READ_BRANCH: 'main' });
+    ctx.E.repoSlug = () => 'o__r';
+    start(ctx);
+    return log.waits.map(([cause]) => cause);
+  };
+  const theirs = [{ cause: 'others-step', who: 'Chris Anthony' }];
+  for (const [what, start] of [
+    ['check build that could not start', (ctx) => startCheckBuild(ctx, ticket(), 701, HEAD, { command: 'make image', checks: ['image'], why: 'w' }, {})],
+    ['evidence workflow that could not start', (ctx) => startEvidence(ctx, ticket(), 701, HEAD, { workflow: 'evidence.yml', why: 'w' }, {})],
+    ['re-run that was refused', (ctx) => rerunBuilt(ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['image'], why: 'w' }, {})],
+  ]) t(`DS-1861 AC2 a ${what} is the person's on their ticket, and its assignee's on another's`, j([causeOf('Avery Dev', start), causeOf('Chris Anthony', start)]), j([['step'], theirs]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

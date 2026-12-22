@@ -70,6 +70,11 @@ for (const c of PERSON_CAUSES) {
 // source for a line put on a list other than by report.say, and for a cause not on the list, are the
 // static stage's (tests/static_checks.mjs, its `causes` check).
 const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
+{
+  const r = fresh();
+  r.say({ cause: 'others-step', who: 'Chris Anthony' }, 'A-3: READY TO MERGE');
+  t('DS-1861 AC2 another person\'s step is said under waiting, naming them, and kept by its cause', j([r.waiting, r.waits, r.causes[0].cause, r.unknownCauses]), j([[], ['A-3: READY TO MERGE (Chris Anthony\'s step, not yours)'], 'others-step', []]));
+}
 t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report\)/.test(src['pass.mjs']), true);
 {
   const r = causedReport({ waiting: [], waits: [], done: [] });

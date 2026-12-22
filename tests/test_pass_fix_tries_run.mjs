@@ -112,7 +112,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
     applyFix(world.ctx, ticket(), 702, HEAD, { call: 'stuck', why: 'two fix tries spent' });
     return world.log.waits[0][0];
   };
-  t('DS-1861 AC2 a STUCK line is the person\'s step on their ticket, and another\'s on theirs', j([log.waits[0][0], causeFor('Avery Dev'), causeFor('Chris Anthony')]), j(['step', 'step', 'others-step']));
+  t('DS-1861 AC2 a STUCK line is the person\'s step on their ticket, and another\'s on theirs', j([log.waits[0][0], causeFor('Avery Dev'), causeFor('Chris Anthony')]), j(['step', 'step', { cause: 'others-step', who: 'Chris Anthony' }]));
   t('and kept as ever stuck, not on its budget', j(log.q[1]), j(['set', 'K-2', `was_stuck=${j({ at: AT, budget: false })}`]));
   const before = { at: '2026-12-01T00:00:00.000Z', budget: false };
   const again = fakeCtx();

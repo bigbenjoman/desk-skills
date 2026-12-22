@@ -30,11 +30,14 @@ export const yoursText = (cause) => (knownCause(cause) ? `(yours: ${CAUSES[cause
 
 // Gives the pass's report lists `say(cause, line)`, the one way a line reaches `waiting` or `waits`:
 // it goes on the list its cause names (listOf), and is kept in `causes` as { list, cause, line }. A cause
-// outside the list is kept in `unknownCauses` too, for unknownFindings. -> the report.
+// outside the list is kept in `unknownCauses` too, for unknownFindings. A cause given as { cause, who }
+// (step-owner.mjs prCause) is another person's step, and its line ends naming them. -> the report.
 export function causedReport(report) {
   report.causes = [];
   report.unknownCauses = [];
-  report.say = (cause, line) => {
+  report.say = (said, text) => {
+    const { cause, who } = said && typeof said === 'object' ? said : { cause: said };
+    const line = who ? `${text} (${who}'s step, not yours)` : text;
     const list = listOf(cause);
     report[list].push(line);
     report.causes.push({ list, cause: cause ?? null, line });

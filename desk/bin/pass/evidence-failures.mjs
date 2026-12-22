@@ -18,6 +18,7 @@
 //   fixes   the fixes started so far (evidence.mjs readFixes), not changed by the decision
 //   at      the pass's time, PASS_AT
 //   dry     a dry run: nothing is filed, admitted or written
+//   causeOf (t) -> whose step a line on ticket t's PR is (step-owner.mjs prCause); the person's without it
 //
 // The actions:
 //   { type: 'out', line }                       a line for the report's list of changes
@@ -88,18 +89,22 @@ export function* decideEvidenceFailures(s) {
     const fix = p.fix ?? filed.get(p.key)?.fix ?? null;
     const fr = fix ? fixes[p.key] : null;
     const err = p.line ? `: "${p.line}"` : '';
-    const person = (why) => {
+    const person = (why, cause) => {
       rec = { ...rec, call: 'person', why: `${c.why}${err}; ${why}`, action: c.action };
-      return waitOn(t.key, 'step', `${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(c.action)}`);
+      return waitOn(t.key, cause,`${t.key}: DRAFT — PR #${n} stays draft: ${rec.why}. ${cap(c.action)}`);
     };
     if (s.dry && p.call === 'file') { yield save(t, rec); continue; }
-    if (p.call === 'person') yield person(p.why);
+    if (p.call === 'person') yield person(p.why, s.causeOf?.(t) ?? 'step');
     else if (stuck(p)) {
       const [first, ...rest] = lead.get(p.key);
       const why = fix ? `${fix} was filed to fix it for the repo but not admitted (${fr.admit_error ?? 'refused'}): /desk-admit ${fix}`
         : `no fix could be started for it for the repo (${filed.get(p.key)?.why ?? 'none filed'})`;
-      if (n === first) yield person(`${why}${rest.length ? `. PR(s) ${rest.map((x) => `#${x}`).join(', ')} fail the same way and wait on this` : ''}`);
-      else {
+      // The repo's fix is the person's to start or admit, whoever t is assigned to: `repo_step` says so to
+      // needs-you (step-owner.mjs handed).
+      if (n === first) {
+        rec = { ...rec, repo_step: true };
+        yield person(`${why}${rest.length ? `. PR(s) ${rest.map((x) => `#${x}`).join(', ')} fail the same way and wait on this` : ''}`, 'step');
+      } else {
         rec = { ...rec, call: 'evidence-fix', why: `${c.why}${err}; ${fix ? `${fix} fixes it` : 'its fix'} once PR #${first}'s item is settled`, action: null };
         yield out(`undraft: PR #${n} (${t.key}) stays draft: ${rec.why}`);
       }

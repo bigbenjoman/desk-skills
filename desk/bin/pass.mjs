@@ -151,7 +151,6 @@ import {
   prStatusOf,
   promotionPr,
   readQueue,
-  readTriage,
   routedOpen,
   shippedSet,
   spinePark,
@@ -1772,6 +1771,7 @@ const PHASE_HANDLERS = {
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
+const whoseStep = (t, mine = 'step') => { const c = SO.prCause(REPO_SLUG, t, triageRec(t.key)); return c === 'step' ? mine : c; }; // whose step a line on t's PR is: `mine`, the person's cause, or another's
 // The same line said by two steps (the clears step and the reconcile step, of a ticket Done in Jira
 // with its PR open) is one item: said the first time only.
 const saidWaits = new Set();
@@ -9138,7 +9138,7 @@ runSteps({
       upload: uploadPerm === 'yes' || process.env.DESK_UPLOAD_APPROVED ? 'yes' : uploadPerm,
     },
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
-    causeOf: (t) => SO.prCause(REPO_SLUG, t, triageRec(t.key)), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
+    causeOf: (t) => whoseStep(t), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf,
       // A reopen already made at this base head is not waited on again: the check is the person's then.
@@ -9678,11 +9678,11 @@ if (onEpic.length) {
   out.push(`WAITING ON EPIC PR: ${onEpic.map((t) => `${t.key} (${epicsOf(t).map((e) => `${e}: ${e === EPIC ? ownEpic : epicStateOf(epicQueue(e), false)}`).join('; ')})`).join(', ')}`);
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'approval')) {
-  sayWait('answer', `${t.key}: SPINE APPROVAL — PR #${t.result?.pr ?? '?'} lands a strict expected-fail spec per criterion and stays draft. ` +
+  sayWait(whoseStep(t, 'answer'), `${t.key}: SPINE APPROVAL — PR #${t.result?.pr ?? '?'} lands a strict expected-fail spec per criterion and stays draft. ` +
     `Review them read-only first (node ${join(SHOWN_BIN, 'spine-review.mjs')} brief ${t.key}), then put one question per spec to the person (spine-review.mjs questions ${t.key} <reply>): approved, node ${join(SHOWN_BIN, 'queue.mjs')} approve ${t.key}; rejected, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<their note>"`);
 }
 for (const t of Object.values(qNow.tickets).filter((r) => spinePark(r) === 'specs')) {
-  sayWait('step', `${t.key}: SPINE SPECS — ${(t.spine_check?.problems ?? []).join('; ') || 'the check failed'}. No approval is offered: ` +
+  sayWait(whoseStep(t), `${t.key}: SPINE SPECS — ${(t.spine_check?.problems ?? []).join('; ') || 'the check failed'}. No approval is offered: ` +
     `send it back with what to fix, node ${join(SHOWN_BIN, 'queue.mjs')} reject ${t.key} "<note>"`);
 }
 // An approved spine merges under the batch's merge rules: the merge driver where §3 grants it, else
@@ -9693,7 +9693,7 @@ const merger = spineMerger(qNow);
 // ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
 let batchKeysNow;
 const mergeWaits = (t) => {
-  let rec = null; try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
+  const rec = triageRec(t.key);
   return SO.mergeSteps(REPO_SLUG, t, rec, mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() }));
 };
 const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
@@ -9714,7 +9714,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
     sayWait('priority', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.order.join(', ')} (merge order: another ticket's code): do not merge it yet; the pass that reads ${w.order.length === 1 ? 'it' : 'them'} done lifts the hold`);
     continue;
   }
-  sayWait('step', `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
+  sayWait(whoseStep(t), `${t.key}: SPINE APPROVED — merge PR #${n} once it is green (${merger.rows}, so no merge driver merges it); what is held behind it is released once it merges`);
 }
 // Out of draft and green with no merge driver to merge it (config §3, or the batch declined at Stage 3):
 // the person merges it, so it is put to them, and handed to the check-in digest under a supervisor.
@@ -9770,21 +9770,21 @@ if (!merger.driver && undrafted.length) {
     // a review-thread read that failed, or a review try picked but not requeued, sets no sentNow, and must
     // not put an unreviewed head to the person to merge. A clean verdict read at it this pass lifts that; the
     // next pass reads the head again and sends its review try, so the wait is not the person's.
-    const sent = sentNow.get(t.key);
+    const sent = sentNow.get(t.key), whose = whoseStep(t), merges = whose.who ? `${whose.who} merges it` : 'merge it yourself';
     const owed = !sent && reviewOwedHold(t, s, { grant: !!E.mergeGrant(queue()).by, review: localReviewSet(E.configValue('local-review')), cleanNow, stateChecks: stateRow.checks });
     // Changes requested are put to the person first, a try sent or not, and the line keeps whichever hold
     // applies: they are told to merge only where no try was sent and no review is owed. A stuck owed review
     // is said as its own hold.
     if (feedbackFirst && s.reviewDecision === 'CHANGES_REQUESTED' && sent !== 'stuck') {
-      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`
+      const then = sent ? `, and this pass sent it a ${sent} try: do not merge it yet; once that try is done, ${whose.who ? merges : 'the pass puts it to you to merge'}`
         : owed ? ', and a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head'
-          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then merge it yourself`;
-      sayWait('step', `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
+          : `, and no merge driver merges it (${merger.rows}): work the feedback first, then ${merges}`;
+      sayWait(whose, `${t.key}: CHANGES REQUESTED — PR #${s.pr} is out of draft and green, but changes are requested on it${then}`);
       continue;
     }
     // A stuck owed review is the person's step; a try this pass sent moves on its own once it is done.
     if (sent) {
-      if (sent === 'stuck') sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
+      if (sent === 'stuck') sayWait(whose, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and no clean review could be posted at it: do not merge it until a clean desk-review is posted at its head`);
       else sayWait('handoff', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but this pass sent it a ${sent} try: do not merge it yet; once that try is done, the pass puts it to you to merge`);
       continue;
     }
@@ -9792,7 +9792,7 @@ if (!merger.driver && undrafted.length) {
       sayWait('rerun', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but a fix try pushed its head with no review of its own, and this pass read no clean review at it: do not merge it until a clean desk-review is posted at its head`);
       continue;
     }
-    sayWait('step', `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): merge it yourself${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);
+    sayWait(whose, `${t.key}: READY TO MERGE — PR #${s.pr} is out of draft and green, and no merge driver merges it (${merger.rows}): ${merges}${feedbackFirst ? ' once no review thread is left unresolved' : ''}, pinned to its head (gh pr merge ${s.pr} --repo ${GH_REPO} --match-head-commit <sha>)`);
   }
 }
 // A live driver gets one pass to release its planned holds; ones it excludes or misses are ours.
@@ -10338,7 +10338,7 @@ const SLUG = E.repoSlug();
 const push = [];
 runPhase({
   name: 'verdict',
-  snapshot: () => ({ ...verdictSnap, slug: SLUG, isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
+  snapshot: () => ({ ...verdictSnap, slug: SLUG, heldWait: (x) => SO.heldWait(SLUG, { ...x, rec: x.t && triageRec(x.t.key) }), isRepair: (k) => [DEFAULT_BRANCH, BASE].some((b) => b && E.isBaseRedKey(k, b)) }),
   decide: decideVerdict,
   handlers: { ...LINE_HANDLERS, push: (a) => push.push(a.push) },
   report,

@@ -342,11 +342,14 @@ const FINAL = new Set(['MERGED', 'CLOSED']);
 const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x) => x.pr === n)
   || (!!t.merged_at && t.merge?.pr == null && !mergedPrs(t).length && (t.result?.pr == null || Number(t.result.pr) === n))
   || (FINAL.has(t.pr_status?.state) && (t.pr_status?.pr == null || Number(t.pr_status.pr) === n));
-export function heldGreenPushes(queue, slug, isRepair = () => false) {
+// `waitOf({ hold, t } or { hold, ticketless })` is step-owner.mjs heldWait: a PR that is someone else's step
+// is not pushed, and one wanting an approval its opener cannot give is pushed as asking for that. The epic
+// PR's author is not on the queue and Dependabot's is never the person, so neither is asked about.
+export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
     .filter((t) => held(t?.hold_green, t?.merge_blocked) && !ticketPrDone(t, Number(t.hold_green.pr)))
-    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked }));
+    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked, wait: waitOf({ hold: t.merge_blocked, t }) }));
   // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
   // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.
   const p = queue?.promotion;
@@ -354,18 +357,19 @@ export function heldGreenPushes(queue, slug, isRepair = () => false) {
   if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
     recs.push({ id: 'epic', g: p.hold_green, hold: epicHold });
   }
-  const open = new Set((queue?.ticketless_prs ?? []).map((x) => Number(x.pr)));
+  const open = new Map((queue?.ticketless_prs ?? []).map((x) => [Number(x.pr), x]));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {
-    if (held(g, g?.hold) && open.has(Number(g.pr))) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns' });
+    const ticketless = open.get(Number(g?.pr));
+    if (held(g, g?.hold) && ticketless) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns', wait: waitOf({ hold: g.hold, ticketless }) });
   }
   for (const g of Object.values(queue?.dependabot_hold_green ?? {})) {
     if (held(g, g?.hold)) recs.push({ id: `dependabot-${g.pr}`, g, hold: g.hold, who: 'A Dependabot PR' });
   }
-  return recs.map(({ id, g, hold, who }) => {
-    const urgent = id !== 'epic' && isRepair(id);
+  return recs.filter((r) => !r.wait?.theirs).map(({ id, g, hold, who, wait }) => {
+    const urgent = id !== 'epic' && isRepair(id), waits = wait?.ask ? `waits on ${wait.ask}, then merge it,` : 'waits on you to merge it,';
     return {
       key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
-      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and ${waits} under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
       ...(g.green === false ? { keep: true } : {}),
     };
   });
@@ -386,8 +390,8 @@ export const verdictPushes = (all) => ({
 
 // The verdict's opening line, and what is pushed now rather than shown in the session (a park reading
 // production broken, whatever it waits on, and heldGreenPushes), given the snapshot verdictOf takes
-// plus `slug` and `isRepair`. An idle batch still holding a park a pass settles is not finished: the
-// line says how many wait.
+// plus `slug`, `isRepair` and `heldWait` (heldGreenPushes' waitOf). An idle batch still holding a park a
+// pass settles is not finished: the line says how many wait.
 export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
@@ -398,7 +402,7 @@ export function decideVerdict(s) {
   // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
   // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
   for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) && !isTheirs(s, o.t) })), s.slug)) acts.push({ type: 'push', push: p });
-  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
+  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair, s.heldWait)) acts.push({ type: 'push', push: p });
   return acts;
 }
 
