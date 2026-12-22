@@ -233,6 +233,42 @@ const noWho = spawnSync(process.execPath, [SCRIPT, '--findings', results], { enc
 t('CLI refuses --findings without --reviewer', [noWho.status, /--reviewer/.test(noWho.stderr)].join(), '2,true')
 t('CLI default mode is unchanged', spawnSync(process.execPath, [SCRIPT, results], { encoding: 'utf8' }).stdout.trim(), render(ac1))
 
+// ---- DS-1835 AC1: the record lists each finder seat that ran, with its tokens and its findings that survived
+{
+  const seatsRound = base({
+    seats: [{ ...seat('correctness'), files_read: ['src/a.ts', 'src/b.ts', 'src/a.ts'], routed: ['src/a.ts'] }, seat('codex', 'codex'),
+      { ...seat('security'), status: 'died', reason: 'timed out' }, seat('requirements'), { ...seat('tests'), status: 'shadow' }],
+    findings: [f(), f({ id: 'F2', result: 'REJECTED' }), f({ id: 'F3', severity: 'P2', result: 'UNREFUTED', refuted_by: undefined }),
+      f({ id: 'C1', seat: 'codex', severity: 'P2', refuted_by: 'claude' }), f({ id: 'T1', seat: 'tests', severity: 'P2' })] })
+  t('DS-1835 AC1 the line lists each finder seat that ran, its CONFIRMED findings, and the files it read in and outside its route',
+    JSON.stringify(line(seatsRound, 'self').seats), JSON.stringify([{ role: 'correctness', surviving: 1, read: 2, outside: 1 }, { role: 'codex', surviving: 1 }]))
+  t('DS-1835 a seat listing files outside the repo is refused', refused(() => findingsLine(base({ seats: [{ ...seat('correctness'), files_read: ['/etc/passwd'], routed: [] }] }), 'pr')), 'seat correctness: files_read must list repo-relative paths')
+  const RUN = 'abc1234-k3q9xz'
+  const ev = (o) => JSON.stringify(o)
+  const agent = (id, role) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Agent', input: { description: `desk-review ${RUN} ${role}`, subagent_type: 'x', prompt: 'p' } }] } })
+  const sub = (parent, id, usage) => ev({ type: 'assistant', parent_tool_use_id: parent, message: { id, content: [{ type: 'text', text: 'x' }], usage } })
+  const log = [
+    agent('tu1', 'correctness'),
+    sub('tu1', 'm1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5 }),
+    sub('tu1', 'm1', { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 40 }),
+    sub('tu1', 'm2', { input_tokens: 2, cache_read_input_tokens: 2000, output_tokens: 60 }),
+    ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'cx1', name: 'Bash', input: { command: `node /h/.claude/desk/bin/codex-exec.mjs review 'Read the review brief in desk-review-codex-brief-${RUN}.txt and do exactly what it says.'` } }] } }),
+    ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'cx1', content: 'NO FINDINGS\ncodex-exec: ran gpt-6 at medium\ncodex-exec: tokens input=52000 output=3100' }] } }),
+    said(findingsLine(seatsRound, 'self', { run: RUN })),
+  ].join('\n') + '\n'
+  const path = join(dir, 'ds1835.log')
+  writeFileSync(path, log)
+  recordFindings(dir, 'DS-1835', path, 'sess-1')
+  const rec = jsonl(findingsPath(dir, 'DS-1835'))
+  t('DS-1835 AC1 the recorded line gives each seat its input and output tokens from the log, each message once',
+    JSON.stringify(rec[0]?.seats), JSON.stringify([{ role: 'correctness', surviving: 1, read: 2, outside: 1, input: 3112, output: 100 }, { role: 'codex', surviving: 1, input: 52000, output: 3100 }]))
+  writeFileSync(path, said(findingsLine(seatsRound, 'pr', { run: 'zzz0000-other1' })) + '\n')
+  recordFindings(dir, 'DS-1835b', path, 'sess-2')
+  t('DS-1835 a seat whose calls the log does not hold has null tokens, never 0',
+    JSON.stringify(jsonl(findingsPath(dir, 'DS-1835b'))[0]?.seats[1]), JSON.stringify({ role: 'codex', surviving: 1, input: null, output: null }))
+  t('DS-1835 malformed seat figures are refused', parseFindings(marker({ seats: [{ role: 'correctness', surviving: 1, read: 1, outside: 2 }] }).replace(/^AUTOPILOT_FINDINGS: /, '')).ok, false)
+}
+
 rmSync(dir, { recursive: true, force: true })
 if (fails) { console.log(`\n${fails} failed`); process.exit(1) }
 console.log('\nall passed')
