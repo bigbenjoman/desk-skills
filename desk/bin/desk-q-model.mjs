@@ -723,7 +723,7 @@ export function personStepOf(at, slug) {
 // merged, running now or started by a supervisor running its passes. The supervisor starts it only
 // where config §3, or the batch's approval, lets it merge (mergeGrant), so without that grant only a
 // driver already running releases. `stage` is a running ticket's stage label.
-function holdContext(r) {
+export function holdContext(r) {
   const driver = mergeDriverHolder(r.stateDir) != null;
   let granted = false;
   try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
