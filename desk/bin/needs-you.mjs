@@ -3178,6 +3178,14 @@ function lookupItem(register, key) {
   return inputsHash(was) === inputsHash(key.inputs) ? { status: l.entry.dismissed ? 'dismissed' : 'put_off', entry: l.entry } : { ...l, line: changedLine(l.entry, changes(was, key.inputs)) };
 }
 
+// The put-off entry in `register` of ticket or PR row `x` of batch `r`, keyed as its item is whatever its
+// kind, while it is put off with the inputs it has now, else null. It asks GitHub nothing and writes
+// nothing: the wait graph reads who owns each row's put-off through it (wait-graph.mjs offOf).
+export function rowPutOff(r, x, register) {
+  const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
+  return l.status === 'put_off' ? l.entry : null;
+}
+
 // A needs row as an item, and what the not-now register says of it: the one rule desk-q's count and
 // this list both go by. An item put off with unchanged inputs is asked again once it offers an action
 // it did not offer then. An entry from before entries recorded actions is asked again once, and

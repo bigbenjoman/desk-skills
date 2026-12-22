@@ -762,10 +762,10 @@ export function holdContext(r) {
   // With passes running and no driver, a granted PR waits on whoever merges for the batch (the session
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
-  // The session handling parked ticket `t` (needs-you.mjs parkClaim), or null.
+  // The session handling parked ticket `t` (parkClaim), or null. `r.register`: a caller's own read-only register; unset, it is read here with writes on.
   const handledBy = (t) => {
     if (t?.state !== 'parked' || !r.stateDir) return null;
-    try { return parkClaim(r, t)?.session ?? null; } catch { return null; }
+    try { return parkClaim(r, t, r.register)?.session ?? null; } catch { return null; }
   };
   // `rerunsRun`: a fix try waits on reruns only from a merge driver the grant covers, running or started
   // by a supervisor, with §3 ci-rerun (pass.mjs fixReads, fix-tries.mjs fixCall): the screen reads it so.
