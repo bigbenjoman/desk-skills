@@ -1,5 +1,6 @@
 // suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; DS-1436: the stage sections a task try starts with on each start-text arm; and DS-1599: the chaining section, only with its lever on)
 // layer: L2
+// budget: 100 DS-1858 (79 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs skills/desk-autopilot/references/worker-contract-chaining.md desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: tracker (late blocker links, merge gates, person steps, undraft, outside admits, evidence, Done)
 # layer: L3
-# budget: 360 DS-1425 (est. 559 CPU s p90 × 81 of 151 pass.mjs runs)
+# budget: 420 DS-1858 (347 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # pass.mjs with Jira as the tracker, part 2 (test_pass_tracker.sh is part 1): blocker links Jira gains or
 # loses after admission, merge gates and person steps, the pass record's error count, a done ticket's
 # draft leaving draft or held by a person, a supervised batch admitting a held ticket's blocker, evidence

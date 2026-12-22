@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: PR reads from the GitHub mirror (offline, fake gh, stub mirror)
 # layer: L3
+# budget: 305 DS-1858 (253 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh, with the
 # machine profile's github-mirror-reads row on and a stub mirror store built from the fake gh's PRs (a
 # daemon record naming this shell, so it reads as running). With reads on, the driver lists its open PRs
