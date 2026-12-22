@@ -420,7 +420,8 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
     return () => window.removeEventListener('keydown', press);
   }, [can, starting]);
   // Once the page is here, its PR tab's last-known checks, and a red check's log, are preloaded from
-  // what the server holds and the GitHub mirror (preload.js), whichever tab is open.
+  // what the server holds and the GitHub mirror (preload.js), whichever tab is open: on the PR tab they
+  // are drawn while its own read waits on GitHub.
   usePreload(get, here ? [ticketPath(name, key)] : [], snapshot);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
   if (!p) return <div className="flex min-h-full flex-col">

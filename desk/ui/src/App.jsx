@@ -142,7 +142,8 @@ function Body({ c, get, routes, reload, desk, Events }) {
 }
 
 // The screen the latest notification shown names (Desk.app's preload sends each route as it shows, checked
-// as a click's is), preloaded until the window goes to any screen, that one included (preload.js).
+// as a click's is), preloaded until the window goes to any screen, that one included (preload.js). The
+// server's Inbox list may predate the item, so it is preloaded again each time the server holds a new one.
 function useNotifiedPreload(desk, get, path, known, snapshot) {
   const [notified, setNotified] = useState(null);
   const heard = useRef(false);
@@ -152,7 +153,7 @@ function useNotifiedPreload(desk, get, path, known, snapshot) {
     desk?.onPreload?.((route) => setNotified(linkTarget(route, known.current)));
   }, []);
   useEffect(() => { setNotified(null); }, [path]);
-  usePreload(get, notified ? [notified] : [], snapshot);
+  usePreload(get, notified ? [notified] : [], snapshot, snapshot?.inbox?.at);
 }
 
 // When the oldest saved copy on screen was read, the snapshot's included, once past its freshness window:

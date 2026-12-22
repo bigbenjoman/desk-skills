@@ -37,15 +37,22 @@ function freshBody(key, now = Date.now()) {
 }
 const reading = (key) => client.getQueryCache().find({ queryKey: [key], exact: true })?.state.fetchStatus === 'fetching';
 
+// The answer held for `key`, of any age, or null.
+const heldBody = (key) => { const d = client.getQueryData([key]); return d?.ok ? d.body : null; };
+// When an answer says it was read at its source (a PR's as_of, the Inbox list's generated_at), else NaN.
+const sourceAt = (body) => Date.parse(body?.as_of ?? body?.generated_at ?? '');
+
 // A ticket's reads: its page, then its PR, then each red check's job log.
 function ticketReads(api) {
   const logs = (pr) => (pr?.checks ?? []).filter((c) => c.status === 'failed' && c.job_id).map((c) => ({ url: `${api}/pr/jobs/${c.job_id}/log` }));
-  return [{ url: api, then: (t) => (t?.pr ? [{ url: `${api}/pr`, then: logs }] : []) }];
+  return [{ url: api, then: (t) => (t?.pr ? [{ url: `${api}/pr`, live: true, then: logs }] : []) }];
 }
 
-// The reads the screen at `path` opens with, as [{ url, key?, then? }]: `key` where the screen keeps the
-// answer under another key than its url, `then(body)` the reads that follow from its answer. A ticket
-// page, a Queue, or an Inbox item a notification names; [] for any other screen.
+// The reads the screen at `path` opens with, as [{ url, key?, live?, always?, then? }]: `key` where the
+// screen keeps the answer under another key than its url, `live` where the screen's own read waits on
+// GitHub, so a copy is drawn while it is out, `always` where a copy held fresh may still predate what the
+// screen opens on, `then(body)` the reads that follow from its answer. A ticket page, a Queue, or an
+// Inbox item a notification names; [] for any other screen.
 export function readsOf(path, snapshot) {
   if (typeof path !== 'string') return [];
   const repos = snapshot?.repos ?? [];
@@ -64,17 +71,21 @@ export function readsOf(path, snapshot) {
   if (item && item[1] !== 'repo') {
     let slug, key;
     try { slug = decodeURIComponent(item[1]); key = decodeURIComponent(item[2]); } catch { return []; }
-    return [{ url: '/api/inbox?settle=0', key: INBOX_KEY }, ...(repos.some((r) => r.slug === slug) ? ticketReads(ticketApi(slug, key)) : [])];
+    // A list the window read just before the notification may lack its item.
+    return [{ url: '/api/inbox?settle=0', key: INBOX_KEY, always: true }, ...(repos.some((r) => r.slug === slug) ? ticketReads(ticketApi(slug, key)) : [])];
   }
   return [];
 }
 
-// One preload read of `url` into the store under `key`: its body, or null where it was not read (held
-// fresh already, cancelled, refused, or not held on the server). A read the window made meanwhile wins.
-async function readOne(get, url, key, signal) {
-  const held = freshBody(key);
+// One preload read, `r` of readsOf's, into the store: the body now held for it, or null where there is
+// none (cancelled, refused, or not held on the server). A copy held fresh is not read again (but for
+// `always`), nor is one the window is reading itself (but for `live`, whose copy is drawn until that read
+// answers). An answer the window read meanwhile, or one newer at its source, wins.
+async function readOne(get, r, signal) {
+  const { url, key = url } = r;
+  const held = r.always ? null : freshBody(key);
   if (held != null) return held;
-  if (reading(key)) return null;
+  if (reading(key) && !r.live) return heldBody(key);
   const run = turn.then(async () => {
     if (signal.aborted || !preloading()) return null;
     const from = Date.now();
@@ -88,7 +99,8 @@ async function readOne(get, url, key, signal) {
     }
     if (d.kept) return null;
     const q = client.getQueryCache().find({ queryKey: [key], exact: true });
-    if (q && (q.state.dataUpdatedAt > from || q.state.fetchStatus === 'fetching')) return q.state.data?.ok ? q.state.data.body : null;
+    if (q && (q.state.dataUpdatedAt > from || (reading(key) && !r.live) || sourceAt(heldBody(key)) > sourceAt(d.body))) return heldBody(key);
+    // The window's own read, where one is out, carries on and replaces this copy when it answers.
     client.setQueryData([key], d);
     return d.body;
   });
@@ -96,11 +108,26 @@ async function readOne(get, url, key, signal) {
   return run;
 }
 
-async function readAll(get, reads, signal) {
+// The body held for `key` once no read of it is out (at once where none is), or null once `signal` aborts.
+const landed = (key, signal) => new Promise((resolve) => {
+  if (signal.aborted || !reading(key)) { resolve(signal.aborted ? null : heldBody(key)); return; }
+  const done = () => { off(); signal.removeEventListener('abort', done); resolve(signal.aborted ? null : heldBody(key)); };
+  const off = client.getQueryCache().subscribe(() => { if (!reading(key)) done(); });
+  signal.addEventListener('abort', done);
+});
+
+// Each read, then those that follow from its answer: from the copy first, then from the window's own
+// answer where that lands after it. `asked` holds the urls read already, so none is asked for twice.
+async function readAll(get, reads, signal, asked = new Set()) {
   for (const r of reads) {
     if (signal.aborted || !preloading()) return;
-    const body = await readOne(get, r.url, r.key ?? r.url, signal);
-    if (body != null && r.then) await readAll(get, r.then(body), signal);
+    if (asked.has(r.url)) continue;
+    asked.add(r.url);
+    const body = await readOne(get, r, signal);
+    if (!r.then) continue;
+    if (body != null) await readAll(get, r.then(body), signal, asked);
+    const live = await landed(r.key ?? r.url, signal);
+    if (live != null && live !== body) await readAll(get, r.then(live), signal, asked);
   }
 }
 
@@ -113,8 +140,9 @@ export async function preloadPaths(get, paths, snapshot, signal) {
 }
 
 // Preloads `paths` while a screen gives them: any it started is cancelled once the list changes or the
-// screen goes. The snapshot read is the one at the time the list changed.
-export function usePreload(get, paths, snapshot) {
+// screen goes. The snapshot read is the one at the time the list changed. They are preloaded again
+// whenever `again` moves.
+export function usePreload(get, paths, snapshot, again = null) {
   const list = paths.filter(Boolean);
   const key = list.join('\n');
   const snap = useRef(snapshot);
@@ -128,7 +156,7 @@ export function usePreload(get, paths, snapshot) {
     // A list that moves on within SETTLE_MS (j held down) starts nothing.
     const timer = setTimeout(() => preloadPaths((u, o) => now.current(u, o), key.split('\n'), snap.current, ctrl.signal), SETTLE_MS);
     return () => { clearTimeout(timer); ctrl.abort(); };
-  }, [key]);
+  }, [key, again]);
 }
 
 // A list whose rows name the screen they open in `data-preload`: the row the pointer rests on for

@@ -1,8 +1,10 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import App from './App.jsx';
 import { HOVER_MS, PRELOAD_HEADER, preloadPaths, preloading, readsOf, resetPreload, useHoverPreload, usePreload } from './preload.js';
 import { client, INBOX_KEY } from './resources.js';
-import { json } from './test-server.js';
+import { json, stubServer } from './test-server.js';
+import { TicketPage } from './ticket.jsx';
 
 const SNAP = { repos: [{ name: 'desk-skills', slug: 'acme__desk-skills', id: 'acme__desk-skills' }] };
 const API = '/api/repos/acme__desk-skills/tickets/DS-1';
@@ -80,6 +82,80 @@ describe('preloadPaths', () => {
     await preloadPaths(s.get, ['/t/desk-skills/DS-1'], SNAP, new AbortController().signal);
     expect(preloading()).toBe(false);
     expect(preloading(Date.now() + 10 * 60_000)).toBe(true);
+  });
+});
+
+describe('AC3 a page opened straight on its PR tab', () => {
+  // The window's own reads: the page at once, the PR once the test answers it. Preloads answer from `held`.
+  function page(held) {
+    const preloads = [];
+    let answer;
+    const live = new Promise((ok) => { answer = (body, status) => ok(json(body, status)); });
+    const get = (url, opts = {}) => {
+      if (!opts.headers?.[PRELOAD_HEADER]) return url === `${API}/pr` ? live : Promise.resolve(json(PAGE));
+      preloads.push(url);
+      return Promise.resolve(held[url] ? json(held[url]) : json({ error: { code: 'not_held' } }, 404));
+    };
+    render(<TicketPage path="/t/desk-skills/DS-1/pr" go={() => {}} snapshot={SNAP} get={get} />);
+    return { preloads, answer: (...a) => act(async () => { answer(...a); }) };
+  }
+  const MIRROR = { ...PR, source: 'mirror', as_of: '2026-12-22T09:00:00.000Z' };
+  const LIVE = { pr: { number: 7 }, checks: [{ name: 'unit', status: 'failed', job_id: '13' }], source: 'github', as_of: '2026-12-22T09:05:00.000Z' };
+
+  it('draws the mirror\'s checks while GitHub is out, then GitHub\'s, and loads each one\'s red log', async () => {
+    const s = page({ [`${API}/pr`]: MIRROR, [`${API}/pr/jobs/12/log`]: LOG });
+    expect(await screen.findByText('install')).toBeTruthy();
+    await waitFor(() => expect(held(`${API}/pr/jobs/12/log`)).toEqual(LOG));
+    expect(client.isFetching({ queryKey: [`${API}/pr`] })).toBe(1);
+    await s.answer(LIVE);
+    expect(await screen.findByText('unit')).toBeTruthy();
+    expect(screen.queryByText('install')).toBeNull();
+    await waitFor(() => expect(s.preloads).toEqual([`${API}/pr`, `${API}/pr/jobs/12/log`, `${API}/pr/jobs/13/log`]));
+  });
+  it('keeps a copy the window already draws where the mirror\'s is older', async () => {
+    client.setQueryData([`${API}/pr`], { ok: true, body: LIVE, at: 0, saved: true });
+    const s = page({ [`${API}/pr`]: MIRROR });
+    await waitFor(() => expect(s.preloads).toEqual([`${API}/pr`, `${API}/pr/jobs/13/log`]));
+    expect(screen.getByText('unit')).toBeTruthy();
+    expect(held(`${API}/pr`)).toEqual(LIVE);
+  });
+  it('leaving while GitHub is out reads nothing more', async () => {
+    const s = page({ [`${API}/pr`]: MIRROR });
+    await waitFor(() => expect(s.preloads.length).toBe(2));
+    cleanup();
+    await s.answer(LIVE);
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(s.preloads.length).toBe(2);
+  });
+});
+
+describe('AC4 a notification shown', () => {
+  it('has its item\'s list read though one was read just before it, and again once the server holds a new one', async () => {
+    const at = '2026-12-22T09:00:00.000Z';
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    const s = stubServer({ at, rev: 1, needs_you: { count: 1, put_off: 0, oldest_at: at }, machine: { running: 0, cap: 30, room: 7, avail_gib: 27.5 },
+      repos: [{ ...SNAP.repos[0], error: null, running: 0, needs_you: 1, batches: [], production_broken: [], jira_browse: null }],
+      no_batch: [], tickets: {}, inbox: { at, count: 1, needs_you: 1 } });
+    const lists = [{ items: [{ id: 'old' }], generated_at: at }];
+    const asked = [];
+    const get = (url, opts) => {
+      if (!opts?.headers?.[PRELOAD_HEADER]) return s.get(url, opts);
+      asked.push(url);
+      return Promise.resolve(url === '/api/inbox?settle=0' ? json(lists.at(-1)) : json({ error: { code: 'not_held' } }, 404));
+    };
+    let shown;
+    render(<App deps={{ get, Events: s.Events, store: undefined, desk: { onPreload: (fn) => { shown = fn; } }, routes: { inbox: () => null } }} />);
+    await screen.findByText(/^As of /);
+    client.setQueryData([INBOX_KEY], { ok: true, body: { items: [], generated_at: at }, at: 1 });
+    act(() => shown('/inbox/acme__desk-skills/DS-1/parked'));
+    await waitFor(() => expect(held(INBOX_KEY)).toEqual(lists[0]));
+
+    const later = '2026-12-22T09:00:05.000Z';
+    lists.push({ items: [{ id: 'old' }, { id: 'new', ticket: 'DS-1' }], generated_at: later });
+    s.send('inbox', { at: later, count: 2, needs_you: 2 });
+    await waitFor(() => expect(held(INBOX_KEY)).toEqual(lists[1]));
+    expect(asked.filter((u) => u.startsWith('/api/inbox'))).toEqual(['/api/inbox?settle=0', '/api/inbox?settle=0']);
+    expect(s.get.mock.calls.some(([u]) => u.startsWith('/api/inbox'))).toBe(false);
   });
 });
 
