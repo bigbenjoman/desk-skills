@@ -53,6 +53,7 @@ import {
   inOrder,
 } from './call-fingerprint.mjs';
 import { callLogin } from './call-login.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { loginOf } from './claude-logins.mjs';
 import {
   CLEARS_WHEN_FORMS,
@@ -924,7 +925,7 @@ export function startHeadless({ state, kind, id, settings, prompt, addDirs, effo
 // { args (claude's), env, out (where its `--output-format json` result goes), login }, or { wait } as
 // startHeadless gives it. The caller starts it, detached or not.
 export function headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
-  const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime() });
+  const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime(), fixed: true });
   if (wait) return { wait };
   const refused = refusedLogin(state, login, login ? loginOf(callerEnv.CLAUDE_CONFIG_DIR) : null);
   if (refused) return { wait: `its login${login ? ` ${login.name}` : ''} failed its health check, ${refused}` };
@@ -936,7 +937,8 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
   const args = ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
     '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort];
   // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
-  return { args, env: { ...env, FORCE_PROMPT_CACHING_5M: '1' }, out: join(dir, `${id}.json`), login: login?.name ?? null };
+  const call = fixedClaude(args, { ...env, FORCE_PROMPT_CACHING_5M: '1' });
+  return { args: call.args, env: call.env, out: join(dir, `${id}.json`), login: login?.name ?? null };
 }
 
 // The payload on the last `mark` line of a headless session's `--output-format json` text:

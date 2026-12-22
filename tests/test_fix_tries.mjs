@@ -8,6 +8,7 @@ import {
   gapName,
 } from '../desk/bin/accept-gaps.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import {
@@ -2464,9 +2465,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Opus at high effort with a Codex diagnosis)');
   t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Opus at high effort with a Codex diagnosis; red: '), true);
   t('issue-1924 AC1 the pass lands a finished rebuild try with that push, before it marks the try finished', [/'fix-finished': \(a\) => \{\n\s+const t = qNow\.tickets\[a\.key\];\n[^\n]*\n\s+if \(landRebuild\(t\)\) return;/,/const p = rebuildPush\(t\);/, /landingRefusal\(f, \{ perm: \(k\) => E\.permission\(k\)/, /const slot = previewSlot\(t, t\.branch\);/, /const push = git\(p\.push\);/, /keepSlot\(slot, f\.pr\)/, /freeSlot\(slot\)/, /const git = \(args\) => shOut\('git'/].every((r) => r.test(readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8'))), true);
-  // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
-  const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
-  t('DS-1856 the pass does not run a Fable escalation', ![/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/].every((r) => r.test(passSrc)), true);
+  const legacyActions = [...decideSpawn({ t: { key: 'DS-1', fix: { escalate: 'fable', model: 'fable', try: 2 } }, cloudFix: 'send' })];
+  t('DS-1856 a legacy Fable escalation parks before any worker start or cloud send', legacyActions.map((action) => action.type).join(','), 'park-ask');
   // AC4: a park the budget does not make itself still names every step made, once one is.
   const afterSteps = [chk(B, ['tests'], { escalate: 'fable' })];
   const capPark = conflictFix(tk({ ...ON, fix_tries: [...afterSteps.slice(0, 1), { try: 2, head: C, kind: 'conflict' }, { try: 3, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });

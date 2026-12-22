@@ -1,6 +1,5 @@
-// No preference, quota reset or fallback can qualify a harness. Claude
-// (including redirected endpoints and cloud sessions) cannot currently pin
-// every delegated call. Never run a probe to decide whether it is safe.
+// Only qualified local Claude, Codex and fixed-model Go routes may launch.
+// Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
 import { claudeModel } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';

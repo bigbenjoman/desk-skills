@@ -2198,7 +2198,7 @@ function judgeDispute(a) {
   let timeout = 600;
   try { timeout = E.codexReview().timeout ?? timeout; } catch { /* the default */ }
   let r;
-  try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
+  try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin({ fixed: true }) }); }
   finally { if (made) dropJudgeCheckout(made); }
   out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${CT.cutText(String(a.finding.text), 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
   return { ...r, at: PASS_AT };

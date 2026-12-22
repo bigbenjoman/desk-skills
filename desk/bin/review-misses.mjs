@@ -15,7 +15,7 @@
 // stays, and its PRs only grow, so the learned bar only ever adds a check. Each line's wording is fixed
 // per kind here; no reviewer's text reaches it.
 //   node review-misses.mjs            the learned bar's path and its lines for this repo
-import { claudeHold } from './worker-policy.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -122,11 +122,13 @@ export const NOT_RUN = Symbol('model call not made');
 // `waitOnHold` makes no call while the subscription is held at its usage limit (callLogin's `wait`).
 // `failed({status, signal, error, stderr})` hears how a call that printed nothing, or exited non-zero, ended.
 export function runModel(prompt, { claude = 'claude', env = process.env, refused = () => null, model = 'haiku', timeout = CLASSIFY_TIMEOUT_MS, raw = false, waitOnHold = false, login = callLogin, failed = () => {} } = {}) {
-  const c = login({ env });
+  const c = login({ env, fixed: true });
   if (c.refuse || (waitOnHold && c.wait) || refused(c.login)) return NOT_RUN;
-  if (claudeHold()) return NOT_RUN;
-  const r = spawnSync(claude, ['-p', prompt, '--output-format', 'json', ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--tools', ''], {
-    encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: c.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+  let call;
+  try { call = fixedClaude(['-p', prompt, '--output-format', 'json', ...(model ? ['--model', model] : []), '--setting-sources', '', '--strict-mcp-config', '--tools', ''], c.env); }
+  catch { return NOT_RUN; }
+  const r = spawnSync(claude, call.args, {
+    encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: call.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
   });
   const fail = () => { failed({ status: r.status, signal: r.signal, error: r.error?.code ?? r.error?.message ?? null, stderr: String(r.stderr ?? '') }); return null; };
   if (raw) return r.stdout ? String(r.stdout) : fail();

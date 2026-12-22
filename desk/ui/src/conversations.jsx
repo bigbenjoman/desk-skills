@@ -10,7 +10,7 @@ import { Kbd, waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, resultOf, useCopy } from './system.jsx';
 import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
-import { useNow } from './usage-figures.js';
+import { useNow, windowWord } from './usage-figures.js';
 
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
 const owns = (name) => (name.endsWith('s') ? `${name}’` : `${name}’s`);
@@ -33,10 +33,7 @@ export function repoSubscription(snapshot, slug) {
 // A subscription's 7-day use as the sheet writes it, 100 while a limit holds it, or null unread.
 const weekPct = (s) => (s?.limit ? 100 : s?.reading?.seven_day?.pct ?? null);
 // A limit whose window desk could not tell (type `unknown`) names no window and no share.
-const modelLimitText = (type) => {
-  const m = /^(five_hour|seven_day)_([a-z]+)$/.exec(type ?? '');
-  return m ? `${m[2][0].toUpperCase()}${m[2].slice(1)} ${m[1] === 'seven_day' ? 'weekly' : '5-hour'} limit` : null;
-};
+const modelLimitText = (type) => windowWord(type) ? `${windowWord(type)} limit` : null;
 const usedText = (s) => (s?.limit ? (WINDOW_SHORT[s.limit.type] ? `${WINDOW_SHORT[s.limit.type]} 100%` : modelLimitText(s.limit.type) ?? 'window not known')
   : weekPct(s) == null ? '7d not read' : `7d ${weekPct(s)}%`);
 

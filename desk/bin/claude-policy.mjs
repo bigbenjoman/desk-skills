@@ -73,7 +73,7 @@ export function fixedClaude(args, env = process.env) {
       continue;
     }
     if (['--continue', '-c', '--cloud', '--remote', '--fallback-model', '--plugin-dir', '--plugin-url', '--mcp-config'].includes(arg)) reject();
-    if (arg.startsWith('--model=') || arg.startsWith('--settings=')) reject();
+    if (/^--(?:model|settings|resume|continue|cloud|remote|fallback-model|plugin-dir|plugin-url|mcp-config|agents|setting-sources)=/.test(arg)) reject();
     if (arg === '--setting-sources') {
       if (args[i + 1] !== '') reject();
       out.push(arg, args[++i]);
@@ -91,7 +91,7 @@ export function fixedClaude(args, env = process.env) {
     } else out.push(arg);
   }
   if (!out.includes('-p') && !out.includes('--print')) reject();
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) reject();
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || settings.fallbackModel || settings.fallbackModels || settings.modelOverrides) reject();
   const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !competing.test(name)));
   const aliases = {
     ANTHROPIC_DEFAULT_MODEL: model,

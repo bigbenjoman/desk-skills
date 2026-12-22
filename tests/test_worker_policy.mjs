@@ -54,6 +54,8 @@ echo ok > "$HOME/last"
   assert.deepEqual(JSON.parse(claude.args[claude.args.indexOf('--settings') + 1]).permissions.deny, ['Bash']);
   assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'claude-fable-5-2']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model', 'fable']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model=claude-fable-5-2']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--settings', '{"fallbackModel":"claude-fable-5-2"}']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--resume', 'legacy']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'opus', '--setting-sources', 'user']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--agents', '{"reviewer":{"model":"fable"}}']));

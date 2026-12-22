@@ -222,6 +222,11 @@ done < <(node "$DESK_ENV_CLI" cmds db-url-var 2>/dev/null </dev/null || true)
 # (env-secrets.mjs names --keep-worker), so neither echo, ps nor a bare test run can show one.
 KEYS="$(node "$BIN/env-secrets.mjs" names --keep-worker </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
 while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
+# A credential-related command-line Git config can be partially scrubbed by the key filter.
+# Drop the complete inherited override so Git never reads a count with missing indexed values.
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+while IFS= read -r v; do unset "$v"; done < <(compgen -v GIT_CONFIG_KEY_; compgen -v GIT_CONFIG_VALUE_)
+
 # A worktree copied before keys were left out still holds them in its env files, and a resumed or
 # handed-off worker never runs setup: every start takes them out of the files already there
 # (copy-env.sh --existing), and never copies a missing one in, which would skip setup's database
