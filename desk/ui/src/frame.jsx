@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
-import { inboxItemPath, SCREENS, shownScreens, ticketPath } from './routes.js';
+import { keep, kept } from './kept.js';
+import { inboxItemPath, SCREENS, shownScreens, ticketAt, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
@@ -290,15 +291,20 @@ function Counts({ running, needs }) {
 // The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.
 const FOLDED_KEY = 'desk.sidebar-folded';
 const readFolded = () => {
-  try { const v = JSON.parse(window.localStorage.getItem(FOLDED_KEY) ?? '[]'); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); }
+  try { const v = JSON.parse(kept('localStorage', FOLDED_KEY) ?? '[]'); return new Set(Array.isArray(v) ? v : []); } catch { return new Set(); }
 };
-const writeFolded = (set) => { try { window.localStorage.setItem(FOLDED_KEY, JSON.stringify([...set])); } catch { /* private mode: for this load only */ } };
+
+// Whether `path` is batch `b` of repo `r`: its Queue, or the page of the ticket it is named for.
+const atBatch = (path, r, b) => {
+  const t = ticketAt(path);
+  return path === `/repos/${b.id}` || (t?.repo === r.name && b.name === `${r.name}:${t.key}`);
+};
 
 // Which repos are folded, and `toggle(id, every)` to fold or open one, or with `every` all of them
 // the way `id` goes. A folded repo opens itself when the window moves to one of its batches.
 function useFolds(snapshot, path) {
   const [folded, setFolded] = useState(readFolded);
-  const save = (next) => { writeFolded(next); setFolded(next); };
+  const save = (next) => { keep('localStorage', FOLDED_KEY, JSON.stringify([...next])); setFolded(next); };
   const toggle = (id, every = false) => {
     const fold = !folded.has(id);
     if (every) return save(new Set(fold ? (snapshot?.repos ?? []).filter((r) => r.batches?.length).map((r) => r.id) : []));
@@ -306,12 +312,15 @@ function useFolds(snapshot, path) {
     if (fold) next.add(id); else next.delete(id);
     return save(next);
   };
-  const seen = useRef(path);
+  const start = useRef(path); // the page the window opened on, which leaves the folds as they were kept
+  const at = useRef(null); // the batch the window is at, once the snapshot lists it
   useEffect(() => {
-    if (seen.current === path || !snapshot) return;
-    seen.current = path;
-    const owner = (snapshot.repos ?? []).find((r) => (r.batches ?? []).some((b) => path === `/repos/${b.id}`));
-    if (owner && folded.has(owner.id)) toggle(owner.id);
+    if (path !== start.current) start.current = null;
+    const owner = (snapshot?.repos ?? []).find((r) => (r.batches ?? []).some((b) => atBatch(path, r, b)));
+    const batch = owner?.batches.find((b) => atBatch(path, owner, b)).id ?? null;
+    if (batch === at.current) return;
+    at.current = batch;
+    if (batch && start.current == null && folded.has(owner.id)) toggle(owner.id);
   }, [path, snapshot]);
   return { folded, toggle };
 }
@@ -427,13 +436,13 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
           const shut = batches.length > 0 && folds.folded.has(r.id);
           const fold = batches.length ? { open: !shut, toggle: (every) => folds.toggle(r.id, every), controls: `repo-tickets-${r.id}` } : null;
           // Folded over the open batch, the repo's own row is the selected one.
-          const on = path === `/repos/${r.id}` || (shut && batches.some((b) => path === `/repos/${b.id}`));
+          const on = path === `/repos/${r.id}` || (shut && batches.some((b) => atBatch(path, r, b)));
           return (
             <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={on} fold={fold}>
               {fold && (
                 <ul id={fold.controls} hidden={shut} className={shut ? undefined : 'relative flex flex-col gap-px before:absolute before:top-0.5 before:bottom-0.5 before:left-3 before:w-px before:bg-border'}>
                   {batches.map((b) => (
-                    <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={path === `/repos/${b.id}`} />
+                    <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={atBatch(path, r, b)} />
                   ))}
                 </ul>
               )}

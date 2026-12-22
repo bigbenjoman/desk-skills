@@ -314,6 +314,47 @@ describe('the title bar, sidebar and status bar', () => {
       expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
     });
 
+    it('AC8 the command palette lists a batch, and opening it opens its folded repo', async () => {
+      localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
+      await open({ routes: REPOS, snapshot: several() });
+      act(() => { fireEvent.keyDown(window, { key: 'k', metaKey: true }); });
+      const field = screen.getByRole('combobox', { name: 'Type a ticket, PR, repo or command' });
+      fireEvent.change(field, { target: { value: 'ds-1795' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+    });
+
+    it("AC8 the page of the ticket a batch is named for, as the Inbox opens it, opens the folded repo with that batch selected, and a fold there holds across its tabs", async () => {
+      localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      await open({ routes: { ...REPOS, ticket: ({ path }) => <p>Ticket page {path}</p> }, snapshot: several() });
+      act(() => links[0]('/t/desk-skills/DS-1795'));
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+      fireEvent.click(chevron('desk-skills'));
+      act(() => links[0]('/t/desk-skills/DS-1795/pr'));
+      expect(shown('desk-skills')).toEqual([]);
+    });
+
+    it('AC8 a batch opened before the snapshot lists it opens its folded repo once it does, and a later fold holds', async () => {
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      const s = await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(chevron('desk-skills'));
+      act(() => links[0]('/repos/owner__desk-skills:DS-1900'));
+      expect(shown('desk-skills')).toEqual([]);
+      const next = several();
+      next.repos[3].batches = batchesOf('desk-skills', ['DS-1762', 'DS-1795', 'DS-1900']);
+      s.send('home', next);
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795', 'DS-1900']);
+      fireEvent.click(chevron('desk-skills'));
+      s.send('home', { ...next, needs_you: { ...next.needs_you } });
+      expect(shown('desk-skills')).toEqual([]);
+    });
+
     it('AC9 the folded repos are still folded after a relaunch, every other repo open', async () => {
       await open({ routes: REPOS, snapshot: several() });
       fireEvent.click(chevron('studia-web'));
