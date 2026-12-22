@@ -20,7 +20,8 @@ import './levers.css';
 
 // The static page's key, so a range chosen in either is the one both open on.
 export const RANGE_KEY = 'desk-levers-range';
-const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes']];
+// [the page, its path, its label, the width held for its count where it has one, so a count read later moves no tab].
+const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers', '2ch'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes', '6ch']];
 const MINUTE = 60_000;
 
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -262,13 +263,14 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
         {/* One stamp: the page's build age, or in its place the read's own state (unanswered, Asking). */}
         <div className="end"><ResourceStamp url={`/api/levers/${encodeURIComponent(page)}`} aged={false}>
-          {p ? <span className={`stamp${p.stamp_class}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
+          {/* As wide as its longest, "Built Tue 29 Dec, 08:07 · 30 hours ago", so a newer age doesn't move it. */}
+          {p ? <span className={`stamp inline-block${p.stamp_class}`} style={{ minWidth: '15rem' }} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
         </ResourceStamp></div>
       </header>
       <nav className="utabs" aria-label="Levers pages">
-        {TABS.map(([k, to, label]) => (
+        {TABS.map(([k, to, label, wide]) => (
           <a key={k} href={to} className={k === tab ? 'on' : undefined} aria-current={k === tab ? 'page' : undefined} onClick={(e) => { e.preventDefault(); go(to); }}>
-            {label}{count[k] && <span className="c"> {count[k]}</span>}
+            {label}{wide && <span className="c" style={{ minWidth: wide }}>{count[k] && ` ${count[k]}`}</span>}
           </a>
         ))}
       </nav>

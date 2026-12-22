@@ -62,6 +62,9 @@ function Meter({ label, w, off = false, tight = false, now }) {
 // A reset today reads as its time, a later one with its weekday.
 const resetText = (ms, now) => (new Date(ms).toDateString() === new Date(now).toDateString() ? dayTime(ms).split(' ')[1] : dayTime(ms));
 
+// A share in a line of text, as wide at one digit as at two, so a newer reading moves nothing after it.
+const Pct = ({ pct }) => <span className="inline-block min-w-[3.4ch] tabular-nums">{pct == null ? '—' : `${pct}%`}</span>;
+
 function Hero({ subs, chain, now }) {
   const def = defaultSub(subs);
   if (!def) {
@@ -87,7 +90,7 @@ function Hero({ subs, chain, now }) {
     <section aria-label="Claude default" className="flex flex-col gap-3 rounded-lg border border-border p-4" data-hero="">
       <div className="flex items-baseline gap-2.5">
         <h2 className="text-[14px] font-semibold" data-hero-line="">
-          {`Claude ${email} (default) · 7d ${pct == null ? '—' : `${pct}%`}${resets != null ? ` · resets ${dayTime(resets)}` : ''}`}
+          {`Claude ${email} (default) · 7d `}<Pct pct={pct} />{resets != null && ` · resets ${dayTime(resets)}`}
         </h2>
         {pct != null && <Badge tone={l.tone}>{l.word}</Badge>}
       </div>
@@ -96,7 +99,7 @@ function Hero({ subs, chain, now }) {
       ) : (
         <>
           <div className="flex items-baseline gap-2.5">
-            <span className="text-5xl leading-[52px] font-semibold tracking-tighter tabular-nums">{pct}%</span>
+            <span className="text-5xl leading-[52px] font-semibold tracking-tighter"><Pct pct={pct} /></span>
             {pace && <span className="text-[13.5px] text-muted-fg" data-pace="">{`At this pace: 100% ${dayTime(pace.at)}, ${pace.hours} h before reset.`}</span>}
           </div>
           <Bar label={`7-day window ${pct}%`} pct={pct} tone={l.tone} full={!!limit} projection={projected} className="h-3" />
@@ -113,7 +116,7 @@ function Hero({ subs, chain, now }) {
         {codex && <Secondary label="Codex 7d" w={codex.reading?.seven_day} tight={false} now={now} />}
         {others.map((s) => (
           <span key={s.name} className="text-muted-fg">
-            {`${s.email ?? s.label} · ${badgeText(s)} · 7d ${s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—'}`}
+            {`${s.email ?? s.label} · ${badgeText(s)} · 7d `}<Pct pct={s.reading?.seven_day?.pct} />
           </span>
         ))}
       </div>
@@ -128,8 +131,8 @@ function Secondary({ label, w, tight, now }) {
     <span className="inline-flex items-center gap-2">
       <span>{label}</span>
       <span className="w-[72px]"><Bar label={`${label} ${w.pct}%`} pct={w.pct} tone={l.tone} full={tight} /></span>
-      <b className="font-semibold tabular-nums">{w.pct}%</b>
-      <span className="text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
+      <b className="font-semibold"><Pct pct={w.pct} /></b>
+      <span className="min-w-26 text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
     </span>
   );
 }
@@ -309,7 +312,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
         drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
-        <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
+        <TopTickets read={costs} retry={refreshCosts} repos={repos}open={(name, key) => go(ticketPath(name, key))} />
         <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
         <Budgets read={costs} retry={refreshCosts} held={repoCount(snapshot)} />
       </div>

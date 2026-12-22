@@ -224,7 +224,7 @@ function Pill({ needs, count, broken, onClick }) {
     : `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
   const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
+  const body = <><span aria-hidden="true">◆</span><span key={n} data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -279,9 +279,11 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
 const ITEM = 'relative flex w-full items-center gap-[9px] rounded-md text-left whitespace-nowrap';
 const ON = 'bg-sidebar-accent font-medium before:absolute before:top-[7px] before:bottom-[7px] before:-left-2 before:w-0.5 before:rounded-sm before:bg-foreground';
 
+// Every count here is keyed by what it says: a right-aligned figure that changes its digits is drawn afresh,
+// where the same element would move and score as a layout shift.
 function Counts({ running, needs }) {
   return (
-    <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
+    <span key={`${needs} ${running}`} className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
       {needs > 0 && <span className="text-needs">◆ {needs}</span>}
       {running > 0 && <span className="text-run">● {running}</span>}
     </span>
@@ -389,7 +391,7 @@ function UsageFigure({ u, rail = false }) {
       </span>
     );
   }
-  return <span className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
+  return <span key={u.pct} className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
 }
 
 // While the server is down (`reach` set) the sidebar and rail show what was kept, at full contrast (the
@@ -412,7 +414,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         {s.icon && <span className="text-muted-fg"><Icon name={s.icon} /></span>}
         {s.label}
         {badge[s.id] > 0 && (
-          <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
+          <span key={badge[s.id]} className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
             {s.id === 'inbox' && broken && <span className="font-semibold text-fail" title="Production is broken">!</span>}
             <span className={BADGE_TONE[s.id] ?? 'text-muted-fg'} data-badge={s.id}>{BADGE_TEXT[s.id]?.(badge[s.id]) ?? badge[s.id]}</span>
           </span>

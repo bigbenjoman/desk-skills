@@ -132,10 +132,10 @@ function Hour({ label, value, onPick }) {
   );
 }
 
-function NotificationsSection({ get }) {
+// `repos` is the repo list and `held` how many rows hold its place until it is read, as the nav's do.
+function NotificationsSection({ repos, held }) {
   const { prefs, setPref } = usePrefsContext();
   const n = prefs.notifications;
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
   const [saved, save] = useSaved();
   const change = (id, next) => save(id, setPref('notifications', { ...n, ...next }));
   const flip = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
@@ -175,7 +175,8 @@ function NotificationsSection({ get }) {
         </div>
       </Group>
       <Group title="Mute a repo">
-        {repos.length === 0 && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
+        {Array.from({ length: held }, (_, i) => <div key={i} data-mute-held="" className="flex px-4 py-2.5"><Hold className="mt-px h-5 w-48" /></div>)}
+        {repos.length === 0 && !held && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
         {repos.map((r) => (
           <div key={r.slug} data-mute={r.slug} className="flex items-center gap-3 px-4 py-2.5">
             <Switch on={n.muted.includes(r.slug)} label={`Mute ${r.name}`} onFlip={() => change(`mute:${r.slug}`, { muted: flip(n.muted, r.slug) })} />
@@ -342,7 +343,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
   const s = sectionOf(path);
   const list = useRead(get, '/api/settings/repos');
   const repos = list.data ?? [];
-  // Until the list is read, a row's place is held for each repo the sidebar names, so Desk install stays put.
+  // Until the list is read, a row's place is held for each repo the sidebar names, so what is under it stays put.
   const held = list.data || list.failed ? 0 : repoCount(snapshot);
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
@@ -368,7 +369,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="max-w-160">
-          {s.id === 'notifications' && <NotificationsSection get={get} />}
+          {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} />}
           {s.id === 'app' && <AppSection />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
           {s.id === 'repo' && <RepoSection key={repo.slug} get={get} slug={repo.slug} name={repo.name} />}

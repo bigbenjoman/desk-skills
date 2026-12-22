@@ -171,7 +171,10 @@ describe('Usage: tokens by day and top tickets', () => {
     const tokensCard = screen.getByRole('region', { name: 'Tokens by day' });
     expect((await within(tokensCard).findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read. Try again");
     expect(document.querySelector('[data-tokens-total]')).toBeNull();
-    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+    // Top tickets keeps its place, with the error and none of the last window's tickets.
+    const top = screen.getByRole('region', { name: 'Top tickets by tokens' });
+    expect(within(top).getByRole('alert').textContent).toBe("The server didn't answer, so costs can't be read. Try again");
+    expect(document.querySelector('[data-top]')).toBeNull();
   });
 
   it('while the costs are read, each card under the usage holds its place in its own shape', async () => {
@@ -192,6 +195,8 @@ describe('Usage: tokens by day and top tickets', () => {
     const body = region('Top tickets by tokens').querySelector('[data-top-body]');
     expect(body.style.minHeight).toBe('20rem');
     expect(body.querySelector('[data-top-held]')).not.toBeNull();
+    // By caller: a body as tall as its seven callers, `other` among them, though the answer names six.
+    expect(region('By caller').querySelector('[data-caller-body]').style.minHeight).toBe('14rem');
     // Budgets: one row for each repo the snapshot names, with a batch or without, counted once.
     expect(holds('Budgets')).toHaveLength(2);
     await act(async () => { answer(); });
@@ -201,6 +206,7 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(body.style.minHeight).toBe('20rem');
     expect(document.querySelector('[data-top-held]')).toBeNull();
     expect(body.querySelectorAll('[data-top]')).toHaveLength(3);
+    expect(region('By caller').querySelectorAll('[data-caller]')).toHaveLength(6);
     expect(region('Tokens by day').querySelector('.desk-hold')).toBeNull();
     expect(region('Budgets').querySelector('.desk-hold')).toBeNull();
   });
@@ -208,7 +214,9 @@ describe('Usage: tokens by day and top tickets', () => {
   it('AC6: with no worker finished since the token log began, the chart says so', async () => {
     openUsage({ empty: true });
     expect((await screen.findByText(NO_HISTORY)).textContent).toBe('Token history starts once workers finish. None have since desk was updated.');
-    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+    const top = screen.getByRole('region', { name: 'Top tickets by tokens' });
+    expect(within(top).getByText('No ticket in this window.')).toBeTruthy();
+    expect(top.querySelector('[data-top-body]').style.minHeight).toBe('20rem');
   });
 });
 

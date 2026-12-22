@@ -115,6 +115,15 @@ describe('the title bar, sidebar and status bar', () => {
     expect(s.get.mock.calls.length).toBe(reads);
   });
 
+  it('DS-1851 AC3 a count that changes is drawn afresh, never the same element with new digits, which would score as a layout shift', async () => {
+    const s = await open();
+    const counts = () => [document.querySelector('[data-count="needs"]'), document.querySelector('[data-badge="inbox"]')];
+    const before = counts();
+    s.send('home', { ...fixture(), needs_you: { count: 4, put_off: 0, oldest_at: null } });
+    expect(counts().map((e) => e.textContent)).toEqual(['4', '4']);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
+  });
+
   it('DS-1727 AC8 once the Inbox list is held, the pill and the Inbox badge count it, marked ◌ while the snapshot\'s count has moved from it', async () => {
     const s = await open();
     s.send('inbox', { at: AT, count: 27, needs_you: 25 });

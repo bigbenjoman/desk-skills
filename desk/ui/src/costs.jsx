@@ -252,6 +252,11 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   );
 }
 
+// A card of table rows, 2rem each, keeps the height of the most rows the server lists, read or not and
+// however few it lists, so the cards under it stay put. RowsHold is its body while unread, less its padding.
+const rowsTall = (rows) => ({ minHeight: `${rows * 2}rem` });
+const RowsHold = ({ rows }) => <Hold className="block w-full" style={{ height: `${rows * 2 - 2}rem` }} />;
+
 // The window's tokens by caller, every repo's, with each caller's cache hit and share of the total.
 export function ByCaller({ read, days, retry }) {
   return (
@@ -260,7 +265,8 @@ export function ByCaller({ read, days, retry }) {
         <h2 id="by-caller" className="text-[13px] font-semibold">By caller</h2>
         <span className="text-[12.5px] text-muted-fg">{`· last ${days} days · all repos`}</span>
       </div>
-      {!read ? <div className="p-4"><Skeleton h="h-40" /></div>
+      <div data-caller-body="" style={rowsTall(CALLER_SERIES.length)}>
+      {!read ? <div className="p-4"><RowsHold rows={CALLER_SERIES.length} /></div>
         : !read.callers ? <div className="p-4"><Failed retry={retry}>{read.error ?? "The callers can't be read."}</Failed></div>
           : (
             <table className="w-full text-[12.5px]">
@@ -285,6 +291,7 @@ export function ByCaller({ read, days, retry }) {
               </tbody>
             </table>
           )}
+      </div>
     </section>
   );
 }
@@ -296,21 +303,22 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
 // Until the costs are read, a row's place is held for each of the `held` repos the snapshot names.
-// Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is.
-const BUDGET_ROW = 'min-h-[calc(1lh+0.625rem)]';
+// Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is. It
+// is a style, not a class: theme.css's own min-height on a hold wins over a class's.
+const BUDGET_ROW = { minHeight: 'calc(1lh + 0.625rem)' };
 export function Budgets({ read, retry, held = 0 }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
       <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
-        {!read ? (held ? Array.from({ length: held }, (_, i) => <Hold key={i} className={`${BUDGET_ROW} w-full`} />) : <Skeleton h="h-16" />)
+        {!read ? (held ? Array.from({ length: held }, (_, i) => <Hold key={i} className="w-full" style={BUDGET_ROW} />) : <Skeleton h="h-16" />)
           : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {
-                if (b.error) return <p key={b.slug} data-budget={b.name} className={`m-0 ${BUDGET_ROW}`}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
-                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className={`m-0 ${BUDGET_ROW}`}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
+                if (b.error) return <p key={b.slug} data-budget={b.name} className="m-0" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
+                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className="m-0" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
                 const tone = level(b.used, false).tone;
                 return (
                   <div key={b.slug} data-budget={b.name} className="flex flex-col gap-1">
@@ -331,18 +339,17 @@ export function Budgets({ read, retry, held = 0 }) {
 
 // The window's tickets by tokens, highest first; one with an unrecorded run reads unknown. A key opens
 // its ticket page only where the server found it in a batch (`open`), so an archived one never 404s.
-// Its body is always as tall as TOP_ROWS rows of 2rem, the most the server lists, read or not and
-// however few it lists, so the cards under it stay put.
+// The server lists at most TOP_ROWS, and with none, or no answer, the card stays and says so.
 const TOP_ROWS = 10;
-export function TopTickets({ read, repos, open }) {
+export function TopTickets({ read, repos, open, retry }) {
   const top = read?.tokens?.top;
-  if (read && (!top || read.tokens.empty)) return null;
   const repoOf = (slug) => repos.find((r) => r.slug === slug) ?? null;
   return (
     <section aria-labelledby="top-tickets" className="rounded-lg border border-border">
       <h2 id="top-tickets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Top tickets by tokens</h2>
-      <div data-top-body="" style={{ minHeight: `${TOP_ROWS * 2}rem` }}>
-      {!read ? <div className="p-4" data-top-held=""><Hold className="w-full" style={{ height: `${TOP_ROWS * 2 - 2}rem` }} /></div>
+      <div data-top-body="" style={rowsTall(TOP_ROWS)}>
+      {!read ? <div className="p-4" data-top-held=""><RowsHold rows={TOP_ROWS} /></div>
+        : !top ? <div className="p-4"><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></div>
         : !top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
         <table className="w-full text-[12.5px]">
           <tbody>

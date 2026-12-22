@@ -292,7 +292,7 @@ function Tile({ w, log, now, open, get, held, stopped }) {
         {held ? <span className="text-needs" aria-label="held">◆ held</span> : <span className="text-run" aria-label="running">●</span>}
         <span className="font-mono font-semibold">{w.key}</span>
         <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
-        <span className="grow" />
+        {/* The stage ends the line, so a longer or shorter one moves nothing. */}
         <Mini label={label} />
         <span className="text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
       </div>
@@ -316,10 +316,10 @@ function Tile({ w, log, now, open, get, held, stopped }) {
         </div>
       ) : (
         <div className="flex items-center gap-1.5 text-xs">
-          <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
-          <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
-          {modelLine(w, log) && <span className="truncate text-muted-fg">· {modelLine(w, log)}</span>}
-          <span className="grow" />
+          <span className="size-[7px] shrink-0 rounded-full bg-done" aria-hidden="true" />
+          {/* As wide as "last activity 1440 min ago", so a newer time leaves the model where it is. */}
+          <span className="min-w-36 shrink-0 whitespace-nowrap text-done tabular-nums">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
+          <span className="min-w-0 grow truncate text-muted-fg">{modelLine(w, log) && <>· {modelLine(w, log)}</>}</span>
           {canStop && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
           <button type="button" className={GHOST} onClick={open}>Open</button>
         </div>
