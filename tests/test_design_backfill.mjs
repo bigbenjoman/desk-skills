@@ -206,7 +206,7 @@ t('a label repeated outside the Design section, or with two values, does not par
 // A comment that fails after the edit: the ask carries its text, since a rerun has nothing left to repair.
 const jc = fakeJira({ 'DS-115': { description: `Size: S\n${RECORDED.description}` } });
 const rc = await run({ designs: [design('CMT', { tickets: [{ key: 'DS-115', boards: [] }] })], jira: { ...jc, comment: () => { throw new Error('desk-jira comment failed (503)'); } } });
-t('AC2: a failed comment names the text to post and that the removal went on', `${rc.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${rc.failed[0]?.why.includes('the removal of a line went on before it')}`, 'true true');
+t('AC2: a failed comment names the text to post and that the removal went on', `${rc.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${rc.failed[0]?.why.endsWith('; the removal of a line, the Claude Design link and a line naming refs/desk/designs/CMT went on before it')}`, 'true true');
 
 // A read-back that fails after the edit: the lines are gone, so the ask still carries the comment's text.
 const jr = fakeJira({ 'DS-116': { description: `Size: S\n${RECORDED.description}` } });
