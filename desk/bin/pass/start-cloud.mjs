@@ -30,20 +30,35 @@ import {
   writerId,
 } from '../cloud-worker.mjs';
 import {
+  canonicalUrl,
+  claudeDesignLinks,
+  copiesOf,
+  designDir as deskDesignDir,
+  designSection,
+  plainText,
+  refsFor,
+  trackedIn,
+  tracksOn,
+  usesNoBoard,
+} from '../desk-design.mjs';
+import {
   branchCommits,
   readHandoff,
   renderHandoff,
 } from '../handoff.mjs';
+import { readInstalled } from '../installed.mjs';
+import { lfsInUse } from '../lfs.mjs';
 import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
-import { canonicalUrl, claudeDesignLinks, copiesOf, designDir as deskDesignDir, designSection, plainText, refsFor, trackedIn, tracksOn, usesNoBoard } from '../desk-design.mjs';
-import { lfsInUse } from '../lfs.mjs';
+import {
+  UNOBSERVED,
+  launchAttempt,
+} from '../model-router-evidence.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
-import { readInstalled } from '../installed.mjs';
 import {
   toHandoff,
   toResume,
@@ -66,7 +81,10 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join, posix } from 'node:path';
+import {
+  join,
+  posix,
+} from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
@@ -266,6 +284,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   let handedOn = null;
   if (handoff) {
     const { stage, refused } = handoffStart(t);
+    if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return; }
     if (refused) { q('set', t.key, 'handoff=null'); q('park', t.key, refused); report.parked.push(`${t.key}: ${refused}`); return; }
     handedOn = renderHandoff({ key: t.key, stage, data: readHandoff(STATE, t.key).data, branch: t.branch, worktree: 'origin', base: `origin/${DEFAULT_BRANCH}`,
       commits: branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`), pr: null });
@@ -324,7 +343,11 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
       desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+  // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs): no init event of a
+  // cloud session reaches this computer, so the model it ran on is unobserved.
+  const launch = launchAttempt(STATE, t, { kind: f ? 'fix' : handoff ? 'resumed' : 'fresh', path: 'cloud', configured: '', drawn: '', effective: UNOBSERVED });
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
+  launch.end(s.error ? 'spawn_refused' : 'spawned', { pick, session: s.error ? null : s.session });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     // The CLI refused the repo's environment: never started without it. This ticket runs here, and so does

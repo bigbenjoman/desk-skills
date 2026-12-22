@@ -1,14 +1,28 @@
 // suite: handback and requeue re-point a ticket to its open PR's branch (queue.mjs handback and requeue, handoff.mjs repointToPr)
 // layer: L2
-// covers: desk/bin/handoff.mjs desk/bin/queue.mjs
+// covers: desk/bin/handoff.mjs desk/bin/queue.mjs desk/bin/fix-tries.mjs
 // Each case is a throwaway origin and worktree, a queue under a throwaway DESK_HOME, and a fake gh whose
 // `pr list` answers with $T/prs.json. Nothing touches your real ~/.claude, state or GitHub.
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
+import {
+  landAtHandoff,
+  rebuildPush,
+} from '../desk/bin/fix-tries.mjs';
 import { handoffTarget } from '../desk/bin/handoff.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -270,6 +284,64 @@ const rr6 = spawnSync(process.execPath, [join(BIN, 'queue.mjs'), 'reject', 'K-1'
 const brief6 = readFileSync(join(state, 'briefings', 'K-1.md'), 'utf8').split('acceptance specs back: cover the refund path').pop();
 t('reject re-points as requeue does', `${rr6.status} ${queued().branch} ${git(rq6, 'branch', '--show-current')}`, '0 task/K-1-pr task/K-1-pr');
 t('reject\'s note names the PR\'s branch, not the old one', `${brief6.includes('PR #861 on task/K-1-pr stays open')} ${brief6.includes('task/K-1-old')}`, 'true false');
+
+// A rebuild try's worker hands off with its worktree on rebuild-2872-4, a commit past the PR's head.
+// `land` stands in for pass.mjs landRebuild: 'landed' resets and drops as it does, else it says `outcome`.
+const BR = 'task/K-1-pr';
+function rebuilt(branch = 'rebuild-2872-4') {
+  const wt = fixture({ queued: false });
+  git(wt, 'checkout', '-q', '-b', BR);
+  const head = git(wt, 'rev-parse', 'HEAD');
+  git(wt, 'checkout', '-q', '-b', branch, 'origin/main');
+  commit(wt, 'the rebuild');
+  return { wt, head, tip: git(wt, 'rev-parse', 'HEAD') };
+}
+function handOff(tk, outcome = 'landed') {
+  const rec = { set: [], said: [], landings: 0 };
+  const land = (to) => {
+    rec.landings++;
+    if (outcome !== 'landed') { to.said(outcome, `${tk.key}: its rebuild try 4 on PR #2872 was not pushed to the PR: ${outcome === 'slot' ? 'its preview slot is busy; the next pass tries again' : 'config §3 git-force-with-lease is "ask", so the pass may not force-push it'}`); return outcome === 'slot'; }
+    const p = rebuildPush(tk);
+    git(tk.worktree, ...p.reset); git(tk.worktree, ...p.drop);
+    to.done(`${tk.key}: rebuild try 4 on PR #2872: the rebuild was force-pushed with lease to ${tk.branch}`);
+    return false;
+  };
+  const got = handoffTarget({ worktree: tk.worktree, branch: tk.branch, land: (on) => landAtHandoff(tk, on, { land, set: (f) => rec.set.push(f), say: (l) => rec.said.push(l), at: '2026-12-21T17:20:00Z' }) });
+  return { got, rec };
+}
+const rebuildTicket = (wt, head, fix = {}) => ({ key: 'DS-1821', worktree: wt, branch: BR, fix: { kind: 'conflict', at: 'T0', escalate: 'rebuild', pr: 2872, try: 4, head, ...fix }, fix_tries: [{ kind: 'conflict', at: 'T0' }] });
+{
+  const { wt, head, tip } = rebuilt();
+  t('DS-1853 AC3 before the fix, a hand-off from the rebuild branch is refused for its branch', handoffTarget({ worktree: wt, branch: BR }), `its worktree ${wt} is on rebuild-2872-4, not its branch ${BR}`);
+  const tk = rebuildTicket(wt, head);
+  const { got, rec } = handOff(tk);
+  t('DS-1853 AC1 AC3 the hand-off from rebuild-2872-4 is not refused', got, null);
+  t('DS-1853 AC1 the rebuild is landed: the worktree is on the PR\'s branch, at the rebuild', `${git(wt, 'branch', '--show-current')} ${git(wt, 'rev-parse', 'HEAD') === tip}`, `${BR} true`);
+  t('DS-1853 AC1 and the try is finished, as a finished try\'s landing finishes it', JSON.stringify(rec.set), JSON.stringify([['fix.finished=2026-12-21T17:20:00Z', 'fix_tries=[{"kind":"conflict","at":"T0","finished":"2026-12-21T17:20:00Z"}]']]));
+  t('DS-1853 AC1 on the ticket the pass goes on with too', tk.fix.finished, '2026-12-21T17:20:00Z');
+  t('DS-1853 AC1 the report says it landed at the hand-off', rec.said[0], `DS-1821: rebuild try 4 on PR #2872: the rebuild was force-pushed with lease to ${BR}, as its worker handed off from rebuild-2872-4: the try is finished, and the hand-off goes on from ${BR}`);
+}
+{
+  const { wt, head } = rebuilt('scratch');
+  const { got, rec } = handOff(rebuildTicket(wt, head));
+  t('DS-1853 AC2 a worktree on another branch is still refused, as now', got, `its worktree ${wt} is on scratch, not its branch ${BR}`);
+  t('DS-1853 AC2 and nothing is landed from it', `${rec.landings} ${rec.set.length}`, '0 0');
+}
+{
+  const { wt, head } = rebuilt();
+  const { got, rec } = handOff(rebuildTicket(wt, head, { finished: 'T1' }));
+  t('DS-1853 AC2 a finished try\'s rebuild branch is not its current one: refused, nothing landed', `${got} ${rec.landings}`, `its worktree ${wt} is on rebuild-2872-4, not its branch ${BR} 0`);
+  const other = handOff(rebuildTicket(wt, head, { try: 3 }));
+  t('DS-1853 AC2 nor is another try\'s', `${other.got} ${other.rec.landings}`, `its worktree ${wt} is on rebuild-2872-4, not its branch ${BR} 0`);
+}
+{
+  const { wt, head } = rebuilt();
+  const { got, rec } = handOff(rebuildTicket(wt, head), 'grant');
+  t('DS-1853 a landing refused is refused with its reason, the try left open', got, `its worktree is on rebuild-2872-4, the rebuild branch of its unfinished fix try on PR #2872, which was not landed on ${BR} (its rebuild try 4 on PR #2872 was not pushed to the PR: config §3 git-force-with-lease is "ask", so the pass may not force-push it)`);
+  t('DS-1853 and the worktree is left where it was', `${git(wt, 'branch', '--show-current')} ${rec.set.length}`, 'rebuild-2872-4 0');
+  const wait = handOff(rebuildTicket(wt, head), 'slot');
+  t('DS-1853 a landing left to retry waits rather than refuses', `${wait.got?.cause} ${/which was not landed on .*its preview slot is busy/.test(wait.got?.wait)}`, 'slot true');
+}
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

@@ -124,7 +124,10 @@ Screenshots a worker saved in its briefed directory (`<state>/images/<TICKET>/`)
 `AUTOPILOT_IMAGES:` are still uploaded where §3 `pr-images` is `yes`: a finished round with no marker
 uploads that directory while the PR body still has a `_drag <file>_` cell naming one of its files,
 and a draft whose cells all have files there, with no upload tried (`images_uploaded` unset or
-`none`), is uploaded by the undraft step (`undraft.mjs` `cellCall` `upload`). After a `true` or
+`none`), is uploaded by the undraft step (`undraft.mjs` `cellCall` `upload`). A ticket parked after
+its worker opened its PR is uploaded the same way, from that directory, by a later pass's crashed
+uploads step (`desk/bin/pass/crashed-uploads.mjs`), while the PR body still has a cell naming one of its
+files and no upload is recorded. After a `true` or
 `partial` upload it is not: those assets already exist on GitHub, and the uploader sends the whole
 directory, so the cells left are the person's. To put them in by hand:
 `node ~/.claude/desk/bin/upload-images.mjs <pr> <state>/images/<TICKET>`. Once no open PR names the

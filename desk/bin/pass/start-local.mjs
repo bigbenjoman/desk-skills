@@ -53,6 +53,7 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
+import { launchAttempt } from '../model-router-evidence.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -452,6 +453,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
+  if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return undefined; }
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.
@@ -481,23 +483,27 @@ export async function spawnHandoff(ctx, t, pick) {
   const base = drawn?.base ?? (text ? models.text : tierBase);
   const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env, ...(text || drawn ? { AUTOPILOT_TEXT_STEP: '1' } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
+  // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
+  const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path: 'handoff', configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
   // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
-  if (started.wait) { ctx.heldBy(t.key, started.wait); return undefined; }
+  if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return undefined; }
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
   if (pre.failure) {
+    ended('preflight_failed');
     logPreflight(t.key, pre.cost);
     // An environment outage (pass/env-outage.mjs): the handoff is kept, to start from its stage once a probe start succeeds.
     if (ctx.envOutage(t.key, { pre, stage: handedTo })) return undefined;
     return fail(`preflight failed —\n${pre.failure}`);
   }
   const memWhy = memHeld(t.key);
-  if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
+  if (memWhy) { ended('memory_held'); logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
   const sid = E.uuid();
   const port = await freePort(t);
   const recorded = recordUnlessTalk(t.key, t.worktree, () => {
@@ -508,12 +514,13 @@ export async function spawnHandoff(ctx, t, pick) {
     `no Stage ${stage} session was started; the handoff waits for the next pass`);
   });
   if (recorded === 'held') logPreflight(t.key, pre.cost);
-  if (recorded !== true) return undefined;
+  if (recorded !== true) { ended('not_recorded'); return undefined; }
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_START_STAGE: stage, AUTOPILOT_ATTEMPT: launch.attempt, ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const spawnRefused = spawnRefusal(spawned.out);
+  ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);
   if (spawnRefused) return fail(spawnRefused);
   leaseToWorker(t.key, port, spawned.out);
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);

@@ -15,6 +15,7 @@ import {
   keptHold,
 } from '../failure-class.mjs';
 import {
+  REPEAT_STOP,
   acceptedGaps,
   adoptedCall,
   awaitsAcceptance,
@@ -22,11 +23,14 @@ import {
   feedbackReply,
   personGapsIn,
   queuedSince,
+  repeatStopMode,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
 import { recordWait } from '../levers-trips.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { ticketStarts, ticketTries } from '../rework.mjs';
+import { workerLogs } from '../worker-cost.mjs';
 import {
   THREADS_QUERY,
   cachedThreads,
@@ -58,6 +62,8 @@ import {
   updateBranch,
 } from './undraft-run.mjs';
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
@@ -112,7 +118,8 @@ export function recordPosted(ctx, t, s, payload) {
 export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const { E } = ctx;
   const n = s.pr;
-  const { baseMerge, behind } = ctx.baseMoves(t, s.head);
+  const moves = ctx.baseMoves(t, s.head);
+  const { baseMerge, behind } = moves;
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -130,6 +137,9 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     waived: (names) => ctx.waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(ctx, t.branch)),
     baseAt: () => ctx.baseReader.baseAtOf(s.head),
+    // A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf), under config §3b.
+    repeatStop: repeatStopMode(E.configValue(REPEAT_STOP)),
+    ownOnly: (from) => !!moves.ownOnly?.(from),
     ...ctx.baseReads(s.head),
   };
   return {
@@ -296,7 +306,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (c.call === 'stuck') {
     if (c.waiver?.length && ctx.addWaiverLabel(t, n, head, c.waiver)) return;
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
-    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
+    // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
+    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
     if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
@@ -345,4 +356,22 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
+}
+
+// What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a
+// try: each matched start's dollars and those of the starts that carried it on. -> dollars, or null where
+// no try was matched to a start, any of those starts' cost was not recorded (ticketStarts `known`), or the
+// logs cannot be read.
+export function triesUsd(state, t) {
+  try { return matchedUsd(ticketTries(ticketStarts(workerLogs(state, t.key)), t)); } catch { return null; }
+}
+export const matchedUsd = (matched) => {
+  const starts = matched.flatMap((m) => [m.start, ...m.carried]);
+  return starts.length && starts.every((s) => s.known) ? starts.reduce((n, s) => n + s.cost, 0) : null;
+};
+// A repeated fix try (fix-tries.mjs repeatOf), one line each in fix-repeat.jsonl: what the comparison of
+// report mode against on reads.
+export const REPEAT_LOG = 'fix-repeat.jsonl';
+export function logRepeat(state, entry) {
+  try { appendFileSync(join(state, REPEAT_LOG), `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its report line is still said */ }
 }

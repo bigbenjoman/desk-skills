@@ -628,6 +628,15 @@ export function loginAccount(l, email = folderEmail(l)) {
   const e = emailKey(email) ?? (l.tool === 'claude' ? emailKey(l.account) : null);
   return e ? { key: e, email: e, unknown: false, label: e } : { key: `${l.tool}:${l.dir}`, email: null, unknown: true, label: `${l.name} (${ACCOUNT_UNKNOWN})` };
 }
+// The account a usage ledger line's login spends (loginAccount's key): the line's own, else its login's
+// (`accountOfLogin(name)`), else the login standing as its own account.  -> { key, label }
+export function lineAccount(l, accountOfLogin = () => null) {
+  const e = emailKey(l?.account);
+  if (e) return { key: e, label: e };
+  const name = l?.login ?? 'default';
+  const k = l?.login ? accountOfLogin(l.login) : null;
+  return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (${ACCOUNT_UNKNOWN})` };
+}
 // Whether logins `a` and `b` spend one account's limits: one folder, or two loginAccount reads as one
 // account (a login whose account cannot be read shares it with no other folder).
 export const sameAccount = (a, b) => !!a && !!b && (a.dir === b.dir || loginAccount(a).key === loginAccount(b).key);

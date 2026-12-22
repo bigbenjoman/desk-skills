@@ -39,6 +39,7 @@ import {
   handoffPath,
   workerResumePath,
 } from '../handoff.mjs';
+import { launchAttempt } from '../model-router-evidence.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
@@ -202,17 +203,20 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
+  // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
+  const launch = launchAttempt(STATE, { key }, { kind: 'fix', path: 'base_fix', configured: model, drawn: model, on: !DRY });
   // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
-  if (goWaitWhy(ctx, pick)) { unstart(); return; }
+  if (goWaitWhy(ctx, pick)) { launch.end('usage_limit', { preflight: null, pick }); unstart(); return; }
   const pre = preflight(ctx, key, wt, workerEnv);
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
+  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
-  if (pre.failure && ctx.envOutage(key, { pre })) { unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
-  if (pre.failure) { logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
+  if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
+  if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
   // No room under the memory ceiling: no try is spent, as at the usage limit, and the next pass looks again.
   const memWhy = memHeld(key);
-  if (memWhy) { unstart(); logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; the ${tryWhat(fix)} try waits for the next pass`); waited(memWhy); return; }
+  if (memWhy) { ended('memory_held'); unstart(); logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; the ${tryWhat(fix)} try waits for the next pass`); waited(memWhy); return; }
   const sid = E.uuid();
   const port = await freePort();
   E.rotateRound(key);
@@ -221,9 +225,10 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx) },
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx), AUTOPILOT_ATTEMPT: launch.attempt },
   });
   const refused = spawnRefusal(spawned.out);
+  ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);
   made[made.length - 1].session = sid;

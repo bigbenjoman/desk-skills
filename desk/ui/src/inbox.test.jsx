@@ -74,7 +74,7 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     await waitFor(() => expect(detail()).not.toBeNull());
     expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
     expect(within(detail()).getAllByText('SV-4003').length).toBeGreaterThan(0);
-    expect(row('SV-4003').getAttribute('aria-selected')).toBe('true');
+    expect(row('SV-4003').getAttribute('aria-current')).toBe('true');
   });
 
   it('an item the popover lists that this window has not read yet is read again, then opened', async () => {
@@ -89,7 +89,7 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
     rerender(<Inbox get={s.get} snapshot={snapshot()} go={go} path={`/inbox/${encodeURIComponent(red.id)}`} />);
     expect(await screen.findByRole('article', { name: 'main detail' })).toBeTruthy();
     expect(s.calls.length).toBe(reads + 1);
-    expect(row('main').getAttribute('aria-selected')).toBe('true');
+    expect(row('main').getAttribute('aria-current')).toBe('true');
   });
 });
 
@@ -121,11 +121,24 @@ describe('the Inbox list', () => {
   it('AC8 a production-broken park is pinned in a red group at the top, and the detail opens on it', async () => {
     const broken = item('SV-4021', 'studia-web', 0.25, { question: 'PRODUCTION BROKEN: course player 500s for every SCORM 1.2 package', production_broken: true });
     await open({ list: listOf([broken, ...ITEMS.slice(0, 3)]) });
-    const list = screen.getByRole('listbox', { name: 'Needs you' });
+    const list = screen.getByRole('list', { name: 'Needs you' });
     expect(list.firstChild.textContent).toBe('!Production broken · 1');
     expect(rows()[0].dataset.item).toBe(broken.id);
     expect(rows()[0].className).toContain('bg-fail-bg');
     expect(await screen.findByRole('article', { name: 'SV-4021 detail' })).toBeTruthy();
+  });
+
+  it('DS-1845 AC3 every row is a button named with its key and the first line of its need, and pressing one by name opens it', async () => {
+    const multi = item('SV-4100', 'studia-web', 2, { question: 'Which payload?\nThe worker found two.' });
+    await open({ list: listOf([multi, ...ITEMS]) });
+    expect(rows()).toHaveLength(ITEMS.length + 1);
+    for (const r of rows()) {
+      const i = [multi, ...ITEMS].find((x) => x.id === r.dataset.item);
+      expect([r.getAttribute('role'), r.getAttribute('aria-label')]).toEqual(['button', `${i.ticket}: ${i.question.split('\n')[0]}`]);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'SV-4100: Which payload?' }));
+    expect(await screen.findByRole('article', { name: 'SV-4100 detail' })).toBeTruthy();
+    expect(row('SV-4100').getAttribute('aria-current')).toBe('true');
   });
 
   it('DS-736 AC2 a clicked notification\'s route opens on that ticket\'s item, then the path goes back to /inbox', async () => {
@@ -134,7 +147,7 @@ describe('the Inbox list', () => {
     window.innerWidth = 1440;
     render(<Inbox get={s.get} snapshot={snapshot()} go={go} path="/inbox/studia__studia-web/SV-4007/parked" />);
     expect(await screen.findByRole('article', { name: 'SV-4007 detail' })).toBeTruthy();
-    expect(row('SV-4007').getAttribute('aria-selected')).toBe('true');
+    expect(row('SV-4007').getAttribute('aria-current')).toBe('true');
     expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
@@ -601,9 +614,15 @@ describe('drop, in two steps', () => {
     fireEvent.click(within(detail().querySelector('[data-confirm]')).getByRole('button', { name: 'Drop SV-3957' }));
     await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3957/record', body: { action: 'drop', batch: 'studia-web' } }]));
     expect(within(detail()).getByText('Dropping SV-3957…')).toBeTruthy();
-    await act(async () => { finish(json({ exit: 0, stdout: 'studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.\n', stderr: '' })); });
-    const at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-    const done = await waitFor(() => { const n = detail().querySelector('[data-recorded]'); expect(n).toBeTruthy(); return n; });
+    // The clock stands still from here, so the minute stamped on the drop is the one read below.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let done;
+    let at;
+    try {
+      await act(async () => { finish(json({ exit: 0, stdout: 'studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.\n', stderr: '' })); });
+      at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      done = await waitFor(() => { const n = detail().querySelector('[data-recorded]'); expect(n).toBeTruthy(); return n; });
+    } finally { vi.useRealTimers(); }
     expect(within(done).getByText(`Dropped SV-3957 at ${at}. Its worktree was removed. /desk-admit brings it back.`)).toBeTruthy();
     expect(done.querySelector('[data-record-line]').textContent).toBe('studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.');
     expect(within(detail()).queryByRole('button', { name: /undo/i })).toBeNull();
@@ -648,7 +667,7 @@ describe('a group with one cause', () => {
   const GROUP = PRS.map((k, n) => member(k, n));
   const openGroup = async (s, n = 9) => {
     await open({ s });
-    fireEvent.click(screen.getByRole('button', { name: `Apply to all ${n}` }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Apply to all ${n}: `) }));
     return within(detail());
   };
 
@@ -659,7 +678,7 @@ describe('a group with one cause', () => {
     expect(g.textContent).toContain('Review gate needs an agent-pullbot review · 9 PRs · studia-web · oldest 1d 0h');
     // Nine members: folded by default, so the list shows the group row and not its rows.
     expect(row('SV-3960')).toBeUndefined();
-    fireEvent.click(screen.getByRole('button', { name: 'Apply to all 9' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply to all 9: Review gate needs an agent-pullbot review' }));
     const d = within(detail());
     expect(detail().querySelector('[data-question]').textContent).toBe('Review gate needs an agent-pullbot review');
     const boxes = d.getAllByRole('checkbox');
@@ -671,7 +690,7 @@ describe('a group with one cause', () => {
   it('a group of five or fewer is open in the list, its members indented under it', async () => {
     await open({ list: listOf([...GROUP.slice(0, 3), ...ITEMS.slice(0, 2)]) });
     expect(row('SV-3960').className).toContain('pl-[46px]');
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse the group' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse the group: Review gate needs an agent-pullbot review' }));
     expect(row('SV-3960')).toBeUndefined();
   });
 
@@ -742,7 +761,7 @@ describe('a group with one cause', () => {
     window.innerWidth = 1440;
     const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
     await waitFor(() => expect(document.querySelector('[data-skeleton]')).toBeNull());
-    fireEvent.click(await screen.findByRole('button', { name: 'Apply to all 2' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Apply to all 2: / }));
     fireEvent.click(within(detail()).getByRole('radio', { name: /^resume/ }));
     const typed = 'Post the review, then merge.';
     fireEvent.change(within(detail()).getByRole('textbox'), { target: { value: typed } });
@@ -834,10 +853,14 @@ describe('put off and taken back', () => {
     expect(within(toast).getByRole('button', { name: 'Undo (⌘Z)' })).toBeTruthy();
     expect(row('SV-3957')).toBeUndefined();
     expect(toast.querySelector('span[aria-hidden]').style.transitionDuration).toBe('10000ms');
-    // The toast's own timer is the one 10 s long; when it fires, the toast goes.
-    const ends = timers.mock.calls.filter(([, ms]) => ms === 10_000);
+    // The toast's own timer is the one 10 s long; when it fires, the toast goes. It is set in an
+    // effect that can run after the toast is painted, so wait for it.
+    const ends = await waitFor(() => {
+      const e = timers.mock.calls.filter(([, ms]) => ms === 10_000);
+      expect(e.length).toBeGreaterThan(0);
+      return e;
+    });
     timers.mockRestore();
-    expect(ends.length).toBeGreaterThan(0);
     act(() => { ends.at(-1)[0](); });
     expect(document.querySelector('[data-toast]')).toBeNull();
   });
@@ -1122,7 +1145,7 @@ describe('a grant for a whole batch', () => {
   const openGrant = async (more = {}) => {
     const s = await open({ list: listOf(GREENS, { grants, ...more }) });
     // Nine greens share one cause, so they fold into one group row: open it to reach SV-3950's own row.
-    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Expand the group: / }));
     fireEvent.click(row('SV-3950'));
     fireEvent.click(radio(/^grant merging for this batch/));
     const b = button(/^Grant merging for this batch…/);
@@ -1162,7 +1185,7 @@ describe('a grant for a whole batch', () => {
 
   it('a green PR in a batch whose merge no grant would allow offers no grant', async () => {
     await open({ list: listOf(GREENS, { grants: { 'studia-web': { merge: 'off' } } }) });
-    fireEvent.click(screen.getByRole('button', { name: 'Expand the group' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Expand the group: / }));
     fireEvent.click(row('SV-3950'));
     expect(within(detail()).queryByRole('radio', { name: /^grant merging/ })).toBeNull();
   });
@@ -1313,12 +1336,12 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     const { rerender } = render(<Inbox get={s.get} snapshot={snapshot()} />);
     await waitFor(() => expect(rows().length).toBe(25));
     const drawn = rows().map((r) => r.dataset.item);
-    fireEvent.mouseEnter(screen.getByRole('listbox'));
+    fireEvent.mouseEnter(screen.getByRole('list', { name: 'Needs you' }));
     s.list = listOf([...ITEMS].reverse(), { generated_at: at(10, 9).toISOString() });
     rerender(<Inbox get={s.get} snapshot={snapshot({ inbox: { at: at(10, 9).toISOString(), count: 25, needs_you: 25 } })} />);
     await waitFor(() => expect(screen.getByText(/^◌ As of 10:09/)).toBeTruthy());
     expect(rows().map((r) => r.dataset.item)).toEqual(drawn);
-    fireEvent.mouseLeave(screen.getByRole('listbox'));
+    fireEvent.mouseLeave(screen.getByRole('list', { name: 'Needs you' }));
     expect(rows().map((r) => r.dataset.item)).toEqual([...drawn].reverse());
   });
 
@@ -1349,12 +1372,12 @@ describe('the Inbox served from a held list (DS-1727)', () => {
     await sendResume(s);
     fireEvent.click(row('DS-651'));
     await act(async () => { exit(json({ exit: 1, stdout: '', stderr: 'needs-you: the queue is locked' }, 500)); });
-    expect(row('DS-651').getAttribute('aria-selected')).toBe('true');
+    expect(row('DS-651').getAttribute('aria-current')).toBe('true');
     expect(screen.getByRole('article', { name: 'DS-651 detail' })).toBeTruthy();
     const notice = document.querySelector('[data-late-failure]');
     expect([notice.getAttribute('role'), notice.textContent]).toEqual(['status', "×1 answer didn't go through ·Review"]);
     fireEvent.click(within(notice).getByRole('button', { name: 'Review' }));
-    expect(row('SV-3844').getAttribute('aria-selected')).toBe('true');
+    expect(row('SV-3844').getAttribute('aria-current')).toBe('true');
     expect(detail().querySelector('[data-outcome="failed"]')).toBeTruthy();
     expect(document.querySelector('[data-late-failure]')).toBeNull();
   });

@@ -17,6 +17,7 @@ import {
   readSubscriptions,
   toolLogins,
 } from './logins.mjs';
+import { logListing } from './log-listings.mjs';
 import {
   markedLines,
   tailBytes,
@@ -28,9 +29,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readdirSync,
   realpathSync,
-  statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import {
@@ -106,35 +105,27 @@ export function logText(path, size, whole = false) {
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-// A log's reading, kept while its size and modified time hold, for the PARSED_MAX logs read last. A
-// plain log whose tail holds none is scanned for it a chunk at a time, never read whole.
+// A log's reading, kept while its size, modified time and inode hold, for the PARSED_MAX logs read last.
+// A plain log whose tail holds none is scanned for it a chunk at a time, never read whole.
 const parsed = new Map();
 const PARSED_MAX = 512;
 function readingIn(path, st) {
   const had = parsed.get(path);
-  if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.reading;
+  if (had && had.size === st.size && had.mtimeMs === st.mtimeMs && had.ino === st.ino) return had.reading;
   let reading = lastReading(logText(path, st.size), st.mtimeMs);
   if (!reading && !path.endsWith('.zst') && st.size > TAIL_BYTES) {
     try { reading = lastReading(markedLines(path, '"rate_limits"').join('\n'), st.mtimeMs); } catch { /* unreadable: no reading */ }
   }
   parsed.delete(path);
   if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
-  parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, reading });
+  parsed.set(path, { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, reading });
   return reading;
 }
 
 // Every session log under a Codex login's folder, plain or compressed, with its stat.
 //   -> [{ path, st }], or null when the login has no sessions folder
 export function rolloutLogs(codexDir) {
-  const root = join(codexDir, 'sessions');
-  let names;
-  try { names = readdirSync(root, { recursive: true }).map(String).filter((n) => ROLLOUT.test(n)); } catch { return null; }
-  const logs = [];
-  for (const name of names) {
-    const path = join(root, name);
-    try { const st = statSync(path); if (st.isFile()) logs.push({ path, st }); } catch { /* gone */ }
-  }
-  return logs;
+  return logListing(join(codexDir, 'sessions'), { recursive: true })?.filter(({ path }) => ROLLOUT.test(path)) ?? null;
 }
 
 const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
@@ -223,16 +214,29 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 //   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
 export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() }) {
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  let log = null;
+  let log = null, tokens = null;
   try {
     const logs = sessionLogs(dir, wt, since).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
     const own = logs.filter(({ text }) => userPrompts(eventsOf(text)).includes(String(prompt).trim()));
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
+      const t = own.length === 1 ? codexTokens(own[0].text) : null;
+      if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
+}
+
+// The session's tokens by kind from its last token_count event's running total, in the shape the
+// Claude runs record: input_tokens includes the cached input, so uncached is the rest.
+export function codexTokens(text) {
+  let total = null;
+  for (const e of eventsOf(text)) if (e?.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
+  if (!total) return null;
+  const n = (v) => Number(v) || 0;
+  return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
+    output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
 }
 // A session log's name, the same once Codex has compressed it.
 export const rolloutName = (path) => basename(path).replace(/\.zst$/, '');
@@ -251,9 +255,11 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
-  const { ran, log, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
+  const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
   const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
+  if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
   say(`allowance ${allowanceWords(allowance)}`);
   let state = null, slug = null;
   try { state = stateDir(); } catch { /* unlogged: stderr still says it */ }
