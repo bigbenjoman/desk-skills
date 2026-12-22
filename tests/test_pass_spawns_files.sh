@@ -204,7 +204,7 @@ q init ftr; q set-batch concurrency=6
 ftr(){ q add "FT-$1"; q set "FT-$1" state=triaged lane=A "branch=fix/FT-$1" "result.pr=9$1" \
   'fix={"try":1,"of":2,"pr":9'"$1"',"head":"'"$FTH"'","kind":"'"$2"'","what":"review its head: no desk-review verdict is posted on it","at":"2026-11-12T15:28:05Z"'"${3:-}"'}' \
   'fix_tries=[{"try":1,"head":"'"$FTH"'","kind":"'"$2"'","at":"2026-11-12T15:28:05Z"}]'; }
-ftr 20 rereview; ftr 21 rereview; ftr 22 rereview; ftr 23 rereview ',"started":"2026-11-12T15:30:00Z"'; ftr 24 checks
+ftr 20 rereview; ftr 21 rereview; ftr 22 rereview; ftr 23 rereview ',"started":"2026-11-12T15:30:00Z"'; ftr 24 checks ',"checks":[{"name":"Lint","url":null}]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1905 AC1 a review try whose head got a verdict while it was queued spawns no worker, writes no briefing, and counts as no try made" \
   '! grep -qx FT-20 "$T/ft-spawns" && [ ! -e "$T/state-ftr/briefings/FT-20.md" ] && [ "$(field FT-20 state)" = "\"done\"" ] && [ "$(field FT-20 result.pr)" = 920 ] && [ "$(field FT-20 fix.no_worker)" = true ] && [ "$(field FT-20 fix_tries | jq length)" = 0 ] && echo "$out" | grep -qF "on PR #920 was not spawned, a review verdict is posted at PR #920'"'"'s head aaaaaaaaa since the try was queued: the try is finished and the ticket done on its PR again"'
