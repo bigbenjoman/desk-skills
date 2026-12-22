@@ -136,8 +136,8 @@ describe('the title bar, sidebar and status bar', () => {
   it("AC2 the Repos section lists each repo with its running and needs-you counts, a named batch under its repo", async () => {
     const s = await open();
     const rows = [...document.querySelectorAll('[data-repos] li')].map((li) => li.textContent);
-    expect(rows).toEqual(['desk-skills● 4', 'desk-skills:DS-631', 'studia-web◆ 14', 'studia-zendesk◆ 5', 'ai-agents◆ 6● 3']);
-    const batch = within(document.querySelector('[data-repos]')).getByText('desk-skills:DS-631').closest('li');
+    expect(rows).toEqual(['desk-skills● 4', 'DS-631', 'studia-web◆ 14', 'studia-zendesk◆ 5', 'ai-agents◆ 6● 3']);
+    const batch = within(document.querySelector('[data-repos]')).getByText('DS-631').closest('li');
     expect(batch.dataset.under).toBe('bigbenjoman__desk-skills');
     expect(batch.previousElementSibling.textContent).toBe('desk-skills● 4');
     // A repo's row changes on its own event.
@@ -171,6 +171,32 @@ describe('the title bar, sidebar and status bar', () => {
     const row = document.querySelector('[data-repos] li');
     expect(row.textContent).toBe('sophos-education-st…');
     expect(row.title).toBe('sophos-education/sophos-education-studia-web-app');
+  });
+
+  describe('DS-1841 a batch row under its repo drops the repeated repo name', () => {
+    const batchRows = async (repoName, names) => {
+      const snapshot = fixture();
+      snapshot.repos = [repo(repoName, { batches: names.map((name, i) => ({ id: `owner__${repoName}:${i}`, name, running: 0, needs_you: 0 })) })];
+      await open({ snapshot });
+      return [...document.querySelectorAll('[data-repos] li[data-under]')];
+    };
+
+    it('AC1 AC2 reads the ticket key alone, the full batch name in its tooltip', async () => {
+      const [row] = await batchRows('studia-zendesk', ['studia-zendesk:SV-3456']);
+      expect(row.textContent).toBe('SV-3456');
+      expect(row.title).toBe('studia-zendesk:SV-3456');
+    });
+
+    it("AC3 a name that does not start with the repo's prefix is drawn unchanged", async () => {
+      const rows = await batchRows('studia-web', ['nightly', 'studia-website:SV-1']);
+      expect(rows.map((li) => li.textContent)).toEqual(['nightly', 'studia-website:SV-1']);
+    });
+
+    it('AC4 a name still over the limit after the prefix is cut with an ellipsis', async () => {
+      const [row] = await batchRows('studia-web', ['studia-web:nightly-release-candidate-2']);
+      expect(row.textContent).toBe('nightly-release-can…');
+      expect(row.title).toBe('studia-web:nightly-release-candidate-2');
+    });
   });
 
   it('AC4 the status bar reads the machine line and ends with the server', async () => {

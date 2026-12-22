@@ -27,6 +27,13 @@ import {
   unlessFailed,
   unreadFailure,
 } from '../read-cache.mjs';
+import {
+  mergedOnly,
+  movedByBase,
+  ownCommitsOnly,
+  reviewCarries,
+  reviewScope,
+} from '../undraft.mjs';
 import { decideEvidenceFailures } from './evidence-failures.mjs';
 import { runSteps } from './run-phase.mjs';
 import { undraftWrite } from './undraft.mjs';
@@ -39,6 +46,31 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+
+// What git says about ticket t's PR head against the base (pass.mjs baseMoves, which says what each is
+// for), fetched once for this head however many of these ask. The review-reuse lever is read per ticket.
+export function baseMovesOf(ctx, t, head) {
+  const reviewReuse = ctx.leverFor('review-reuse', t);
+  const base = `origin/${ctx.DEFAULT_BRANCH}`;
+  let got;
+  const fetched = () => (got ??= !!t.branch && ctx.shOut('git', ['-C', ctx.main, 'fetch', '-q', 'origin', ctx.DEFAULT_BRANCH, t.branch]).ok);
+  const git = (args) => ctx.shOut('git', ['-C', ctx.main, ...args]);
+  return {
+    carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base, body, git }),
+    scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base, body, git }),
+    baseMerge: (from) => fetched() && movedByBase({ from, head, base, git }),
+    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
+    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base, git }),
+    // Whether the PR's own commits alone moved the head since `from`, with no merge.
+    ownOnly: (from) => fetched() && ownCommitsOnly({ from, head, base, git }),
+    // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
+    behind: () => {
+      if (!fetched()) return null;
+      const r = git(['rev-list', '--count', `${head}..${base}`]);
+      return r.ok && Number(r.out) > 0 ? ctx.DEFAULT_BRANCH : null;
+    },
+  };
+}
 
 export function markGateHold(ctx, t, s, on) {
   if (!on) { if (t.gate_hold && !ctx.dry) { ctx.q('set', t.key, 'gate_hold=null'); t.gate_hold = null; } return; }

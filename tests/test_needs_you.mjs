@@ -1,6 +1,6 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
-// budget: 90 DS-1418 (the unsplit suite ran 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 62 s locally where the unsplit one ran 254, so about 72 at p90)
+// budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/needs-you.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
@@ -1333,6 +1333,16 @@ const g897 = N.collect({ word: 'ds897' }).items.find((i) => i.t.key === 'G-1');
 t('#897 a PR item is aged from when it became the person\'s, not from its admit', Math.round((NOW - g897?.since) / 60000), 5);
 
 t('DS-494 AC2 the item quotes the error line', e494['E-1']?.need, `PR #201: "${LINT}" is failing, and desk's own repairs did not fix it. "${LINT}" says: "ReferenceError: React is not defined". Fix it on its branch; desk then merges it once its checks are green.`);
+// DS-1833 AC2: a fix try stopped as a repeat names every failing line and the tries spent, and recommends resume.
+const repeat1833 = { checks: [LINT], lines: [{ name: LINT, line: 'a.test: expected 2 to equal 3' }, { name: LINT, line: 'b.test: timed out' }], try: 3, prev: 2, spent: 2 };
+put('ds1833', { port: 4613, beat: 1, supervised: true, merge: 'yes', tickets: {
+  'R-1': stuckPr(211, [lintRed, ...passed], { ...why375([{ name: LINT, error: 'a.test: expected 2 to equal 3' }]), repeat: repeat1833 }),
+  'R-2': stuckPr(212, [{ ...lintRed, conclusion: 'success' }, { name: 'Other', status: 'completed', conclusion: 'failure' }, ...passed], { ...why375([{ name: LINT, error: 'x' }, { name: 'Other', error: 'y' }]), repeat: repeat1833 }),
+} });
+const r1833 = Object.fromEntries(N.collect({ word: 'ds1833' }).items.map((i) => [i.t.key, i]));
+t('DS-1833 AC2 the stopped repeat names every failing line and the tries spent', r1833['R-1']?.need, `PR #211: "${LINT}" is failing, and desk's own repairs did not fix it. Desk made 2 repairs, and the last was sent at these same failing lines, so another would repeat it and none was sent: "${LINT}": "a.test: expected 2 to equal 3"; "${LINT}": "b.test: timed out". A resume with an instruction sends one more repair carrying it. Fix it on its branch; desk then merges it once its checks are green.`);
+t('DS-1833 AC2 and recommends resume with an instruction', r1833['R-1']?.actions[0][0], 'resume');
+t('DS-1833 a repeat whose check has since gone green is no longer said', /same failing lines/.test(r1833['R-2']?.need ?? ''), false);
 t('DS-494 AC2 and is not worded as a step only the person can do', /only you can/.test(e494['E-1']?.actions[0][1] ?? 'only you can'), false);
 t('DS-494 AC3 with no error line it is as today', `${e494['E-2']?.need} | ${e494['E-2']?.actions[0][1]}`, `PR #202: "${LINT}" is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. | only you can do this step; say done once you have, and the PR is checked on GitHub there and then: unchanged, it stays on your list, noting what GitHub showed`);
 t('DS-375 AC1 a check gone green on the same head is no longer named', sg['S-1']?.need, `PR #101: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green.`);
