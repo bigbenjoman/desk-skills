@@ -74,6 +74,20 @@ describe('the repo list while it is read', () => {
     expect(held()).toHaveLength(0);
   });
 
+  it('with no snapshot and no list, what sits under the repos waits, and nothing says no repo is set up', async () => {
+    let answer;
+    const { '/api/settings/repos': list, ...rest } = TABLE;
+    const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
+    render(<Harness path="/settings/notifications" get={get} />);
+    expect(screen.queryByRole('button', { name: /Desk install/ })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Mute a repo' })).toBeNull();
+    expect(screen.queryByText(/No repo is set up/)).toBeNull();
+    await act(async () => { answer(); });
+    expect(await screen.findByRole('switch', { name: 'Mute studia-web' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Desk install/ })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Who sends notifications' })).toBeTruthy();
+  });
+
   it('holds none once the read has failed', async () => {
     render(<Harness path="/settings" get={vi.fn((url) => (url === '/api/settings/repos' ? json({ error: { message: 'no' } }, 500) : new Promise(() => {})))} snapshot={SNAP} />);
     await waitFor(() => expect(held()).toHaveLength(0));

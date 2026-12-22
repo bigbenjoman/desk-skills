@@ -132,8 +132,9 @@ function Hour({ label, value, onPick }) {
   );
 }
 
-// `repos` is the repo list and `held` how many rows hold its place until it is read, as the nav's do.
-function NotificationsSection({ repos, held }) {
+// `repos` is the repo list and `held` how many rows hold its place until it is read, as the nav's do. Until
+// the repos are `counted`, Mute a repo and what follows it wait.
+function NotificationsSection({ repos, held, counted }) {
   const { prefs, setPref } = usePrefsContext();
   const n = prefs.notifications;
   const [saved, save] = useSaved();
@@ -174,7 +175,7 @@ function NotificationsSection({ repos, held }) {
           <Saved on={saved === 'quiet'} />
         </div>
       </Group>
-      <Group title="Mute a repo">
+      {counted && <><Group title="Mute a repo">
         {Array.from({ length: held }, (_, i) => <div key={i} data-mute-held="" className="flex px-4 py-2.5"><Hold className="mt-px h-5 w-48" /></div>)}
         {repos.length === 0 && !held && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
         {repos.map((r) => (
@@ -203,7 +204,7 @@ function NotificationsSection({ repos, held }) {
             </button>
           ))}
         </div>
-      </section>
+      </section></>}
     </>
   );
 }
@@ -345,6 +346,9 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
   const repos = list.data ?? [];
   // Until the list is read, a row's place is held for each repo the sidebar names, so what is under it stays put.
   const held = list.data || list.failed ? 0 : repoCount(snapshot);
+  // On a first load with no snapshot saved, nothing says how many repos there are, so what sits under them
+  // is drawn once either is read.
+  const counted = !!(list.data || list.failed || snapshot);
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
   const updates = useRead(get, '/api/meta').data?.updates;
@@ -363,13 +367,13 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
           {repos.map((r) => <NavItem key={r.slug} on={s.id === 'repo' && s.slug === r.slug} onClick={() => go(`/settings/repos/${encodeURIComponent(r.slug)}`)}>{r.name}</NavItem>)}
           {Array.from({ length: held }, (_, i) => <li key={i} data-repo-held="" className="flex h-8"><Hold className="w-full" /></li>)}
         </ul>
-        <ul className="mt-3 flex flex-col gap-px">
+        {counted && <ul className="mt-3 flex flex-col gap-px">
           <NavItem on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
-        </ul>
+        </ul>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="max-w-160">
-          {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} />}
+          {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} counted={counted} />}
           {s.id === 'app' && <AppSection />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
           {s.id === 'repo' && <RepoSection key={repo.slug} get={get} slug={repo.slug} name={repo.name} />}

@@ -1,7 +1,7 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useRef, useState } from 'react';
-import { AsOf, Field } from './loading.jsx';
+import { AsOf, Field, useSized } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { keep, kept } from './kept.js';
@@ -406,6 +406,8 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
   const idle = (snapshot?.no_batch ?? []).filter((name) => !repos.some((r) => r.name === name));
   const shipped = screens.filter((s) => s.id !== 'repos');
   const broken = repos.some((r) => r.production_broken?.length);
+  // The rows under the repos wait until how many repos there are is known, or the server is down.
+  const sized = useSized(snapshot) || reach != null;
   const item = (s) => (
     <li key={s.id}>
       <button type="button" onClick={() => go(s.path)} aria-current={path.startsWith(s.path) ? 'page' : undefined}
@@ -435,7 +437,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         </button>
       ) : <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>}
       <ul aria-labelledby="repos-label" className="flex flex-col gap-px" data-repos="">
-        {repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
+        {sized && repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
         {repos.map((r) => {
           const batches = r.batches ?? [];
           const shut = batches.length > 0 && folds.folded.has(r.id);
@@ -456,7 +458,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         })}
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
       </ul>
-      <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>
+      {sized && <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>}
       {settings && <ul className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
     </nav>
   );

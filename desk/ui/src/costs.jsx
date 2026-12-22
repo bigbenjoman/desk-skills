@@ -175,9 +175,13 @@ function Seg({ value, options, onChange, label }) {
 }
 
 const Skeleton = ({ h }) => <Hold className={`block w-full ${h}`} />;
-// The tokens card's body while its read is out, in the body's own shape: the total's line, the chart at
-// its proportions and the legend's line.
-const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="w-full" style={{ aspectRatio: `${CHART_W} / ${CHART_H}` }} /><Hold className="h-4 w-80" /></>;
+// The tokens card's body always has the same three parts, so the cards under it stay put: the total's line,
+// the chart at its proportions and the legend's line. ChartHold is them while its read is out, NoChart a
+// message in the chart's place, and BlankChart that message with no total or legend to show.
+const PLOT = { aspectRatio: `${CHART_W} / ${CHART_H}` };
+const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="w-full" style={PLOT} /><Hold className="h-4 w-80" /></>;
+const NoChart = ({ children }) => <div data-no-chart="" style={PLOT} className="flex w-full items-center justify-center text-center text-muted-fg">{children}</div>;
+const BlankChart = ({ children }) => <><div className="h-[1lh]" /><NoChart>{children}</NoChart><div className="h-4" /></>;
 // A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
 const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
@@ -203,27 +207,27 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
     body = !callers ? <ChartHold />
-      : !callers.by_day ? <Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed>
+      : !callers.by_day ? <BlankChart><Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed></BlankChart>
         : (
           <>
             <p className="m-0" data-tokens-total="">{`Tokens ${mtok(callers.total)} · every caller, from the session transcripts`}</p>
-            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <p className="m-0 py-6 text-center text-muted-fg">{`No session in the last ${callersDays} days.`}</p>}
+            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <NoChart>{`No session in the last ${callersDays} days.`}</NoChart>}
             <Legend series={series} />
           </>
         );
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
     body = !read ? <ChartHold />
-      : !tk ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
-        : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
+      : !tk ? <BlankChart><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></BlankChart>
+        : tk.empty ? <BlankChart><p data-tokens-state="empty" className="m-0">{NO_HISTORY}</p></BlankChart>
           : (
             <>
-              <p className="m-0" data-tokens-total="">
+              <p key={`${t.total} ${t.usd} ${t.rounds}`} className="m-0" data-tokens-total="">
                 {`Tokens ${mtok(t.total)} · Notional ${money(t.usd)} · ${plural(t.rounds, 'round')}`}
                 {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted`}</span>}
               </p>
               {t.rounds ? <Chart days={tk.by_day} series={series} part={view === 'model' ? MODEL_PART : KIND_PART} />
-                : <p className="m-0 py-6 text-center text-muted-fg">{`No worker finished in ${shown} in the last ${drawn.days} days.`}</p>}
+                : <NoChart>{`No worker finished in ${shown} in the last ${drawn.days} days.`}</NoChart>}
               <Legend series={series} />
             </>
           );
@@ -351,16 +355,19 @@ export function TopTickets({ read, repos, open, retry }) {
       {!read ? <div className="p-4" data-top-held=""><RowsHold rows={TOP_ROWS} /></div>
         : !top ? <div className="p-4"><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></div>
         : !top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
-        <table className="w-full text-[12.5px]">
+        // Fixed columns, and a row or figure drawn afresh once its rank or value changes, so newer figures
+        // over a saved copy move none of the rows that stay.
+        <table className="w-full table-fixed text-[12.5px]">
+          <colgroup><col /><col className="w-[4.5rem]" /><col className="w-20" /><col className="w-[5.75rem]" /></colgroup>
           <tbody>
-            {top.map((x) => (
-              <tr key={`${x.repo} ${x.ticket}`} data-top={x.ticket} className="h-8 border-t border-border first:border-t-0">
-                <td className="px-4">
+            {top.map((x, i) => (
+              <tr key={`${i} ${x.repo} ${x.ticket}`} data-top={x.ticket} className="h-8 border-t border-border first:border-t-0">
+                <td className="pl-4">
                   <TicketLink ticket={x.ticket} browse={repoOf(x.repo)?.jira_browse} open={x.open && repoOf(x.repo) && open ? () => open(repoOf(x.repo).name, x.ticket) : null} />
                 </td>
-                <td className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
-                <td className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
-                <td className="px-4 text-muted-fg">{plural(x.rounds, 'round')}</td>
+                <td key={`total ${x.total}`} className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
+                <td key={`usd ${x.usd}`} className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
+                <td className="pr-4 pl-2 whitespace-nowrap text-muted-fg">{plural(x.rounds, 'round')}</td>
               </tr>
             ))}
           </tbody>

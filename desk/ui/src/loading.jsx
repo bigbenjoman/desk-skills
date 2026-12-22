@@ -27,6 +27,13 @@ export function fontsReady(fonts = globalThis.document?.fonts, waitMs = 300) {
     .catch(() => {}).then(() => { clearTimeout(timer); });
 }
 
+// Whether to draw what sits under a part only the snapshot gives a size to. On a first load with none saved
+// it waits for the snapshot, at most 3 s, rather than be pushed down when it lands.
+export function useSized(snapshot) {
+  const late = useDelay(!snapshot, 3000);
+  return !!snapshot || late;
+}
+
 // How many repos a snapshot names, with a batch or without: the rows a list of every repo holds until it is read.
 export const repoCount = (snapshot) => new Set([...(snapshot?.repos ?? []).map((r) => r.name), ...(snapshot?.no_batch ?? [])]).size;
 

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
+import { Frame } from './frame.jsx';
 import { json, stubServer as stubWith } from './test-server.js';
 
 const AT = new Date(2026, 10, 26, 10, 8).toISOString();
@@ -623,6 +624,32 @@ describe('Health ⌘7 and Decisions ⌘8 (DS-732)', () => {
     s.send('home', { decisions: { count: 13, since: snap().decisions.since }, health: { failing: 0, total: 9 } });
     expect(item.querySelector('[data-badge="decisions"]').textContent).toBe('13 new');
     expect(document.querySelector('[data-badge="health"]')).toBeNull();
+  });
+});
+
+describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
+  const frame = (snapshot, reach = null) => <Frame snapshot={snapshot} live path="/inbox" go={() => {}} routes={SOME} title="Inbox" reach={reach} />;
+  const workers = () => within(nav()).queryByRole('button', { name: /Workers/ });
+  beforeEach(() => { window.innerWidth = 1440; });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('draws the rows under the repos once the snapshot says how many repos there are', () => {
+    const { rerender } = render(frame(null));
+    expect(within(nav()).getByRole('button', { name: /Inbox/ })).toBeTruthy();
+    expect(workers()).toBeNull();
+    expect(within(nav()).queryByText('No repos set up yet')).toBeNull();
+    rerender(frame(fixture()));
+    expect(workers()).toBeTruthy();
+  });
+
+  it('draws them after 3 s where no snapshot comes, and at once while the server is down', () => {
+    vi.useFakeTimers();
+    const { unmount } = render(frame(null));
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(workers()).toBeTruthy();
+    unmount();
+    render(frame(null, () => false));
+    expect(workers()).toBeTruthy();
   });
 });
 

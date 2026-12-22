@@ -6,7 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useRef, useState } from 'react';
-import { repoCount, ResourceStamp } from './loading.jsx';
+import { repoCount, ResourceStamp, useSized } from './loading.jsx';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -306,13 +306,14 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const write = (body) => postJson(get, '/api/logins', body);
   const onAdd = () => setAdding(true);
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
-  // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
-  const spend = (
+  // What workers spent, from the token log: drawn whether or not the subscriptions have been read, once the
+  // hero over it has its size.
+  const spend = useSized(snapshot) && (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
         drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
-        <TopTickets read={costs} retry={refreshCosts} repos={repos}open={(name, key) => go(ticketPath(name, key))} />
+        <TopTickets read={costs} retry={refreshCosts} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
         <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
         <Budgets read={costs} retry={refreshCosts} held={repoCount(snapshot)} />
       </div>
@@ -321,9 +322,10 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        <h1 className="text-lg font-semibold tracking-tight">Usage &amp; costs</h1><ResourceStamp url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
-        {stamp && tab === 'usage' && <span className={`text-[13px] tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
-        <nav aria-label="Usage & costs" className="ml-auto flex gap-1 rounded-md bg-muted p-0.5 text-[13px]">
+        {/* In a narrow window the read stamp's empty room gives way to the probe's stamp, never the title. */}
+        <h1 className="shrink-0 text-lg font-semibold tracking-tight whitespace-nowrap">Usage &amp; costs</h1><ResourceStamp className="shrink!" url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
+        {stamp && tab === 'usage' && <span className={`shrink-0 text-[13px] whitespace-nowrap tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
+        <nav aria-label="Usage & costs" className="ml-auto flex shrink-0 gap-1 rounded-md bg-muted p-0.5 text-[13px]">
           {TABS.map(([id, label, to]) => (
             <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
               className={`h-7 rounded-sm px-3 font-medium ${tab === id ? 'bg-background text-foreground shadow-xs' : 'text-muted-fg hover:text-foreground'}`}>{label}</button>

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_HISTORY, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
@@ -217,6 +217,38 @@ describe('Usage: tokens by day and top tickets', () => {
     const top = screen.getByRole('region', { name: 'Top tickets by tokens' });
     expect(within(top).getByText('No ticket in this window.')).toBeTruthy();
     expect(top.querySelector('[data-top-body]').style.minHeight).toBe('20rem');
+  });
+
+  it('DS-1851: with no history, no round or no answer, the message sits in the chart\'s own place', async () => {
+    const place = () => document.querySelector('[data-no-chart]');
+    const card = { days: 14, setDays: vi.fn(), repo: null, setRepo: vi.fn(), repos: [] };
+    const { rerender } = render(<TokensCard {...card} read={{ tokens: { empty: true } }} />);
+    expect(place().textContent).toBe(NO_HISTORY);
+    expect(place().style.aspectRatio).toBe('636 / 230');
+    rerender(<TokensCard {...card} read={{ error: 'No answer.' }} />);
+    expect(within(place()).getByRole('alert').textContent).toBe('No answer.');
+    rerender(<TokensCard {...card} read={{ tokens: { ...WINDOW(14, null), total: { ...WINDOW(14, null).total, rounds: 0 } } }} />);
+    expect(place().textContent).toBe('No worker finished in all repos in the last 14 days.');
+    rerender(<TokensCard {...card} view="caller" callers={{ error: 'No callers.' }} />);
+    expect(within(place()).getByRole('alert').textContent).toBe('No callers.');
+  });
+
+  it('DS-1851: a ticket whose rank changes is drawn afresh, and one that keeps its rank stays', () => {
+    const [a, b, c] = TOP;
+    const row = (key) => document.querySelector(`[data-top="${key}"]`);
+    const { rerender } = render(<TopTickets read={{ tokens: { top: [a, b, c] } }} repos={[]} />);
+    const [first, last] = [row(b.ticket), row(c.ticket)];
+    rerender(<TopTickets read={{ tokens: { top: [b, a, c] } }} repos={[]} />);
+    expect(row(b.ticket)).not.toBe(first);
+    expect(row(c.ticket)).toBe(last);
+  });
+
+  it('DS-1851: on a first load with no snapshot, the cards wait for the usage over them', async () => {
+    const get = vi.fn(async () => json({ error: { code: 'not_found' } }, 404));
+    const { rerender } = render(<Usage snapshot={null} path="/usage" get={get} go={vi.fn()} />);
+    expect(screen.queryByRole('region', { name: 'Tokens by day' })).toBeNull();
+    rerender(<Usage snapshot={{ ...SNAP, subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
+    expect(await screen.findByRole('region', { name: 'Tokens by day' })).toBeTruthy();
   });
 });
 
