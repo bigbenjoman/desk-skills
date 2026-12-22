@@ -305,6 +305,45 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     /left out of per accepted ticket figures \(no queue row\): 400 input tokens · 10 output tokens · \$4.00/);
 }
 
+// Recorded sessions retain their log's batch after a move or a ticket's readmission.
+{
+  const batches = ['moved', 'old', 'new'].map((name) => {
+    const state = join(T, 'attribution', 'batches', name);
+    mkdirSync(join(state, 'logs'), { recursive: true });
+    const queue = join(state, 'queue.json');
+    const tickets = name === 'moved' ? {} : { SAME: { key: 'SAME' } };
+    if (name === 'new') tickets.DROPPED = { key: 'DROPPED' };
+    writeFileSync(queue, JSON.stringify({ tickets }));
+    return { name, state, queue };
+  });
+  const ledger = [];
+  const add = (index, ticket, cost, batch, session) => {
+    const text = JSON.stringify({ ...JSON.parse(result(cost, cost * 100, 10)), session_id: session });
+    const path = join(batches[index].state, 'logs', `${ticket}.log`);
+    writeFileSync(path, `${text}\n`);
+    utimesSync(path, (NOW - DAY_MS) / 1000, (NOW - DAY_MS) / 1000);
+    ledger.push(roundLine({ text, repo: 'o__r', batch, ticket, session, at: new Date(NOW) }));
+  };
+  add(0, 'base-feat-test', 1, null, 'moved-base');
+  add(0, 'GONE', 2, null, 'moved-dropped');
+  add(1, 'SAME', 3, 'old', 'old-session');
+  add(2, 'SAME', 4, 'new', 'new-session');
+  add(1, 'DROPPED', 5, 'old', 'dropped-session');
+  const tokenLog = join(T, 'attribution', 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches, ci: false });
+  t('recorded moved sessions and readmitted tickets retain their source batch',
+    lines.filter((l) => /spent in the window:/.test(l)).map((l) => l.match(/\$[\d.]+/)[0]).join(','),
+    '$3.00,$8.00,$4.00,$15.00');
+  has('dropped spend remains excluded even with a row in another batch', lines,
+    /left out of per accepted ticket figures \(no queue row\): 800 input tokens · 30 output tokens · \$8.00/);
+  // Without surviving logs, the recorded batch still beats rows in other batches.
+  const withoutLogs = batches.map((b) => ({ ...b, state: join(T, 'missing', 'batches', b.name) }));
+  const recorded = report({ ...base, tokenLog, batches: withoutLogs, ci: false });
+  has('recorded batch excludes dropped spend despite readmission elsewhere', recorded,
+    /left out of per accepted ticket figures \(no queue row\): 800 input tokens · 30 output tokens · \$8.00/);
+}
+
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.
 const S2 = join(T, 'state2');
 mkdirSync(join(S2, 'logs'), { recursive: true });

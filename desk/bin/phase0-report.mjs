@@ -718,25 +718,29 @@ export function report({
     return { b, tickets, created: Date.parse(b.created ?? batchIdentity(b.state)?.created) };
   });
   const sources = new Map();
+  const sessionKey = (r) => `${r.repo}\0${r.ticket}\0${r.session}`;
   let allRounds = readTokenLog(tokenLog);
   for (const b of batches) {
     const previous = new Set(allRounds);
     allRounds = withUnrecorded(allRounds, {
       repos: [slug], statesOf: () => [b.state], since, until: now + 1,
+      onSession: (r) => sources.set(sessionKey(r), b),
     }).map((r) => {
       if (previous.has(r)) return r;
       const round = { ...r, batch: b.archived ?? batchOf(b.state) };
-      sources.set(round, b);
+      sources.set(sessionKey(round), b);
       return round;
     });
   }
   const rounds = roundsInWindow(allRounds, { repo: slug, since, until: now + 1 });
   const owner = (r) => {
-    const holders = batchRows.filter((x) => Object.hasOwn(x.tickets, r.ticket));
-    if (holders.length === 1) return holders[0].b;
-    const candidates = holders.length ? holders : batchRows.filter(({ b }) => (b.archived ?? batchOf(b.state)) === r.batch);
-    const source = sources.get(r);
-    if (candidates.some(({ b }) => b === source)) return source;
+    // A moved batch keeps its logs, even when its recorded name or queue rows changed.
+    const source = sources.get(sessionKey(r));
+    if (source) return source;
+    const matching = batchRows.filter(({ b }) => (b.archived ?? batchOf(b.state)) === r.batch);
+    const holders = (matching.length ? matching : batchRows).filter((x) => Object.hasOwn(x.tickets, r.ticket));
+    const candidates = holders.length ? holders : matching;
+    if (!matching.length && candidates.length === 1) return candidates[0].b;
     // Creation times distinguish successive archives and a new live batch of the same name.
     const dated = candidates.filter((x) => x.created <= Date.parse(r.at)).sort((a, b) => b.created - a.created);
     return (dated[0] ?? candidates.find((x) => !Number.isFinite(x.created)))?.b;
@@ -754,7 +758,7 @@ export function report({
   }
   const total = totalOf(figures.map((x) => x.f));
   setSpend(total, rounds);
-  setUnqueued(total, rounds.filter((r) => !batchRows.some((x) => Object.hasOwn(x.tickets, r.ticket))));
+  setUnqueued(total, rounds.filter((r) => !batchRows.some((x) => x.b === owners.get(r) && Object.hasOwn(x.tickets, r.ticket))));
   if (ciRuns) total.ci = ciCounts(ciRuns);
   for (const file of usageFiles) {
     let text = '';

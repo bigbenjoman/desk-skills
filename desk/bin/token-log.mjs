@@ -138,7 +138,7 @@ const spentMore = (a, b) => (a.tokens && !b.tokens) || (Boolean(a.tokens) === Bo
 // it; a log holding only preflights, or naming no session, is left out. A session `rounds` holds whose
 // log was written after its line (a resume whose exit recorded nothing) is read again too, and kept
 // where the log shows more spent than the line.
-export function unrecorded(rounds, { repo, states = [], since = -Infinity, until = Infinity, ticket = null }) {
+export function unrecorded(rounds, { repo, states = [], since = -Infinity, until = Infinity, ticket = null, onSession = null }) {
   const have = new Map(rounds.filter((r) => r.repo === repo).map((r) => [sessionKey(r), r]));
   const out = new Map();
   for (const state of new Set(states)) {
@@ -150,6 +150,11 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
       const path = join(state, 'logs', name);
       let st;
       try { st = statSync(path); } catch { continue; }
+      // A recorded session still has provenance, even when its line needs no refresh.
+      if (onSession && st.size) {
+        const { session } = logRead(path, st);
+        if (session) onSession({ repo, ticket: m[1], session });
+      }
       if (!(st.mtimeMs >= since && st.mtimeMs < until) || !st.size) continue;
       const read = logRead(path, st);
       const { session } = read;
@@ -174,8 +179,8 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
 
 // `rounds` with what each of `repos`' worker logs add (unrecorded), a session read again from its log
 // in place of its line, oldest first; `statesOf(slug)` gives a repo's batch state folders.
-export function withUnrecorded(rounds, { repos, statesOf, since, until, ticket = null }) {
-  const extra = repos.flatMap((slug) => unrecorded(rounds, { repo: slug, states: statesOf(slug), since, until, ticket }));
+export function withUnrecorded(rounds, { repos, statesOf, since, until, ticket = null, onSession = null }) {
+  const extra = repos.flatMap((slug) => unrecorded(rounds, { repo: slug, states: statesOf(slug), since, until, ticket, onSession }));
   if (!extra.length) return rounds;
   const again = new Set(extra.map(sessionKey));
   return [...rounds.filter((r) => !again.has(sessionKey(r))), ...extra].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
