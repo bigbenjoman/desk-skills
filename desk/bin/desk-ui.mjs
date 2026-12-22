@@ -262,8 +262,8 @@ import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs'
 import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
-import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
-import { isPreload, makePreloader, preloadable, preloadOn } from './desk-ui-preload.mjs';
+import { execOut, makePrReader, NOT_HELD, prQuote } from './desk-ui-ticket.mjs';
+import { isPreload, makePreloader, OVER_BUDGET, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
@@ -1605,8 +1605,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return quotes;
   }
 
-  // `preload`: a preload's read (desk-ui-preload.mjs), its model read in the low-priority child and its PR
-  // and job log only what is held or the mirror's, with no gh.
+  // `preload`: a preload's model read (desk-ui-preload.mjs load, in the low-priority child), its PR and
+  // job log only what is held or the mirror's, with no gh.
   async function ticketRead(res, slugPart, keyPart, sub, job, { preload = false } = {}) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
@@ -1615,10 +1615,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let c;
     try {
       const now = Date.now();
-      const { Q, all, ticket } = await (preload ? preloader.load : loadOffThread)(now, { ticket: { slug, key, at: now } });
+      const { Q, all, ticket } = await (preload || loadOffThread)(now, { ticket: { slug, key, at: now } });
       c = await ticketContext(Q, all, slug, key, ticket?.page ?? null);
       if (c.refuse) return refuse(res, ...c.refuse);
-    } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const { t, recorded, verdict, repo } = c;
     if (!sub) return send(res, 200, t);
     const out = sub === 'jira' ? await jiras.read(t, repo)
@@ -1646,10 +1646,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
-      const { page, controls } = await queueNow(id, clock(), { load: preload ? preloader.load : loadOffThread });
+      const { page, controls } = await queueNow(id, clock(), { load: preload || loadOffThread });
       if (!page) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
       return send(res, 200, { ...page, controls });
-    } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // Terminal for one folder setup lists as found, sent as {folder: <its name>} and nothing else.
@@ -1773,16 +1773,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     })().finally(() => { inboxState.settling = null; });
     return inboxState.settling;
   }
-  // `preload`: only the list already held, starting no needs-you list, its model read in the low-priority
-  // child (desk-ui-preload.mjs); with no list held, or one a write left behind (`relist`), not_held.
+  // `preload`, a preload's model read (desk-ui-preload.mjs load): only the list already held, starting no
+  // needs-you list; with no list held, or one a write left behind (`relist`), not_held.
   async function inbox(res, query, { preload = false } = {}) {
     try {
       const want = query.get('settle') === '1';
       let list;
       if (preload) {
         const h = heldInbox();
-        if (!h || inboxState.relist) return refuse(res, 404, 'not_held', 'Nothing is held to preload this from.');
-        list ={ ...h.list, settled: false, settled_lines: [] };
+        if (!h || inboxState.relist) return send(res, NOT_HELD.status, NOT_HELD.body);
+        list = { ...h.list, settled: false, settled_lines: [] };
       } else if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
       else {
         // A list a write left behind is waited for; one that cannot be read leaves the held one answering.
@@ -1795,7 +1795,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           if (old || behind(h)) refreshBehind();
         }
       }
-      const { all } = await (preload ? preloader.load(clock()) : loadAll());
+      const { all } = await (preload ? preload(clock()) : loadAll());
       const now = clock();
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
       const { readRecords } = await import('./needs-you.mjs');
@@ -1814,7 +1814,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       items.push(...leverItems);
       return send(res, 200, { ...list, items, count: (list.count ?? 0) + leverItems.length, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
-    } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // GET /api/health and GET /api/decisions[?since=<ISO>].
@@ -2570,13 +2570,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
         mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
       }
-      // A preload (desk-ui-preload.mjs) reads only a ticket, its PR and a job log held, or a Queue; only
-      // while this machine's desk-ui-cache setting is on and preloads are inside their CPU budget.
-      const pre = isPreload(req);
+      // A preload (desk-ui-preload.mjs) reads only what `preloadable` admits, only while this machine's
+      // desk-ui-cache setting is on and preloads are inside their CPU budget. `pre` is the model read it
+      // makes, dropped once the window closes this request; false for any other request.
+      const pre = isPreload(req) && ((now, opts) => preloader.load(now, opts, () => !res.destroyed));
       if (pre) {
         if (!preloadable(path, method, query)) return refuse(res, 403, 'preload', 'A preload reads only a ticket, its PR, a job log already held, a Queue, or the Inbox list held.');
         if (!preloadOn()) return refuse(res, 403, 'preload_off', "Preloading is off on this computer: its desk-ui-cache setting isn't on.");
-        if (preloader.over()) return refuse(res, 429, 'preload_budget', "Preloading has used this hour's CPU budget.");
+        if (preloader.over()) return refuse(res, ...OVER_BUDGET);
       }
       // The CPU this process spends until a preload is answered is charged to that budget too: an upper
       // bound, as it holds whatever else the server did meanwhile.

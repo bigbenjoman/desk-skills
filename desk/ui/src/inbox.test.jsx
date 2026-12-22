@@ -257,6 +257,15 @@ describe('the Inbox list', () => {
       '/api/repos/acme__studia-web/tickets/SV-4001']));
   });
 
+  it('DS-1734 AC1 beside a folded group, the item past it is preloaded, as j opens it, and none of its members are', async () => {
+    const member = (n) => item(`SV-50${n}`, 'studia-web', 20 - n, { id: `studia-web:SV-50${n}:pr`, kind: 'pr', cause: 'one cause', pr: 3200 + n });
+    const s = await open({ list: listOf([item('SV-5100', 'studia-web', 30), ...[10, 11, 12, 13, 14, 15].map(member), item('SV-5200', 'studia-web', 1)]) });
+    key('j');
+    await waitFor(() => expect(s.preloads).toEqual(['/api/repos/acme__studia-web/tickets/SV-5200']));
+    key('j');
+    await waitFor(() => expect(detail().textContent).toContain('SV-5200'));
+  });
+
   it('AC16 at 1024 wide the list is 400 px, the filters are one Filter button and the first three tabs stay out of More', async () => {
     await open({ width: 1024 });
     expect(document.querySelector('[data-list]').className).toContain('w-100');

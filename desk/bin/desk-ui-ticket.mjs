@@ -2,7 +2,7 @@
 // this computer's own gh sign-in, its checks sorted failed first, and the one sentence that says what
 // holds its merge. Only the fields named here reach the window, so nothing gh prints beyond them (its
 // stderr, its environment, any field it adds) is ever sent.
-//   makePrReader({ gh, now, mirror }) -> { pr(ticket, kinds, recorded, verdict, { preload }), log(ticket, job, recorded, { preload }) }
+//   makePrReader({ gh, now }) -> { pr(ticket, kinds, recorded, verdict, { preload }), log(ticket, job, recorded, { preload }) }
 // `ticket` is desk-q-model.mjs ticketPageJson's; `kinds` the repo's §4 Required, Advisory and Known
 // flaky checks, which label the rows; `recorded` its pr_status, the last pass's copy; `verdict(ps)` the
 // sentence for a read shaped as that copy (desk-q-model.mjs prVerdictJson). A PR read less than 60 s ago
@@ -10,14 +10,14 @@
 // gh not answering gives the last pass's copy, said as such. A job log is read only for one of the PR's
 // own checks.
 //
-// A preload (`{ preload: true }`, desk-ui-preload.mjs) never runs gh: the PR is the read already held,
-// else the GitHub mirror's last copy, else the last pass's; a job log is only one already read and held
+// A preload (`{ preload: true }`, desk-ui-preload.mjs) never runs gh: the PR is the newer of the read
+// already held and the GitHub mirror's last copy, else the last pass's; a job log is only one already read and held
 // (LOGS_HELD of them), else `not_held`.
 import { execFile } from 'node:child_process';
 import { otherRepoEnv } from './desk-env.mjs';
 import { FAILED, latestPerCheck, normaliseRollup, statusChecks } from './gate.mjs';
 import { cached } from './desk-ui-timing.mjs';
-import { mirrorRoot, readPr, slugOf } from './mirror/store.mjs';
+import { readPr, slugOf } from './mirror/store.mjs';
 import { viewOf } from './mirror/reads.mjs';
 
 const PR_TTL_MS = 60 * 1000;
@@ -25,7 +25,7 @@ export const LOG_LINES = 40;
 // How many job logs read from GitHub are held for a preload to answer from.
 export const LOGS_HELD = 50;
 // A preload that holds nothing to answer with.
-const NOT_HELD = { status: 404, body: { error: { code: 'not_held', message: 'Nothing is held to preload this from.' } } };
+export const NOT_HELD = { status: 404, body: { error: { code: 'not_held', message: 'Nothing is held to preload this from.' } } };
 const GH_TIMEOUT_MS = 30 * 1000;
 const FIELDS = 'number,title,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,latestReviews,headRefOid,headRefName,baseRefName,mergedAt,statusCheckRollup';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
@@ -80,16 +80,16 @@ const statusOf = ({ pr, rollup }, recorded) => ({ ...(recorded?.head && recorded
   checks: statusChecks(rollup) });
 
 // The GitHub mirror's last copy of PR `n` of `repo` (owner/name), whatever its age, as gh pr view's
-// answer, with when it was fetched: { view, at }, or null where the mirror holds none.
-export function mirrorPr(repo, n, { root = mirrorRoot(), now = Date.now() } = {}) {
+// answer, with when it was fetched (epoch ms): { view, at }, or null where the mirror holds none.
+function mirrorPr(repo, n) {
   let r = null;
-  try { r = readPr(slugOf(repo), n, { root, now }); } catch { r = null; }
-  if (!r?.value) return null;
-  const view = viewOf(r.value);
-  return { view: { ...view, latestReviews: [], mergeable: r.value.mergeable ?? null }, at: r.fetched_at ?? null };
+  try { r = readPr(slugOf(repo), n); } catch { r = null; }
+  const at = Date.parse(r?.fetched_at ?? '');
+  if (!r?.value || !Number.isFinite(at)) return null;
+  return { view: { ...viewOf(r.value), latestReviews: [], mergeable: r.value.mergeable ?? null }, at };
 }
 
-export function makePrReader({ gh = runGh, now = Date.now, mirror = mirrorPr } = {}) {
+export function makePrReader({ gh = runGh, now = Date.now } = {}) {
   // `<owner/name>#<n>` -> { at, recorded, read }: the GitHub read, and the head the last pass had recorded
   // then. The verdict is worked out on each request, so a hold recorded since reads at once.
   const cache = new Map();
@@ -97,14 +97,19 @@ export function makePrReader({ gh = runGh, now = Date.now, mirror = mirrorPr } =
   const logs = new Map();
   const idOf = (t) => `${t.gh_repo}#${t.pr.number}`;
 
-  // A preload's PR: the read held, at any age; else the mirror's last copy; else the last pass's. No gh.
+  // A PR read as gh pr view gives it, as the tab's answer: read from GitHub at `at`.
+  const fromRead = ({ at, read }, kinds, recorded, verdict) => ({ ...shape(read, kinds, verdict(statusOf(read, recorded))), source: 'github', as_of: new Date(at).toISOString(), note: null });
+
+  // A preload's PR, with no gh: the newer of the read held, at any age, and the mirror's last copy; the
+  // last pass's where neither is held, or where it recorded another head after both.
   function held(t, kinds, recorded, verdict) {
     const hit = cache.get(idOf(t));
-    if (hit) return { status: 200, body: { ...shape(hit.read, kinds, verdict(statusOf(hit.read, recorded))), source: 'github', as_of: new Date(hit.at).toISOString(), note: null } };
-    const m = mirror(t.gh_repo, t.pr.number);
-    if (m) {
-      const read = fromGh(m.view);
-      return { status: 200, body: { ...shape(read, kinds, verdict(statusOf(read, recorded))), pr: { ...read.pr, approvals: null }, source: 'mirror', as_of: m.at, note: null } };
+    const m = mirrorPr(t.gh_repo, t.pr.number);
+    const last = m && !(hit && hit.at >= m.at) ? { at: m.at, read: fromGh(m.view) } : hit;
+    const moved = last && recorded?.head && recorded.head !== last.read.pr.head && Date.parse(recorded.at ?? '') > last.at;
+    if (last && !moved) {
+      const body = fromRead(last, kinds, recorded, verdict);
+      return { status: 200, body: last === hit ? body : { ...body, pr: { ...body.pr, approvals: null }, source: 'mirror' } };
     }
     if (!recorded) return NOT_HELD;
     const at = recorded.at ?? t.pr.at ?? null;
@@ -121,7 +126,7 @@ export function makePrReader({ gh = runGh, now = Date.now, mirror = mirrorPr } =
     const seen = recorded?.head ?? t.pr.head ?? null;
     const fresh = !(hit && now() - hit.at < PR_TTL_MS && hit.recorded === seen);
     cached(!fresh);
-    if (!fresh) return { status: 200, body: fromRead(hit) };
+    if (!fresh) return { status: 200, body: fromRead(hit, kinds, recorded, verdict) };
     const ran = await gh(['pr', 'view', String(t.pr.number), '--repo', t.gh_repo, '--json', FIELDS]);
     let read = null;
     if (ran.exit === 0) { try { read = fromGh(JSON.parse(ran.stdout)); } catch { read = null; } }
@@ -133,11 +138,7 @@ export function makePrReader({ gh = runGh, now = Date.now, mirror = mirrorPr } =
     }
     const entry = { at: now(), recorded: seen, read };
     cache.set(id, entry);
-    return { status: 200, body: fromRead(entry) };
-
-    function fromRead({ at, read: r }) {
-      return { ...shape(r, kinds, verdict(statusOf(r, recorded))), source: 'github', as_of: new Date(at).toISOString(), note: null };
-    }
+    return { status: 200, body: fromRead(entry, kinds, recorded, verdict) };
   }
 
   // The last LOG_LINES lines of one of the PR's jobs, one its last read or the last pass names: { status, body }.

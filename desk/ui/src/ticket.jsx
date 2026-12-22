@@ -7,7 +7,7 @@ import { AsOf, Hold, isStale, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
-import { readAgain } from './resources.js';
+import { readAgain, ticketUrl } from './resources.js';
 import { usePreload } from './preload.js';
 import { Icon } from './icons.jsx';
 import { TicketLink, typing } from './frame.jsx';
@@ -396,7 +396,7 @@ const TABS = ['overview', 'live', 'pr', 'jira', 'cost'];
 export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const { repo: name = '', key = '', tab = 'overview' } = ticketAt(path) ?? {};
   const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
-  const api = repo ? `/api/repos/${encodeURIComponent(repo.slug)}/tickets/${encodeURIComponent(key)}` : null;
+  const api = repo ? ticketUrl(repo.slug, key) : null;
   const [read, , kept] = useRead(get, api, (m) => ({ error: m === null ? "The server didn't answer." : m || `desk can't read ${key}.` }), [key, snapshot?.at], { keep: true });
   // Moved to another ticket, the page last drawn stays, inert, until the new ticket's read answers.
   const last = useRef(null);

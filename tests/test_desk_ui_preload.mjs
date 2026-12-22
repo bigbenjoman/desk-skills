@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { getPriority } from 'node:os';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import { call as callPort, freePort } from './local-http.mjs';
+import { call as callPort, eventStream, freePort } from './local-http.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -62,7 +62,8 @@ const gh = async (args) => { ghCalls.push(args); return ghAnswer(args); };
 const jira = async (...args) => { jiraCalls.push(args); return { exit: 1, stdout: '', stderr: 'unset' }; };
 const needsYou = { run: async () => { lists.push(1); return { exit: 0, stdout: JSON.stringify({ generated_at: new Date().toISOString(), count: 0, items: [] }), stderr: '' }; } };
 const { loadWire } = await import('../desk/bin/desk-ui-events.mjs');
-const loader = async (...args) => { loads.push(args); return { value: await loadWire(...args), cpu_ms: 2 }; };
+let hold = null; // while set, a model read waits for it
+const loader = async (...args) => { loads.push(args); await hold; return { value: await loadWire(...args), cpu_ms: 2 }; };
 const P = await import('../desk/bin/desk-ui-preload.mjs');
 let bnow = Date.now();
 const budget = P.makeBudget({ now: () => bnow });
@@ -117,13 +118,49 @@ const ran = ghCalls.length;
 const held = await pre(api('DS-566', '/pr/jobs/301/log'));
 t('AC3 a log read once is preloaded from the copy held, with no gh', [held.status, held.body?.lines, ghCalls.length - ran], [200, live.body?.lines, 0]);
 
-// ---- a PR read from GitHub since is the one a preload gives, at any age
+// ---- with no mirror copy, a PR read from GitHub is the one a preload gives, at any age
 ghAnswer = () => ({ exit: 0, stdout: JSON.stringify({ number: 653, title: 'live', url: `https://github.com/${GH}/pull/653`, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
   reviewDecision: 'APPROVED', latestReviews: [], headRefOid: HEAD, headRefName: 'fix/y', baseRefName: 'main', mergedAt: null, statusCheckRollup: [] }), stderr: '' });
 await read(api('DS-566', '/pr'));
 const after = ghCalls.length;
 const got = await pre(api('DS-566', '/pr'));
 t('the PR read held is preloaded, with no gh', [got.body?.source, got.body?.pr?.title, ghCalls.length - after], ['github', 'live', 0]);
+
+// ---- AC3: of the read held and the mirror's copy (10:04, install red), the newer one; the last pass's
+// only once it recorded another head after both
+{
+  const { makePrReader } = await import('../desk/bin/desk-ui-ticket.mjs');
+  const t652 = { gh_repo: GH, pr: { number: 652 } }, none = { required: [], advisory: [], flaky: [] };
+  const from = async (readAt, pass) => {
+    const reader = makePrReader({ gh: async () => ({ exit: 0, stdout: JSON.stringify({ number: 652, state: 'OPEN', headRefOid: HEAD, statusCheckRollup: [] }), stderr: '' }), now: () => Date.parse(readAt) });
+    await reader.pr(t652, none, pass, () => null);
+    const { body } = await reader.pr(t652, none, pass, () => null, { preload: true });
+    return [body.source, body.as_of, body.checks.filter((c) => c.status === 'failed').map((c) => c.name)];
+  };
+  t('AC3 a mirror copy newer than the read held is the one given, with its red check', await from(at(9, 0), recorded(652, [])), ['mirror', at(10, 4), ['install']]);
+  t('AC3 a read held newer than the mirror\'s copy is the one given', await from(at(10, 30), recorded(652, [])), ['github', at(10, 30), []]);
+  t('AC3 a pass that recorded another head since gives its own copy', await from(at(9, 0), { ...recorded(652, []), head: 'f'.repeat(40) }), ['pass', at(10, 5), []]);
+  t('AC3 one that recorded another head before the read held does not', await from(at(10, 30), { ...recorded(652, []), head: 'f'.repeat(40) }), ['github', at(10, 30), []]);
+}
+
+// ---- AC6: a preload whose request the window closed while it waited its turn is never read
+{
+  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 10)); };
+  const from = loads.length;
+  let release;
+  hold = new Promise((r) => { release = r; });
+  const first = pre(api('DS-564'));
+  await until(() => loads.length > from);
+  const left = eventStream(PORT, `/api/repos/${SLUG}`, { ...signed, 'X-Desk-Preload': '1' });
+  await new Promise((r) => setTimeout(r, 100));
+  left.close();
+  await new Promise((r) => setTimeout(r, 100));
+  const next = pre(api('DS-565'));
+  release();
+  hold = null;
+  t('AC6 the preload before it and the one after it are answered', [(await first).status, (await next).status], [200, 200]);
+  t('AC6 the one the window closed starts no model read', loads.slice(from).map((a) => a[2]?.ticket?.key ?? 'queue'), ['DS-564', 'DS-565']);
+}
 
 // ---- AC4 and AC5: the Inbox's held list preloads, and starts no needs-you list
 const box = await pre('/api/inbox?settle=0');
@@ -153,6 +190,15 @@ const failing = P.makePreloader({ loader: async () => { throw Object.assign(new 
 const spentBefore = budget.spent();
 const failed = await failing.load(Date.now(), {}).then(() => null, (e) => e.message);
 t('AC7 a model read that fails is charged what it cost', [failed, budget.spent() - spentBefore], ['no read', 7]);
+
+// ---- AC7: a read waiting its turn when the budget runs out is refused, not made
+{
+  const made = [];
+  const own = P.makeBudget();
+  const one = P.makePreloader({ loader: async (at) => { made.push(at); throw Object.assign(new Error('no read'), { cpu_ms: own.limit }); }, budget: own });
+  const ends = await Promise.all([1, 2].map((n) => one.load(n).then(() => null, (e) => e.refuse?.[1] ?? e.message)));
+  t('AC7 a read whose turn comes past the budget is refused and not made', [ends, made], [['no read', 'preload_budget'], [1]]);
+}
 
 // ---- AC7: the model reads run in a child at the lowest OS priority (nice 19)
 const { offProcess } = await import('../desk/bin/desk-ui-offthread.mjs');

@@ -9,7 +9,7 @@
 // preload no longer wanted is cancelled. Where the server says preloading is off on this computer (its
 // desk-ui-cache setting), the window preloads nothing more; past its CPU budget, nothing for a while.
 import { useEffect, useRef, useState } from 'react';
-import { client, FRESH_MS, INBOX_KEY, readUrl } from './resources.js';
+import { client, FRESH_MS, INBOX_KEY, queueUrl, readUrl, savedBody, ticketUrl } from './resources.js';
 import { ticketAt } from './routes.js';
 
 export const PRELOAD_HEADER = 'X-Desk-Preload';
@@ -26,9 +26,6 @@ export const preloading = (now = Date.now()) => now >= stopped;
 // For tests: preloading on again, with nothing queued.
 export const resetPreload = () => { stopped = 0; turn = Promise.resolve(); };
 
-const enc = encodeURIComponent;
-const ticketApi = (slug, key) => `/api/repos/${enc(slug)}/tickets/${enc(key)}`;
-
 // The answer the window holds for `key` while it is a fresh read from the server, else null.
 function freshBody(key, now = Date.now()) {
   const q = client.getQueryCache().find({ queryKey: [key], exact: true });
@@ -37,8 +34,6 @@ function freshBody(key, now = Date.now()) {
 }
 const reading = (key) => client.getQueryCache().find({ queryKey: [key], exact: true })?.state.fetchStatus === 'fetching';
 
-// The answer held for `key`, of any age, or null.
-const heldBody = (key) => { const d = client.getQueryData([key]); return d?.ok ? d.body : null; };
 // When an answer says it was read at its source (a PR's as_of, the Inbox list's generated_at), else NaN.
 const sourceAt = (body) => Date.parse(body?.as_of ?? body?.generated_at ?? '');
 
@@ -59,20 +54,20 @@ export function readsOf(path, snapshot) {
   const t = ticketAt(path);
   if (t) {
     const repo = repos.find((r) => r.name === t.repo);
-    return repo ? ticketReads(ticketApi(repo.slug, t.key)) : [];
+    return repo ? ticketReads(ticketUrl(repo.slug, t.key)) : [];
   }
   const q = /^\/repos\/([^/]+)$/.exec(path);
   if (q) {
     let id = q[1];
     try { id = decodeURIComponent(id); } catch { /* as it came */ }
-    return [{ url: `/api/repos/${enc(id)}` }];
+    return [{ url: queueUrl(id) }];
   }
   const item = /^\/inbox\/([^/]+)\/([^/]+)\/[^/]+$/.exec(path);
   if (item && item[1] !== 'repo') {
     let slug, key;
     try { slug = decodeURIComponent(item[1]); key = decodeURIComponent(item[2]); } catch { return []; }
     // A list the window read just before the notification may lack its item.
-    return [{ url: '/api/inbox?settle=0', key: INBOX_KEY, always: true }, ...(repos.some((r) => r.slug === slug) ? ticketReads(ticketApi(slug, key)) : [])];
+    return [{ url: '/api/inbox?settle=0', key: INBOX_KEY, always: true }, ...(repos.some((r) => r.slug === slug) ? ticketReads(ticketUrl(slug, key)) : [])];
   }
   return [];
 }
@@ -85,7 +80,7 @@ async function readOne(get, r, signal) {
   const { url, key = url } = r;
   const held = r.always ? null : freshBody(key);
   if (held != null) return held;
-  if (reading(key) && !r.live) return heldBody(key);
+  if (reading(key) && !r.live) return savedBody(key);
   const run = turn.then(async () => {
     if (signal.aborted || !preloading()) return null;
     const from = Date.now();
@@ -99,7 +94,7 @@ async function readOne(get, r, signal) {
     }
     if (d.kept) return null;
     const q = client.getQueryCache().find({ queryKey: [key], exact: true });
-    if (q && (q.state.dataUpdatedAt > from || (reading(key) && !r.live) || sourceAt(heldBody(key)) > sourceAt(d.body))) return heldBody(key);
+    if (q && (q.state.dataUpdatedAt > from || (reading(key) && !r.live) || sourceAt(savedBody(key)) > sourceAt(d.body))) return savedBody(key);
     // The window's own read, where one is out, carries on and replaces this copy when it answers.
     client.setQueryData([key], d);
     return d.body;
@@ -110,8 +105,8 @@ async function readOne(get, r, signal) {
 
 // The body held for `key` once no read of it is out (at once where none is), or null once `signal` aborts.
 const landed = (key, signal) => new Promise((resolve) => {
-  if (signal.aborted || !reading(key)) { resolve(signal.aborted ? null : heldBody(key)); return; }
-  const done = () => { off(); signal.removeEventListener('abort', done); resolve(signal.aborted ? null : heldBody(key)); };
+  if (signal.aborted || !reading(key)) { resolve(signal.aborted ? null : savedBody(key)); return; }
+  const done = () => { off(); signal.removeEventListener('abort', done); resolve(signal.aborted ? null : savedBody(key)); };
   const off = client.getQueryCache().subscribe(() => { if (!reading(key)) done(); });
   signal.addEventListener('abort', done);
 });

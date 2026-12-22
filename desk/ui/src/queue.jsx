@@ -12,7 +12,7 @@ import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
 import { focusMatch } from './history.jsx';
 import { useMoved, useRead } from './connection.jsx';
-import { place, readAgain, savedBody, useResource } from './resources.js';
+import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
 import { useHoverPreload } from './preload.js';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
@@ -307,7 +307,6 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
   );
 }
 
-const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
 const MOVED_FRESH_MS = 2000;
 // How each Queue was left in this window, by id: { view, toggled, focus }, so one opened again is drawn
 // as it was left.
