@@ -75,10 +75,10 @@ t('AC2 one of the person\'s own steps beside another\'s keeps it theirs', merge(
 const gated = (author, checks = [{ name: 'gate', error: 'Approval required — 1 protected file(s): `apps/web/package.json`.' }]) => ({ key: 'K-1', result: { pr: 1 }, pr_status: { pr: 1, state: 'OPEN', author, approvals: [], checks } });
 const red = (...names) => ({ why: 'still red after 2 fix tries', checks: names.map((name) => ({ name })) });
 t('AC1 a stuck PR of the person\'s own waiting only on an approval is its reviewer\'s; beside another red check, or opened by someone else, it is the person\'s',
-  [prCause(SLUG, gated('acme-dev'), null, red('gate')), prCause(SLUG, gated('acme-dev'), null, red('gate', 'lint')), prCause(SLUG, gated('other'), null, red('gate'))], ['others-step', 'step', 'step']);
+  [prCause(SLUG, gated('acme-dev'), null, red('gate')), prCause(SLUG, gated('acme-dev'), null, red('gate', 'lint')), prCause(SLUG, gated('other'), null, red('gate'))], [{ cause: 'others-step', who: 'Chris Anthony' }, 'step', 'step']);
 t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; the person\'s, no one\'s and one with no record are the person\'s',
   [prCause(SLUG, gated('acme-dev', []), { assignee: 'Chris Anthony' }, red('lint')), ...['Chris Anthony', 'Avery Dev', null].map((assignee) => prCause(SLUG, gated('acme-dev', []), { assignee })), prCause(SLUG, gated('acme-dev', []), null), prCause(null, gated('acme-dev'), { assignee: 'Chris Anthony' })],
-  ['others-step', 'others-step', 'step', 'step', 'step', 'step']);
+  [...Array(2).fill({ cause: 'others-step', who: 'Chris Anthony' }), 'step', 'step', 'step', 'step']);
 const parkOf = (key, more = {}) => ({ key, state: 'parked', park: { question: 'q', since: '2026-12-20T00:00:00.000Z' }, ...more });
 t('AC2 another person\'s park the person answered is acted on, so it is left out of theirs',
   [...theirParks([parkOf('P-1'), parkOf('P-2'), parkOf('P-3'), parkOf('P-4', { state: 'done' })], (x) => x.key !== 'P-3', (x) => x.key === 'P-2')], ['P-1']);
