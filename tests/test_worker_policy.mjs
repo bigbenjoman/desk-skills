@@ -78,10 +78,13 @@ echo ok > "$HOME/last"
   assert.equal(usageLimit(refusal).last.type, 'seven_day_fable');
   for (const type of ['seven_day_fable', 'seven_day', 'seven_day_overage_included', 'unknown']) {
     const event = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: type } });
-    assert.equal(usageLimit(event + '\n' + refusal).last.type, type);
+    assert.equal(usageLimit(event + '\n' + refusal).last.type, type === 'seven_day' ? type : 'seven_day_fable');
     const actions = [...decideUsageLimit({ tickets: {}, holds: [], waiting: [], stored: { type, preflight: 'DS-1' }, preLogin: login, repoLogin: login })];
     assert.equal(actions.some((a) => a.type === 'usage-hold'), type !== 'seven_day_fable');
   }
+  const recorded = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_overage_included', resetsAt: 1798390800, unifiedWindows: { five_hour: { status: 'allowed' }, seven_day: { status: 'allowed' } } } });
+  assert.equal(usageLimit(recorded + '\n' + refusal).last.type, 'seven_day_fable');
+  assert.equal(usageLimit(recorded + '\n' + refusal).last.resetsAt, 1798390800);
   rmSync(join(dir, 'models_cache.json'));
   assert.equal((await run(FIXED_MODEL)).error, HOLD);
   writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: FIXED_MODEL }] }));

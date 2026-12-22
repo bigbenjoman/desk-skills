@@ -38,19 +38,24 @@ export function usageLimit(text) {
   const limits = [];
   const unrecognised = [];
   let last = null;
-  const reached = (type, resetsAt) => {
+  let accountWindowRejected = false;
+  const reached = (type, resetsAt, accountRejected = false) => {
+    accountWindowRejected = accountRejected;
     last = { kind: 'limit', type: type || 'unknown', resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
     limits.push(last);
+  };
+  const namedModel = (params) => {
+    if (params?.limit_kind !== 'model' || !/^[a-z]+$/i.test(params.limit_model ?? '')) return;
+    const type = `seven_day_${params.limit_model.toLowerCase()}`;
+    if (!(last?.kind === 'limit' && !last.resumed)) reached(type, null);
+    else if (!accountWindowRejected && !['five_hour', 'seven_day'].includes(last.type) && !limitModel(last.type)) last.type = type;
   };
   for (const line of String(text ?? '').split('\n')) {
     // The worker's own turns: an answer from the model after a limit means it lifted.
     if (line.startsWith('{"type":"assistant"')) {
       let ev;
       try { ev = JSON.parse(line); } catch { /* not an event */ }
-      if (ev?.is_api_error_message && ev.api_error_params?.limit_kind === 'model' && ev.api_error_params.limit_model) {
-        if (!(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
-        last.type = `seven_day_${String(ev.api_error_params.limit_model).toLowerCase()}`;
-      }
+      if (ev?.is_api_error_message && !ev.parent_tool_use_id) namedModel(ev.api_error_params);
       if (last?.kind === 'limit' && !last.resumed && modelAnswered(line)) last.resumed = true;
       continue;
     }
@@ -61,10 +66,8 @@ export function usageLimit(text) {
       let ev = null;
       try { ev = JSON.parse(line); } catch { /* not an event */ }
       if (limitEnded(ev)) {
-        if (!(last?.kind === 'limit' && !last.resumed)) {
-          const params = ev.api_error_params;
-          reached(params?.limit_kind === 'model' && params.limit_model ? `seven_day_${String(params.limit_model).toLowerCase()}` : 'unknown', null);
-        }
+        namedModel(ev.api_error_params);
+        if (!(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
       }
       continue;
     }
@@ -78,7 +81,7 @@ export function usageLimit(text) {
       const models = Object.entries(info.unifiedWindows ?? {}).filter(([type, w]) => limitModel(type) && w.status === 'rejected');
       const open = ['five_hour', 'seven_day'].every((type) => UNDER.has(info.unifiedWindows?.[type]?.status));
       if (open && models.length === 1) reached(models[0][0], models[0][1].resetsAt);
-      else reached(info.rateLimitType, info.resetsAt);
+      else reached(info.rateLimitType, info.resetsAt, ['five_hour', 'seven_day'].some((type) => info.unifiedWindows?.[type]?.status === 'rejected'));
     }
     else {
       last = { kind: 'unrecognised' };
