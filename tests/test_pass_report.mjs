@@ -538,7 +538,7 @@ const vsnap = (tickets, fields = {}) => {
     said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
   t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base,
     usage: true, login: { why: "Go preflight refused at its usage limit", keys: ["A"] } }).line,
-    "why idle: 6 eligible ticket(s) spawned nothing — Go preflight refused at its usage limit");
+    "why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: Go preflight refused at its usage limit");
   const w = whyIdle(base);
   t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
     'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
@@ -631,6 +631,9 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
     j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));
 }
+
+const { passHoldOn } = await import('../desk/bin/promise-holds.mjs');
+t('DS-1855 a vendor refusal remains a usage hold for promise tracking', passHoldOn(whyIdle({ spawned: 0, unspawned: ['DS-1'], usage: true, login: { why: 'new work waits for Go at its 7-day limit' } }).line, 'DS-1'), 'a usage limit');
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

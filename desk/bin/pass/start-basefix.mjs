@@ -41,7 +41,7 @@ import {
 } from '../handoff.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { limitName } from '../usage-limit.mjs';
-import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import {
   decideSlots,
   machineWait,
@@ -290,7 +290,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (signedOutWhy) return fail(signedOutWhy);
   const model = go ? ctx.bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);

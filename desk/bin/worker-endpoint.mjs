@@ -87,7 +87,7 @@ const goRowWhy =(model, config = null) => (armVendor({ model }) === GO ? goModel
 // Why a worker may not start on the model now, or null: the repo's opencode-go row, its key file, then
 // its bench row and allowance. On a Go subscription's `keyFile`: that key file, then the model's bench
 // result and the subscription's own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null } = {}) {
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = null } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
   const row = goRowWhy(model, config);
   if (row) return row;
@@ -95,11 +95,18 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now });
+    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
+}
+
+// Resumes read the current subscription meter before the synchronous endpoint guard.
+export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
+  const { keyFile, rows, results, plansOf, subs } = options;
+  const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
+  return endpointStartWhy(model, { ...options, check: a && !a.why ? await check(a.sub) : null });
 }
 
 // The deny rules that keep the key file and its folder from every tool, under their real paths too.
@@ -145,7 +152,7 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: await check(a.sub) }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
-  if (full) return refuse(full);
+  if (full) return refuse(`usage_limit_reached: ${full}`);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
   mkdirSync(dir, { recursive: true });

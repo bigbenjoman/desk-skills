@@ -20,7 +20,7 @@ writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us 
 // DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
+const { addDenies, endpointResumeWhy, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
 const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
@@ -202,6 +202,17 @@ t('DS-1277 AC6 the key is written nowhere in the ledger', readFileSync(ledger2, 
 writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`, keyFile: keyFile2, worker: true, at: new Date(Date.now() - 2 * H).toISOString(), ended: new Date(Date.now() - H).toISOString(), allowance: 60, responses: 9, limit: 60 })}\n`);
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
+const roomCheck = { state: 'ok', usage: { seven_day: { used: 40, limited: false } } };
+t('DS-1855 resumes use OpenCode room over a full ledger', await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => roomCheck), null);
+const fullCheck = { state: 'ok', usage: { seven_day: { used: 100, limited: true, resetsAt: 2e9 } } };
+t('DS-1855 resumes still wait for a real OpenCode limit', /7-day limit/.test(await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => fullCheck)), true);
+let refusal = '';
+const oldError = console.error;
+console.error = (s) => { refusal = s; };
+try {
+  t('DS-1855 a fresh worker check refuses a filled subscription', await start({ ...onSub, keyFile: keyFile2, check: async () => fullCheck }), 1);
+} finally { console.error = oldError; }
+t('DS-1855 preflight recognises the fresh refusal as a usage limit', /usage_limit_reached/.test(refusal), true);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');

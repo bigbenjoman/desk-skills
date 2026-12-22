@@ -66,7 +66,7 @@ import {
   refreshTicket,
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
-import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -151,7 +151,7 @@ export async function resumeKilled(ctx, t) {
   const model = t.model && t.model !== 'default' ? t.model : '';
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
   const full = endpointWhy && go ? ctx.goFullWhy?.(go) : null;
