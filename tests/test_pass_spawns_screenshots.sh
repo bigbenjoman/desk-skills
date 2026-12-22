@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (screenshot captures and uploads, follow-step checkers, the ledger levers, asks, worker models)
 # layer: L3
-# budget: 308 DS-1425 (est. 1397 CPU s p90 × 51 of 278 pass.mjs runs)
+# budget: 390 DS-1858 (324 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # pass.mjs on drafts under review whose screenshots are missing or waiting: capture tries and uploads
 # (crashed, throttled, signed out, the PR page changed, or saved with no marker). Then follow-step
 # checkers on merged tickets, a config row the pass cannot read, the ledger and ledger-record levers,
