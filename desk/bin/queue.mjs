@@ -1376,6 +1376,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
   // holds it behind the open ones once its own park is settled.
+  if (!Object.hasOwn(q.tickets, key)) rotateRound(key);
   q.tickets[key] = {
     key, type: r.type ?? 'Bug', lane: r.lane, state: park || holds.length ? 'parked' : 'triaged',
     worktree: null, branch: r.branch ?? null, database: null, port: null,
@@ -1889,6 +1890,8 @@ switch (cmd) {
     if (Object.hasOwn(q.tickets, key)) { console.log(`${key} already in the queue (${q.tickets[key].state}) — not re-adding`); break; }
     const elsewhere = belongsElsewhere(key);
     if (elsewhere) throw new Error(elsewhere.why);
+    // Keep earlier spend apart before a preflight can append to the old admission's log.
+    rotateRound(key);
     q.tickets[key] = {
       key, type, lane, state: 'queued',
       worktree: null, branch: null, database: null, port: null,

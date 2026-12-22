@@ -5,7 +5,7 @@
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
 // names and a name desk does not know.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -342,6 +342,38 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
   const recorded = report({ ...base, tokenLog, batches: withoutLogs, ci: false });
   has('recorded batch excludes dropped spend despite readmission elsewhere', recorded,
     /left out of per accepted ticket figures \(no queue row or before current admission\): 800 input tokens · 30 output tokens · \$8.00/);
+}
+
+// A refused preflight after readmission must not redate the previous worker's spend.
+{
+  const state = join(T, 'batches', 'readmitted-log');
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  const queue = join(state, 'queue.json');
+  const run = (...args) => execFileSync(process.execPath, [join(ROOT, 'desk/bin/queue.mjs'), ...args], {
+    cwd: T, encoding: 'utf8', env: { ...env(noRow), DESK_QUEUE: queue, DESK_AUTOPILOT_STATE: state, DESK_REPO_ROOT: T },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  run('add', 'SAME');
+  const log = join(state, 'logs', 'SAME.log');
+  writeFileSync(log, `${result(2, 200, 20)}\n`);
+  const earlier = new Date(NOW - 2 * DAY_MS);
+  utimesSync(log, earlier, earlier);
+  run('drop', 'SAME');
+  run('add', 'SAME');
+  appendFileSync(log, preflightLine({ usd: 0.25, turns: 1 }));
+  const opts = { ...base, now: Date.now() + 1000,
+    batches: [{ name: 'readmitted-log', state, queue }], ci: false };
+  has('a preflight without a start leaves old spend excluded', report(opts),
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/);
+  appendFileSync(log, `${result(5, 500, 50)}\n`);
+  run('set', 'SAME', `merged_at=${new Date().toISOString()}`);
+  const lines = report({ ...opts, now: Date.now() + 1000 });
+  has('readmitted worker average includes only its new session and preflight', lines,
+    /per accepted ticket: 500 input tokens · 50 output tokens · \$5.25/);
+  t('old worker spend stays excluded in batch and total after merge', lines.filter((l) =>
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
+  has('both worker sessions remain in total spend', lines,
+    /spent in the window: 700 input tokens · 70 output tokens · \$7.25/);
 }
 
 // Readmission leaves earlier spend out; a resumed session's usage is cumulative across a move.
