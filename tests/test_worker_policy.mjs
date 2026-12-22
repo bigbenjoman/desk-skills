@@ -1,0 +1,142 @@
+// suite: DS-1856 permanent worker model exclusion
+// layer: L2
+// covers: desk/bin/worker-policy.mjs desk/bin/spawn-worker.sh desk/bin/codex-exec.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/usage-limit.mjs
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sendCloud, startCloud } from '../desk/bin/cloud-worker.mjs';
+import { claudeReviewCall, codexExec, execArgs } from '../desk/bin/codex-exec.mjs';
+import { decideUsageLimit } from '../desk/bin/pass/advance.mjs';
+import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
+import { preflight } from '../desk/bin/pass/start-login.mjs';
+import { usageLimit } from '../desk/bin/usage-limit.mjs';
+import { probeNow } from '../desk/bin/usage-probe.mjs';
+import { HOLD, workerHold, nativeModel, fixedExec } from '../desk/bin/worker-policy.mjs';
+import { fixedClaude } from '../desk/bin/claude-policy.mjs';
+import { scratch } from './scratch.mjs';
+
+const FIXED_MODEL = 'gpt-6.2-sol';
+const dir = scratch('worker-policy-');
+try {
+  const env = { HOME: dir, CODEX_HOME: dir, PATH: [dir, dirname(process.execPath), '/usr/bin', '/bin'].join(':') };
+  const calls = join(dir, 'calls');
+  writeFileSync(join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  writeFileSync(join(dir, 'config.toml'), `model = "${FIXED_MODEL}"\n[mcp_servers.aws-mcp]\ncommand = "unused"\n`);
+  writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: FIXED_MODEL }] }));
+  assert.equal(nativeModel(dir, dir), FIXED_MODEL);
+  const last = join(dir, 'last');
+  for (const bin of ['claude', 'codex']) writeFileSync(join(dir, bin), `#!/bin/sh
+if [ "$1" = mcp ]; then
+  case "$*" in *"--disable plugins"*) ;; *) exit 1 ;; esac
+  case "$*" in *mcp_servers.codex_app.enabled=false*) exit 1 ;; esac
+  case "$*" in *mcp_servers.aws-mcp.enabled=false*) echo '[{"name":"aws-mcp","enabled":false},{"name":"codex_app","enabled":false}]';; *) echo '[{"name":"aws-mcp","enabled":true},{"name":"codex_app","enabled":false}]';; esac
+  exit 0
+fi
+echo "$0 $*" >> "$HOME/calls"
+echo "provider: openai" >&2
+echo "model: $OBSERVED" >&2
+if [ "$TOOL_TEXT" = yes ]; then echo "model: fable" >&2; echo "provider: other" >&2; fi
+if [ "$OBSERVED" = drift ]; then sleep 2; touch "$HOME/orphan"; fi
+echo ok > "$HOME/last"
+`, { mode: 0o700 });
+  const good = { AUTOPILOT_CODEX_HOME: dir, AUTOPILOT_MODEL: FIXED_MODEL };
+  const configured = { codex: { dir, rule: 'on' } };
+  assert.equal(workerHold(good, configured, (home) => nativeModel(home, dir)), null);
+  assert.equal(workerHold(good, { login: { dir } }), HOLD);
+  const claude = fixedClaude(['-p', 'a prompt mentioning Fable', '--model', 'opus', '--setting-sources', '', '--strict-mcp-config', '--settings', '{"permissions":{"deny":["Bash"]}}'], { ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: 'test', CLAUDE_CONFIG_DIR: dir });
+  assert.equal(claude.model, 'claude-opus-5-5');
+  assert.equal(claude.env.CLAUDE_CONFIG_DIR, dir);
+  assert.equal(claude.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(claude.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(claude.env.ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-opus-5-5');
+  assert.deepEqual(JSON.parse(claude.args[claude.args.indexOf('--settings') + 1]).permissions.deny, ['Bash']);
+  assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'claude-fable-5-2']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model', 'fable']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model=claude-fable-5-2']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--settings', '{"fallbackModel":"claude-fable-5-2"}']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--resume', 'legacy']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'opus', '--setting-sources', 'user']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--agents', '{"reviewer":{"model":"fable"}}']));
+  assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: dir, AUTOPILOT_MODEL: 'opus' }, { login: { dir } }), null);
+  assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: join(dir, 'other'), AUTOPILOT_MODEL: 'opus' }, { login: { dir } }), HOLD);
+
+  assert.equal(workerHold(good, { go: { dir } }), HOLD);
+  const go = { AUTOPILOT_GO_KEY: join(dir, 'go.key'), AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro' };
+  const goRoute = { go: { dir: go.AUTOPILOT_GO_KEY, model: go.AUTOPILOT_MODEL } };
+  assert.equal(workerHold(go, goRoute), null);
+  assert.equal(workerHold({ ...go, AUTOPILOT_MODEL: 'opencode-go/claude-fable-5' }, goRoute), HOLD);
+  assert.equal(workerHold({ ...go, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, goRoute), HOLD);
+  assert.equal(workerHold({ ...go, AUTOPILOT_RESUME: 'legacy' }, goRoute), HOLD);
+
+  assert.equal(workerHold(good, { codex: { dir: join(dir, 'other'), rule: 'on' } }), HOLD);
+  assert.equal(workerHold(good, { codex: { dir, rule: 'off' } }), HOLD);
+  const ctx = { models: {}, ownLogin: { dir }, bin: fileURLToPath(new URL('../desk/bin', import.meta.url)), main: dir,
+    shOut: (_command, args, { env: workerEnv }) => {
+      const result = spawnSync('bash', args, { env: { ...env, ...workerEnv, HOME: dir, PATH: env.PATH }, encoding: 'utf8' });
+      return { out: result.stdout + result.stderr };
+    } };
+  const shell = fileURLToPath(new URL('../desk/bin/spawn-worker.sh', import.meta.url));
+  const run = (model, extra = {}, config = []) => codexExec({ args: execArgs({ sandbox: 'read-only', model, config, last, prompt: 'test' }),
+    last, cwd: dir, env: { ...env, OBSERVED: FIXED_MODEL, ...extra }, timeout: 4 });
+  for (const model of ['', 'default', 'opus', 'haiku', 'FABLE', 'fable[1m]', 'claude-fable-5-2', 'vendor/fable', 'unknown']) {
+    assert.equal((await run(model)).error, HOLD);
+  }
+  for (const opts of [{}, { AUTOPILOT_MODEL: FIXED_MODEL }, ...['default', 'opus', 'Fable', 'claude-fable-5-2', 'unknown'].map((AUTOPILOT_MODEL) => ({ ...good, AUTOPILOT_MODEL })),
+    ...['AUTOPILOT_MODEL_FALLBACK', 'AUTOPILOT_RESUME', 'AUTOPILOT_START_STAGE', 'AUTOPILOT_GO_KEY', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'OPENAI_BASE_URL', 'CLAUDE_CODE_SUBAGENT_MODEL'].map((k) => ({ ...good, [k]: 'fable' }))]) {
+    assert.match(preflight(ctx, 'DS-1', dir, { ...opts }).failure, /fixed non-Fable model cannot be verified/);
+    for (const flag of ['', '1']) {
+      const result = spawnSync('bash', [shell, 'DS-1', dir, 'session'], { env: { ...env, ...opts, AUTOPILOT_PREFLIGHT: flag }, encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert.ok(result.stderr.includes(HOLD));
+    }
+  }
+  for (const key of ['finder', 'text']) assert.match(preflight({ ...ctx, models: { [key]: 'fable' } }, 'DS-1', dir, { ...good }).failure, /fixed non-Fable model cannot be verified/);
+  for (const cloudFix of [null, 'send', 'new']) {
+    const t = { key: 'DS-1', fix: { escalate: 'fable', model: 'opus' } };
+    assert.equal(decideSpawn({ t, cloudFix }).next().value.type, 'park-ask');
+    assert.equal(t.fix.escalate, 'fable');
+  }
+  assert.match((await claudeReviewCall({ env, prompt: 'test', model: 'fable' })).refused, /fixed non-Fable Claude model/);
+  assert.equal(startCloud('test', { env }).error, HOLD);
+  assert.equal(sendCloud('session_1', 'test', { env }).error, HOLD);
+  assert.equal(probeNow({ env, dir }).ok, false);
+  assert.match(readFileSync(calls, 'utf8'), /--model claude-haiku-5-5/);
+  rmSync(calls);
+  assert.equal((await run(FIXED_MODEL, {}, ['model="fable"'])).error, HOLD);
+  assert.equal((await run(FIXED_MODEL, { OPENAI_BASE_URL: 'override' })).error, HOLD);
+  assert.ok(!existsSync(calls));
+  const login = { dir };
+  const refusal = JSON.stringify({ type: 'result', api_error_status: 429, api_error_params: { limit_kind: 'model', limit_model: 'Fable' } });
+  assert.equal(usageLimit(refusal).last.type, 'seven_day_fable');
+  for (const type of ['seven_day_fable', 'seven_day', 'seven_day_overage_included', 'unknown']) {
+    const event = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: type } });
+    assert.equal(usageLimit(event + '\n' + refusal).last.type, type === 'seven_day' ? type : 'seven_day_fable');
+    const actions = [...decideUsageLimit({ tickets: {}, holds: [], waiting: [], stored: { type, preflight: 'DS-1' }, preLogin: login, repoLogin: login })];
+    assert.equal(actions.some((a) => a.type === 'usage-hold'), type !== 'seven_day_fable');
+  }
+  const recorded = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_overage_included', resetsAt: 1798390800, unifiedWindows: { five_hour: { status: 'allowed' }, seven_day: { status: 'allowed' } } } });
+  assert.equal(usageLimit(recorded + '\n' + refusal).last.type, 'seven_day_fable');
+  assert.equal(usageLimit(recorded + '\n' + refusal).last.resetsAt, 1798390800);
+  rmSync(join(dir, 'models_cache.json'));
+  assert.equal((await run(FIXED_MODEL)).error, HOLD);
+  writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: FIXED_MODEL }] }));
+  writeFileSync(join(dir, 'config.toml'), 'model = "fable"');
+  assert.equal((await run(FIXED_MODEL)).error, HOLD);
+  writeFileSync(join(dir, 'config.toml'), `model = "${FIXED_MODEL}"\n[mcp_servers.aws-mcp]\ncommand = "unused"\n`);
+  assert.ok(!existsSync(calls));
+  assert.equal((await run(FIXED_MODEL)).message.trim(), 'ok');
+  assert.match(readFileSync(calls, 'utf8'), /--no-subagents --disable multi_agent_v2 --disable multi_agent --disable plugins/);
+  assert.match(readFileSync(calls, 'utf8'), /mcp_servers\.aws-mcp\.enabled=false/);
+  assert.match(readFileSync(calls, 'utf8'), /-m gpt-6\.2-sol /);
+  assert.equal((await run(FIXED_MODEL, { TOOL_TEXT: 'yes' })).message.trim(), 'ok');
+  assert.ok(!existsSync(join(dir, '.desk-model-mismatch')));
+  assert.equal((await run(FIXED_MODEL, { OBSERVED: 'drift' })).error, HOLD);
+  assert.equal((await run(FIXED_MODEL)).error, HOLD);
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 3);
+  assert.ok(existsSync(join(dir, '.desk-model-mismatch')));
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  assert.ok(!existsSync(join(dir, 'orphan')));
+  console.log('ok DS-1856 prohibited calls 0, pinned control 1, mismatch stopped and quarantined');
+} finally { rmSync(dir, { recursive: true, force: true }); }
