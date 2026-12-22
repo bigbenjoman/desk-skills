@@ -93,6 +93,68 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
   });
 });
 
+describe('viewing put-off items (DS-1847)', () => {
+  const off = Array.from({ length: 3 }, (_, n) => item(`DS-${800 + n}`, 'desk-skills', 1, {
+    put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-23T17:00:00Z', entry_key: `off-${n}`,
+  }));
+  const list = () => listOf([], { put_off: 3, put_off_items: off });
+
+  it('AC1–3,9 folds by default, reports its state and toggles all three rows', async () => {
+    await open({ list: list() });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(rows()).toHaveLength(0);
+    expect(toggle.querySelector('svg').classList.contains('rotate-90')).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.querySelector('svg').classList.contains('rotate-90')).toBe(true);
+    expect(rows()).toHaveLength(3);
+    for (const i of off) {
+      expect(row(i.key).textContent).toContain('◇');
+      expect(row(i.key).textContent).toContain(i.kind);
+      expect(row(i.key).textContent).toContain(i.question);
+      expect(row(i.key).textContent).toContain(i.repo);
+      expect(row(i.key).textContent).toContain('23 Dec');
+    }
+    fireEvent.click(toggle);
+    expect(rows()).toHaveLength(0);
+  });
+
+  for (const keyboard of [false, true]) it(`AC4–6 brings back via ${keyboard ? 'E' : 'button'} and refreshes both lists`, async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    expect(detail().textContent).toContain(off[0].question);
+    expect(detail().textContent).toContain('21 Dec');
+    expect(detail().textContent).toContain('23 Dec');
+    expect(detail().textContent).toContain('sooner if its inputs change');
+    s.list = listOf([off[0]], { put_off: 2, put_off_items: off.slice(1) });
+    if (keyboard) key('e');
+    else fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await screen.findByRole('button', { name: 'Put off · 2' });
+    expect(s.posts[0].url).toBe('/api/repos/acme__desk-skills/tickets/DS-800/bring-back');
+    expect(within(screen.getByRole('list', { name: 'Needs you' })).getByRole('button', { name: /DS-800:/ })).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Put off items' })).queryByRole('button', { name: /DS-800:/ })).toBeNull();
+  });
+
+  it('AC7 keeps a refused item and shows the server sentence', async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    s.answer = { exit: 11, stderr: 'The question has changed. Read it again.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await screen.findByRole('alert');
+    expect(detail().textContent).toContain(s.answer.stderr);
+    expect(rows()).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Put off · 3' })).toBeTruthy();
+  });
+
+  it('AC8 omits the line when none are put off', async () => {
+    await open({ list: listOf([]) });
+    expect(screen.queryByRole('button', { name: /Put off ·/ })).toBeNull();
+  });
+});
+
 describe('the Inbox list', () => {
   it('AC1 lists the 25 items in needs-you\'s order, each with its key, kind tag, repo chip and waited time', async () => {
     const s = await open();

@@ -8,6 +8,7 @@
 // repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from './icons.jsx';
 import { AsOf, Hold, isStale, useDelay } from './loading.jsx';
 import { useNow } from './usage-figures.js';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
@@ -187,23 +188,24 @@ const Bar = ({ w = '100%', h = 12 }) => <Hold className="block" style={{ width: 
 const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ?? '').split('\n')[0]}`;
 
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
-function Row({ item, on, compact, showRepo, select, rowRef, indent = false }) {
+const offDate = (at) => at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'when its inputs change';
+function Row({ item, on, compact, showRepo, select, rowRef, indent = false, putOff = false }) {
   const h = hoursOf(item);
   return (
     <li className="flex shrink-0 flex-col">
       <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
-        className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact ? 'h-8' : 'h-9'}
+        className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact && !putOff ? 'h-8' : 'h-9'}
           ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
           ${on && !item.production_broken ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : ''}`}>
-        <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{item.production_broken ? '!' : '◆'}</span>
+        <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{putOff ? '◇' : item.production_broken ? '!' : '◆'}</span>
         <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
         {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
-        {!compact && <Kind kind={item.kind} />}
-        <span className={`min-w-0 flex-1 truncate ${item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
-        {showRepo && !compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
+        {(!compact || putOff) && <Kind kind={item.kind} />}
+        <span className={`min-w-0 flex-1 truncate ${putOff ? 'text-muted-fg' : item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
+        {showRepo && (!compact || putOff) && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
         {item.behind > 0 && !compact && <span className="shrink-0 font-mono text-[11.5px] font-medium text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
-        <span data-waited="" className={`w-[62px] shrink-0 text-right font-mono text-xs font-medium tabular-nums ${ageTone(h)}`}>{waitedText(item)}</span>
+        <span data-waited="" className={`${putOff ? 'w-[120px]' : 'w-[62px]'} shrink-0 text-right font-mono text-xs font-medium tabular-nums ${putOff ? 'text-muted-fg' : ageTone(h)}`}>{putOff ? offDate(item.until) : waitedText(item)}</span>
       </div>
     </li>
   );
@@ -977,6 +979,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // The list is the window's kept copy, given while the server could not be reached (rememberAnswer).
   const keptCopy = data && client.getQueryData([INBOX_KEY])?.kept;
   const [results, setResults] = useState({});
+  const [offOpen, setOffOpen] = useState(false);
+  const [bringResult, setBringResult] = useState({});
+  const offItems = data?.put_off_items ?? [];
   const [toast, setToast] = useState(null);
   const [gone, setGone] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -1071,7 +1076,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
     // each repo's result and the retry of the rest. A group's detail stays open: its members come and go.
     const own = ['done', 'busy'].includes(results[sel]?.phase) || !!results[sel]?.runs?.some((x) => x.phase === 'done');
-    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !own) {
+    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !offItems.some((i) => i.id === sel) && !own) {
       const was = before.current.find((i) => i.id === sel);
       if (was) {
         // Only a record made since the last read that still listed it answered this question.
@@ -1258,6 +1263,22 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (res.already === 'settled') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS, note: `${key} was already settled elsewhere, so there was nothing to put off.` });
     else if (res.phase === 'done' || res.phase === 'kept') setToast({ id: item.id, key, item, until: Date.now() + UNDO_MS });
   };
+  const bringBack = async (item) => {
+    if (bringResult[item.id]?.phase === 'busy') return;
+    setBringResult((r) => ({ ...r, [item.id]: { phase: 'busy' } }));
+    const slug = repoOf(snapshot, item.repo)?.slug;
+    let res;
+    try {
+      res = await resultOf(await get(`/api/repos/${encodeURIComponent(slug)}/${ticketRoute(item, 'bring-back')}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }));
+    } catch { res = { phase: 'failed', message: "Desk couldn't reach its server." }; }
+    setBringResult((r) => ({ ...r, [item.id]: res }));
+    if (res.phase === 'done') {
+      setResults((r) => { const { [item.id]: _, ...rest } = r; return rest; });
+      await load(false);
+    }
+  };
   const undo = async () => {
     const t = toast;
     if (!t || t.undoing || t.error || t.note) return;
@@ -1289,7 +1310,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'j' || e.key === 'k') { e.preventDefault(); step(e.key === 'j' ? 1 : -1); }
       else if (e.key === 'r') { e.preventDefault(); load(true); }
-      else if (e.key === 'e' && current) { e.preventDefault(); putOff(current); }
+      else if (e.key === 'e' && current) { e.preventDefault(); offItems.some((i) => i.id === current.id) ? bringBack(current) : putOff(current); }
       else if (e.key === 'o' && converse) { e.preventDefault(); converse(); }
       else if (e.key === 'Escape' && panel) { e.preventDefault(); setStarting(false); }
       else if (e.key === 'Escape' && results[sel]?.phase !== 'busy' && !(groupRun?.phase === 'busy' && sel === GROUP + groupRun.cause)) { setSel(null); setGone(null); }
@@ -1310,7 +1331,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const active = [repoF && ['repo', repoF, () => setRepoF('')], kindF && ['kind', kindF, () => setKindF('')], sort !== 'oldest' && ['sort', SORTS[sort], () => setSort('oldest')]].filter(Boolean);
   const clear = () => { setRepoF(''); setKindF(''); setSort('oldest'); };
   const oldest = items.reduce((m, i) => (!m || hoursOf(i) > hoursOf(m) ? i : m), null);
-  const current = items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
+  const current = offItems.find((i) => i.id === sel) ?? items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
   const gh = data?.github;
   // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
   // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.
@@ -1425,7 +1446,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         {!panel && (
         <div className={`flex min-h-0 flex-col overflow-auto ${compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
           {list}
-          {data?.put_off > 0 && <p className="flex h-[30px] shrink-0 items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-muted-fg">Put off · {data.put_off} <span className="font-normal">left out until they change</span></p>}
+          {data?.put_off > 0 && <>
+            <button type="button" aria-expanded={offOpen} aria-controls="put-off-items" onClick={() => setOffOpen((x) => !x)} className="flex h-[30px] shrink-0 items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-muted-fg">
+              <Icon name="chevron-right" size={12} className={`transition-transform duration-150 motion-reduce:transition-none ${offOpen ? 'rotate-90' : ''}`} />Put off · {data.put_off}
+            </button>
+            <ul id="put-off-items" aria-label="Put off items" hidden={!offOpen}>
+              {offOpen && offItems.map((i) => <Row key={i.id} item={i} putOff on={i.id === sel} compact={compact} showRepo select={() => select(i.id)} />)}
+            </ul>
+          </>}
         </div>
         )}
         {(!data || items.length > 0 || current || gone || groupRunOf) && (
@@ -1433,6 +1461,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
+              : current && offItems.some((i) => i.id === current.id) ? <article aria-label={`${current.key} detail`} className="flex flex-col gap-4 p-5 text-[13px]">
+                <h2 className="font-semibold">{current.question}</h2>
+                <p>Put off {offDate(current.put_off_at)}. Comes back {offDate(current.until)}, or sooner if its inputs change.</p>
+                {['failed', 'refused'].includes(bringResult[current.id]?.phase) && <Alert>{bringResult[current.id].message}</Alert>}
+                <div><Button onClick={() => bringBack(current)} disabled={bringResult[current.id]?.phase === 'busy'}>Bring back</Button></div>
+              </article>
               : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
                 decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
