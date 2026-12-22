@@ -1,5 +1,5 @@
 // suite: post-merge watch bulk reads (deployments with their statuses, and push runs, a page a gh call)
-// layer: L2
+// layer: L1
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
