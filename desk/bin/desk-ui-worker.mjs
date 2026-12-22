@@ -18,9 +18,10 @@
 //   backfill  { key, round, log_at, events: [WorkerEvent] }   first, for each log the window watches
 //   worker    { key, ...WorkerEvent }                          then each event as the log grows
 // WorkerEvent kinds: preflight {at} · spawn {session, stage, model, effort, at} · init {model, session}
-//   · stage {label, at} · text {text} · thinking {text} · tool {id, name, summary, added?, removed?, parent}
+//   · stage {label, at} · text {text, limit?} · thinking {text} · tool {id, name, summary, added?, removed?, parent}
 //   · output {id, offset, round, bytes, lines, error} · progress {id, elapsed_s} · rate {type, resets_at, used}
-//   · result {ok, duration_ms, cost_usd, turns, text} · tools {n, names} · rotated {round, at}
+//   · result {ok, duration_ms, cost_usd, turns, text, limit?} · tools {n, names} · rotated {round, at}
+//   `limit` is true on the message Claude Code writes at a usage limit and on the result that ends the session there.
 //   · waiting {} (no log yet) · error {file, code, reason, path} (the log can't be read)
 // Every event read as the log grows carries `at`: the line's own time where it has one, else when it was read.
 import { closeSync, openSync, readFileSync, readSync, statSync, watch } from 'node:fs';
@@ -30,6 +31,7 @@ import { clipText, cutText } from './cut-text.mjs';
 import { markersIn, saidIn } from './harvest.mjs';
 import { frame, openStream } from './desk-ui-events.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
+import { limitEnded, limitSaid } from './usage-limit.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
 const BACKFILL_BYTES = 256 * 1024;
@@ -90,7 +92,7 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
       const parent = d.parent_tool_use_id ?? null;
       for (const c of d.message?.content ?? []) {
         for (const [k, v] of markersIn([saidIn(c) ?? ''])) if (k === 'AUTOPILOT_STAGE' && v.trim()) out.push(stamp({ kind: 'stage', label: v.trim() }));
-        if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) out.push(stamp({ kind: 'text', text: cutText(c.text, TEXT_MAX), parent }));
+        if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) out.push(stamp({ kind: 'text', text: cutText(c.text, TEXT_MAX), parent, ...(limitSaid(d) ? { limit: true } : {}) }));
         else if (c?.type === 'thinking' && typeof c.thinking === 'string' && c.thinking.trim()) out.push(stamp({ kind: 'thinking', text: cutText(c.thinking, TEXT_MAX), parent }));
         else if (c?.type === 'tool_use') out.push(stamp({ kind: 'tool', id: c.id ?? null, name: String(c.name ?? 'tool'), ...summarise(c.name, c.input), parent }));
       }
@@ -104,7 +106,7 @@ export function parseLine(line, offset = 0, bytes = Buffer.byteLength(String(lin
       return [stamp({ kind: 'rate', type: r.rateLimitType ?? null, resets_at: r.resetsAt ?? null, used: typeof used === 'number' ? used : null })];
     }
     case 'result': return [stamp({ kind: 'result', ok: d.is_error !== true && (d.subtype == null || d.subtype === 'success'), duration_ms: d.duration_ms ?? null,
-      cost_usd: d.total_cost_usd ?? null, turns: d.num_turns ?? null, text: typeof d.result === 'string' ? cutText(d.result, 300) : null })];
+      cost_usd: d.total_cost_usd ?? null, turns: d.num_turns ?? null, text: typeof d.result === 'string' ? cutText(d.result, 300) : null, ...(limitEnded(d) ? { limit: true } : {}) })];
     default: return [];
   }
 }

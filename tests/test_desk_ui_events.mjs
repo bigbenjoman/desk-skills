@@ -197,6 +197,21 @@ t('AC4 and never twice within 250 ms', gaps.every((g) => g >= 250), true);
 t('AC4 the last write is in the model', feed.snapshot().tickets.acme__widgets.find((x) => x.key === 'WID-2')?.stage, '4/9');
 t('a running ticket\'s new stage reaches the window as its row', view(w.events).tickets.acme__widgets['WID-2']?.stage, '4/9');
 
+// ---- a worker pausing at a usage limit keeps its slot: the paused count moves and the running count does not
+const pauseFrom = w.events.length;
+const ranBefore = view(w.events).home.machine?.running;
+const BURST_END = [{ key: 'WID-2', state: 'running', stage: '4/9' }, { key: 'WID-3', state: 'queued', n: 19 }];
+writeQueue('acme__widgets', [{ ...WID[1], session_id: 's-1', usage_paused: { type: 'five_hour', resets_at: Math.floor(Date.now() / 1000) + 3600 } }, ...BURST_END]);
+await waitFor(() => w.events.slice(pauseFrom).some((e) => e.event === 'home'), 5000);
+t('a worker pausing at a usage limit reaches the window as the machine\'s paused count, with its running count unchanged',
+  [view(w.events).home.machine?.paused, view(w.events).home.machine?.running], [1, ranBefore]);
+await settled();
+const resumeFrom = w.events.length;
+writeQueue('acme__widgets', [WID[1], ...BURST_END]);
+await waitFor(() => w.events.slice(resumeFrom).some((e) => e.event === 'home'), 5000);
+t('and its resuming reaches the window too', view(w.events).home.machine?.paused, 0);
+await settled();
+
 // ---- AC8: a heartbeat ageing past LIVE_MS is sent on the next clock tick, with no write
 const beat = beatFile(stateOf('acme__widgets'), queueOf('acme__widgets'));
 mkdirSync(dirname(beat), { recursive: true });

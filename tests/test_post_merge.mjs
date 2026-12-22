@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { mergedTickets, postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
 import { shipTargets, shipTimes, ghDeploys, shipReader, vercelProduction } from '../desk/bin/ship-times.mjs';
+import { graphqlDeploys } from './lib/gh_deploys.mjs';
 import { withOutcomes } from '../desk/bin/levers-evaluate.mjs';
 import { scratch } from './scratch.mjs';
 const shipRecords = (a) => { const r = shipReader(a); a.merges.forEach(r.judge); return r.done(); };
@@ -348,12 +349,11 @@ t('with every url on origin\'s spelling, GitHub is not asked', notAsked.join(), 
 const dep = (id, sha, hoursAgo, states, extra = {}) => ({ id, sha, created_at: iso(NOW - hoursAgo * H), url: `https://api.github.com/repos/o/r/deployments/${id}`,
   statuses: states.map((state, i) => ({ id: id * 10 + i, state, created_at: iso(NOW - hoursAgo * H + (i + 1) * 60_000), log_url: `https://example.com/deploy/${id}`, ...extra })) });
 const ghOf = (world) => (args) => {
-  const u = new URL(`https://api.github.com/${args[1]}`);
   const all = Object.entries(world).flatMap(([env, list]) => list.map((d) => ({ ...d, environment: env })));
+  if (args[1] === 'graphql') return graphqlDeploys(args, all);
+  const u = new URL(`https://api.github.com/${args[1]}`);
   if (u.pathname.endsWith('/environments')) return JSON.stringify({ environments: Object.keys(world).map((name) => ({ name })) });
-  const one = /\/deployments\/(\d+)\/statuses$/.exec(u.pathname);
-  if (one) return JSON.stringify([...all.find((d) => d.id === Number(one[1])).statuses].reverse());
-  return JSON.stringify(all.filter((d) => d.environment === u.searchParams.get('environment')).map(({ statuses, ...d }) => d));
+  throw new Error(`not asked for by the scan: ${args[1]}`);
 };
 const shipped = { tickets: { 'T-B': queue.tickets['T-B'] } };
 const shipScan = (name, world, { at = NOW, gh = ghOf(world), targets = ['prod', 'staging'], production = null } = {}) => {
