@@ -71,7 +71,6 @@ import {
   machineLockHeld,
   machineMemory,
   machineRunning,
-  needSegs,
   needsGroups,
   oldestNeed,
   overviewParts,
@@ -433,7 +432,7 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const id = { v: JSON_VERSION, generated_at: new Date(now).toISOString(), id: r.id, slug: r.slug, name: r.name, repo: r.repo ?? r.name, jira_browse: jiraBrowseOf(r.slug),
     unreadable: (r.unreadable ?? []).map(unreadableText) };
   if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
-  const { nc, gk } = needsGroups(r);
+  const { nc, gk, segs } = needsGroups(r);
   // A row put off reads as put off, and a step-held one as waiting, as desk-q labels them (LABEL[gk(x)]).
   const item = (k) => (it) => {
     const { need, what } = itemTexts(r, it);
@@ -450,7 +449,7 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const of = (x) => x.b ?? r;
   const row = (x) => {
     const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
-    return { key: t.key, group: groupOf(gk(x)), state: gk(x), pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
+    return { key: t.key, group: groupOf(gk(x)), state: gk(x), pos: x.pos ?? null, need: segText(segs(b, x, now)),
       holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
       lane: rowLane(b, t), size: tr.size ?? null, batch: b.batch ?? null };

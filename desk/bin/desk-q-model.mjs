@@ -383,6 +383,7 @@ import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
+  handedNeed,
   itemKey,
   leaseTrialCount,
   liveClaim,
@@ -463,6 +464,7 @@ import {
   resortable,
   unstarted,
 } from './spawn-order.mjs';
+import * as SO from './step-owner.mjs';
 import * as ST from './stuck-time.mjs';
 import * as SW from './suite-wait.mjs';
 import {
@@ -746,10 +748,7 @@ function holdContext(r) {
   // relaying its merge lines), not on the person. `mergeHolds`: §4 Merge holds names a path, and only the
   // driver records a PR's hold (merge_blocked), so with none running the words say a hold makes it theirs.
   // The session handling parked ticket `t` (needs-you.mjs parkClaim), or null.
-  const handledBy = (t) => {
-    if (t?.state !== 'parked' || !r.stateDir) return null;
-    try { return parkClaim(r, t)?.session ?? null; } catch { return null; }
-  };
+  const handledBy = (t) => { try { return t?.state === 'parked' && r.stateDir ? parkClaim(r, t)?.session ?? null : null; } catch { return null; } };
   // `rerunsRun`: a fix try waits on reruns only from a merge driver the grant covers, running or started
   // by a supervisor, with §3 ci-rerun (pass.mjs fixReads, fix-tries.mjs fixCall): the screen reads it so.
   const merges = granted && (releases || !r.live);
@@ -769,7 +768,7 @@ function holdContext(r) {
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -817,12 +816,12 @@ function parkHold(q, t, ctx = NOBODY, seen = new Set()) {
 export const holdShown = (q, t, ctx = NOBODY) => (isHeld(t) ? holdOf(q, t, ctx) : parkHold(q, t, ctx));
 
 // One unmerged blocker of the held ticket `key`, as holdOf reads it, plus `name`: its PR or its key.
-// One in no batch that is the person's own step (ctx.stepOf) needs them, and is `step`: needs-you lists
-// it once, as the step, with every ticket waiting on it.
+// One in no batch that is a person's `step` (ctx.stepOf) needs-you lists once; another's (ctx.stepOwner) waits.
 function blockerHold(q, key, b, ctx, seen) {
   const bt = q.tickets?.[b];
   if (!bt && keysOf(q.tickets?.[key]?.held_outside).includes(b)) {
-    if (ctx.stepOf?.(key, b)) return { k: 'needs', name: b, step: b, text: `waits to start on your step ${b}: take it and move it to Done in Jira` };
+    const step = ctx.stepOf?.(key, b), owner = step ? ctx.stepOwner?.(key, b) : null;
+    if (step) return { k: owner ? 'waiting' : 'needs', name: b, step: b, text: `waits to start on ${SO.stepWords([b], () => owner)}${owner ? ', until it is Done in Jira' : ': take it and move it to Done in Jira'}` };
     // Its code merged into another branch, raised in needs-you to promote or start without it.
     const u = unpromotedHolds(q.tickets[key]).find(([k]) => k === b)?.[1];
     if (u) return { k: 'waiting', name: b, text: `behind ${b}, outside this batch: Done, its code on ${u.branch} with ${promotionWords(u)}, asked whether to promote it` };
@@ -1055,7 +1054,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // code (DS-1221): the pass lifts each once it is done.
   if (keysOf(t.merge_after).length) {
     const m = (ctx.afterKinds ?? NOBODY.afterKinds)(t);
-    if (m.steps.length) return merging([`waits on your step ${m.steps.join(', ')}`, WARN], [' · merges once it is Done in Jira', null]);
+    if (m.steps.length) return merging([`waits on ${SO.stepWords(m.steps, (b) => ctx.stepOwner?.(t.key, b))}`, WARN], [' · merges once it is Done in Jira', null]);
+    if (m.admit.length && m.admit.every((b) => ctx.stepOwner?.(t.key, b))) return merging([`waits on ${SO.stepWords(m.admit, (b) => ctx.stepOwner(t.key, b))}`, WARN], [' · in no batch; merges once it is Done in Jira', null]);
     if (m.admit.length) return merging([`merges after ${m.admit.join(', ')}, in no batch`, WARN], [` · admit ${m.admit.length === 1 ? 'it' : 'them'}: nothing builds ${m.admit.length === 1 ? 'it' : 'them'}`, null]);
     const code = [...m.order, ...m.gate];
     if (code.length) return merging([`merges after ${code.join(', ')}`, WARN], [' · the merge order holds it until then', null]);
@@ -5693,12 +5693,13 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
 export const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
-// needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
-// held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
-// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row; `nc` r's needsCount.
+// needsCount's rows are those not put off. The rest of Needs you is Put off, but for its stepRows, each held only
+// behind a listed item, drawn under Waiting (waitingCount), and its fyiRows, each another person's step, under For
+// your information. `gk` is the state key a row draws as, `segs` its WHAT IT NEEDS, and `nc` r's needsCount.
 export function needsGroups(r, nc = needsCount(r)) {
-  const asked = new Set(nc.rows), behind = new Set(nc.stepRows);
-  return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
+  const asked = new Set(nc.rows), behind = new Set(nc.stepRows), theirs = nc.fyiRows ?? new Map();
+  return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : theirs.has(x) ? FYI : behind.has(x) ? 'waiting' : PUT_OFF),
+    segs: (b, x, now) => (theirs.has(x) ? [[theirs.get(x).need, null]] : needSegs(b, x, now)) };
 }
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
@@ -5831,7 +5832,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
   const tt = titler(list.map(summary));
-  const { gk } = needsGroups(r, nc);
+  const { gk, segs } = needsGroups(r, nc);
   // Every counted item that is not a ticket row (a step, a follow-on check, an ask, a sign-in, …) is a
   // Needs you row too, so the count above never names more than the table shows.
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
@@ -5861,7 +5862,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
     // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
-    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : segs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -5938,29 +5939,28 @@ const RAIL = '▌ ';
 export const JIRA_CATEGORY = { new: 'To Do', indeterminate: 'In Progress', done: 'Done' };
 const answerCmd = (key) => `node ~/.claude/desk/bin/answer.mjs ${key} "…"`;
 
-// With passes stopped nothing new starts and no held ticket starts, so only resuming them moves it. A
-// stuck ticket waits on tickets outside the batch, and a queued one on being admitted, which resuming
-// does not move.
+// With passes stopped no new or held ticket starts, so only resuming them moves it. Resuming does not move a
+// stuck ticket, which waits on tickets outside the batch, or a queued one, which waits on being admitted.
 export const stoppedBy = (r, k, t, h) => !r.live && k !== 'stuck' && (k === 'ready' || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || Boolean(r.ctx?.priorityFor?.(t)));
 
 // What a ticket page leads with: whether it moves without the user and, if not, what would. `lead`
 // introduces `cmds`, the commands that move it, each drawn alone on its own line so it copies whole.
 function moveOf(r, row, k, t, h, now) {
   const q = t.park?.question;
-  // A held ticket with a question of its own is moved by its answer, not by its blockers.
   const asks = heldAsks(t);
-  if (asks) h = null;
+  if (asks) h = null; // a held ticket with a question of its own is moved by its answer, not by its blockers
   if (!row) return { text: k === 'done' ? 'Done: nothing left to move.' : `${capital(k)}.` };
   const f = fixOn(t);
   if (k === 'running') return { text: `Moves without you: a worker is on it, ${f ? `${segText(fixSegs(f, true))}, ` : ''}${runningStage(r, row)}.` };
   if (k === 'finishing') return { text: `Moves without you: ${f ? segText(fixSegs(f, false, null, { done: true })) : FINISHING_TEXT}.` };
+  const theirs = groupOf(k) === 'needs' && handedNeed(row.b ?? r, row);
+  if (theirs) return { text: `Not yours: ${theirs}` };
   if (heldDraft(t)) {
     return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.`,
       lead: 'Undraft it to release it, and it merges once it is green:', cmds: [`gh pr ready ${t.result.pr} --repo ${r.slug.replace('__', '/')}`] };
   }
   if (row.pr) {
     const m = segText(prSegs(r, t, now).slice(2));
-    // One only a person merges (ownHolds) moves without them only up to its merge.
     const lead = groupOf(k) === 'needs' ? 'Needs you' : personMerge(t) ? 'Moves without you until its merge, which is yours' : 'Moves without you';
     return { text: m ? `${lead}: PR #${t.result.pr}, ${m}.` : `PR #${t.result.pr}.` };
   }

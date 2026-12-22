@@ -85,7 +85,8 @@ cleared put-offs").
   `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
   step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
   product owner's, a design call the designer's, live access or credentials the infra and security
-  owner's, a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
+  owner's (the Staging or Production owner's where §4 Environments you cannot reach names that
+  environment), a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
   description or comments give to a person by an owner field or a Jira mention (below), never by
   running text. With none, the pass reads the role from the question's words or a §4 People name in
   it. Where the ticket's description or comments name an owner for that kind of step, by an owner

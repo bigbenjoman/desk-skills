@@ -400,7 +400,6 @@ import {
 } from './evidence.mjs';
 import { fixClass } from './failure-class.mjs';
 import {
-  approvalHand,
   approvalOnly,
   feedbackAnswer,
   feedbackItem,
@@ -443,7 +442,6 @@ import {
 } from './follow-steps.mjs';
 import {
   FAILED,
-  approvalFiles,
   evaluateGate,
   ghTime,
   globToRegExp,
@@ -601,8 +599,6 @@ import {
 } from './repo-templates.mjs';
 import { dropThreads } from './review-threads.mjs';
 import {
-  isPerson as rowIsPerson,
-  nameOf,
   roleLabel,
   routeRecommendation,
   routedWaiting,
@@ -611,6 +607,7 @@ import {
   shownOf,
   tapWaiting,
 } from './standing.mjs';
+import * as SO from './step-owner.mjs';
 import {
   RUNNER_FIX,
   UPLOAD_CRASHED,
@@ -1162,49 +1159,13 @@ function holdStepDone(r, t, w, reads) {
   return evaluateGate(checks, { required: r.ctx?.required ?? [], advisory: r.ctx?.advisory ?? [] }).state === 'pass' ? named : null;
 }
 
-// ---- A red check that wants a person's approval, as its error line says: a review gate on protected
-// files or over its file limit, in the wording of desk's review-gate.mjs or a repo's own gate.
-const FILE_WORDS = [[/(^|\/)migrations?\//, 'a database migration'], [/(^|\/)schema\.(prisma|sql)$/, 'the database schema']];
-const fileWords = (f) => FILE_WORDS.find(([re]) => re.test(f))?.[1] ?? `\`${f}\``;
-// What `line` asks for, or null where it names neither cause: { why, then }, the reason and what else it says.
-function approvalCause(line) {
-  const s = String(line ?? '');
-  if (!/approv/i.test(s)) return null;
-  const prot = approvalFiles(s);
-  const over = /\*{0,2}(\d+)\*{0,2} changed files, over the (\d+)-file limit/.exec(s);
-  if (!prot && !over) return null;
-  const { files, more } = prot ?? { files: [], more: 0 };
-  const named = [...new Set(files.map(fileWords)), ...(more > 0 ? [`${more} more protected file${more === 1 ? '' : 's'}`] : [])];
-  const why = [...(named.length ? [`it changes ${andList(named)}`] : []), ...(over ? [`it has ${over[1]} changed files, over the ${over[2]}-file limit`] : [])].join(', and ');
-  const stale = /— and (.+?)'s approval predates/.exec(s)?.[1] ?? /\. ([^.]+?) approved an earlier commit/.exec(s)?.[1];
-  return { why, then: stale ? ` ${stale} approved an earlier commit, so it needs approving again.` : '' };
-}
-// The role §4 People gives an approval to: the code reviewer, else the product owner, by name.
-function approverOf(r) {
-  const row = ['code-reviewer', 'product-owner'].map((id) => repoConfigValue(r.slug, id)).find((v) => v && !isNone(v));
-  if (!row) return 'approval from a person with approval rights';
-  if (rowIsPerson(row)) return 'your approval';
-  return `${nameOf(row) || row}'s approval`;
-}
-// The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the others holding the PR beside
-// them; null where no check's error asks for one, or a reason that is not its checks (nor clean approvals alone: approvalOnly) holds it.
-function approvalAsk(t, w) {
-  const held = w.code === 'red' ? w.names : w.code === 'approval' ? []
-    : w.code !== 'stuck' ? null : w.stuck.checks.length ? w.stuck.checks.map((c) => c.name) : /^still red/.test(String(w.stuck.why ?? '')) || approvalOnly(t, w.stuck.why) ? [] : null;
-  if (!held) return null;
-  const asks = (t.pr_status?.checks ?? []).filter((c) => approvalCause(c.error));
-  if (!asks.length) return null;
-  const names = new Set(asks.map((c) => c.name));
-  return { cause: approvalCause(asks[0].error), names, left: held.filter((x) => !names.has(x)) };
-}
-
 // An unmerged PR's need, from the reason desk-q has it need the person (prWhy).
 // `reads` (READS) lets a merge hold's need read whether its step is done; without it none is read.
 function prPlain(r, t, gapLines = null, reads = null) {
   const n = `PR #${t.result.pr}`;
   const w = prWhy(r, t) ?? {};
-  const ask = approvalAsk(t, w);
-  const needsIt = ask && `needs ${approverOf(r)}: ${ask.cause.why}.${ask.cause.then}`;
+  const ask = SO.approvalAsk(t, w), own = SO.ownPr(r.slug, t);
+  const needsIt = ask && `needs ${SO.approverOf(r.slug, t)}: ${ask.cause.why}.${ask.cause.then}`;
   if (ask && !ask.left.length) return `${n} ${needsIt} No code change clears it, only an approving review on GitHub at its latest commit; ${thenMerge(r)}.`;
   // Beside other red checks, those are worded as ever, and the approval is said after them.
   const also = ask ? ` It also ${needsIt}` : '';
@@ -1217,7 +1178,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
-    case 'approval': return `${n} waits on a person's approval: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. Review and approve it on GitHub; desk then merges it.`;
+    case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     case 'conflict': return conflictPlain(r, t, n, w.base);
     case 'red': {
@@ -1555,17 +1516,18 @@ function stepItem(key, ws) {
     n && `${waits(n, 'merge', !starts.length)}: ${andList(mw.map(what))}`].filter(Boolean).join(', and ');
   const after = [starts.length && `${andList(starts)} can start`, n && merger].filter(Boolean).join(', and ');
   // A key no wait reads as the person's step is a ticket in no batch, which nothing builds: admit it.
+  const o = SO.stepOwner(ws[0].b.slug, ws.map((w) => [w.b, w.t]), key, triageOf), theirs = !!o?.name;
   if (!ws.some((w) => w.start || w.step)) {
     const root = rootOf(ws[0].b);
-    return { kind: 'step', step: key, admit: true,
-      need: `${key}${summary ? ` ("${one(summary)}")` : ''} is in no batch, so nothing builds it, and ${said}. Admit it with /desk-admit ${key} in ${root}; once it is built and Done, the next pass lifts the hold, and ${merger}`,
+    return SO.handItem({ kind: 'step', step: key, admit: true,
+      need: `${key}${summary ? ` ("${one(summary)}")` : ''} is in no batch, so ${theirs ? 'desk does not build it' : 'nothing builds it'}, and ${said}. ${theirs ? `Once ${o.name} has it Done in Jira,` : `Admit it with /desk-admit ${key} in ${root}; once it is built and Done,`} the next pass lifts the hold, and ${merger}`,
       actions: [['admit', `nothing is recorded: run /desk-admit ${key} in ${root}, which queues it for a worker`], ['not-now']],
-      since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) };
+      since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) }, o);
   }
-  return { kind: 'step', step: key,
-    need: `${key}${summary ? ` ("${one(summary)}")` : ''} is a step only you can take, and ${said}. Do it and move ${key} to Done in Jira; the next pass that reads it lifts the hold, and ${after}`,
+  return SO.handItem({ kind: 'step', step: key,
+    need: `${key}${summary ? ` ("${one(summary)}")` : ''} is a step only ${theirs ? o.name : 'you'} can take, and ${said}. ${theirs ? `Once they do it and move ${key} to Done in Jira,` : `Do it and move ${key} to Done in Jira;`} the next pass that reads it lifts the hold, and ${after}`,
     actions: [['done', `once ${key} is Done in Jira, the next pass that reads it lifts the hold`], ['not-now']],
-    since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) };
+    since: finite(Math.min(...ws.map(({ t }) => timeOf(t.added_at) ?? Infinity))) }, o);
 }
 
 // ---- a blocker that finished with no PR: one item for it, not one per ticket held behind it -------
@@ -1768,8 +1730,9 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 // result comes in on its own time, and would otherwise join an item the person was already shown. So, for
 // the same reason, is a person's step that waits a set time after the merge (followDelayMs), `…:later:<id>`.
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
-const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : null);
+// And so is one needing credentials §4 says the person lacks, `…:access:<id>`, as it is another person's.
 function followItems(r, reads = null) {
+  const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : SO.needsAccess(r.slug, x.s.step, x.s) ? 'access' : null);
   const items = followsOf(r).flatMap((t) => {
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
@@ -1778,12 +1741,14 @@ function followItems(r, reads = null) {
     }).filter((x) => x.ready.length);
     return groups.map(({ g, id, ready: shown }, i) => ({
       r, t: { key: `${FOLLOW}${t.key}${g === 'merge' ? '' : `:${g}`}${id ? `:${id}` : ''}` },
-      item: followItem(r, t, { gate: g, ready: shown, waiting: i === 0 ? waiting : [] }),
+      item: ownedFollow(r, t, shown, followItem(r, t, { gate: g, ready: shown, waiting: i === 0 ? waiting : [] })),
     }));
   });
   saveFollowGit();
   return items;
 }
+// A follow item handed to whoever takes its steps; one a session can do is no assignee's (forSession).
+const ownedFollow = (r, t, ready, item) => SO.handItem(item, SO.ownerOfStep(r.slug, { assignee: item.who === 'agent' ? null : triageOf(r, t.key)?.assignee, text: ready.map((x) => x.s.step).join('\n'), opts: ready.length === 1 ? ready[0].s : {} }));
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
 // The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
 export { heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
@@ -2938,8 +2903,17 @@ function deadRootItems(batches, inScope = batches) {
 // One item's kind, its one-line need and its actions, the recommended one first with its reason.
 // `reads` (READS) lets a draft's need quote the gaps its review lists; without it none is read.
 // `finds` (READS) lets a stopped or outside-held ticket's merged PR in another repo be looked for on
-// GitHub; without it only those repos' queues are read.
+// GitHub; without it only those repos' queues are read. A step that is another person's is theirs, for
+// information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
 function itemOf(r, x, reads = null, finds = reads) {
+  const item = itemFor(r, x, reads, finds), t = x.t;
+  if (!SO.HANDED_KINDS.includes(item.kind)) return item;
+  const mine = () => item.kind === 'parked' && !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
+  return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine });
+}
+// The need of row x where its step is another person's, for desk-q's ticket page, or null.
+export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
+function itemFor(r, x, reads, finds) {
   const t = x.t;
   if (x.dup) return x.dup;
   if (x.usage) return { kind: 'usage', need: usageHoldOf(r), actions: [['done', 'it lifts by itself; switch subscription to lift it sooner, then say done'], ['not-now']] };
@@ -3018,8 +2992,8 @@ function itemOf(r, x, reads = null, finds = reads) {
     }
     if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done', null, PR_DONE]);
     // Held by nothing but a person's approval: hand asks the code reviewer for it (approvalFor, what it is for); once asked, wait for it.
-    const ask = approvalAsk(t, prWhy(r, t) ?? {}), me = repoConfigValue(r.slug, 'github-handle'), codeReviewer = repoConfigValue(r.slug, 'code-reviewer');
-    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ...approvalHand({ me, codeReviewer }), ['done', null, PR_DONE]), approval: true, approvalFor: ask.cause.why };
+    const why = prWhy(r, t) ?? {}, ask = SO.approvalAsk(t, why), askFor = ask && !ask.left.length ? ask.cause.why : SO.ownApproval(r.slug, t, why);
+    if (askFor) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ...SO.handOptions(r.slug, t), ['done', null, PR_DONE]), approval: true, approvalFor: askFor };
     // Review feedback the fix tries left open: what it says, and the options that settle it.
     const fb = feedbackOf(r, t, stuck, reads);
     if (fb) return { kind: 'pr', need: fb.need, note, feedback: fb.findings, ...(fb.all ? { feedbackAll: true } : {}), actions: [...fb.actions, SEND_BACK, ['done', null, PR_DONE], ['not-now']] };
@@ -3177,7 +3151,7 @@ function putOffKey(r, t, item) {
   if (PARK_KINDS.includes(item.kind)) return { ticket: t.key, cause: 'park', subject: t.park?.question ?? '', question: t.park?.question ?? '', inputs: t.park?.inputs ?? {} };
   // A step: what waits on it in every batch of the repo, not its need, which names only those passed.
   if (item.kind === 'step') return offAs(t, 'step', { ticket: t.key, waiting: item.waiting.join(', ') });
-  if (item.kind === 'follow') return offAs(t, 'follow-on', { ticket: item.ticket, steps: item.need });
+  if (item.kind === 'follow') return offAs(t, 'follow-on', { ticket: item.ticket, steps: item.rawNeed ?? item.need });
   // A usage hold is the same hold while its limit and reset stand: a new one brings it back.
   if (item.kind === 'usage') return offAs(t, 'usage', { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') });
   // A ticket newly held behind it brings it back.
@@ -3287,13 +3261,14 @@ function stampItem(r, x, item, by = null) {
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
 // Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
 // has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
-// Items for information only (forInfo) are in neither either: `fyi` lists them.
+// Items for information only (forInfo) are in neither either: `fyi` lists them, and `fyiRows` holds the
+// ticket rows whose step is another person's (step-owner.mjs), each with its item.
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
   const rows = [], held = [];
   let putOff = 0;
-  const items = [], offItems = [], offRows = [];
+  const items = [], offItems = [], offRows = [], fyi = [], fyiRows = new Map();
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
   // counted), or listed in `into`, `listed` saying so. `dir` is the state folder it is put off in.
   const place = (s, dir, listed = () => {}, into = items) => {
@@ -3311,10 +3286,10 @@ export function needsCount(r) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(x)) { held.push(x); continue; }
     const j = judged(b, x, register(b));
-    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else rows.push(x);
+    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
   }
   const live = new Set(), liveNoPr = new Set();
-  for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step));
+  for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step), forInfo(s.item) ? fyi : items);
   for (const s of (r.batches ?? [r]).filter((x) => x.q).flatMap(noPrItems)) place(s, s.r.stateDir, () => liveNoPr.add(`${s.r.stateDir}\t${s.item.finished}`));
   // A plan-first item put off or dropped is still listed while HOLDS_BACK or more wait behind it.
   const livePlanFirst = new Set();
@@ -3336,7 +3311,7 @@ export function needsCount(r) {
   const follows = [], checking = [];
   for (const b of (r.batches ?? [r]).filter((x) => x.q)) {
     const off = [];
-    for (const f of followChecks(b, register(b), Date.now(), off)) (f.item.claim ? checking : forSession(f.item) ? follows : items).push(f);
+    for (const f of followChecks(b, register(b), Date.now(), off)) (f.item.claim ? checking : forInfo(f.item) ? fyi : forSession(f.item) ? follows : items).push(f);
     putOff += off.length;
     offItems.push(...off);
   }
@@ -3346,11 +3321,10 @@ export function needsCount(r) {
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  const fyi = [];
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckPrItems(own, triageOf)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
 }
 
 // Every put-off needsCount counts for batch `r` but its plan-first item, which the digest reads from
@@ -3670,7 +3644,7 @@ export function causeOf(i) {
   if (i.outside?.length) return at('outside', [...i.outside].sort().join('|'));
   if (i.kind !== 'pr') return null;
   const w = prWhy(i.r, i.t) ?? {};
-  const ask = approvalAsk(i.t, w);
+  const ask = SO.approvalAsk(i.t, w);
   if (ask && !ask.left.length) return at('approval', ask.cause.why);
   return PR_CAUSES[w.code] ? at(`pr-${w.code}`, PR_CAUSES[w.code](w)) : null;
 }
@@ -3706,7 +3680,7 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: approveOf(i.t),
-    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
+    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }

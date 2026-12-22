@@ -126,6 +126,7 @@ function put(name, r) {
     (r.localReview ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Local review command | \`${r.localReview}\` |\n` : '') +
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
+    (r.lacks ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | ${r.lacks.map((x) => `\`${x}\``).join(' ')} |\n` : '') +
     (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | \`${v}\` | \`yes\` |`).join('\n')}\n` : ''));
   const state = join(env.HOME, '.desk-autopilot', slug);
   if (!r.tickets) return;
@@ -5105,6 +5106,81 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1458 AC2 its line names who it waits on and since when', /^RT-1 waits on Joni Park \(Designer\) since \d{4}-\d\d-\d\d \d\d:\d\d UTC: desk routed it to them in Jira with the ask "Which layout for the pricing card\?"/.test(c.items.find((i) => i.kind === 'routed')?.need ?? ''), true);
   t('DS-1458 AC4 a park desk did not route names who could take its step', c.items.find((i) => i.t.key === 'RT-2')?.note?.includes('Ben Lavender (Product owner) could take this step; desk did not route it'), true);
   t('DS-1458 AC2 done on the routed item records nothing and is accepted', N.record({ word: 'route1458', ticket: 'routed:RT-1', action: 'done' }).ok, true);
+}
+
+// ---- DS-1861: a step the person cannot take is its owner's: listed for information, naming them, in no
+// count. Each world holds the same step once as the person's own, which stays counted.
+{
+  const world = (name) => loadRepos(Date.now(), name).find((r) => r.slug === `acme__${name}` && r.batch == null);
+  // What the list and desk-q's count each make of a world: the keys that need the person, then the rest.
+  const split = (name) => {
+    const c = N.collect({ word: name }), nc = N.needsCount(world(name));
+    const keys = (xs) => xs.map((i) => i.t.key).sort().join();
+    return { mine: keys(c.items.filter((i) => !i.fyi)), fyi: keys(c.items.filter((i) => i.fyi)), shown: nc.shown,
+      counted: keys([...nc.rows, ...nc.items]), theirs: keys([...nc.fyiRows.keys(), ...nc.fyi]), of: (k) => c.items.find((i) => i.t.key === k) };
+  };
+  const by = (author, x) => ({ ...x, pr_status: { ...x.pr_status, author } });
+  // AC1: PRs the person's account (acme-dev) opened, held on a protected path's approval, by the gate's red
+  // check or by the driver's note alone; one another account opened; one red on a lint of its own too.
+  const noted = (pr) => ({ ...greenPr(pr), merge_blocked: 'approval: GitHub needs an approving review: a person approves it before desk merges it' });
+  const tickets = {
+    'O-1': by('acme-dev', gateStuck(201, protectedLine)), 'O-2': by('Acme-Dev', noted(202)), 'O-3': by('someone-else', gateStuck(203, protectedLine)),
+    'O-4': by('acme-dev', stuckPr(204, [lintRed, gateRed(protectedLine), ...passed], why375([{ name: LINT, step: 'Run eslint' }, { name: GATE, step: GATE_STEP }]))),
+  };
+  const own = (more = {}) => put('own1861', { port: 4861, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown), Joni Park (@joni-p)' }, tickets, ...more });
+  own();
+  const o = split('own1861');
+  t('DS-1861 AC1 an approval on a PR the person opened is not on their list, by its gate check or by the driver\'s note', `${o.mine} | ${o.fyi}`, 'O-3,O-4 | O-1,O-2');
+  t('DS-1861 AC1 and desk-q counts what the list does', `${o.shown} ${o.counted} | ${o.theirs}`, '2 O-3,O-4 | O-1,O-2');
+  t('DS-1861 AC1 it goes to the code reviewers who did not open it', `${o.of('O-1')?.owner} | ${o.of('O-1')?.actions.map(([a]) => a).join()}`, 'Chris Anthony and Joni Park | waiting,hand mousedown,hand joni-p,done,resume,not-now');
+  t('DS-1861 AC1 its line names them, says why it is not the person\'s and who has asked', o.of('O-1')?.need,
+    `PR #201 needs Chris Anthony's or Joni Park's approval: it changes a database migration and the database schema. ${TAIL} It is not yours to approve: your account opened the PR. Desk has not asked them, as config §3 pr-request-review is "no": hand asks them.`);
+  t('DS-1861 AC1 nothing on it is recommended to the person', o.of('O-1')?.actions.some(([, why]) => why != null), false);
+  t('DS-1861 AC1 beside a check the person fixes, the PR stays theirs and names the reviewers for the approval', o.of('O-4')?.need.endsWith("It also needs Chris Anthony's or Joni Park's approval: it changes a database migration and the database schema."), true);
+  own({ rows: { 'pr-request-review': 'yes' }, tickets: { 'O-1': { ...tickets['O-1'], approval_asked: { pr: 201, head: 'h201', to: ['mousedown', 'joni-p'], at: minsAgo(3) } }, 'O-2': tickets['O-2'] } });
+  t('DS-1861 AC1 once desk has requested their review it says so, and before that that the next pass will', `${split('own1861').of('O-1')?.need.endsWith('Desk requested a review from @mousedown and @joni-p on GitHub.')} ${split('own1861').of('O-2')?.need.endsWith('The next pass requests their review on GitHub.')}`, 'true true');
+  own({ people: { 'Code reviewer': 'you' } });
+  t('DS-1861 AC1 with no other reviewer named it is still not the person\'s, and says to name one', `${split('own1861').mine} ${split('own1861').of('O-1')?.need.includes('Config §4 Code reviewer names no one but you, so no one is asked')}`, 'O-3,O-4 true');
+  // desk-q draws it under For your information, never Put off, and its count is the rows it shows.
+  const screen = strip(repoScreen(world('own1861')));
+  const under = (key) => { let g = null; for (const l of screen.split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Merging|For your information) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
+  t('DS-1861 AC1 desk-q draws it under For your information', `${under('O-1')} ${under('O-3')}`, 'For your information Needs you');
+
+  // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
+  // the person, to no one, or never read.
+  const waits = (pr, key) => ({ ...waitsOn(pr), merge_after: key });
+  const step = (key, more) => ({ blockers: [{ key, category: 'new', type: 'Task', summary: 'Add the agent to the help desk', ...more }] });
+  put('assigned1861', { port: 4862, beat: 1, supervised: true, owner: 'Avery Dev', stepLabels: 'ops-step', tickets: {
+    'S-8': waits(218, 'OPS-8'), 'S-1': waits(211, 'OPS-1'), 'S-2': waits(212, 'OPS-2'), 'S-3': waits(213, 'OPS-3'), 'S-4': waits(214, 'OPS-4'), 'S-5': { ...waits(215, 'OPS-5'), outside_blockers: [{ key: 'OPS-5', category: 'new', assignee: 'Avery Dev' }] },
+    'S-6': parked('A', 30, 'Which plan name goes on the invoice?'), 'S-7': parked('A', 30, 'Which plan name goes on the receipt?'),
+  }, triage: { 'S-8': step('OPS-8', { assignee: 'Chris Anthony' }), 'S-1': step('OPS-1', { assignee: 'Chris Anthony', labels: ['ops-step'] }), 'S-2': step('OPS-2', { assignee: 'Avery Dev' }), 'S-3': step('OPS-3', { assignee: null }), 'S-4': step('OPS-4'),
+    'S-5': step('OPS-5', { assignee: 'Chris Anthony' }), 'S-6': { assignee: 'Chris Anthony' }, 'S-7': { assignee: 'avery dev' } } });
+  const a = split('assigned1861');
+  t('DS-1861 AC2 a step on a ticket assigned to someone else is not the person\'s; theirs, no one\'s and one unread are', `${a.mine} | ${a.fyi}`, 'S-7,step:OPS-2,step:OPS-3,step:OPS-4,step:OPS-5 | S-6,step:OPS-1,step:OPS-8');
+  t('DS-1861 AC2 and it is not counted as theirs', `${a.shown} ${a.theirs}`, '5 S-6,step:OPS-1,step:OPS-8');
+  t('DS-1861 AC2 the step names its assignee as its owner', `${a.of('step:OPS-1')?.owner} | ${a.of('step:OPS-1')?.need}`,
+    'Chris Anthony | OPS-1 ("Add the agent to the help desk") is a step only Chris Anthony can take, and one ticket waits to merge on it: PR #211 (S-1). Once they do it and move OPS-1 to Done in Jira, the next pass that reads it lifts the hold, and you merge them on GitHub. This is Chris Anthony\'s step, not yours: its ticket is assigned to them in Jira.');
+  t('DS-1861 AC2 a ticket of theirs in no batch is not offered to the person to admit', a.of('step:OPS-8')?.need,
+    'OPS-8 ("Add the agent to the help desk") is in no batch, so desk does not build it, and one ticket waits to merge on it: PR #218 (S-8). Once Chris Anthony has it Done in Jira, the next pass lifts the hold, and you merge them on GitHub. This is Chris Anthony\'s step, not yours: its ticket is assigned to them in Jira.');
+  const rows2 = strip(repoScreen(world('assigned1861')));
+  t('DS-1861 AC2 desk-q\'s rows for the PRs behind each name them too', ['OPS-1', 'OPS-8'].filter((k) => rows2.includes(`waits on Chris Anthony's step ${k}`)).join(), 'OPS-1,OPS-8');
+
+  // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
+  const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });
+  const env3 = (more = {}) => put('env1861', { port: 4863, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging', 'production'], people: { 'Infra and security owner': 'Sam Ops', 'Production owner': 'Pat Prod (pat-prod)', 'Staging owner': 'none' }, tickets: {
+    'E-1': after(221, 'run the caption backfill against production', 'open the billing page and look at the total'), 'E-2': parked('A', 30, 'The dry run on staging needs AWS credentials: run it and paste its output'),
+    'E-3': waits(223, 'OPS-6'), 'E-4': parked('A', 30, 'Which colour should the production banner be?'),
+  }, triage: { 'E-3': step('OPS-6', { summary: 'Run the production backfill', assignee: null }) }, ...more });
+  env3();
+  const e = split('env1861'), access = e.fyi.split(',').find((k) => k.startsWith('follow:E-1'));
+  t('DS-1861 AC3 each goes to the environment\'s owner, the infra owner where that row names no one', `${e.of(access)?.owner} | ${e.of('E-2')?.owner} | ${e.of('step:OPS-6')?.owner}`, 'Pat Prod | Sam Ops | Pat Prod');
+  t('DS-1861 AC3 none is the person\'s, and the rest of the same ticket\'s checks and an unrelated question are', `${e.mine} | ${e.fyi === `E-2,${access},step:OPS-6`}`, 'E-4,follow:E-1 | true');
+  t('DS-1861 AC3 and desk-q counts the same', `${e.shown} ${e.counted} | ${e.theirs === e.fyi}`, '2 E-4,follow:E-1 | true');
+  t('DS-1861 AC3 its line says whose it is and why', e.of('E-2')?.need.endsWith("This is Sam Ops's step, not yours: it needs staging credentials, which config §4 says you do not have, and gives to them as Infra and security owner."), true);
+  env3({ lacks: ['none'] });
+  t('DS-1861 AC3 with no environment recorded as out of reach every step is the person\'s, as before', `${split('env1861').mine} | ${split('env1861').fyi}`, 'E-2,E-4,follow:E-1,step:OPS-6 | ');
+  env3({ people: { 'Infra and security owner': 'you' } });
+  t('DS-1861 AC3 with no one else named for it the step stays the person\'s and says to name one', `${split('env1861').fyi} | ${split('env1861').of('E-2')?.note?.includes('names no one else for: name who has them on the Staging owner row with /desk-setup')}`, ' | true');
 }
 
 // DS-609: a file an answer names is copied into the ticket's fixtures before the requeue.

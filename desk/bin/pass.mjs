@@ -711,6 +711,7 @@ import {
   decideUsageLimit,
   logMarkers,
 } from './pass/advance.mjs';
+import { askApprovalsStep } from './pass/ask-approvals.mjs';
 import {
   capAsksOf,
   checkTryRed,
@@ -3509,11 +3510,10 @@ function recordAnswer(key, text, at, by) {
     given: answerDecision({ text, by, at }) });
   if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
 }
-// The decision is pass/route-steps.mjs decideRouteSteps: a park whose step config §4 People gives another
-// role is routed to that person under §3 jira-route, and its answer on the ticket brings it back.
-// Every Jira read and write is one of the handlers below (route-step.mjs). The routing's own reads are
-// made only for a park whose step names another person. A ticket done on an open PR held on review gaps
-// a person's call settles is routed the same way (route-steps.mjs), its gaps read from the PR's review.
+runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: PHASE_HANDLERS, report }));
+// The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
+// PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
+// answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
 // The routable review gaps of ticket `key` done on an open PR (fix-tries.mjs routableGaps): a draft's
 // from desk's own review at the PR's head, read from GitHub. -> {gaps} or {why}.
 const routeGapsOf = (key) => {
