@@ -405,6 +405,29 @@ t('DS-1495 a key refused is the meter\'s error', G.meterOf({ state: 'refused', w
 t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage: { weekly: fxWin('weekly') } }).windows.five_hour), 'null');
 const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
 t('DS-1281 a 200 that is not JSON still accepts the key, with no usage', JSON.stringify([notJson.state, notJson.usage]), JSON.stringify(['accepted', null]));
+// DS-1855: the walk and the synchronous start share the key check despite an overfull ledger.
+const { subscriptionFullWhy } = await import("../desk/bin/worker-endpoint.mjs");
+const disagreementLedger = join(T, "disagreement.jsonl");
+Q.record({ id: "overcount", account: "opencode-go:" + subA.model, keyFile: subA.dir,
+  at: new Date(now).toISOString(), ended: new Date(now).toISOString(), allowance: 200 }, disagreementLedger);
+const gateOpts = { subs: [subA], ledger: disagreementLedger, rows: [], now };
+const openGate = await G.goStartGate(subA, { ...gateOpts, check: async () => withUsage });
+t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now }) != null, true);
+t("DS-1855 AC1 the gate accepts OpenCode figures", openGate.why, null);
+t("DS-1855 AC1 its retained check lets the start through", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: openGate.check }), null);
+const { walkChain } = await import("../desk/bin/pass/limit-chain.mjs");
+const chainSubs = { go: [subA], logins: [{ tool: "codex", name: "cx", dir: "/cx", rule: "default" }] };
+const walkGo = (gate) => walkChain({ fallback: { order: ["go", "codex"] }, subs: chainSubs,
+  goGate: async () => gate, codexState: () => ({ unusable: null, until: null }), now });
+t("DS-1855 AC1 the fallback selects Go", (await walkGo(openGate)).pick?.vendor, "go");
+const fullCheck = { state: "accepted", usage: { seven_day: { used: 100, limited: true, resetsAt: Math.ceil(now / 1000) + 3600 } } };
+const fullGate = await G.goStartGate(subA, { ...gateOpts, check: async () => fullCheck });
+t("DS-1855 AC2 OpenCode weekly limit holds Go", fullGate.kind, "limit");
+
+const nextVendor = await walkGo(fullGate);
+t("DS-1855 AC2 the fallback tries Codex next", nextVendor.pick?.vendor, "codex");
+t("DS-1855 AC2 the skip names Go weekly limit", nextVendor.skipped[0]?.why.includes("7-day limit"), true);
+
 const limitedUse = G.parseGoUsage({ usage: { ...usageFx.body.usage, rolling: { status: 'rate_limited', percent: 100, resetsAt: new Date(now + 2 * H).toISOString() } } }).windows;
 const limitedRead = G.goReading({ sub: subA, entries: [], limit: limit15, check: { state: 'accepted', usage: limitedUse, at: now }, benchKey: keyA, now });
 t('DS-1281 a window OpenCode says is not ok holds the start gate until its reset', G.goStartWhy(limitedRead, now), `at its 5-hour limit until ${resetText(Math.ceil((now + 2 * H) / 1000))}`);

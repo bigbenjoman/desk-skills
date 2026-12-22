@@ -88,7 +88,7 @@ function goPick(ctx, gate = ctx.repoGo) {
   }
   const email = sub.account ?? null;
   const go = { n: sub.n, name: sub.name, key_file: sub.dir, model: sub.model, label };
-  return { login: ctx.ownLogin, email, go, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
+  return { login: ctx.ownLogin, email, go, goCheck: gate.check, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email, go })}`, line: ` on ${label}` };
 }
 // A repo pinned to code on a Codex subscription: a fresh ticket's worker is `codex exec` on that
@@ -275,13 +275,13 @@ export function limitPreflight(ctx, key, pick, run) {
 }
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });
-// A start on the repo's Go subscription checks its windows again just before its preflight: workers this
-// pass started may have filled one since goStartGate read them. At its limit the start waits for the
+// A start uses the gate's OpenCode check before its preflight, or the current ledger where that
+// check carries no usage. At its limit the start waits for the
 // reset, as goPick's would, with nothing failed, and the rest of the pass's new work waits too.
 //   -> why it waits, or null
 export function goWaitWhy(ctx, pick) {
   if (!pick?.go || !ctx.goFullWhy) return null;
-  const full = ctx.goFullWhy(pick.go);
+  const full = ctx.goFullWhy(pick.go, pick.goCheck);
   if (!full) return null;
   ctx.repoGo = { ...ctx.repoGo, why: full, kind: 'limit' };
   return subscriptionWait(ctx, `new work waits, as ${full}; it never moves to another subscription`);

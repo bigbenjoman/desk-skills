@@ -1933,7 +1933,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN,
-  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
+  goFullWhy: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin,
   get health() { return HEALTH; },
   get main() { return MAIN; },

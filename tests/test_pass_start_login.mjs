@@ -204,8 +204,9 @@ const reviewCtx = (limited) => {
   t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
     `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
   t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
-  const room = goCtx({});
-  room.ctx.goFullWhy = () => null;
+  const check = { state: "accepted", usage: { seven_day: { used: 40 } } };
+  const room = goCtx({ check });
+  room.ctx.goFullWhy = (go, carried) => { t("DS-1855 AC1 the start receives the gate check", carried, check); return null; };
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
 

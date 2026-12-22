@@ -536,6 +536,9 @@ const vsnap = (tickets, fields = {}) => {
 {
   const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
     said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
+  t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base,
+    usage: true, login: { why: "Go preflight refused at its usage limit", keys: ["A"] } }).line,
+    "why idle: 6 eligible ticket(s) spawned nothing — Go preflight refused at its usage limit");
   const w = whyIdle(base);
   t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
     'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +

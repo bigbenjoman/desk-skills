@@ -32,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
+import { checkGoKey, goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -62,8 +62,8 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
 // Why a worker may not start on Go subscription `sub` with `limit` now: a window of its own at its limit.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now() } = {}) {
-  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, now }), now);
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
+  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
   return why ? `${subTitle(sub)} is ${why}` : null;
 }
 
@@ -133,8 +133,8 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
 }
 
 // One start of a worker on the model.  -> Promise of its exit code
-export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
+export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   const row = goRowWhy(model, config);
   if (row) return refuse(row);
@@ -144,7 +144,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now() }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: await check(a.sub) }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);

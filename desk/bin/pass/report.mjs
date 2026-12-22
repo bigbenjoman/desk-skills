@@ -626,7 +626,7 @@ export function whyIdle(s) {
   if (s.spawned || !s.unspawned?.length) return null;
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
-  const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+  const whole = (s.usage ? s.login?.why : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
     ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
