@@ -9,7 +9,7 @@
 import { claudeModel } from './claude-policy.mjs';
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
 import { REGISTRY } from './lever-registry.mjs';
-import { isFixedNativeModel } from './worker-policy.mjs';
+import { isFixedGoModel, isFixedNativeModel } from './worker-policy.mjs';
 
 export const WORKER_LEVER = 'worker-model';
 // The share of an arm's starts that must be proven on its model for the arm to be judged.
@@ -24,7 +24,7 @@ export const initModel = (d) => (typeof d?.model === 'string' && MODEL_ID.test(d
 // its config could choose another. A Fable model is never fixed.
 export function modelSelection(cli, model) {
   const m = model ?? 'default';
-  const fixed = cli === 'codex' ? isFixedNativeModel(m) : !!claudeModel(m) || (/^opencode-go\/[a-z0-9.-]+$/i.test(m) && !/fable/i.test(m));
+  const fixed = cli === 'codex' ? isFixedNativeModel(m) : !!claudeModel(m) || isFixedGoModel(m);
   return fixed ? 'fixed' : 'mutable';
 }
 

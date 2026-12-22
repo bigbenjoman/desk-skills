@@ -12,6 +12,7 @@ import { isAbsolute, join } from 'node:path';
 export const FIXED_MODEL = 'gpt-6.1-sol';
 const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
 export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
+export const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
@@ -49,7 +50,7 @@ export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
   if (env.AUTOPILOT_GO_KEY) {
     const go = route?.go;
-    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !/^opencode-go\/[a-z0-9.-]+$/i.test(go.model) || /fable/i.test(go.model)) return HOLD;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedGoModel(go.model)) return HOLD;
     if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
     return inheritedHold(env);
   }

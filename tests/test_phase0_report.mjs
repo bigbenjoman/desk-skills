@@ -5,7 +5,7 @@
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
 // names and a name desk does not know.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -185,9 +185,9 @@ put('hooks/desk-worker-hints.py', fileOf('hooks/desk-worker-hints.py', { wrapper
 const second = fpLine();
 t('AC2: a changed wrappers part of the hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
 t('AC2: and no other lever\'s, the meter in the same file included',Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
-t('AC4: a failing claude --version is null', claudeVersion(() => ({ status: 1, stdout: '' })), null);
+t('AC4: a failing claude --version is null', claudeVersion(() => null), null);
 t('AC4: a claude that cannot be run is null', claudeVersion(() => { throw new Error('ENOENT'); }), null);
-t('AC4: the version is the first line, trimmed', claudeVersion(() => ({ status: 0, stdout: ' 2.1.0 (Claude Code)\n' })), '2.1.0 (Claude Code)');
+t('AC4: the version is the first line, trimmed', claudeVersion(() => ' 2.1.0 (Claude Code)\n'), '2.1.0 (Claude Code)');
 const noClaude = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'F-2', '--session', 's'],
   { encoding: 'utf8', env: { ...env(noRow), PATH: join(T, 'no-bin'), DESK_HOME: join(T, 'no-desk') }, stdio: ['ignore', 'pipe', 'pipe'] }));
 t('AC4: with no claude on PATH the spawn line is still written, version null', `${noClaude.ticket} ${noClaude.claude_version}`, 'F-2 null');
@@ -714,12 +714,9 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const keyed = dirOf('codex-key');
   writeFileSync(join(keyed, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' }));
   const signedOut = dirOf('signed-out');
-  // A fake CLI: its help lists the policy's flags less `drop`, its version `version`; every call is kept.
-  const calls = [];
-  const cli = (drop = [], version = '2.1.0 (Claude Code)') => (name, args) => {
-    calls.push(`${name} ${args.join(' ')}`);
-    return args.includes('--help') ? POLICY_FLAGS[name].filter((f) => !drop.includes(f)).map((f) => `  ${f} <value>`).join('\n') : version;
-  };
+  // A fake CLI: its help lists the policy's flags less `drop`, its version `version`.
+  const cli = (drop = [], version = '2.1.0 (Claude Code)') => (name, args) => (args.includes('--help')
+    ? POLICY_FLAGS[name].filter((f) => !drop.includes(f)).map((f) => `  ${f} <value>`).join('\n') : version);
   const DOC = 'https://example.test/terms#unattended';
   const ledger = [{ at: iso(30 * DAY_MS), kind: 'grant', runner: 'claude', sign_in: 'subscription', source: DOC, expires_at: iso(-365 * DAY_MS) }];
   const claudeHost = (o = {}) => hostEvidence({ runner: 'claude', model: 'default', env: { CLAUDE_CONFIG_DIR: login }, run: cli(), dir: release('release-a', 'a'), rights: ledger, now: NOW, name: 'm5-pro', ...o });
@@ -759,8 +756,7 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const signedOutHost = claudeHost({ env: { CLAUDE_CONFIG_DIR: signedOut } });
   const flagless = [claudeHost({ run: cli(['--strict-mcp-config']) }), claudeHost({ run: () => null })];
   const mutable = ['claude-fable-5-2', 'sonnet[1m]', 'opencode-go/fable-x'].map((m) => claudeHost({ model: m }));
-  const before = calls.length;
-  const held = (h, rights = ledger) => checkEligibility(h, { rights, now: NOW }).held.join(',');
+  const held =(h, rights = ledger) => checkEligibility(h, { rights, now: NOW }).held.join(',');
   t('DS-1866 AC2 the passing host is eligible', JSON.stringify(checkEligibility(a, { rights: ledger, now: NOW })),
     JSON.stringify({ eligible: true, held: [], rights: a.rights, unverified: [] }));
   t('DS-1866 AC2 missing terms hold the route', held(a, []), 'terms_missing');
@@ -769,7 +765,17 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
     `${held(signedOutHost)} | ${held(b)}`, 'terms_missing,auth_invalid | terms_missing,auth_invalid,flags_unsupported');
   t('DS-1866 AC2 a CLI lacking a policy flag, or whose help cannot be read, holds it', flagless.map((h) => held(h)).join(' | '), 'flags_unsupported | flags_unsupported');
   t('DS-1866 AC2 a model the CLI could choose holds it, Fable never fixed', mutable.map((h) => held(h)).join(' '), 'model_mutable model_mutable model_mutable');
-  t('DS-1866 AC2 the check runs nothing: no CLI call and no probe', calls.length - before, 0);
+  // The check runs where a stub claude and codex on PATH record every call; reading evidence is the control.
+  const stubs = dirOf('stub-bin');
+  const marker = join(H, 'stub-calls');
+  for (const c of ['claude', 'codex']) writeFileSync(join(stubs, c), `#!/bin/sh\necho "${c} $*" >> '${marker}'\n`, { mode: 0o755 });
+  const inChild = (code, arg = '') => spawnSync(process.execPath, ['--input-type=module', '-e', `import * as M from 'file://${join(ROOT, 'desk', 'bin', 'host-eligibility.mjs')}'; ${code}`, arg],
+    { encoding: 'utf8', env: { ...env(noRow), PATH: stubs, DESK_HOME: join(T, 'stub-desk') } });
+  const probes = () => (existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n').length : 0);
+  const quiet = inChild('console.log(JSON.stringify(M.checkEligibility(JSON.parse(process.argv[1]), { rights: [], now: 0 })))', JSON.stringify(a));
+  const checked = probes();
+  inChild("M.hostEvidence({ runner: 'claude', rights: [] })");
+  t('DS-1866 AC2 the check calls no CLI and no probe, where a stub CLI records any', `${JSON.parse(quiet.stdout).held.join(',')} ${checked} ${probes() > 0}`, 'terms_missing 0 true');
   t('DS-1866 AC2 a held route is given no other route to run on, paid or not', JSON.stringify(Object.keys(checkEligibility(b, { rights: ledger, now: NOW }))), '["eligible","held","rights","unverified"]');
 
   // Rollback: a release that lacks a policy file has no revision, and its work stays held.
@@ -801,6 +807,12 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   t('DS-1866 AC3 the rights command appends each grant and revocation, never rewriting one',
     `${granted.status} ${pulled.status} ${readRights(rightsFile(DH)).map((r) => `${r.kind}:${r.source}`).join(' ')}`, `0 0 grant:${DOC} revoke:${REVOKED}`);
   t('DS-1866 the rights command refuses a grant with no source', run('rights', 'grant', '--runner', 'claude', '--sign-in', 'subscription').status, 2);
+  // A Codex start records its own login's sign-in; with none named, ~/.codex (here on ChatGPT) is not read in its place.
+  const codexHome = dirOf('home-chatgpt', '.codex');
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  const codexStart = (...extra) => JSON.parse(spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'H-3', '--session', 'h3', '--runner', 'codex', ...extra],
+    { encoding: 'utf8', env: { ...env(noRow), HOME: join(H, 'home-chatgpt'), PATH: join(T, 'no-bin'), DESK_HOME: DH } }).stdout).host.sign_in;
+  t('DS-1866 a Codex start records its own login\'s sign-in, never the default ~/.codex', `${codexStart('--codex-home', keyed)} ${codexStart()}`, 'api_key null');
   const re = run('recheck');
   t('DS-1866 AC2 a recheck with no CLI to read is held, exit 1, and recorded', `${re.status} ${JSON.parse(re.stdout).held.join(',')} ${readFileSync(historyFile(hostname(), DH), 'utf8').trim().split('\n').length}`,
     '1 terms_revoked,flags_unsupported 1');

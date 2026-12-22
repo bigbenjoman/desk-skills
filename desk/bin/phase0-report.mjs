@@ -37,7 +37,7 @@ import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
 import { initModel, startModels } from './launched-model.mjs';
-import { checkEligibility, hostEvidence, readRights } from './host-eligibility.mjs';
+import { checkEligibility, cliVersion, hostEvidence, readRights } from './host-eligibility.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
@@ -50,13 +50,8 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
 
 // ---- what spawn-worker.sh records ----------------------------------------------------------------
-// The first line `claude --version` prints, or null when it fails or prints nothing.
-export function claudeVersion(run = () => spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
-  try {
-    const r = run();
-    return (r?.status === 0 && String(r.stdout ?? '').trim().split('\n')[0].trim()) || null;
-  } catch { return null; }
-}
+// The first line `claude --version` prints, or null when it fails or prints nothing (host-eligibility.mjs cliVersion).
+export const claudeVersion = (run) => cliVersion('claude', run);
 
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
@@ -761,12 +756,14 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
-      const claude = claudeVersion();
+      // A Codex start's sign-in is its own login folder's, never the default ~/.codex.
+      const codex = opt('--runner') === 'codex';
       let host = null;
-      try { host = hostEvidence({ runner: opt('--runner') ?? 'claude', model: start.model, ...(opt('--runner') === 'codex' ? {} : { version: claude }) }); } catch { /* recorded as not read */ }
+      try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); } catch { /* recorded as not read */ }
+      const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
       console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
         finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
