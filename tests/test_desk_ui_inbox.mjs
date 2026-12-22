@@ -16,7 +16,7 @@ const T = scratch('desk-ui-inbox-');
 const HOME = join(T, 'home');
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md') });
 mkdirSync(HOME, { recursive: true });
-writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| desk-ui-cache | `on` | x |\n');
 const TOKEN = ['tok', 'e5'.repeat(30)].join('');
 mkdirSync(process.env.DESK_CONFIG_ROOT, { recursive: true });
 writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
@@ -63,8 +63,11 @@ let gh = { ok: true };
 let now = Date.now();
 const { makeServer, githubState } = await import('../desk/bin/desk-ui.mjs');
 const { listItems } = await import('../desk/bin/needs-you.mjs');
+const { loadWire } = await import('../desk/bin/desk-ui-events.mjs');
+// A preload's model read, run here in place of its low-priority child.
+const loader = async (...args) => ({ value: await loadWire(...args), cpu_ms: 0 });
 const PORT = await freePort();
-const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; } });
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, github: async () => { probes++; return gh; }, preload: { loader } });
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -190,7 +193,14 @@ const offList = await inbox('?settle=1');
 const where = (l) => [l.items.some((i) => i.key === 'DS-1'), l.put_off_items.some((i) => i.key === 'DS-1'), l.put_off];
 t('DS-1842 the held list has DS-1 put off 3 days ago', [where(offList), where(await inbox())], [[false, true, 1], [false, true, 1]]);
 const brought = await call('POST', '/api/repos/acme__desk-skills/tickets/DS-1/bring-back', { headers: { ...signed, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: '{}' });
+// A preload meanwhile is not given the list from before the write, which the window would then hold as fresh.
+const preloaded = async () => {
+  const r = await call('GET', '/api/inbox?settle=0', { headers: { ...signed, 'X-Desk-Preload': '1' } });
+  return r.status === 200 ? where(JSON.parse(r.text)) : [r.status, JSON.parse(r.text).error?.code];
+};
+t('DS-1734 a preload straight after bring-back is not given the list from before it', await preloaded(), [404, 'not_held']);
 t('DS-1842 AC3 the read straight after bring-back lists it with the shown items', [brought.status, where(await inbox())], [200, [true, false, 0]]);
+t('DS-1734 and once the list is read again a preload is given it', await preloaded(), [true, false, 0]);
 
 server.close();
 console.log(fails ? `${fails} failed` : 'all passed');

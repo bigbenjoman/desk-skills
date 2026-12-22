@@ -98,6 +98,7 @@ export const COMMANDS = Object.freeze({
   'desk-q.mjs': { '': W, rollback: W, 'gate-report': R, 'cloud-vs-local': R, 'whats-new': W, audit: R, delta: W },
   'desk-spend.mjs': { reserve: W, settle: W, status: R },
   'desk-ui-approve.mjs': { '': R },
+  'desk-ui-offthread.mjs': { '': R },
   'desk-ui.mjs': { serve: W, install: W, uninstall: W },
   'desk-wait.mjs': { '': W },
   'digest.mjs': { checkin: W, answer: W, override: W, 'ask-again': W, promote: W },
