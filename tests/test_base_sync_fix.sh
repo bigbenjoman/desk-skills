@@ -178,7 +178,8 @@ GO_METER_PID=$!
 trap 'kill "$GO_METER_PID" 2>/dev/null || true; wait "$GO_METER_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
 for ((i=0; i<100; i++)); do [ -s "$T/go-port" ] && break; sleep 0.05; done
 [ -s "$T/go-port" ] || { echo 'FAIL Go fixture usage server did not start'; exit 1; }
-export DESK_OPENCODE_USAGE_URL="http://127.0.0.1:$(cat "$T/go-port")/v1/usage"
+DESK_OPENCODE_USAGE_URL="http://127.0.0.1:$(cat "$T/go-port")/v1/usage"
+export DESK_OPENCODE_USAGE_URL
 age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1274 a Go try resumes on its subscription's key file and model, as the same try" \
   'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window; session $sid port="*" on #1 Go Plus (conflict fix try 1 of 2"* ]] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ]'

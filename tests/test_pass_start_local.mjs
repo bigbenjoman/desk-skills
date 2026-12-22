@@ -1,5 +1,5 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
-// layer: L1
+// layer: L2
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
