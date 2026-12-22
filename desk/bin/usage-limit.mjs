@@ -49,7 +49,11 @@ export function usageLimit(text) {
     if (line.includes('"api_error_status":429')) {
       let ev = null;
       try { ev = JSON.parse(line); } catch { /* not an event */ }
-      if (ev?.type === 'result' && ev.api_error_status === 429 && !(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
+      if (ev?.type === 'result' && ev.api_error_status === 429) {
+        if (!(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
+        const params = ev.api_error_params;
+        if (params?.limit_kind === 'model' && params.limit_model) last.type = `seven_day_${String(params.limit_model).toLowerCase()}`;
+      }
       continue;
     }
     // Only a top-level event counts, for the same reason.
@@ -58,7 +62,12 @@ export function usageLimit(text) {
     try { ev = JSON.parse(line); } catch { /* unrecognised, below */ }
     const info = ev?.rate_limit_info;
     if (info && UNDER.has(info.status)) continue;
-    if (info?.status === 'rejected') reached(info.rateLimitType, info.resetsAt);
+    if (info?.status === 'rejected') {
+      const models = Object.entries(info.unifiedWindows ?? {}).filter(([type, w]) => limitModel(type) && w.status === 'rejected');
+      const open = ['five_hour', 'seven_day'].every((type) => UNDER.has(info.unifiedWindows?.[type]?.status));
+      if (open && models.length === 1) reached(models[0][0], models[0][1].resetsAt);
+      else reached(info.rateLimitType, info.resetsAt);
+    }
     else {
       last = { kind: 'unrecognised' };
       unrecognised.push(line.length > 200 ? `${cutText(line, 200)}…` : line);
@@ -87,14 +96,15 @@ export function apiRefusal(text) {
 
 // The limit's window by name ("weekly"), null when the type names none.
 const NAMES = { five_hour: '5-hour', seven_day: 'weekly' };
-export const limitWord = (type) => NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null);
-// The model family a model-scoped limit names, read from its type alone, as the event carries no other
-// field for it: `seven_day_opus` is opus. Null for any other type, `seven_day_overage_included` included.
+export const limitWord = (type) => limitModel(type) ? `${modelTitle(limitModel(type))} ${type.startsWith('five_hour') ? '5-hour' : 'weekly'}` : NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null);
+const modelTitle = (model) => model[0].toUpperCase() + model.slice(1);
+// Model rejections use a canonical window type, including those named by the 429's limit_model.
+// `seven_day_opus` is opus; `seven_day_overage_included` alone names no model.
 export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {
   const n = limitWord(type);
-  return n ? `the ${n} usage limit` : 'the usage limit';
+  return n ? `the ${n}${limitModel(type) ? '' : ' usage'} limit` : 'the usage limit';
 }
 
 // The reset time as the report prints it, in UTC so every reader sees the same instant.

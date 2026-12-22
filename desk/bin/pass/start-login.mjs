@@ -14,7 +14,8 @@ import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
-import { limitName } from '../usage-limit.mjs';
+import { limitModel, limitName } from '../usage-limit.mjs';
+import { modelFamily, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
 import { join } from 'node:path';
 
@@ -213,6 +214,25 @@ export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.
 // `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
 // `haikuFallback`: why checks the preflight lever ran on Haiku ran again on the worker's model, or null.
 export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
+  workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
+  const login = workerEnv.AUTOPILOT_LOGIN_DIR ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR } : ctx.ownLogin;
+  const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
+  if (!model) return { failure: 'all allowed worker models are at their weekly limits', limit: true,
+    limitDetails: ctx.modelLimits.find((l) => limitModel(l.type) === modelFamily(workerEnv.AUTOPILOT_MODEL) && (!l.login_dir || l.login_dir === login?.dir) && (l.resetsAt == null || l.resetsAt * 1000 > Date.now())),
+    cost: { usd: null, turns: null, skipped: true } };
+  workerEnv.AUTOPILOT_MODEL = model;
+  const pre = preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
+  if (!pre.limitDetails) return pre;
+  rememberModelLimit(ctx, pre.limitDetails, login);
+  const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
+  if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
+  workerEnv.AUTOPILOT_MODEL = next;
+  const retried = preflight(ctx, key, wt, workerEnv, drawnFinder);
+  const sum = (a, b) => a == null || b == null ? null : a + b;
+  return { ...retried, cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } };
+}
+
+function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
   const { models } = ctx;
   const pre = ctx.shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
     cwd: ctx.main,
@@ -227,9 +247,11 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const limitLine = failure ? /^\[preflight\] usage-limit: (.*)$/m.exec(pre) : null;
   // A Codex subscription the preflight found signed out (codex-worker.mjs): the ticket waits for it.
   const signedOutLine = failure ? /^\[preflight\] signed-out: (.*)$/m.exec(pre) : null;
+  let limitDetails = null;
+  try { limitDetails = JSON.parse(/^\[preflight\] limit-json: (.*)$/m.exec(pre)?.[1] ?? 'null'); } catch { /* older worker */ }
   // `allFailed`: every check failed, as when the claude start itself refused to run, and `said` the CLI's
   // first line where no check answered (pass/env-outage.mjs).
-  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
+  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null, limitDetails,
     signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && !/^\[preflight\] drawn-only/m.test(pre) && everyCheckFailed(pre),
     said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null,
     haikuFallback: /^\[preflight\] haiku-fallback: (.*)$/m.exec(pre)?.[1].trim() ?? null };
@@ -238,14 +260,15 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
 // Nothing moves to another Claude login.
-export function preflightHitLimit(ctx, t, cost, login) {
+export function preflightHitLimit(ctx, t, cost, login, limit = null) {
   const { report } = ctx;
   ctx.logPreflight(t.key, cost);
   if (!ctx.onRepoLogin(login)) {
     report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
     return;
   }
-  const l = ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
+  const l = limit ?? ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
+  rememberModelLimit(ctx, l, login);
   ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
   ctx.usageHold.preflight ??= t.key;
   ctx.usageHold.login ??= login;
@@ -270,7 +293,7 @@ export function limitPreflight(ctx, key, pick, run) {
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   if (!pre.limit) return { pre, pick, wait: null };
-  preflightHitLimit(ctx, { key }, pre.cost, pick.login);
+  preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
   return { pre, pick, wait: `its preflight was refused at the usage limit on login ${pick.login.name}` };
 }
 // A preflight not run, as preflight's result.

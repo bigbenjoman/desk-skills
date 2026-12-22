@@ -797,6 +797,19 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const us = (s, answers) => drive(decideUsageLimit, { tickets: {}, holds: [], stored: null, preLogin: null, repoLogin: repo, now: NOW, ...s }, answers).actions;
   const tickets = { A: { key: 'A', state: 'running' }, B: { key: 'B', state: 'done', usage_paused: { type: 'five_hour' } } };
   const holds = [{ key: 'A', limit, was: null, login: repo }, { key: 'B', limit, was: null, login: repo }];
+  const fable = { type: 'seven_day_fable', resetsAt: NOW / 1000 + 86400 };
+  const modelHeld = us({ tickets: { A: { ...tickets.A, model: 'default' } }, holds: [{ ...holds[0], limit: fable }] }, { 'resume-model': true });
+  t('DS-1856 AC3 a Fable cap holds no Opus start or resume', types(modelHeld).includes('usage-hold'), false);
+  t('DS-1856 AC4 the paused worker resumes on Opus on its own login', j(modelHeld.find((a) => a.type === 'resume-model')), j({ type: 'resume-model', key: 'A', model: 'opus', limit: fable, login: repo }));
+  const modelOther = us({ tickets, holds: [{ ...holds[0], login: other, limit: fable }] }, { 'resume-model': true });
+  t('DS-1856 AC6 a model cap never moves a worker to another Claude login', types(modelOther).includes('move-login'), false);
+  const modelWaiting = us({ tickets: { A: { key: 'A', state: 'triaged', resume: 'usage', session_id: 's', usage_paused: { type: fable.type, resets_at: fable.resetsAt } } }, holds: [{ ...holds[0], login: other, limit: fable }], waiting: [{ key: 'A', login: other }] });
+  t('DS-1856 AC6 a model-cap resume waiting for a slot keeps its login on later passes too', types(modelWaiting).includes('move-login'), false);
+  t('DS-1856 AC6 a queued model-cap resume keeps its model label', modelWaiting.some((a) => a.type === 'set' && a.fields.includes('usage_paused=null')), false);
+  const modelPre = us({ stored: { preflight: 'P', type: 'seven_day_fable', model: 'fable', resets_at: fable.resetsAt }, preLogin: repo });
+  t('DS-1856 AC3 a stored Fable hold blocks no workers', types(modelPre).includes('usage-hold'), false);
+  const modelFull = us({ tickets, holds: [{ ...holds[0], limit: { ...fable, type: 'seven_day_opus' } }], modelLimits: [{ ...fable, type: 'seven_day_sonnet', login_dir: repo.dir }] });
+  t('DS-1856 all allowed model families capped holds starts', types(modelFull).includes('usage-hold'), true);
   const held = us({ tickets, holds });
   t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',

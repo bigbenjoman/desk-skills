@@ -110,8 +110,10 @@ import {
 } from '../review-wait.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
+import { workerModel } from '../worker-model.mjs';
 import {
   limitName,
+  limitModel,
   resetText,
   usageLimit,
 } from '../usage-limit.mjs';
@@ -720,7 +722,7 @@ export function* decideAdvance(s) {
     // and is then handled as any other exit below rather than resumed on every pass.
     if (yield { type: 'lifted', key: t.key, limit }) {
       const why = `exited at ${limitName(limit.type)}, which lifted (${liftedHow(limit, s.now)})`;
-      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`],
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [`usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`] : [])],
         'advanced', `${t.key} ${why}: queued to resume in its own session`);
     }
   } else {
@@ -922,6 +924,7 @@ export function* decideUsageLimit(s) {
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
   const { repoLogin, moves } = s;
+  const modelOnly = (limit) => !!limitModel(limit?.type);
   const retired = (key, login) => offRetiredFallback(s.retired ?? [], s.tickets[key], login, repoLogin);
   const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
   const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
@@ -939,7 +942,7 @@ export function* decideUsageLimit(s) {
   const running = [];
   for (const h of s.holds) {
     if (s.tickets[h.key]?.state !== 'running') {
-      if (s.tickets[h.key]?.usage_paused) yield set(h.key, 'usage_paused=null');
+      if (s.tickets[h.key]?.usage_paused && !(modelOnly(h.limit) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
       continue;
     }
     running.push(h);
@@ -948,9 +951,12 @@ export function* decideUsageLimit(s) {
   // and a worker there never moves. While that login is held nothing moves onto it, as a fresh session
   // there could not run: each worker waits on its own login, as before.
   const stored = s.stored;
-  const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
+  const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.model ? `seven_day_${stored.model.toLowerCase()}` : stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
+  const modelLimits = [...(s.modelLimits ?? []), ...[...(pre ? [pre] : []), ...running].filter((h) => modelOnly(h.limit)).map((h) => ({ ...h.limit, login_dir: h.login?.dir }))];
+  const nextModel = (model, login) => workerModel(model, modelLimits, login, s.now);
   let holding = null;
   for (const h of [...(pre ? [pre] : []), ...running]) {
+    if (modelOnly(h.limit) && nextModel('opus', h.login)) continue;
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
@@ -962,6 +968,15 @@ export function* decideUsageLimit(s) {
   const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
   const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainGo : null);
   for (const h of running) {
+    if (modelOnly(h.limit)) {
+      const model = nextModel(s.tickets[h.key]?.model, h.login);
+      if (model && (yield { type: 'resume-model', key: h.key, model, limit: h.limit, login: h.login })) {
+        yield say(h.key, 'advanced', `${h.key}: ${limitName(h.limit.type)}${untilText(h.limit)}: queued to resume on ${model} on the same login`);
+        continue;
+      }
+      holds.push(h);
+      continue;
+    }
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
     const go = toGo(h.key, h.login);
@@ -972,6 +987,7 @@ export function* decideUsageLimit(s) {
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
+    if (modelOnly(t?.usage_paused)) continue;
     const go = toGo(w.key, w.login);
     if (blocked && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
@@ -988,6 +1004,7 @@ export function* decideUsageLimit(s) {
   }
   if (holding) yield { type: 'usage-hold', hold: { type: holding.limit.type, resetsAt: holding.limit.resetsAt, preflight: holding === pre ? pre.key : null, login: holding.login } };
   else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as this repo's subscription is another: spawns go ahead`);
+  else if (pre && modelOnly(pre.limit) && nextModel('opus', pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} holds only that model: workers use ${nextModel('opus', pre.login)} on the same login`);
   else if (pre) yield say(null, 'advanced', `${limitName(pre.limit.type)} lifted (${liftedHow(pre.limit, s.now)}): spawns and resumes go ahead`);
 }
 

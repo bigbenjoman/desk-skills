@@ -178,7 +178,7 @@ const spawnCtx = (state, extra = {}) => {
   await resumeKilled(ctx, tk);
   t('AC3 nothing failed', j(rec.failed), '[]');
   t('AC3 its running row is recorded as at the merge-base', j(rec.running),
-    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
+    j([['DS-5', ['resume=null', 'model=opus', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
   t('AC3 no other queue write', j(rec.q), '[]');
   t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
     j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));
@@ -188,6 +188,17 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// DS-1856: a session paused on Fable resumes on Opus without changing its session or login.
+{
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const { ctx, rec } = spawnCtx(state, { inherits: false, checkLogin: () => ({ state: 'signed in' }), loginDirOf: () => loginDir, ownLogin: { dir: '/own', configDir: '/own' } });
+  await resumeKilled(ctx, { key: 'DS-1856', worktree: wt, branch: 'fix/DS-1856', session_id: 'sid-fable', model: 'claude-fable-5-2', resume: 'usage', resumes: 0 });
+  t('DS-1856 AC4 both the preflight and resumed worker use Opus', j(rec.spawns.map((s) => s.env.AUTOPILOT_MODEL)), j(['opus', 'opus']));
+  t('DS-1856 AC6 the login and session stay the same', j([rec.spawns[1].env.AUTOPILOT_LOGIN_DIR, rec.spawns[1].args.at(-1)]), j([loginDir, 'sid-fable']));
+  t('DS-1856 AC4 the recorded model is Opus', rec.running[0][1].includes('model=opus'), true);
 }
 
 // DS-1277 AC4: a worker that started on an OpenCode Go subscription resumes on it, its key file and

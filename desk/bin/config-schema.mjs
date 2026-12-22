@@ -221,13 +221,13 @@ export function parseBudget(raw, label) {
   throw new DeskConfigError(`desk: ${label} is "${raw}" — want a positive number of USD, or none/off/no cap. Refusing to guess.`);
 }
 
-// Config §3b "Worker models": `default` (no --model, the session default) or
+// Config §3b "Worker models": `default` (Opus for both tiers) or
 // `standard=<model> high=<model>`, each a `claude --model` alias or full name. Either may be followed
 // by `finder=<model>` (self-review finders) and `text=<model>` (the Stage 7 handoff session); unset,
 // nothing overrides those. The finder model goes to the Agent tool's model override, which
 // takes an alias (`sonnet`, `haiku`), not a full model name. Anything else is refused rather than read
-// as default, so a typo never silently runs every worker on one model.
-//   -> { off: true } | { standard, high }, plus finder and text where set, or throws DeskConfigError
+// as default, so a typo never silently runs every worker on one model. Workers may not use Fable.
+//   -> { standard, high }, plus finder and text where set, or throws DeskConfigError
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
@@ -245,8 +245,9 @@ export function parseWorkerModels(raw) {
     && keys.filter((k) => !EXTRA_MODELS.includes(k)).sort().join() === want.join();
   if (!ok) throw bad('');
   const m = Object.fromEntries(pairs);
+  if (Object.values(m).some((model) => /(?:^|[-/])fable(?:$|[-[.:])/i.test(model))) throw bad('workers may not use Fable; ');
   if (m.finder && !ALIAS.test(m.finder)) throw bad(`the finder model \`${m.finder}\` is not an alias the Agent tool takes (\`sonnet\`, \`haiku\`); `);
-  return { ...(off ? { off: true } : { standard: m.standard, high: m.high }),
+  return { ...(off ? { standard: 'opus', high: 'opus' } : { standard: m.standard === 'default' ? 'opus' : m.standard, high: m.high === 'default' ? 'opus' : m.high }),
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 

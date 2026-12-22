@@ -9,6 +9,7 @@ import {
   ticketDbs,
 } from '../batch-state.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
+import { safeWorkerModel } from '../worker-model.mjs';
 import {
   ANSWER_HEAD,
   BRIEF_CUT,
@@ -148,7 +149,7 @@ export async function resumeKilled(ctx, t) {
     return undefined;
   }
   // The model its session started on, and the drawn model it fell back from, if it did.
-  const model = t.model && t.model !== 'default' ? t.model : '';
+  let model = safeWorkerModel(t.model);
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
@@ -164,8 +165,9 @@ export async function resumeKilled(ctx, t) {
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
+  model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login);
+    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails);
     return undefined;
   }
   if (pre.failure) {
@@ -200,7 +202,7 @@ export async function resumeKilled(ctx, t) {
   // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
   // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
   const logBytes = existsSync(log) ? statSync(log).size : 0;
-  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
+  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
   'no worker was resumed; it waits to resume on the next pass')) !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {

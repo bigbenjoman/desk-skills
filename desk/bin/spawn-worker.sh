@@ -119,11 +119,12 @@ BUDGET_ARGS=()
 [ "$BUDGET" != "none" ] && BUDGET_ARGS=(--max-budget-usd "$BUDGET")
 CODEX_PERM="$(desk_perm codex-review)"
 
-# The ticket's model (config §3b Worker models, chosen per ticket by pass.mjs). Empty means no
-# --model: the worker runs on the session default. The preflight takes it too, so a model the CLI
-# rejects fails the preflight, naming the value, before a worker is committed to it. pass.mjs passes
-# only names parseWorkerModels (desk-env.mjs) accepted.
-MODEL="${AUTOPILOT_MODEL:-}"
+# The ticket's model (config §3b Worker models, chosen per ticket by pass.mjs). A worker always has
+# an explicit model: the session default may be Fable, which workers may not use.
+MODEL="${AUTOPILOT_MODEL:-opus}"
+case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
+  default|fable|fable\[*|claude-fable-*) MODEL=opus ;;
+esac
 MODEL_ARGS=()
 [ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
 
@@ -485,6 +486,7 @@ $CHECKS" ;;
   # holds the batch on the usage-limit line and fails nothing. $1 says what the sign-in failure means.
   stop_if_refused() {
     if [ "$PRE_LIMIT" = yes ]; then
+      echo "[preflight] limit-json: $(printf '%s' "$RAW" | node "$BIN/worker-model.mjs")"
       echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
       [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
       echo "[preflight] usage-limit: the account is at its usage limit ($(grep -m 1 . <<< "$RESULT" | cut -c1-200))"

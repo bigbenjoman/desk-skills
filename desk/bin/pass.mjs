@@ -384,7 +384,6 @@ import {
   keysOf,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
-import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
@@ -1385,6 +1384,8 @@ import {
   limitModel,
   limitName,
 } from './usage-limit.mjs';
+import * as WM from './worker-model.mjs';
+import { diagnose } from './diagnose.mjs';
 import {
   fullWindow,
   newestReading,
@@ -1878,7 +1879,7 @@ const probeOnce = (login = OWN_LOGIN) => {
 };
 // A limit with a known reset time lifts at that time, and no probe is made of it before then; one with
 // none lifts once the probe succeeds.
-const lifted = (l, login) => (l.resetsAt != null ? Date.now() >= l.resetsAt * 1000 : probeOnce(login).ok);
+const lifted = (l, login) => (limitModel(l.type) && WM.workerModel('opus', CTX.modelLimits, login) != null) || (l.resetsAt != null ? Date.now() >= l.resetsAt * 1000 : probeOnce(login).ok);
 // A login's sign-in check, kept as its signed-out mark (usage-probe.mjs noteSignIn): no probe is made of
 // a login marked signed out until a check finds it signed in again.
 const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));
@@ -1932,7 +1933,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
   goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin,
   get health() { return HEALTH; },
@@ -2787,7 +2788,7 @@ const ADVANCE_HANDLERS = {
     deskFindings.push(...entries);
     notes.push(...unreadable.map((u) => noteLine(a.key, unreadableNote(u))));
   },
-  hold: (a, s) => { usageHolds.push({ key: a.key, limit: a.limit, was: a.was, login: loginOf(loginDirOf(s.t)) }); },
+  hold: (a, s) => { const login = loginOf(loginDirOf(s.t)); WM.rememberModelLimit(CTX, a.limit, login); usageHolds.push({ key: a.key, limit: a.limit, was: a.was, login }); },
   'suite-wait': (a) => suiteWait(a.worktree ?? join(WORKTREES, a.key), { procs: processList(), cwds: processCwds(), holders: lockHolders(E.lockDir(), { locks: 'both' }) }),
   // Two git reads: the worktree's HEAD, and its branch as last pushed (the remote-tracking ref a push updates).
   progress: (a, s) => {
@@ -2956,15 +2957,17 @@ runSteps({
   name: 'usage limit',
   snapshot: () => {
     const { tickets, usage_hold: stored = null } = queue();
+    if (stored) WM.rememberModelLimit(CTX, { type: stored.model ? `seven_day_${stored.model.toLowerCase()}` : stored.type, resetsAt: stored.resets_at }, storedHoldLogin(stored, REPO_LOGIN));
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
+    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
       chainGo: CHAIN_IN.walk?.pick?.vendor === 'go' ? CHAIN_IN.walk.pick.label : null, claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
   handlers: {
     ...PHASE_HANDLERS,
+    'resume-model': (a) => WM.resumeOnModel(CTX, queue().tickets[a.key], a.model, a.limit),
     // queue.mjs requeue's own path for a paused worker: its process ended if it still runs, its worktree
     // committed, and the ticket queued for a fresh session from its handoff stage.
     'move-login': (a) => {
@@ -6049,9 +6052,8 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-// The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
-const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
 const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
+const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
 // §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
@@ -6925,7 +6927,9 @@ function preflightStart(t, wt, workerEnv, base, text = null) {
   let finder = startFinder(t);
   // On a drawn model, AUTOPILOT_MODEL_DRAWN tells spawn-worker.sh that a model the CLI rejects is the
   // worker-model lever's, retried below, so it is not recorded as the preflight lever's own step failing.
-  let pre = { ...preflight(CTX, t.key, wt, drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv, finder), ...fell };
+  const checkedEnv = drawn ? { ...workerEnv, AUTOPILOT_MODEL_DRAWN: '1' } : workerEnv;
+  let pre = { ...preflight(CTX, t.key, wt, checkedEnv, finder), ...fell };
+  workerEnv.AUTOPILOT_MODEL = checkedEnv.AUTOPILOT_MODEL;
   const sum = (a, b) => (a == null || b == null ? null : a + b);
   const retry = (out) => {
     const again = preflight(CTX,t.key, wt, workerEnv, finder);
@@ -7700,15 +7704,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the
   // worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
-  const base = models.off ? '' : models[tier];
-  // A Fable escalation try (fix-tries.mjs escalationStep) runs on its own model and effort, and its brief
-  // carries a diagnose-only Codex run's root cause, made once here in its worktree and kept on the try.
+  const base = WM.safeWorkerModel(models[tier]);
   const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
-  if (fable && !fable.diagnosis) {
-    t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) };
-    if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`);
-  }
-  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: fable ? fable.model : startModel(t, base), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
+  if (fable && !fable.diagnosis) { t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) }; if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`); }
+  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: WM.safeWorkerModel(fable ? fable.model : startModel(t, base)), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its

@@ -40,7 +40,7 @@ REFS="$SRC/skills/desk-autopilot/references"
 check "a ticket worker's system prompt holds the core contract, and its first message the briefing" 'run_has "$T/runs/T-1.1" system "Stage sections: read each one when you reach it" && run_has "$T/runs/T-1.1" prompt "# Briefing for this ticket" && ! run_has "$T/runs/T-1.1" system "# Briefing for this ticket"'
 check "and no stage section: verification, command forms, the orchestrator's part, Jira, the task" '! grep -qE "## 3\. Verification|### Self-review|## 6\. Command forms|## 5\. What the orchestrator|### Jira comments|## 0\. If you were given a task|## Review-sweep" "$T/runs/T-1.1"'
 check "and the directory its stage sections are read from" 'grep -q "in \`$REFS\`" "$T/runs/T-1.1" && ! grep -q "{{STAGE_DIR}}" "$T/runs/T-1.1"'
-check "with no Worker models row, no worker or preflight is passed a model" '[ "$(ran_on T-1 1)" = none ] && [ "$(ran_on T-2 1)" = none ] && [ "$(grep -c "^claude preflight model=none$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"default\"" ]'
+check "DS-1856 with no Worker models row, workers and preflights explicitly use Opus" '[ "$(ran_on T-1 1)" = opus ] && [ "$(ran_on T-2 1)" = opus ] && [ "$(grep -c "^claude preflight model=opus$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"opus\"" ]'
 
 pass
 check "a pass while both run spawns nothing more, and exits 10" '[ $rc -eq 10 ] && [ "$(state T-3)" = triaged ] && [ ! -e "$T/runs/T-3.1" ]'
