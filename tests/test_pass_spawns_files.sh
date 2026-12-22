@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (cloud tracker steps, merged-PR tails, fix tries on a moved head, per-file budgets, conflicts)
 # layer: L3
-# budget: 332 DS-1425 (est. 1397 CPU s p90 × 55 of 278 pass.mjs runs)
+# budget: 445 DS-1858 (367 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # pass.mjs deciding what starts, its fourth part: a cloud ticket's tracker steps made by the pass,
 # DS-573's parked tickets whose PR merged before their Jira tail, fix tries on a PR merged, closed or
 # moved since, per-file collision budgets and their places, other batches' running tickets and

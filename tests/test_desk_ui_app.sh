@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: the desk app's component tests (Vitest, in desk/ui)
 # layer: L2
+# budget: 195 DS-1858 (193 CPU s at most over 32 CI runs, 2026-12-20 to 12-22)
 # covers-file: tests/desk_ui_app.covers
 # Installs desk/ui's packages from its lockfile when it has none yet or the lockfile changed since,
 # then runs its Vitest suite once, on two workers. The first run needs npm and the registry.
