@@ -12,11 +12,11 @@
 # `inputs_hash`) runs no model pass: its record is kept, its Jira facts read again. --force triages it
 # anyway, for a change outside those inputs (a canvas saved on the base, say).
 #
-# Exits 3 when Claude refused a pass at a usage limit, with a USAGE LIMIT line naming it and its reset;
+# Exits 3 when a pass reports a usage limit, with a USAGE LIMIT line naming it and its reset;
 # each pass's output is kept at $DESK_STATE/triage/<TICKET>.log.
 # Exits 4 when a rule settled the ticket with no model call (triage-rules.mjs, at config §3b "Triage
 # rules first" `on`), its verdict in $DESK_STATE/triage/<TICKET>.rules.json and a SETTLED BY RULE line.
-# With config §4 "Triage semantic checker" set, its command is asked whether the scope matches the code
+# With config §4 "Triage semantic checker" enabled, the coding route is asked whether the scope matches the code
 # and whether it repeats earlier work (triage-checker.mjs); the answers are the record's `semantic`, and
 # never settle a ticket. Off, the default, triage logs that it skipped them.
 # The record's model_calls says how many model calls its last run made (0 when it kept the record), and $DESK_STATE/triage/<TICKET>.calls
@@ -64,15 +64,12 @@ LOCAL_SERVICES="$(cfg_opt local-services none)"
 INSTRUCTIONS="$(cfg_opt repo-instructions 'CLAUDE.md or AGENTS.md, where they exist')"
 if [ "$KIND" = work-id ] || [ "$KIND" = slug ] || [ "$KIND" = issue ]; then
   if [ "$KIND" = issue ]; then
-    ISSUE_NO="${TICKET#issue-}"
-    READ_TICKET="Read the ticket, GitHub issue #$ISSUE_NO, with \`gh issue view $ISSUE_NO --repo $DESK_GH_REPO --comments\` (a later comment can settle or rule out what the description asks for)"
     STATUS_JSON='"<the issue state: open or closed>"'
     ASSIGNEE_JSON='"<the issue assignee GitHub login, or null if unassigned>"'
   else
     # Not a tracker key, so there is nothing to fetch: the text is whatever the orchestrator wrote.
     TICKET_FILE="$STATE/tickets/$TICKET.md"
     [ -f "$TICKET_FILE" ] || { echo "FAIL: '$TICKET' is not a tracker key ($KIND), so its text must be in $TICKET_FILE — write the ticket there first (a description of the work, and where it came from)" >&2; exit 1; }
-    READ_TICKET="Read the ticket in $TICKET_FILE (it is not a tracker issue; this file is the whole ticket)"
     STATUS_JSON="null"
     ASSIGNEE_JSON="null"
   fi
@@ -80,14 +77,15 @@ if [ "$KIND" = work-id ] || [ "$KIND" = slug ] || [ "$KIND" = issue ]; then
   TYPE_HINT="Bug|Feature|Chore, your reading of the ticket"
 else
   [ "$TRACKER" != none ] || { echo "FAIL: '$TICKET' reads as a tracker key but config §4 Tracker is none" >&2; exit 2; }
-  READ_TICKET="Read the ticket with \`desk-jira get $TICKET\` and its comments with \`desk-jira comments $TICKET\` (a later comment can settle or rule out what the description asks for). Its \`parent\` line names the parent and its type (\`-\` when it has none); if it has one (an epic or a story), read the parent's description with \`desk-jira get <that key>\` for context only: this ticket's own criteria are its scope"
   RELATED="If the ticket names another ticket key (\"follow-up from <KEY>\"), check whether that one merged: \`git log --oneline $BASE --grep=<KEY>\` returning nothing means an unmerged dependency — name it in \`prior_art\`. It is not a lane signal: plan-batch holds the ticket behind a Jira-linked blocker in the batch, and acts on your \`blocker_needs\` for one outside it"
   TYPE_HINT="Jira issue type"
   STATUS_JSON='"<Jira status>"'
   ASSIGNEE_JSON='"<assignee display name, or null if unassigned>"'
 fi
 ROUTING="$DESK_SKILLS_DIR/desk-ticket/references/desk-ticket-routing.md"
-OUT="$STATE/triage/$TICKET.json"
+ACTIVE="$STATE/triage/$TICKET.json"
+OUT="$ACTIVE"
+PENDING="$STATE/triage/$TICKET.pending.json"
 LOG="$STATE/triage/$TICKET.log"   # both passes' stream-json output: the first pass starts it afresh
 SETTINGS="$STATE/workers/$TICKET.triage.settings.json"   # per repo, like the worker's
 mkdir -p "$STATE/triage" "$STATE/workers"
@@ -102,6 +100,10 @@ rm -f "$CALLS_FILE"
 # unchanged inputs is seen as a repeat (control-plane-report.mjs).
 calls_made() {
   local rc=$?
+  if [ "$rc" -ne 0 ] && [ "${TRIAGE_PENDING:-0}" = 1 ]; then
+    if [ -f "$EARLIER" ]; then rm -f "$ACTIVE"; elif [ -f "$ACTIVE" ]; then mv -f "$ACTIVE" "$EARLIER"; fi
+    rm -f "$PENDING" "${SEMANTIC:-}" "${CHAL:-}"
+  fi
   printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
   [ "$CALLS" -gt 0 ] || return 0
   node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
@@ -109,10 +111,6 @@ calls_made() {
     --rc "$rc" --hash "${INPUTS_HASH:-}" --out "$OUT" >/dev/null 2>&1 || true
 }
 trap calls_made EXIT
-# The words both prompts put before the path to write, by which control-plane-records.mjs finds this record.
-WRITES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).writes)' "$DESK_RUN_BIN/triage-openings.json")" \
-  || { echo "FAIL: $TICKET triage prompt's words could not be read from $DESK_RUN_BIN/triage-openings.json" >&2; exit 1; }
-
 [ -f "$ROUTING" ] || { echo "FAIL: routing file missing at $ROUTING — is desk-ticket installed?" >&2; exit 1; }
 # Where each Claude Design artifact the ticket links is snapshotted, found by URL: an epic's child
 # reads the epic's snapshot, which is under the repo state and the epic's key, not its own. A lookup
@@ -140,9 +138,6 @@ fi
 
 node "$DESK_RUN_BIN/worker-settings.mjs" triage --ticket "$TICKET" --out "$SETTINGS" >/dev/null \
   || { echo "FAIL: could not generate triage settings" >&2; exit 1; }
-# Both passes are offered only the tools they use (worker-tools.mjs).
-desk_tool_args triage || { echo "FAIL: could not read the tool list (worker-tools.mjs)" >&2; exit 1; }
-
 # What is already settled for this ticket: the user's answers in its briefing (answer.mjs) and the
 # calls logged for it (decisions.mjs), so a re-triage does not ask them again.
 # Taken before this triage reads any answer: the record's `triaged_at`, so an answer saved while the
@@ -204,22 +199,42 @@ RULES_RC=0
 # The semantic checks (triage-checker.mjs, config §4 "Triage semantic checker"): whether the scope
 # matches the code and whether it repeats earlier work, asked of the checker command after the rules, so
 # a verdict that disagrees with theirs is logged, and a rule that settles the ticket wins. Off, it logs that they were skipped.
-# A checker that fails, times out or answers off the schema is logged, and triage goes on regardless.
-SEMANTIC="$STATE/triage/$TICKET.semantic.json"
+# A failed or malformed checker result leaves the ticket untriaged.
+SEMANTIC="$STATE/triage/$TICKET.semantic.pending.json"
+SEMANTIC_CALLS="$STATE/triage/$TICKET.semantic.calls"
 rm -f "$SEMANTIC"
 semantic_checks() {
-  (cd "$MAIN" && node "$DESK_RUN_BIN/triage-checker.mjs" run "$TICKET" --base "$BASE" "$@") \
-    || echo "[semantic] $TICKET  the semantic checks did not run: triage proceeds on the code rules" >&2
+  local rc=0 n=0
+  rm -f "$SEMANTIC_CALLS"
+  (cd "$MAIN" && node "$DESK_RUN_BIN/triage-checker.mjs" run "$TICKET" --base "$BASE" --pending "$@") 2> "$SEMANTIC_CALLS.log" || rc=$?
+  if [ -f "$SEMANTIC_CALLS" ]; then
+    n="$(cat "$SEMANTIC_CALLS")"
+    CALLS=$((CALLS + n))
+    mv -f "$SEMANTIC_CALLS.log" "$LOG"
+  else
+    cat "$SEMANTIC_CALLS.log" >&2
+  fi
+  rm -f "$SEMANTIC_CALLS" "$SEMANTIC_CALLS.log"
+  if [ "$rc" -eq 3 ]; then grep '^USAGE LIMIT: ' "$LOG" >&2 || true
+  elif [ "$rc" -ne 0 ]; then echo "FAIL: $TICKET semantic checks did not finish (log: $LOG)" >&2; fi
+  return "$rc"
 }
 case "$RULES_RC" in
   0) ;;
-  4) semantic_checks
+  4)
      SETTLED="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`${d.verdict}): ${d.why}`)' "$RULES")"
      echo "[triage] $TICKET settled by rule ($SETTLED  model calls: 0"
      echo "SETTLED BY RULE: $TICKET ($SETTLED" >&2
      exit 4 ;;
   *) echo "[triage] $TICKET  the rules did not run (exit $RULES_RC): the model triages it" >&2; rm -f "$RULES" ;;
 esac
+TRIAGE_PENDING=1
+export DESK_TRIAGE_TICKET="$TICKET"
+ROUTE_RC=0
+DESK_TRIAGE_ROUTE="$(cd "$MAIN" && node "$DESK_RUN_BIN/triage-route.mjs" resolve)" || ROUTE_RC=$?
+[ "$ROUTE_RC" -eq 0 ] || exit "$ROUTE_RC"
+export DESK_TRIAGE_ROUTE
+ADMITTED="$(node "$DESK_RUN_BIN/usage-ledger.mjs" admission "$TICKET" 2>/dev/null || true)"
 RULES_MODE=off
 [ ! -f "$RULES" ] || RULES_MODE="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mode ?? "off")' "$RULES" 2>/dev/null || echo off)"
 
@@ -249,6 +264,7 @@ const fs = require('fs');
 const [out, rules, mode, calls, semantic] = process.argv.slice(2);
 const d = JSON.parse(fs.readFileSync(out, 'utf8'));
 d.model_calls = Number(calls);
+d.triage_route = JSON.parse(process.env.DESK_TRIAGE_ROUTE);
 // The semantic checks this run made (a kept record's run asks none, so keeps those from its triage).
 if (fs.existsSync(semantic)) d.semantic = JSON.parse(fs.readFileSync(semantic, 'utf8'));
 delete d.rules;
@@ -264,12 +280,26 @@ console.log(`[triage] ${d.ticket}  model calls: ${d.model_calls}`);
 CALLS_COUNT_END
 }
 
+# Publish only after the route and every record check have succeeded.
+finish_record() {
+  [ "$(cd "$MAIN" && node "$DESK_RUN_BIN/triage-route.mjs" resolve --after)" = "$DESK_TRIAGE_ROUTE" ] \
+    || { echo "FAIL: $TICKET coding route changed during triage" >&2; exit 1; }
+  if [ -f "$SEMANTIC" ]; then mv -f "$SEMANTIC" "$STATE/triage/$TICKET.semantic.json"; fi
+  if [ -n "${CHAL:-}" ] && [ -f "$CHAL" ]; then mv -f "$CHAL" "$STATE/triage/$TICKET.challenge.json"; fi
+  mv -f "$OUT" "$ACTIVE"
+  OUT="$ACTIVE"
+  rm -f "$EARLIER"
+}
+
 # The same inputs as the last triage that finished: no model pass. Only its Jira facts are read again,
 # and an open blocker they now list with no call in blocker_needs sends it to a full triage after all.
 # An earlier record set aside means the last triage failed, so there is nothing finished to keep.
 if [ -z "$FORCE" ] && [ -n "$INPUTS_HASH" ] && [ -f "$OUT" ] && [ ! -f "$EARLIER" ] \
-  && [ "$(node -e 'try { const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String(d?.inputs_hash ?? "")); } catch {}' "$OUT")" = "$INPUTS_HASH" ]; then
-  node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" \
+  && [ "$(node -e 'try { const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (JSON.stringify(d?.triage_route) === process.env.DESK_TRIAGE_ROUTE) process.stdout.write(String(d?.inputs_hash ?? "")); } catch {}' "$OUT")" = "$INPUTS_HASH" ]; then
+  mv -f "$ACTIVE" "$EARLIER"
+  cp -p "$EARLIER" "$PENDING"
+  OUT="$PENDING"
+  node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" --out "$OUT" \
     || { echo "FAIL: could not record $TICKET's Jira facts in $OUT" >&2; exit 1; }
   drop_snapshot_asks
   # A lane a hard lane rule set (apply_hard_lane) is kept only while that rule still sets one: switched to
@@ -293,6 +323,7 @@ KEPT_END
     semantic_checks --kept
     if [ "$RULES_MODE" = on ]; then apply_hard_lane || true; fi
     record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
+    finish_record
     exit 0
   fi
   echo "[triage] $TICKET  inputs unchanged, but $UNCALLED: triaging again"
@@ -344,17 +375,25 @@ OPEN_RULE_END
   OPEN_SECTION=$'\n'"**Still open from $TICKET's earlier triage.** $OPEN_RULE"$'\n\n'"$OPEN_LIST"$'\n'
 fi
 
+# The previous record stays aside until all calls and validation finish.
+if [ -f "$EARLIER" ]; then rm -f "$ACTIVE"; elif [ -f "$ACTIVE" ]; then mv -f "$ACTIVE" "$EARLIER"; else printf 'null\n' > "$EARLIER"; fi
+OUT="$PENDING"
+rm -f "$OUT"
 # The checker's answers reach the model as advice; the rules have already run, and none of it settles anything.
 semantic_checks
-SEMANTIC_SECTION="$(node "$DESK_RUN_BIN/triage-checker.mjs" prompt "$TICKET" 2>/dev/null || true)"
+SEMANTIC_SECTION="$(node "$DESK_RUN_BIN/triage-checker.mjs" prompt "$TICKET" --pending 2>/dev/null || true)"
 [ -z "$SEMANTIC_SECTION" ] || SEMANTIC_SECTION=$'\n'"$SEMANTIC_SECTION"$'\n'
 
+TICKET_TEXT="$(node "$DESK_RUN_BIN/triage-checker.mjs" text "$TICKET")" || exit 1
 read -r -d '' PROMPT <<PROMPT_END || true
 Triage ticket $TICKET in $DESK_GH_REPO${REPO_DESC:+ ($REPO_DESC)}. Read-only: change nothing, create
-no branch or worktree.
+no branch or worktree. Do not delegate, use remote tools or access credentials.
 
-You already have the memory index and the desk-* skills. **Read $ROUTING and apply its lane
-rules as written** — do not work from a summary of them. $READ_TICKET, then read enough of the code
+<ticket>
+$TICKET_TEXT
+</ticket>
+
+**Read $ROUTING and apply its lane rules as written** — do not work from a summary of them. Read the ticket text above, then read enough of the code
 to judge the lane. Enough to judge it, not to fix it.
 
 You are running in $MAIN, the primary checkout. Run git there as plain \`git <subcommand>\`: pointing
@@ -462,7 +501,7 @@ criterion or any other, and judge the lane and scope with them applied.
 
 $RECORDED
 }$OPEN_SECTION$SEMANTIC_SECTION
-${WRITES}$OUT —no prose, no code fence:
+Return this JSON object as your final message — no prose, no code fence. Do not write it to disk:
 
 {
   "ticket": "$TICKET",
@@ -499,44 +538,12 @@ ben_steps is [] when the ticket needs no step only the user can take.
 blocker_needs has one entry per open "is blocked by" link, and is {} when the ticket has none.
 PROMPT_END
 
-# Both passes run on the login a new worker would start on (call-login.mjs): the repo's subscription,
-# at its limit too, never a second Claude login.
-# With one login and no subscriptions file they run on this shell's own, as they always have. A
-# subscription no login here is signed in to runs neither: triage never falls back to another login.
-CALL_LOGIN="$(node "$DESK_RUN_BIN/call-login.mjs" dir 2>/dev/null)" || CALL_LOGIN=keep
-case "$CALL_LOGIN" in
-  keep|'') ;;
-  none:*) echo "FAIL: $TICKET not triaged: ${CALL_LOGIN#none: }, and triage never runs on another login" >&2; exit 1 ;;
-  default) unset CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_HOME ;;
-  *) export CLAUDE_CONFIG_DIR="$CALL_LOGIN"; unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_HOME ;;
-esac
-# Both passes end within minutes, so they write the 5-minute prompt cache, cheaper than the 1-hour one.
-export FORCE_PROMPT_CACHING_5M=1
-
 cd "$MAIN"
-# An earlier triage's record would read as this pass's, and hide a pass that wrote nothing. The last
-# finished one goes aside until this pass succeeds; one already aside means $OUT is a failed pass's.
-# With none to set aside, a `null` goes there, so a record this pass leaves refused at $OUT is never
-# read as a finished one by the retry: `null` carries nothing.
-if [ -f "$EARLIER" ]; then rm -f "$OUT"; elif [ -f "$OUT" ]; then mv -f "$OUT" "$EARLIER"; else printf 'null\n' > "$EARLIER"; fi
-# No --allowedTools: it would grant every Bash command and Write outright, overriding the
-# read-only triage settings. The settings file alone decides what triage may run.
-# Its status is kept so a pass cut off at the timeout (desk_timeout's 124, or 137) is said as one.
 FIRST_RC=0
-# The admission these calls are charged to, read before they start: the ticket can be dropped and added
-# again while they run.
-ADMITTED="$(node "$DESK_RUN_BIN/usage-ledger.mjs" admission "$TICKET" 2>/dev/null || true)"
+[ "$CALLS" -gt 0 ] || : > "$LOG"
 CALLS=$((CALLS + 1))
-desk_timeout 600 claude -p "$PROMPT" \
-  --setting-sources "" --strict-mcp-config \
-  ${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"} \
-  --settings "$SETTINGS" \
-  --permission-mode dontAsk \
-  --add-dir "$STATE" --add-dir "$DESK_SKILLS_DIR" \
-  --max-budget-usd "${AUTOPILOT_TRIAGE_BUDGET_USD:-3}" \
-  --output-format stream-json --verbose > "$LOG" 2>&1 < /dev/null || FIRST_RC=$?
-
-# A pass Claude refused at a usage limit is not a failed triage: usage-limit.mjs reads the log, and a
+node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
+# A pass refused at a usage limit is not a failed triage: usage-limit.mjs reads the log, and a
 # limit the run never resumed from is said with its reset time, for exit 3.
 at_limit() {
   node --input-type=module - "$LOG" "$DESK_RUN_BIN" "$TICKET" <<'LIMIT_END'
@@ -548,10 +555,14 @@ const { usageLimit, limitName, resetText } = await import(pathToFileURL(join(bin
 let text = '';
 try { text = readFileSync(log, 'utf8'); } catch { /* no log: not a limit */ }
 const l = usageLimit(text).last;
-if (l?.kind !== 'limit' || l.resumed) process.exit(1);
-// The login it ran on (call-login.mjs), which it waits for.
-let on = '';
-try { on = ` ${(await import(pathToFileURL(join(bin, 'call-login.mjs')).href)).limitNote()}`; } catch { /* unread: no login named */ }
+if (l?.kind !== 'limit' || l.resumed) {
+  const native = text.split('\n').find((line) => line.startsWith('USAGE LIMIT: '));
+  if (!native) process.exit(1);
+  console.error(`${native} (log: ${log})`);
+  process.exit(0);
+}
+// The coding login it waits for.
+const on = ` on login ${JSON.parse(process.env.DESK_TRIAGE_ROUTE).name}`;
 console.error(`USAGE LIMIT: ${ticket} triage stopped at ${limitName(l.type)}${on}${l.resetsAt != null ? `, which resets at ${resetText(l.resetsAt)}` : ''} (log: ${log})`);
 LIMIT_END
 }
@@ -572,18 +583,29 @@ console.log(r.why);
 REFUSED_END
 }
 
-if [ ! -f "$OUT" ]; then
+if [ "$FIRST_RC" -ne 0 ] || [ ! -s "$OUT" ]; then
   at_limit && exit 3
   if REFUSED_WHY="$(refused)"; then
     echo "FAIL: $TICKET produced no triage record: $REFUSED_WHY. That is the login, not the session limit: sign it in again, and if the call is still refused the API is turning away this machine's connection (log: $LOG)" >&2
     exit 1
   fi
-  case "$FIRST_RC" in 124|137) echo "FAIL: $TICKET produced no triage record: claude timed out after 600s (log: $LOG)" >&2; exit 1 ;; esac
-  echo "FAIL: $TICKET produced no triage record at $OUT (an empty run can also be the account session limit)" >&2
+  echo "FAIL: $TICKET produced no triage record at $ACTIVE ($(tail -n 1 "$LOG"))" >&2
   exit 1
 fi
-node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(!"ABCDE".includes(d.lane)||d.lane.length!==1) throw new Error("bad lane"); if(!d.branch) throw new Error("no branch"); if(!["relocate","schema","shared","surface"].includes(d.change_kind)) throw new Error("bad change_kind"); const s=d.ben_steps; if(s!==undefined&&!(Array.isArray(s)&&s.every((x)=>x&&typeof x.step==="string"&&x.step.trim()&&typeof x.blocker==="string"&&x.blocker.trim()))) throw new Error("bad ben_steps");' "$OUT" \
+node - "$OUT" "$TICKET" <<'VALIDATE_FIRST' \
   || { echo "FAIL: $TICKET triage record is malformed" >&2; exit 1; }
+const [file, ticket] = process.argv.slice(2);
+const d = JSON.parse(require('fs').readFileSync(file, 'utf8'));
+const text = (s) => typeof s === 'string' && s.trim();
+if (d?.ticket !== ticket) throw new Error('wrong ticket');
+if (!['A', 'B', 'C', 'D', 'E'].includes(d.lane)) throw new Error('bad lane');
+if (!text(d.branch)) throw new Error('no branch');
+if (!['relocate', 'schema', 'shared', 'surface'].includes(d.change_kind)) throw new Error('bad change_kind');
+if (d.unknowns !== undefined && !(Array.isArray(d.unknowns) && d.unknowns.every((x) => text(x) || text(x?.question)))) throw new Error('bad unknowns');
+if (d.files_in_scope !== undefined && !(Array.isArray(d.files_in_scope) && d.files_in_scope.every(text))) throw new Error('bad files_in_scope');
+const s = d.ben_steps;
+if (s !== undefined && !(Array.isArray(s) && s.every((x) => text(x?.step) && text(x?.blocker)))) throw new Error('bad ben_steps');
+VALIDATE_FIRST
 # Each call in blocker_needs is one of batch-state.mjs's BLOCKER_CALLS. Its readers still take a record
 # written before the three calls, with a boolean, but a fresh one must give a call.
 node --input-type=module - "$OUT" "$DESK_RUN_BIN" <<'CALLS_END' \
@@ -699,7 +721,7 @@ fi
 # plan-batch then shows the lane as unchecked. Set AUTOPILOT_SKIP_CHALLENGE=1
 # to turn it off.
 # ---------------------------------------------------------------------------
-CHAL="$STATE/triage/$TICKET.challenge.json"
+CHAL="$STATE/triage/$TICKET.challenge.pending.json"
 rm -f "$CHAL"
 # A hard lane rule sets the lane in code at `on` (apply_hard_lane), and the challenge, which could only
 # argue it down, does not run.
@@ -713,7 +735,7 @@ A first triage pass put ticket $TICKET in lane $LANE, which means it will be par
 worked by hand rather than run. Your job is to check that call before it costs a batch cycle.
 Read-only: change nothing.
 
-Read $STATE/triage/$TICKET.json for the first pass's reasoning, read $ROUTING, and read enough of
+Read $OUT for the first pass's reasoning, read $ROUTING, and read enough of
 the code to judge it yourself. You are in $MAIN: run plain \`git <subcommand>\` (its -C option and
 fetching are both refused), and read code as it is on $BASE
 (\`git show $BASE:<path>\`, \`git grep -n <pattern> $BASE -- <path>\`).
@@ -772,7 +794,7 @@ definition, so requiring the list there makes the size trigger unfalsifiable and
 time. For that trigger the question is instead whether the work is mechanical and bounded — the same
 edit repeated, or an extension of something that exists — in which case downgrade and say so.
 
-${WRITES}$CHAL —no prose, no code fence:
+Return this JSON object as your final message — no prose, no code fence. Do not write it to disk:
 
 {
   "verdict": "CONFIRM|DOWNGRADE|INCONCLUSIVE",
@@ -787,22 +809,24 @@ CHALLENGE_END
 
   cd "$MAIN"
   CALLS=$((CALLS + 1))
-  desk_timeout 420 claude -p "$CHALLENGE_PROMPT" \
-    --setting-sources "" --strict-mcp-config \
-    ${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"} \
-    --settings "$SETTINGS" \
-    --permission-mode dontAsk \
-    --add-dir "$STATE" --add-dir "$DESK_SKILLS_DIR" \
-    --max-budget-usd "${AUTOPILOT_CHALLENGE_BUDGET_USD:-2}" \
-    --output-format stream-json --verbose >> "$LOG" 2>&1 < /dev/null || true
+  CHAL_RC=0
+  node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 420 "$CHALLENGE_PROMPT" > "$CHAL" 2>> "$LOG" || CHAL_RC=$?
+  if [ "$CHAL_RC" -ne 0 ] || [ ! -s "$CHAL" ]; then
+    at_limit && exit 3
+    echo "FAIL: $TICKET lane challenge failed ($(tail -n 1 "$LOG"))" >&2
+    exit 1
+  fi
+  node - "$CHAL" "$LANE" <<'VALIDATE_CHALLENGE' || { echo "FAIL: $TICKET lane challenge is malformed" >&2; exit 1; }
+const [file, lane] = process.argv.slice(2);
+const c = JSON.parse(require('fs').readFileSync(file, 'utf8'));
+if (!c || typeof c.reason !== 'string' || !c.reason.trim() ||
+    !(['CONFIRM', 'INCONCLUSIVE'].includes(c.verdict) && c.lane === lane ||
+      c.verdict === 'DOWNGRADE' && ['A', 'B', 'E'].includes(c.lane)) ||
+    (c.failed_reads !== undefined && !(Array.isArray(c.failed_reads) && c.failed_reads.every((r) => typeof r === 'string'))) ||
+    (c.ben_steps !== undefined && !Array.isArray(c.ben_steps))) process.exit(1);
+VALIDATE_CHALLENGE
 
-  # A challenge cut off by a usage limit has not checked the lane: the record goes, so the ticket is
-  # triaged again once the limit lifts.
-  if [ ! -f "$CHAL" ] && at_limit; then rm -f "$OUT"; exit 3; fi
-
-  # Merge defensively. A missing, malformed or upgrading challenge leaves the
-  # first pass's lane exactly as it was — the record must survive a failed
-  # challenge unchanged.
+  # Merge the validated verdict and any person steps. Failed code reads keep the lane unchecked.
   node - "$OUT" "$CHAL" <<'MERGE_END'
 const fs = require('fs');
 const [out, chal] = process.argv.slice(2);
@@ -879,7 +903,7 @@ CLAUDE_DIR_END
 # Jira facts plan-batch needs (Blocks links, size, the lint findings), read deterministically rather
 # than taken from the model: a read failure is recorded as facts_error, which plan-batch turns into a
 # question.
-node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" \
+node "$DESK_RUN_BIN/ticket-facts.mjs" "$TICKET" --out "$OUT" \
   || { echo "FAIL: could not record $TICKET's Jira facts in $OUT" >&2; exit 1; }
 
 # Every open blocker those facts list needs a call in blocker_needs (the values were checked above). A
@@ -925,4 +949,4 @@ HOLDS_END
 
 record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
 node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`[triage] ${d.ticket}  lane ${d.lane}  ${(d.files_in_scope??[]).length} files  ${(d.unknowns??[]).length} unknowns`)' "$OUT"
-rm -f "$EARLIER"
+finish_record

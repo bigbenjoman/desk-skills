@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by tests/test_triage.sh and tests/test_triage_inputs.sh: the setup they share. A scratch HOME
-# and repo, a config.md with no tracker, the fix-thing ticket, a stub claude on PATH that records each
+# and repo, a config.md with no tracker, the fix-thing ticket, a stub codex on PATH that records each
 # call's argv and writes the record its prompt asks for, and the helpers that read those calls and
 # records. Each suite that sources this gets its own scratch folder, removed when it exits.
 # shellcheck disable=SC2034  # the variables and helpers here are read by the suite that sources this
@@ -43,18 +43,57 @@ EOF
 : > "$T/skills/desk-ticket/references/desk-ticket-routing.md"
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$T/state/tickets/fix-thing.md"
 export DESK_CONFIG="$T/config.md" DESK_HOME="$SRC/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
-  DESK_SKILLS_DIR="$T/skills" STUB_LOG="$T/argv" STUB_LANE=A
+  DESK_SKILLS_DIR="$T/skills" STUB_LOG="$T/argv" LC_STUB_LANE=A
 
-# The stub writes each call's argv (NUL-separated) to its own file, writes the record the prompt asks
-# for, then talks on stdout and stderr and fails, as a claude that hit its budget would.
-cat > "$T/stub/claude" <<'EOF'
+# The coding route and its signed-in catalog are synthetic. A second login must never receive a call.
+mkdir -p "$T/home/.codex"
+printf '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}]}\n' > "$T/home/.codex/models_cache.json"
+printf '{"tokens":{"id_token":"x.eyJlbWFpbCI6ImNvZGV4QGV4YW1wbGUuY29tIn0.x"}}\n' > "$T/home/.codex/auth.json"
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `codex` | `default` | `~/.codex` | `default` |\n\n## Coding\n\n| Coding default |\n|---|\n| `codex default` |\n' > "$T/subscriptions.md"
+export DESK_SUBSCRIPTIONS="$T/subscriptions.md"
+
+# Fake native adapter: the model returns its JSON in --output-last-message. Fixture controls use
+# LC_ variables, which the worker's environment allow-list retains.
+cat > "$T/stub/codex" <<'EOF'
 #!/usr/bin/env bash
-# A sign-in check answers signed in, its account the folder's name, and is not a call.
-if [ "$1" = auth ]; then printf '{"loggedIn":true,"email":"%s@example.com"}\n' "$(basename "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")"; exit 0; fi
+[ "$1" != login ] || { [ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ] && exit 0; exit 1; }
+T="$(cd "$(dirname "$0")/.." && pwd)"
+STUB_LOG="$T/argv"
+DESK_STATE="$T/state"
+DESK_QUEUE="$T/queue.json"
+for var in ${!LC_STUB_@}; do export "${var#LC_}=${!var}"; done
+prompt="${@: -1}"
+args=("$@")
+last=''
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = --output-last-message ]; then last="$2"; break; fi
+  shift
+done
+set -- "${args[@]}"
+# Codex's native session evidence names the exact prompt, checkout, model and effort.
+if [ -z "${STUB_NO_IDENTITY:-}" ]; then
+  mkdir -p "$CODEX_HOME/sessions"
+  node -e '
+    const [file, prompt, model] = process.argv.slice(1);
+    const events = [{type: "session_meta", payload: {cwd: process.cwd()}},
+      {type: "turn_context", payload: {model, effort: "medium"}},
+      {type: "response_item", payload: {type: "message", role: "user", content: [{text: prompt}]}}];
+    require("fs").writeFileSync(file, events.map(e => JSON.stringify(e)).join("\n") + "\n");
+  ' "$CODEX_HOME/sessions/rollout-$$.jsonl" "$prompt" "${STUB_RAN_MODEL:-gpt-6.1-sol}"
+fi
+# Semantic calls have separate argv files, so the two lane passes retain their original numbering.
+if [[ "$prompt" == "Read-only semantic check."* ]]; then
+  req="${prompt##*$'\n'}"
+  kind=$(printf '%s' "$req" | jq -r .kind)
+  printf '%s\0' "$@" > "$T/semantic-argv.$kind"
+  printf '%s\n' "$CODEX_HOME" > "$T/semantic-login.$kind"
+  printf '%s' "$req" | CHECKER_LOG="$T/checker" STUB_CHECKER="${STUB_CHECKER:-good}" "$T/stub/semantic-checker" > "$last"
+  exit $?
+fi
+exec 1>&2
 n=$(ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' ')
 printf '%s\0' "$@" > "$STUB_LOG.$n"
-[ -z "${STUB_LOGINS:-}" ] || printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >> "$STUB_LOGINS"
-[ -z "${STUB_CACHE:-}" ] || printf '%s\n' "${FORCE_PROMPT_CACHING_5M-unset}" >> "$STUB_CACHE"
+[ -z "${STUB_LOGINS:-}" ] || printf '%s\n' "$CODEX_HOME" >> "$STUB_LOGINS"
 # STUB_QUEUE is the queue another writer leaves while the call runs.
 [ -z "${STUB_QUEUE:-}" ] || printf '%s\n' "$STUB_QUEUE" > "$DESK_QUEUE"
 # Call STUB_LIMIT is refused at the weekly limit (its reset left out with STUB_NO_RESET); call STUB_NOREC
@@ -64,38 +103,42 @@ if [ "${STUB_LIMIT:-}" = "$n" ]; then
   echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}'
   exit 1
 fi
+[ "${STUB_NATIVE_LIMIT:-}" != "$n" ] || { echo "You have hit your usage limit"; exit 1; }
 [ "${STUB_NOREC:-}" = "$n" ] && { echo "STUB-STDOUT"; exit 1; }
 # Call STUB_TIMEOUT writes nothing and ends as desk_timeout ends a call it cut off.
 [ "${STUB_TIMEOUT:-}" = "$n" ] && exit 124
 # Call STUB_REFUSED answers with the file it names, a recorded run the API refused.
 [ "${STUB_REFUSED_AT:-}" = "$n" ] && { cat "$STUB_REFUSED"; exit 1; }
-if [ "$n" = 0 ]; then
+if [[ "$prompt" != "A first triage pass"* ]]; then
   # STUB_ANSWER is an answer the person saves while the pass runs.
   [ -z "${STUB_ANSWER:-}" ] || { mkdir -p "$DESK_STATE/briefings"; printf '%s' "$STUB_ANSWER" >> "$DESK_STATE/briefings/${STUB_TICKET:-fix-thing}.md"; }
-  printf '{"ticket":"%s","lane":"%s","branch":"%s","change_kind":"%s"%s}' "${STUB_TICKET:-fix-thing}" "$STUB_LANE" "${STUB_BRANCH:-fix/fix-thing}" "${STUB_KIND-surface}" "${STUB_EXTRA:-}" > "$DESK_STATE/triage/${STUB_TICKET:-fix-thing}.json"
+  printf '{"ticket":"%s","lane":"%s","branch":"%s","change_kind":"%s"%s}' "${STUB_TICKET:-fix-thing}" "$STUB_LANE" "${STUB_BRANCH:-fix/fix-thing}" "${STUB_KIND-surface}" "${STUB_EXTRA:-}" > "$last"
 else
   [ -n "${STUB_CHAL:-}" ] || STUB_CHAL=$(printf '{"verdict":"CONFIRM","lane":"%s","reason":"stub"}' "$STUB_LANE")
-  printf '%s' "$STUB_CHAL" > "$DESK_STATE/triage/fix-thing.challenge.json"
+  printf '%s' "$STUB_CHAL" > "$last"
 fi
 echo "STUB-STDOUT"; echo "STUB-STDERR" >&2
-exit 1
+[ "${STUB_FAIL_AFTER:-}" != "$n" ] || exit 1
+if [ "${STUB_REPLACE_CATALOG:-}" = "$n" ]; then printf '{"models":[{"slug":"other"}]}' > "$CODEX_HOME/models_cache.json"; fi
+exit 0
 EOF
+chmod +x "$T/stub/codex"
+# A forbidden provider would leave a marker even if the caller ignores its failure.
+printf '#!/usr/bin/env bash\ntouch "%s/claude-called"\nexit 1\n' "$T" > "$T/stub/claude"
 chmod +x "$T/stub/claude"
 export PATH="$T/stub:$PATH"
-
 # has <call n> <flag> [<value>]: the flag is in that call's argv, followed by the value when one is given.
 has(){ [ -f "$STUB_LOG.$1" ] && node -e '
   const a = require("fs").readFileSync(process.argv[1], "utf8").split("\0").slice(0, -1);
   const [flag, val] = process.argv.slice(2);
   process.exit(a.some((x, i) => x === flag && (val === undefined || a[i + 1] === val)) ? 0 : 1);' "$STUB_LOG.$1" "${@:2}"; }
 
-flags_ok(){ local n="$1" budget="$2"
-  has "$n" -p && has "$n" --setting-sources "" && has "$n" --strict-mcp-config \
-    && has "$n" --tools "Bash,Read,Write" \
-    && has "$n" --settings "$T/state/workers/fix-thing.triage.settings.json" \
-    && has "$n" --permission-mode dontAsk \
-    && has "$n" --add-dir "$T/state" && has "$n" --add-dir "$T/skills" \
-    && has "$n" --max-budget-usd "$budget" && has "$n" --output-format stream-json && has "$n" --verbose; }
+flags_ok(){ local n="$1"
+  has "$n" exec && has "$n" --sandbox read-only && has "$n" -m gpt-6.1-sol \
+    && has "$n" -c 'model_reasoning_effort="medium"' && has "$n" -c 'approval_policy="never"' \
+    && has "$n" -c 'model_provider="openai"' && has "$n" -c 'forced_login_method="chatgpt"' && has "$n" -c 'features.multi_agent=false' \
+    && has "$n" -c 'mcp_servers={}' && has "$n" --ignore-user-config && has "$n" --no-subagents \
+    && has "$n" --disable multi_agent_v2 && has "$n" --output-last-message; }
 TLOG="$T/state/triage/fix-thing.log"
 
 # The rendered triage settings decide every git call a prompt names. permits <settings> <command>:
@@ -107,7 +150,7 @@ const fs = require('fs');
 const [mode, a, b] = process.argv.slice(2);
 if (mode === 'prompt') {
   const argv = fs.readFileSync(a, 'utf8').split('\0');
-  const prompt = argv[argv.indexOf('-p') + 1] || '';
+  const prompt = argv[argv.length - 2] || '';
   for (const m of prompt.matchAll(/`(git [^`]*)`/g)) console.log(m[1].replace(/<[^<>]*>/g, 'x'));
   process.exit(0);
 }

@@ -28,7 +28,7 @@ EOF
 sed -e 's/| Tracker | `none` |/| Tracker | `jira` |/' -e 's/| Ticket key pattern | `none` |/| Ticket key pattern | `FIX-[0-9]+` |/' "$T/config.md" > "$T/config-jira.md"
 awk '{ print } /^\| Ticket key pattern \|/ { print "| Priority proposal labels | `lp-proposed-(p[0-9])` |" }' "$T/config-jira.md" > "$T/config-jira.tmp" && mv "$T/config-jira.tmp" "$T/config-jira.md"
 LX="$T/state/triage/lint-thing.json"; LXR="$T/state/triage/lint-thing.rules.json"
-export STUB_LANE=C
+export LC_STUB_LANE=C
 
 # The prompt names each linked canvas's snapshot, found by URL, so an epic's child in its
 # feature batch reads the epic's snapshot under the repo state.
@@ -41,7 +41,7 @@ SNAP_UNKNOWNS=',"unknowns":["Ben: export or snapshot boards 4 and 5","Design boa
 BS="$T/state/batches/EPIC-1"
 design_ticket "$BS" "$EPIC_URL"
 rm -f "$STUB_LOG".*
-out=$(DESK_AUTOPILOT_STATE="$BS" DESK_STATE="$BS" STUB_LANE=A STUB_EXTRA="$SNAP_UNKNOWNS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_AUTOPILOT_STATE="$BS" DESK_STATE="$BS" LC_STUB_LANE=A LC_STUB_EXTRA="$SNAP_UNKNOWNS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC1: an epic child's prompt names the epic's snapshot under the repo state" \
   '[ $rc -eq 0 ] && P0 | grep -qF "  - $EPIC_URL: snapshotted, its boards under $T/state/designs/EPIC-1/project/." && ! P0 | grep -qF "$BS/designs/fix-thing"'
 check "DS-393 AC2: the record keeps no unknown asking for the boards to be snapshotted, and keeps one about exporting boards as a feature" \
@@ -50,22 +50,22 @@ check "DS-393 AC2: the prompt says a snapshotted canvas raises no such unknown" 
   'P0 | grep -qF "raise no" && P0 | grep -qF "unknown, park or lane reason saying its boards are not snapshotted or need exporting."'
 SNAP_REASON=',"lane_reason":"a new screen the canvas specifies, parked until boards 3 and 5 are snapshotted; Design board 2 is not snapshotted; size M"'
 rm -f "$STUB_LOG".* "$BS/triage/fix-thing.json"
-out=$(DESK_AUTOPILOT_STATE="$BS" DESK_STATE="$BS" STUB_LANE=D STUB_EXTRA="$SNAP_REASON" STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_AUTOPILOT_STATE="$BS" DESK_STATE="$BS" LC_STUB_LANE=D LC_STUB_EXTRA="$SNAP_REASON" LC_STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC2: a lane D record's park reason loses its ask for a snapshot, and keeps its lane and other signals" \
   '[ $rc -eq 0 ] && [ "$(jq -r .lane "$BS/triage/fix-thing.json")" = D ] && [ "$(jq -r .lane_reason "$BS/triage/fix-thing.json")" = "a new screen the canvas specifies; size M; every linked canvas is snapshotted or saved on the base" ] && [[ "$out" == *"dropped the lane D reason'"'"'s ask for a snapshot"* ]]'
 design_ticket "$T/state" "$OWN_URL"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC3: a single ticket's prompt names the snapshot under its own key" \
   '[ $rc -eq 0 ] && P0 | grep -qF "  - $OWN_URL: snapshotted, its boards under $T/state/designs/fix-thing/project/."'
 design_ticket "$T/state" "$NONE_URL"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_EXTRA="$SNAP_UNKNOWNS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$SNAP_UNKNOWNS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC4: with no snapshot the prompt says the design is unread" \
   '[ $rc -eq 0 ] && P0 | grep -qF "  - $NONE_URL: no snapshot." && P0 | grep -qF "otherwise it is unread, so say so in \`unknowns\`." && ! P0 | grep -qF "snapshotted, its boards"'
 check "DS-393 AC4: and its unknowns about the snapshot are kept" '[ "$(jq ".unknowns | length" "$T/state/triage/fix-thing.json")" = 4 ]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=D STUB_EXTRA="$SNAP_REASON" STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=D LC_STUB_EXTRA="$SNAP_REASON" LC_STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC4: and a lane D reason waiting on the snapshot is kept" \
   '[ $rc -eq 0 ] && [ "$(jq -r .lane_reason "$T/state/triage/fix-thing.json")" = "a new screen the canvas specifies, parked until boards 3 and 5 are snapshotted; Design board 2 is not snapshotted; size M" ]'
 # DS-1291 AC2: a design with no snapshot but a saved copy (on the base, or a design ref) names that
@@ -77,13 +77,13 @@ printf '{"url": "%s", "version": "1", "kind": "canvas"}\n' "$SAVED_URL" > "$T/re
 git -C "$T/repo" add docs; git -C "$T/repo" commit -q -m design
 design_ticket "$T/state" "$SAVED_URL"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(DESK_CONFIG="$T/config-design.md" STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_CONFIG="$T/config-design.md" LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1291 AC2: a saved design names its folder and says it is saved, not missing" \
   '[ $rc -eq 0 ] && P0 | grep -qF "  - $SAVED_URL: saved as docs/design/fix-thing/, the folder a worker" && P0 | grep -qF "raise no unknown, park or" && ! P0 | grep -qF "$SAVED_URL: no snapshot."'
 git -C "$T/repo" rm -rq docs; git -C "$T/repo" commit -q -m undesign
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$T/state/tickets/fix-thing.md"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393: a ticket linking no canvas keeps the general rule" \
   '[ $rc -eq 0 ] && P0 | grep -qF "saved under $T/state/designs/fix-thing/project/ when the orchestrator could read"'
 
@@ -91,7 +91,7 @@ check "DS-393: a ticket linking no canvas keeps the general rule" \
 # verify-only; what is already settled for the ticket rides in the prompt.
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 CALLS=',"unknowns":["a plain question",{"question":"what does the pro tier cost?","category":"money","options":["10 GBP","20 GBP"],"recommended":"10 GBP"},{"question":"which retry backoff?","category":"engineering","options":["fixed","exponential"],"recommended":"exponential"},{"question":"keep the old export?","category":"scope","options":["keep","drop"],"recommended":null}]'
-out=$(STUB_LANE=A STUB_EXTRA="$CALLS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$CALLS" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC2: the prompt asks for each unknown's category and recommendation, and takes a take-category call" \
   'P0 | grep -qF "\"recommended\": \"<one of options, or null>\"" && P0 | grep -qF "A take-category call with a recommendation" && P0 | grep -qF "\`user-fact\` for a fact only the user holds"'
 check "DS-613 AC3: the prompt says a call a criterion reserves for the person's record is asked, not taken" \
@@ -103,10 +103,10 @@ check "DS-394 AC2: the call taken on its recommendation goes to decided" \
 check "DS-394 AC4: the prompt says already met is verify-only, proved with tests, and never an unknown" \
   'P0 | grep -qF "\"Already fixed\" is not a lane, and not a question." && P0 | grep -qF "proves each" && P0 | grep -qF "none of this goes in \`unknowns\`" && P0 | grep -qF "\"verify_only\": <true only when every acceptance criterion is in already_met>"'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_EXTRA=',"verify_only":true,"already_met":["AC1: src/a.js:12"]' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=',"verify_only":true,"already_met":["AC1: src/a.js:12"]' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC4: a record with every criterion met stays verify-only" '[ $rc -eq 0 ] && [ "$(lc .verify_only)" = true ] && [ "$(lc -c .already_met)" = "[\"AC1: src/a.js:12\"]" ]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_EXTRA=',"verify_only":true' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=',"verify_only":true' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC4: verify-only naming no met criterion is not verify-only" '[ $rc -eq 0 ] && [ "$(lc .verify_only)" = false ] && [ "$(lc -c .already_met)" = "[]" ]'
 check "DS-394 AC5: with nothing recorded, the prompt has no settled section" '! P0 | grep -qF "Already settled for fix-thing"'
 
@@ -116,7 +116,7 @@ mkdir -p "$T/repo/e2e/journeys"; printf "export const routes = ['/home', '/billi
 git -C "$T/repo" add -A; git -C "$T/repo" commit -q -m journeys; git -C "$T/repo" update-ref refs/remotes/origin/main HEAD
 COV=',"existing_coverage":[{"path":"e2e/journeys","target":"routes already scanned by its journeys","covered":14,"total":20},{"path":"e2e/missing","target":"routes","covered":3,"total":20},{"path":"e2e/journeys/a11y.journey.ts","target":"pages","covered":"some","total":20},{"path":"e2e/journeys/a11y.journey.ts","target":"pages","covered":0,"total":20}]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_EXTRA="$COV" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$COV" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "issue-1771 AC1: the prompt asks for an existing coverage check over tests, e2e suites, journeys and workflows, counted" \
   'P0 | grep -qF "Check for existing coverage" && P0 | grep -qF "journey or harness definitions, CI workflows" && P0 | grep -qF "\"existing_coverage\": [{\"path\""'
 check "issue-1771 AC1: the record keeps only a counted finding on the base, with its share" \
@@ -124,13 +124,13 @@ check "issue-1771 AC1: the record keeps only a counted finding on the base, with
 check "issue-1771 AC1: triage says each finding as <path>: <share>" \
   'grep -qxF "[triage] fix-thing  existing coverage: e2e/journeys: 14 of 20 routes already scanned by its journeys" <<< "$out"'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "issue-1771 AC1: a record with no finding has an empty existing_coverage" '[ $rc -eq 0 ] && [ "$(lc -c .existing_coverage)" = "[]" ] && ! grep -q "existing coverage" <<< "$out"'
 # issue-1771 AC4: the whole chain on this one fixture repo and its journey suite. Triage records what the
 # suite covers of each of three tickets, admit takes the record (queue.mjs admit, as an epic's children
 # and a feature batch's join are admitted), and the briefing is what pass.mjs writes from it.
 cvtriage(){ printf '# %s\n\nSource: the user\n\nScan the signed-in pages.\n' "$1" > "$T/state/tickets/$1.md"; rm -f "$STUB_LOG".*
-  STUB_TICKET="$1" STUB_BRANCH="fix/$1" STUB_LANE=A STUB_EXTRA="${2:-}" bash "$B/triage.sh" "$1" > /dev/null 2>&1; }
+  LC_STUB_TICKET="$1" LC_STUB_BRANCH="fix/$1" LC_STUB_LANE=A LC_STUB_EXTRA="${2:-}" bash "$B/triage.sh" "$1" > /dev/null 2>&1; }
 cvbrief(){ node -e 'import(process.argv[1]).then((m) => console.log(m.coverageBrief(JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"))).join("\n")))' "$B/batch-state.mjs" "$T/state/triage/$1.json"; }
 cvq(){ jq -r ".tickets[\"$1\"]$2" "$DESK_QUEUE"; }
 cvj(){ printf ',"existing_coverage":[{"path":"e2e/journeys","target":"routes already scanned by its journeys","covered":%s,"total":20}]' "$1"; }
@@ -158,13 +158,13 @@ printf '# Briefing for fix-thing\n\n## Answer from the user (2026-11-01T06:28:00
 printf '%s\n' '{"id":"a","ticket":"fix-thing","question":"which retry backoff?","options":["fixed","exponential"],"chose":"exponential","category":"engineering"}' \
   '{"id":"b","ticket":"other","question":"not this ticket","options":["x","y"],"chose":"x","category":"scope"}' > "$T/state/decisions.jsonl"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC5: a re-triage prompt carries the recorded answer and calls, and binds them" \
   '[ $rc -eq 0 ] && P0 | grep -qF "**Already settled for fix-thing.** These bind: raise no unknown they answer, on the same acceptance" && P0 | grep -qxF "AC2 holds already: build AC1 only." && P0 | grep -qxF -- "- which retry backoff?: took \"exponential\" (engineering)"'
 check "DS-394 AC5: another ticket's calls are left out" '! P0 | grep -qF "not this ticket"'
 printf '%s\n' '{"id":"o","override_of":"a","ticket":"fix-thing","question":"which retry backoff?","was":"exponential","chose":"fixed","by":"ben"}' >> "$T/state/decisions.jsonl"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-394 AC5: a call the person overrode binds as overridden, and the overridden choice is not listed" \
   '[ $rc -eq 0 ] && P0 | grep -qxF -- "- which retry backoff?: took \"fixed\", overriding \"exponential\" (ben) (engineering)" && ! P0 | grep -qF "took \"exponential\""'
 rm -rf "$T/state/briefings" "$T/state/decisions.jsonl"
@@ -176,83 +176,83 @@ ES='apply the migration to production'
 EARLY="$T/state/triage/fix-thing.earlier.json"
 earlier(){ printf '{"ticket":"fix-thing","lane":"A","branch":"fix/fix-thing","change_kind":"surface","unknowns":["%s"],"decided":[],"ben_steps":[{"step":"%s","blocker":"Ben applies it, unblocking fix-thing"}]%s}' "$EQ" "$ES" "${1:-}" >"$T/state/triage/fix-thing.json"; touch -t 202601010000 "$T/state/triage/fix-thing.json"; }
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC1: the prompt lists the earlier record's open unknown and person step" \
   'P0 | grep -qF "**Still open from fix-thing'"'"'s earlier triage.**" && P0 | grep -qxF -- "- unknown: $EQ" && P0 | grep -qxF -- "- person step: $ES"'
 check "DS-823 AC1: a pass that returns neither keeps the same unknown and person step, and says so" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$EQ" "[\$q]")" ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [ "$(lc ".ben_steps | length")" = 1 ] && [[ "$out" == *"carried 1 earlier unknown(s) and 1 earlier person step(s) this pass left out"* ]] && [ ! -f "$EARLY" ]'
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "DS-823 AC1: triaging again carries them again, never twice" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(lc ".unknowns | length")" = 1 ] && [ "$(lc ".ben_steps | length")" = 1 ]'
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
 check "DS-823 AC1: a triage that fails keeps the earlier record aside, and the next one still carries it" \
   '[ $rc -ne 0 ] && [ $rc2 -eq 0 ] && [ "$(lc ".unknowns | length")" = 1 ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [ ! -f "$EARLY" ]'
 rm -f "$STUB_LOG".*; earlier
 DROP="\"dropped_earlier\":[{\"item\":\"$EQ\",\"why\":\"the ticket now says: ship the current consent text\"},{\"item\":\"$ES\",\"why\":\"the ticket no longer adds a migration\"}]"
-out=$(STUB_LANE=A STUB_EXTRA=",$DROP" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",$DROP" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC2: an earlier unknown the ticket now answers is dropped, naming it and the text that answered it" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" == *"dropped earlier unknown \"$EQ\": the ticket now says: ship the current consent text"* ]]'
 check "DS-823 AC3: an earlier person step the ticket now removes is dropped, naming it and why" \
   '[ "$(lc -c .ben_steps)" = "[]" ] && [[ "$out" == *"dropped earlier person step \"$ES\": the ticket no longer adds a migration"* ]] && [ "$(lc ".dropped_earlier | length")" = 2 ]'
 rm -f "$STUB_LOG".*; earlier
 EQB="${EQ% (recommended: *}"
-out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$EQB\",\"why\":\"Decisions: ship the current consent text\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$EQB\",\"why\":\"Decisions: ship the current consent text\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1677 AC1: an earlier unknown asked with a recommendation is dropped when the drop names the bare question" \
   '[ $rc -eq 0 ] && [ "$EQB" != "$EQ" ] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" == *"dropped earlier unknown \"$EQ\": Decisions: ship the current consent text"* ]] && [[ "$out" != *"carried 1 earlier unknown"* ]]'
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"Which banner wording ships?\",\"why\":\"Decisions: the current banner\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"Which banner wording ships?\",\"why\":\"Decisions: the current banner\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1677 AC2: an earlier unknown with a recommendation is still carried when the drop names another question" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$EQ" "[\$q]")" ] && [[ "$out" == *"carried 1 earlier unknown(s)"* ]] && [[ "$out" != *"dropped earlier unknown"* ]]'
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$ES\",\"why\":\"\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",\"dropped_earlier\":[{\"item\":\"$ES\",\"why\":\"\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC3: a drop that gives no reason does not drop the step" \
   '[ $rc -eq 0 ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [ "$(lc .dropped_earlier)" = null ]'
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A STUB_KIND=bogus bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_KIND=bogus bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A STUB_KIND=bogus bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
+out=$(LC_STUB_LANE=A LC_STUB_KIND=bogus bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
 check "DS-823 AC1: a pass whose record is rejected never replaces the earlier record kept aside" \
   '[ $rc -ne 0 ] && [ $rc2 -ne 0 ] && P0 | grep -qxF -- "- unknown: $EQ" && [ "$(jq -r ".ben_steps[0].step" "$EARLY")" = "$ES" ]'
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC1: the retry after it carries the earlier unknown and person step, and stamps when it triaged" \
   '[ $rc -eq 0 ] && [ "$(lc ".unknowns | length")" = 1 ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [ ! -f "$EARLY" ] && [ "$(lc -r ".triaged_at | type")" = string ]'
 rm -f "$STUB_LOG".*; earlier
 TAKEN='"decided":[{"question":"Which legal wording ships on the consent page?","options":["the current text","new text"],"chose":"the current text","category":"wording"}]'
-out=$(STUB_LANE=A STUB_EXTRA=",$TAKEN" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",$TAKEN" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC1: an earlier reserved unknown this pass takes as a call is asked again, never also taken" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$EQ" "[\$q]")" ] && [ "$(lc -c .decided)" = "[]" ]'
 rm -f "$STUB_LOG".*; printf 'null\n' > "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823: an earlier record that is not an object is not carried and does not stop the triage" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[]" ] && [ ! -f "$EARLY" ]'
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_KIND=bogus STUB_EXTRA=",\"unknowns\":[\"$EQ\"],\"ben_steps\":[{\"step\":\"$ES\",\"blocker\":\"Ben applies it\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_KIND=bogus LC_STUB_EXTRA=",\"unknowns\":[\"$EQ\"],\"ben_steps\":[{\"step\":\"$ES\",\"blocker\":\"Ben applies it\"}]" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc2=$?
 check "DS-823: a first triage's refused record is never carried into its retry as the earlier one" \
   '[ $rc -ne 0 ] && [ $rc2 -eq 0 ] && ! P0 | grep -qF "Still open from fix-thing" && [ "$(lc -c .unknowns)" = "[]" ] && [ "$(lc -c .ben_steps)" = "[]" ] && [ ! -f "$EARLY" ]'
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A STUB_ANSWER=$'\n## Answer from the user (2099-01-01T00:00:00Z)\n\nShip the current consent text.\n' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A LC_STUB_ANSWER=$'\n## Answer from the user (2099-01-01T00:00:00Z)\n\nShip the current consent text.\n' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC4: an answer saved while the pass runs settles the earlier unknown, and the record is stamped before it" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[]" ] && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [[ "$out" == *"1 earlier unknown(s) not carried: answered since"* ]] && [[ "$(lc -r .triaged_at)" < "2099" ]]'
 rm -rf "$T/state/briefings"
 mkdir -p "$T/state/briefings"
 printf '# Briefing for fix-thing\n\n## Answer from the user (2026-11-01T06:28:00Z)\n\nShip the current consent text.\n' > "$T/state/briefings/fix-thing.md"
 rm -f "$STUB_LOG".*; earlier
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC4: an earlier unknown the person has answered since is not carried, and the step still is" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[]" ] && ! P0 | grep -qF -- "- unknown: $EQ" && [ "$(lc -r ".ben_steps[0].step")" = "$ES" ] && [[ "$out" == *"1 earlier unknown(s) not carried: answered since"* ]]'
 rm -f "$STUB_LOG".*; earlier; touch -t 202611100000 "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC4: an answer older than the earlier record does not settle its unknowns" \
   '[ $rc -eq 0 ] && P0 | grep -qxF -- "- unknown: $EQ" && [ "$(lc ".unknowns | length")" = 1 ]'
 rm -f "$STUB_LOG".*; earlier ',"triaged_at":"2026-10-01T00:00:00Z"'; touch -t 202611100000 "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-823 AC4: an answer after the earlier triage settles its unknowns though the record was rewritten since" \
   '[ $rc -eq 0 ] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" == *"1 earlier unknown(s) not carried: answered since"* ]]'
 rm -rf "$T/state/briefings" "$EARLY"; rm -f "$T/state/triage/fix-thing.json"
@@ -261,35 +261,35 @@ rm -rf "$T/state/briefings" "$EARLY"; rm -f "$T/state/triage/fix-thing.json"
 # ticket, a call newly logged for it, or --force triages it again.
 TFILE="$T/state/tickets/fix-thing.md"
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 H1=$(lc -r .inputs_hash)
 check "DS-1137: a triage stamps its record with the hash of the inputs it read" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$H1" =~ ^[0-9a-f]{16}$ ]]'
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=B bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=B bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1137 AC1: an unchanged ticket triaged before runs no triage pass, and its record is kept" \
   '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(lc -r .lane)" = A ] && [ "$(lc -r .inputs_hash)" = "$H1" ] && [[ "$out" == *"[triage] fix-thing  inputs unchanged since its triage at "*": record kept, no triage run (lane A)"* ]]'
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "DS-1137: --force triages an unchanged ticket anyway" '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(lc -r .inputs_hash)" = "$H1" ]'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing, and the other thing.\n' > "$TFILE"
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 H2=$(lc -r .inputs_hash)
 check "DS-1137 AC2: a ticket whose description changed is triaged again, and its new hash recorded" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$H2" =~ ^[0-9a-f]{16}$ ]] && [ "$H2" != "$H1" ] && [[ "$out" != *"inputs unchanged"* ]]'
 printf '%s\n' '{"id":"a","ticket":"fix-thing","question":"which retry backoff?","options":["fixed","exponential"],"chose":"fixed","category":"engineering"}' > "$T/state/decisions.jsonl"
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1137: a call logged for the ticket since is an input, so it is triaged again" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(lc -r .inputs_hash)" != "$H2" ]'
 printf '%s\n' '{"id":"b","ticket":"fix-thing","question":"which lane?","options":["A","B"],"chose":"A","category":"engineering","source":"triage","run":"triage"}' >> "$T/state/decisions.jsonl"
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1137 AC1: a call admission logged from the triage record is not an input, so no triage runs" '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ]'
 rm -f "$T/state/decisions.jsonl" "$STUB_LOG".*
 printf '{"ticket":"fix-thing","lane":"A","branch":"fix/fix-thing","change_kind":"surface"}' > "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1137: a record from before inputs were hashed is triaged again" '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$(lc -r .inputs_hash)" =~ ^[0-9a-f]{16}$ ]]'
 
 # DS-1137 AC3: before plan-batch asks about a ticket, it reads the live ticket again; one changed since
@@ -298,9 +298,9 @@ check "DS-1137: a record from before inputs were hashed is triaged again" '[ $rc
 ASKQ='Which copy ships on the thing?'
 # The pass plan-batch runs again reads the changed ticket as settling the question (dropped_earlier).
 DROPQ=",\"dropped_earlier\":[{\"item\":\"$ASKQ\",\"why\":\"the ticket now says the current copy ships\"}]"
-plan(){ rm -f "$DESK_QUEUE"; DESK_CONFIG="$T/config-plan.md" node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(DESK_CONFIG="$T/config-plan.md" AUTOPILOT_WRITE_QUEUE=1 STUB_LANE=A STUB_EXTRA="$DROPQ" node "$B/plan-batch.mjs" fix-thing 2>&1); rc=$?; }
+plan(){ rm -f "$DESK_QUEUE"; DESK_CONFIG="$T/config-plan.md" node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(DESK_CONFIG="$T/config-plan.md" AUTOPILOT_WRITE_QUEUE=1 LC_STUB_LANE=A LC_STUB_EXTRA="$DROPQ" node "$B/plan-batch.mjs" fix-thing 2>&1); rc=$?; }
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
-out=$(STUB_LANE=A STUB_EXTRA=",\"unknowns\":[\"$ASKQ\"]" bash "$B/triage.sh" fix-thing 2>&1)
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA=",\"unknowns\":[\"$ASKQ\"]" bash "$B/triage.sh" fix-thing 2>&1)
 rm -f "$STUB_LOG".*; plan
 check "DS-1137 AC3: an unchanged ticket is asked about as triaged, with no triage run" \
   '[ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"$ASKQ"* ]] && [[ "$out" != *"changed since its triage"* ]] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$ASKQ" "[\$q]")" ]'
@@ -317,7 +317,7 @@ check "DS-1137 AC3: a record with no inputs hash and a question open is triaged 
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  changed since its triage: triaging it again before asking"* ]] && [[ "$(lc -r .inputs_hash)" =~ ^[0-9a-f]{16}$ ]] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" != *"$ASKQ"* ]]'
 # A changed ticket whose triage fails again is planned on the record it had: one ticket never stops the plan.
 jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
-rm -f "$STUB_LOG".*; STUB_NOREC=0 plan
+rm -f "$STUB_LOG".*; LC_STUB_NOREC=0 plan
 check "DS-1137 AC3: a ticket whose triage fails again is planned on the record it had, and the plan goes on" \
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  triaging it again failed"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" == *"$ASKQ"* ]] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$ASKQ" "[\$q]")" ]'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
@@ -327,10 +327,10 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/state/triage/fix-thing.
 SNAPURL=https://claude.ai/design/p/snap-9
 mkdir -p "$T/state/designs/fix-thing"; printf '{"url": "%s"}\n' "$SNAPURL" > "$T/state/designs/fix-thing/source.json"
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n\n## Design\nBuild it from %s\n' "$SNAPURL" > "$TFILE"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1)
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1)
 jq '.unknowns = ["its boards are not snapshotted"]' "$T/state/triage/fix-thing.json" > "$T/asks.json" && mv "$T/asks.json" "$T/state/triage/fix-thing.json"
 rm -f "$STUB_LOG".*
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1137 AC1: a kept record drops an ask for a canvas snapshotted since, with no triage run" \
   '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged"* ]] && [[ "$out" == *"dropped 1 unknown(s) asking for a snapshot"* ]] && [ "$(lc -c .unknowns)" = "[]" ]'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
@@ -355,52 +355,83 @@ rm -f "$T/web.json"; W3=$(wh); rc=$?
 check "DS-1137: a web link added to a Jira ticket changes its inputs hash" '[[ "$W1" =~ ^[0-9a-f]{16}$ ]] && [[ "$W2" =~ ^[0-9a-f]{16}$ ]] && [ "$W1" != "$W2" ]'
 check "DS-1137: web links that cannot be read leave the inputs unread" '[ $rc -ne 0 ] && [[ "$W3" == *"inputs not read"* ]]'
 
-# DS-621: both passes run on the repo's subscription, at its limit too; with no subscriptions file, as the
-# shell does. Login a is the default (~/.claude); b, signed in to b@example.com, has room.
-mkdir -p "$T/home/.claude" "$T/home/.claude-logins/b"
-printf '{"oauthAccount":{"emailAddress":"b@example.com"}}\n' > "$T/home/.claude-logins/b/.claude.json"
-printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$T/subs.md"
-hold(){ printf '{"version":1,"tickets":{},"usage_hold":{"type":"five_hour","resets_at":null,"preflight":"X-1","paused":[]}}\n' > "$T/queue.json"; }
+# DS-1864: follow the repo's coding pin, with no fallback. The catalog, sign-in and calls are
+# synthetic, including a caller environment pointing at another login.
+# The host supplies the parent's context to the read-only model alongside the ticket and comments.
+mkdir -p "$T/parentstub"
+cat > "$T/parentstub/desk-jira" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  'get FIX-1') printf 'key : FIX-1\ntype : Story\nparent   : FIX-2 (Epic) Example\n\nChild criteria.\n' ;;
+  'comments FIX-1') printf 'Child comment.\n' ;;
+  'get FIX-2') printf 'key : FIX-2\n\nParent description.\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$T/parentstub/desk-jira"
+out=$(DESK_CONFIG="$T/config-jira.md" PATH="$T/parentstub:$PATH" node "$B/triage-checker.mjs" text FIX-1 2>&1); rc=$?
+check "DS-1864: the read-only triage receives ticket, comments and parent context from host reads" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"Child criteria."*"Child comment."*"Parent FIX-2 (context only"*"Parent description."* ]]'
+FT="$T/state/triage/fix-thing.json"
+CAT="$T/home/.codex/models_cache.json"
+cp "$CAT" "$T/catalog.json"
 logins(){ tr '\n' ' ' < "$T/logins" | sed 's/ $//'; }
-hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_SUBSCRIPTIONS="$T/subs.md" DESK_SUBSCRIPTION=b@example.com STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-621 AC1 AC6: with the repo's subscription b, triage and its challenge both run on login b" \
-  '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.claude-logins/b $T/home/.claude-logins/b" ]'
-hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-621 AC5: following the default a at its limit, both run on a, the shell's own, not on b" '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins" "$T/queue.json"
-out=$(STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-621 AC7: with no subscriptions file, both run as the shell does" '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
-rm -f "$T/queue.json" "$T/logins" "$T/subs.md"; rm -rf "$T/home/.claude-logins"
-
-# DS-1724: triage runs where new workers start, never on a second Claude login. Login a is the default
-# (~/.claude), b a row an older desk stored as `fallback`, and the config still holds the old switch row.
-# a's newest reading is past 95% of its week: both passes still run on a, the shell's own.
-mkdir -p "$T/home/.claude-logins/b" "$T/usage"
-printf '{"oauthAccount":{"emailAddress":"a@example.com"}}\n' > "$T/home/.claude.json"
-printf '{"oauthAccount":{"emailAddress":"b@example.com"},"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$T/repo" > "$T/home/.claude-logins/b/.claude.json"
-printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `fallback` |\n' > "$T/subs.md"
-sed 's/^## 4. Tracker$/## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Switch to the fallback login at % | `100` | `95` |\n\n## 4. Tracker/' "$T/config.md" > "$T/config-fb.md"
-now=$(date +%s)
-printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":%s},"seven_day":{"utilization":0.99,"resetsAt":%s}}}}\n' $((now + 3600)) $((now + 86400)) > "$T/usage/probe.log"
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-1724: with the default nearly full and a retired fallback row, triage and its challenge stay on the default" \
-  '[ $rc -eq 0 ] && [ "$(logins)" = "unset unset" ]'
-# A triage on the default refused at the limit names a alone: it waits for a, never moving to b.
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_CONFIG="$T/config-fb.md" DESK_USAGE_DIR="$T/usage" DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=A STUB_LIMIT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-1724: a triage stopped at the limit names only the login it ran on" \
-  '[ $rc -eq 3 ] && [ "$(logins)" = "unset" ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login a, which resets at" <<< "$out" && ! grep -qF "fallback" <<< "$out"'
-rm -f "$T/logins" "$T/subs.md" "$T/config-fb.md" "$T/home/.claude.json"; rm -rf "$T/home/.claude-logins" "$T/usage"
-
-# DS-649 AC1: both passes ask for the 5-minute prompt cache.
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/cache"
-out=$(FORCE_PROMPT_CACHING_5M='' STUB_CACHE="$T/cache" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-649 AC1: the first pass and the challenge each run with FORCE_PROMPT_CACHING_5M=1" \
-  '[ $rc -eq 0 ] && [ "$(tr "\n" " " < "$T/cache")" = "1 1 " ]'
-rm -f "$T/cache"
+rm -f "$STUB_LOG".* "$FT" "$T/logins" "$EARLY"
+out=$(CODEX_HOME="$T/not-the-pin" LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864 AC1: both lane passes use the fixed coding model on the Codex default" \
+  '[ $rc -eq 0 ] && flags_ok 0 && flags_ok 1 && [ "$(logins)" = "$T/home/.codex $T/home/.codex" ] && [ "$(lc .triage_route.model)" = gpt-6.1-sol ] && [ ! -f "$T/claude-called" ]'
+mkdir -p "$T/home/.codex-alt"
+cp "$T/home/.codex/auth.json" "$CAT" "$T/home/.codex-alt/"
+sed '/| `codex` | `default`/a\
+| `codex` | `alt` | `~/.codex-alt` | `unused` |
+' "$DESK_SUBSCRIPTIONS" > "$T/pinned.md"
+printf '\n## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__widgets` | `codex alt` | `codex default` |\n' >> "$T/pinned.md"
+rm -f "$STUB_LOG".* "$T/logins"
+out=$(DESK_REPO_OVERRIDE=acme/widgets DESK_SUBSCRIPTIONS="$T/pinned.md" LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=C bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864: an explicit repo coding pin wins over coding and review defaults" \
+  '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.codex-alt $T/home/.codex-alt" ] && [ "$(lc .triage_route.name)" = alt ]'
+rm -f "$STUB_LOG".* "$T/logins"
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864: the coding default is used again when the pin changes" '[ $rc -eq 0 ] && [ "$(lc .triage_route.name)" = default ]'
+cp "$FT" "$T/old-triage.json"
+for cat in '{"models":[]}' '{"models":[{"slug":"other"}]}' '{"models":[{"slug":"gpt-6.1-sol","model":"other"}]}' '{"models":[{"slug":"gpt-6.1-sol","upgrade":{"model":"other"}}]}' '{"models":[{"slug":"gpt-6.1-sol","visibility":"hide"}]}' '{"models":[{"slug":"claude-fable-5-1"}]}'; do
+  printf '%s' "$cat" > "$CAT"
+  rm -f "$STUB_LOG".* "$T/logins"
+  out=$(LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+  check "DS-1864 AC2: unavailable catalog $cat holds before inference, preserving old evidence" \
+    '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/logins" ] && [ ! -f "$T/claude-called" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
+done
+rm -f "$CAT"
+out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864: missing catalog also holds before inference" '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ]'
+cp "$T/catalog.json" "$CAT"
+# A missing coding default, a non-Codex pin and a disabled subscription may not run on another login.
+sed 's/codex default/codex missing/' "$DESK_SUBSCRIPTIONS" > "$T/missing.md"
+sed 's/| `default` |$/| `off` |/' "$DESK_SUBSCRIPTIONS" > "$T/off.md"
+for subs in "$T/missing.md" "$T/off.md" "$T/absent.md"; do
+  out=$(DESK_SUBSCRIPTIONS="$subs" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+  check "DS-1864 AC2: unresolved or disabled route $subs holds" '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/claude-called" ]'
+done
+out=$(DESK_SUBSCRIPTION=claude@example.com bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864: explicit other account does not fall back to Codex" '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/claude-called" ]'
+# A route change between calls also holds. The previous record survives, and restoring the catalog
+# requires a new verified pass instead of resurrecting the earlier record as runnable.
+out=$(LC_STUB_LANE=C LC_STUB_REPLACE_CATALOG=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864 AC3: catalog drift after first pass stops the challenge before inference" \
+  '[ $rc -ne 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$STUB_LOG.1" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
+cp "$T/catalog.json" "$CAT"; rm -f "$STUB_LOG".*
+out=$(LC_STUB_RAN_MODEL=other bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864 AC3: a mismatched native session identity refuses otherwise valid output" \
+  '[ $rc -ne 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
+rm -f "$STUB_LOG".*
+out=$(LC_STUB_NO_IDENTITY=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864 AC3: missing native session identity leaves work held" \
+  '[ $rc -ne 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
+rm -f "$STUB_LOG".*
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864 rollback: restoration requires a fresh successful triage before publishing" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ -f "$FT" ] && [ ! -f "$EARLY" ]'
+rm -f "$T/logins"
 
 # DS-1175: the semantic checks ask config §4 "Triage semantic checker", a command with the request on
 # stdin and the reply on stdout. The stub keeps each request by its kind and answers as STUB_CHECKER says.
@@ -416,29 +447,32 @@ case "${STUB_CHECKER:-good}" in
   big) printf '{"verdict":"pass","evidence":[],"confidence":1}'; head -c 1100000 /dev/zero | tr '\0' ' '; printf 'junk\n' ;;
   long) perl -e 'print "{\"verdict\":\"pass\",\"evidence\":[", join(",", map { "\"" . ("x" x 50000) . "\"" } 1..12), "],\"confidence\":0.5}\n"' ;;
   err) echo "checker broke" >&2; exit 3 ;;
+  limit) echo "You have hit your usage limit" >&2; exit 1 ;;
   errflood) head -c 3000000 /dev/zero | tr '\0' 'e' >&2; exit 3 ;;
 esac
 EOF
 chmod +x "$T/stub/semantic-checker"
+printf '#!/usr/bin/env bash\ntouch "%s/foreign-checker-called"\nexit 1\n' "$T" > "$T/stub/foreign-checker"
+chmod +x "$T/stub/foreign-checker"
 # A §4 table of its own: a second "## 4." heading adds to §4, where desk-env reads the row.
-sem_row(){ printf '\n## 4. Triage\n| Field | Value |\n|---|---|\n| Triage semantic checker | `%s` |\n' "${1:-semantic-checker}"; }
+sem_row(){ printf '\n## 4. Triage\n| Field | Value |\n|---|---|\n| Triage semantic checker | `%s` |\n' "${1:-foreign-checker}"; }
 { cat "$T/config.md"; sem_row; } > "$T/config-sem.md"
 FT="$T/state/triage/fix-thing.json"
-sem(){ rm -f "$STUB_LOG".* "$FT" "$T/checker".*; out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" STUB_CHECKER="$1" DESK_TRIAGE_CHECKER_TIMEOUT_S=2 STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?; }
+sem(){ rm -f "$STUB_LOG".* "$FT" "$T/checker".*; out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER="$1" DESK_TRIAGE_CHECKER_TIMEOUT_S=2 LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?; }
 req(){ jq -r "$2" "$T/checker.$1"; }
 
 rm -f "$STUB_LOG".* "$FT"
-out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1175 AC1: with the checker row unset, triage completes on the code rules and logs that the semantic checks were skipped" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  checks skipped: config §4 Triage semantic checker is off"* ]] && [ "$(jq -r .semantic.checker "$FT")" = off ] && [ "$(jq -r .lane "$FT")" = A ]'
 { cat "$T/config.md"; sem_row off; } > "$T/config-semoff.md"
 rm -f "$STUB_LOG".* "$FT" "$T/checker".*
-out=$(DESK_CONFIG="$T/config-semoff.md" CHECKER_LOG="$T/checker" STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_CONFIG="$T/config-semoff.md" CHECKER_LOG="$T/checker" LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1175 AC1: the row at off asks nothing and says so" \
   '[ $rc -eq 0 ] && [ ! -f "$T/checker.scope" ] && [[ "$out" == *"checks skipped"* ]] && [ "$(jq -r .semantic.checker "$FT")" = off ]'
 # The same inputs once the row is on: the record is kept, but it was made with the checker off, so it is asked now.
 rm -f "$STUB_LOG".* "$T/checker".*
-out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" STUB_CHECKER=good STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER=good LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1175: a kept record made with the checker off is checked once the row is on" \
   '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged"* ]] && [ -f "$T/checker.scope" ] && [ "$(jq -r .semantic.checker "$FT")" = on ] && [ "$(jq -r .semantic.results[0].verdict "$FT")" = pass ]'
 
@@ -450,44 +484,50 @@ check "DS-1175 AC2: its typed reply is read into the record and handed to the mo
 # fix-thing's lint refusal is only recorded at shadow (the default), so the model triages it.
 check "DS-1175 AC5: a disagreement with a rule that did not settle the ticket is logged as such, not as the rule winning" \
   '[ "$(jq -r ".semantic.disagreements | map(\"\(.kind):\(.rule):\(.settles)\") | join(\" \")" "$FT")" = "scope:refuse:false prior-art:refuse:false" ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker says pass, which disagrees with rule refuse ("*"): the rule did not settle it, so the model triages it"* ]] && [[ "$out" != *"the code rule wins"* ]]'
+# Both semantic calls and both lane calls share the route. A configured command is not executed.
+rm -f "$STUB_LOG".* "$T/checker".* "$T/logins" "$T/semantic-argv".*
+out=$(DESK_CONFIG="$T/config-sem.md" LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=C bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864 AC1: semantic, initial and challenge calls all use the pinned read-only Codex identity" \
+  '[ $rc -eq 0 ] && flags_ok 0 && flags_ok 1 && [ "$(logins)" = "$T/home/.codex $T/home/.codex" ] && [ "$(cat "$T/semantic-login.scope")" = "$T/home/.codex" ] && [ "$(cat "$T/semantic-login.prior-art")" = "$T/home/.codex" ] && [ "$(lc .model_calls)" = 4 ] && [ ! -f "$T/foreign-checker-called" ] && (for kind in scope prior-art; do tr "\0" "\n" < "$T/semantic-argv.$kind" | grep -qx gpt-6.1-sol && tr "\0" "\n" < "$T/semantic-argv.$kind" | grep -qx read-only || exit 1; done)'
 # A kept record (inputs unchanged) asks nothing again and keeps the answers from its triage.
 rm -f "$STUB_LOG".* "$T/checker".*
-out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" STUB_CHECKER=good STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER=good LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1175: a kept record asks the checker nothing and keeps its answers" \
   '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/checker.scope" ] && [[ "$out" == *"the checker'"'"'s answers from its triage are kept"* ]] && [ "$(jq -r .semantic.results[0].verdict "$FT")" = pass ]'
 
-sem bad
-check "DS-1175 AC3: a reply off the reply schema is no verdict, and triage completes" \
-  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r "[.semantic.results[].verdict] | map(tostring) | join(\" \")" "$FT")" = "null null" ] && [[ "$out" == *"[semantic] fix-thing  scope: no verdict: the reply does not match the reply schema (verdict \"maybe\" is not one of pass, fail, unsure)"* ]] && ! tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "A semantic checker"'
+cp "$FT" "$T/old-triage.json"
+rm -f "$STUB_LOG".* "$T/checker".*
+out=$(DESK_CONFIG="$T/config-sem.md" LC_STUB_CHECKER=bad bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864 AC3: an invalid semantic reply holds before the initial pass and preserves earlier evidence" \
+  '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json" && [[ "$out" == *"semantic checks did not finish"* ]]'
 sem big
-check "DS-1175 AC3: a reply over 1 MiB is no verdict, though it starts with a valid reply" \
-  '[ $rc -eq 0 ] && [ "$(jq -r "[.semantic.results[].verdict] | map(tostring) | join(\" \")" "$FT")" = "null null" ] && [[ "$out" == *"[semantic] fix-thing  scope: no verdict: the reply does not match the reply schema (it is over 1048576 bytes)"* ]]'
+check "DS-1175 AC3: a reply over 1 MiB is no verdict and triage is held" \
+  '[ $rc -ne 0 ] && [ ! -f "$FT" ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"over 1048576 bytes"* ]]'
 sem long
 check "DS-1175: two valid replies of 600 KB each are kept whole in the record, and the prompt carries a bounded part of them" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r "[.semantic.results[].evidence | length] | join(\" \")" "$FT")" = "12 12" ] && [ "$(wc -c < "$STUB_LOG.0")" -lt 100000 ] && tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "(4 more in the semantic record)"'
 
 SECONDS=0
 sem slow
-check "DS-1175 AC4: a checker past its timeout is stopped, logged, and triage proceeds on the code rules" \
-  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 60 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]] && [ "$(jq -r ".semantic.failures | length" "$FT")" = 2 ]'
-SECONDS=0
-sem hold
-check "DS-1175 AC4: a timed-out checker whose helper holds its pipes in a group of its own is still given up on" \
-  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 60 ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]]'
+check "DS-1175 AC4: a checker past its timeout is stopped and triage is held" \
+  '[ $rc -ne 0 ] && [ "$SECONDS" -lt 60 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"timed out after 2s"* ]]'
 sem err
-check "DS-1175 AC4: a checker that errors is logged with its error, and triage proceeds" \
-  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  prior-art: the checker failed: it exited 3: checker broke; triage proceeds on the code rules"* ]] && [ "$(jq -r .semantic.results[1].verdict "$FT")" = null ]'
+check "DS-1864 AC3: a refused semantic call holds before the initial pass" \
+  '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"checker broke"* ]]'
+sem limit
+check "DS-1864: a semantic usage refusal propagates the same subscription's hold" \
+  '[ $rc -eq 3 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"USAGE LIMIT: fix-thing triage stopped at the usage limit on login default"* ]]'
 sem errflood
-check "DS-1175 AC4: a checker flooding stderr on one line has only that line's head quoted, and triage proceeds" \
-  '[ $rc -eq 0 ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it exited 3: eeee"*"…; triage proceeds on the code rules"* ]] && [ "${#out}" -lt 100000 ] && [ "$(jq -r ".semantic.failures[0].why | length" "$FT")" -lt 1000 ]'
-
+check "DS-1175 AC4: a checker flooding stderr is bounded and triage is held" \
+  '[ $rc -ne 0 ] && [ ! -f "$FT" ] && [ "${#out}" -lt 100000 ]'
 # AC5: lint-thing's lint finding is refused by rule at on, at an admission; a checker saying pass disagrees.
 { cat "$T/config.md"; sem_row; rules_row on; } > "$T/config-semon.md"
 printf '# lint-thing\n\nSource: the user\n\n## Outcome\n\nWhich store it reads is TBD.\n' > "$T/state/tickets/lint-thing.md"
 rm -f "$STUB_LOG".* "$LX" "$LXR" "$T/checker".*
-out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-semon.md" CHECKER_LOG="$T/checker" STUB_CHECKER=good bash "$B/triage.sh" lint-thing 2>&1); rc=$?
-check "DS-1175 AC5: a checker verdict disagreeing with a code rule is logged, and the rule settles the ticket" \
-  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [ "$(jq -r ".semantic.disagreements | map(\"\(.kind):\(.checker)/\(.rule):\(.settles)\") | join(\" \")" "$LXR")" = "scope:pass/refuse:true prior-art:pass/refuse:true" ] && [[ "$out" == *"[semantic] lint-thing  scope: the checker says pass, which disagrees with rule refuse (lint (blocking): "*"): the code rule wins"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse)"* ]]'
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-semon.md" DESK_SUBSCRIPTIONS="$T/absent.md" LC_STUB_CHECKER=good bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1864: a rule settles before resolving or calling the coding route" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/checker.scope" ] && [ ! -f "$LX" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]]'
+
 rm -f "$LX" "$LXR" "$T/checker".* "$T/state/tickets/lint-thing.md"
 
 check "shellcheck: no flag parsed as a command (SC2215) in desk/bin" \

@@ -655,6 +655,15 @@ check "DS-569: --json names a ticket the usage limit stopped as limited, and one
 check "DS-1704 AC3: neither a usage limit nor a refusal for the ticket's own reason is named failed" '[ "$(jq -c .failed <<< "$out")" = "[]" ] && [ "$(jq -c .failed <<< "$out2")" = "[]" ]'
 rec F-9 A; touch "$T/recs/F-9.fails"; out=$(admit F-9 --json); rm -f "$T/recs/F-9.fails"
 check "DS-1704 AC3: --json names a ticket whose triage failed short of a usage limit as untriaged, not failed" '[ "$(jq -c "[.refused, .untriaged, .failed]" <<< "$out")" = "[[\"F-9\"],[\"F-9\"],[]]" ]'
+# DS-1864: an earlier record left aside by a refused triage must never become runnable, even if a
+# subsequent adapter reports success while leaving that rollback marker behind.
+rec F-1864 A
+mkdir -p "$T/state/triage"; cp "$T/recs/F-1864.json" "$T/state/triage/F-1864.earlier.json"
+touch "$T/recs/F-1864.fails"; out=$(admit F-1864 --json); rc=$?
+check "DS-1864 AC3: a refused triage cannot admit its earlier evidence" '[ $rc -eq 11 ] && [ "$(qget tickets.F-1864)" = undefined ] && [ -f "$T/state/triage/F-1864.earlier.json" ]'
+rm -f "$T/recs/F-1864.fails"; out=$(admit F-1864 --json); rc=$?
+check "DS-1864 rollback: an unverified record left behind by the adapter is held too" '[ $rc -eq 11 ] && [ "$(qget tickets.F-1864)" = undefined ] && [[ "$out" == *"triage left unverified evidence"* ]]'
+rm -f "$T/state/triage/F-1864.earlier.json"
 rec H-5 A '"blockers":[{"key":"H-4","category":"new"}]'; rec H-4 A
 out=$(admit H-5 H-4 --front)
 check "admit: a blocker named in the same call goes first, and the other is held behind it" '[ "$(qget tickets.H-4.state)" = triaged ] && [ "$(qget tickets.H-5.held_by)" = H-4 ]'

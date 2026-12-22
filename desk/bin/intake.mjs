@@ -92,8 +92,7 @@ import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
 import { askCovered, closeMerged, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, EDIT_GRACE_MS, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
-import { readUsage } from './usage-probe.mjs';
-import { loginOf } from './claude-logins.mjs';
+import { triageUsage } from './triage-route.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
@@ -609,7 +608,7 @@ function triageOutcome(key, state, t) {
 }
 function triageLeft(key, state, t) {
   const rec = t.status === 0 ? readJson(join(state, 'triage', `${key}.json`), null) : null;
-  if (rec) return { rec };
+  if (rec) return existsSync(join(state, 'triage', `${key}.earlier.json`)) ? { why: 'triage left unverified evidence' } : { rec };
   if (t.status === RULES_EXIT) {
     const rule = readJson(rulesPath(state, key), null);
     if (['route', 'refuse', 'hold'].includes(rule?.verdict)) return { rule };
@@ -620,7 +619,7 @@ function triageLeft(key, state, t) {
     const said = line.replace(/^USAGE LIMIT: \S+ /, '').replace(/ \(log: .*\)$/, '');
     return { why: said || 'triage stopped at the usage limit', limit: { resets: /, which resets at (.+)$/.exec(said)?.[1] ?? null } };
   }
-  return { why: t.status === 0 ? 'triage wrote no record' : `triage failed: ${lastLine(t)}` };
+  return { why: t.status === 0 ? 'triage wrote no record' : `triage failed: ${(t.stderr ?? '').split('\n').filter((l) => l.startsWith('FAIL:')).pop() || lastLine(t)}` };
 }
 // `env` for an admission's triage (triage-rules.mjs): DESK_TRIAGE_ADMISSION lets a rule settle the ticket
 // with no model call (exit 4), which only an admission can act on, never a session's plan or an epic's
@@ -721,7 +720,7 @@ const cachedReads = (cache = new Map()) => {
 // pacing would hold a worker's start, paced on the login these triages run on. -> {k, why}, `why` saying
 // what brought a higher setting down to 1, else null.
 export function triageConcurrency({ raw = E.configValue('triage-concurrency'), machine = machineCap(), avail = () => E.availableGiB(),
-  gate = () => E.spawnGate(), pace = () => usagePace({ usage: readUsage({ login: loginOf(process.env.CLAUDE_CONFIG_DIR) }).seven_day }) } = {}) {
+  gate = () => E.spawnGate(), pace = () => usagePace({ usage: triageUsage() }) } = {}) {
   const v = String(raw ?? '').trim();
   const k = Math.min(/^\d+$/.test(v) ? Math.max(1, Number(v)) : TRIAGE_DEFAULT, machine == null ? Infinity : Math.max(1, machine));
   if (k === 1) return { k, why: null };

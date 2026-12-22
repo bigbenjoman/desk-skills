@@ -1,25 +1,21 @@
 #!/usr/bin/env node
 // Triage's semantic checks: whether a ticket's scope matches the code, and whether it repeats earlier
-// work. Rules cannot read prose against code, so these ask a checker command, config §4 "Triage semantic
-// checker" (triage-semantic-checker): `off` (the default) or the command to run, which any model or tool
-// may implement. triage.sh imports no provider SDK: it runs this, and this runs that command.
+// work. Config §4 "Triage semantic checker" enables these checks (off by default). The questions run
+// on the same fixed coding route as triage, including for existing command-valued settings.
 //
 //   triage-checker.mjs run <TICKET> --base <ref> [--kept]   ask each question, log, write the result
 //   triage-checker.mjs prompt <TICKET>                       the answers as a section of triage's prompt
 //
-// The command runs once per question, from the repo root (or the directory its item names), with one
-// request on stdin and one reply on stdout:
+// Each question has one request object and one reply:
 //   request  {"version": 1, "ticket", "kind": "scope" | "prior-art", "question", "text": the ticket's
 //            text and comments, "repo": {"name": owner/name, "root", "base": the ref to read code on}}
 //   reply    {"verdict": "pass" | "fail" | "unsure", "evidence": [strings], "confidence": 0 to 1}
-// A reply that does not match, or is over 1 MiB, is no verdict; a command that fails or passes its timeout
-// (DESK_TRIAGE_CHECKER_TIMEOUT_S, default 300 seconds) is logged, and triage proceeds on the code rules
-// either way. Nothing here settles a ticket: a verdict that disagrees with the code rules'
+// A reply that does not match, is over 1 MiB, or fails its timeout (DESK_TRIAGE_CHECKER_TIMEOUT_S,
+// default 300 seconds) leaves triage unfinished. Nothing here settles a ticket: a verdict that disagrees with the code rules'
 // (triage-rules.mjs) is logged, and a rule that settled the ticket wins.
 //
-// `run` writes $DESK_STATE/triage/<TICKET>.semantic.json, and the same result as `semantic` on the
-// rules record when there is one (the record of a ticket a rule settled). It always exits 0 once it
-// has run: a checker never stops triage. `--kept` is a kept record's run (inputs unchanged): where
+// `run` writes $DESK_STATE/triage/<TICKET>.semantic.json (a pending path during triage).
+// `--kept` is a kept record's run (inputs unchanged): where
 // that triage asked the checker it asks nothing, and the record keeps those answers; a record made with
 // the checker off is asked now.
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -31,6 +27,7 @@ import * as E from './desk-env.mjs';
 import { isNone, parseCommandItem } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
 import { deskJira, JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
+import { triageCall, triageRoute } from './triage-route.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['scope', 'prior-art']);
@@ -53,6 +50,8 @@ export function checkerOf(raw) {
 export function requestFor({ ticket, kind, text, repo }) {
   return { version: VERSION, ticket, kind, question: QUESTIONS[kind], text, repo };
 }
+
+export const semanticPrompt = (request) => `Read-only semantic check. Read code on the requested base. Return only JSON with verdict (pass, fail or unsure), evidence (array of strings), confidence (0 to 1). Do not edit files or delegate.\n${JSON.stringify(request)}`;
 
 // -> {reply} for a reply matching the schema, else {why}. Fields beyond the three are ignored.
 export function parseReply(raw) {
@@ -135,14 +134,19 @@ export function disagreement(kind, reply, rules) {
 
 // The ticket's text and comments: a GitHub issue's from gh, else as ticket-text.mjs reads them (the
 // tracker's description and comments, or the ticket file).
-function readTicket(key) {
+function readTicket(key, { parentContext = false } = {}) {
   const kind = E.ticketKind(key);
   if (!kind.ok) throw new Error(kind.error ?? `${key} is not a ticket id`);
   if (kind.kind === 'issue') {
     return execFileSync('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments'],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: JIRA_TIMEOUT_MS, maxBuffer: 64 << 20 });
   }
-  return ticketText(E.stateDir(), key, deskJira);
+  const text = ticketText(E.stateDir(), key, deskJira);
+  if (!parentContext || kind.kind !== 'tracker') return text;
+  const parent = /^parent\s*:\s*([A-Z][A-Z0-9]*-\d+)\s+\(/m.exec(text.split('\n\n', 1)[0])?.[1];
+  if (!parent || parent === key) return text;
+  const got = deskJira(['get', parent]);
+  return `${text}\n\n## Parent ${parent} (context only, the ticket's own criteria define scope)\n${got.ok ? got.out : '(parent could not be read)'}`;
 }
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -163,7 +167,7 @@ export async function semanticChecks({ key, checker, text, repo, rules, cwd, tim
   const disagreements = [];
   for (const r of results) {
     if (r.verdict === null) {
-      lines.push(`[semantic] ${key}  ${r.kind}: ${r.why}${r.failed ? '; triage proceeds on the code rules' : ''}`);
+      lines.push(`[semantic] ${key}  ${r.kind}: ${r.why}`);
       continue;
     }
     lines.push(`[semantic] ${key}  ${r.kind}: ${r.verdict} (confidence ${r.confidence})`);
@@ -205,12 +209,17 @@ if (isMain) {
   const [cmd, key, ...rest] = process.argv.slice(2);
   const at = rest.indexOf('--base');
   const base = at >= 0 ? rest[at + 1] : null;
-  if (!key || !['run', 'prompt'].includes(cmd) || (cmd === 'run' && !base)) {
-    console.error('usage: triage-checker.mjs run <TICKET> --base <ref> [--kept] | prompt <TICKET>');
+  if (!key || !['run', 'prompt', 'text'].includes(cmd) || (cmd === 'run' && !base)) {
+    console.error('usage: triage-checker.mjs run <TICKET> --base <ref> [--kept] [--pending] | prompt <TICKET> [--pending] | text <TICKET>');
     process.exit(2);
   }
   const state = E.stateDir();
-  const out = semanticPath(state, key);
+  const pending = rest.includes('--pending');
+  const out = pending ? join(state, 'triage', `${key}.semantic.pending.json`) : semanticPath(state, key);
+  if (cmd === 'text') {
+    process.stdout.write(readTicket(key, { parentContext: true }));
+    process.exit(0);
+  }
   if (cmd === 'prompt') {
     process.stdout.write(promptSection(readJson(out)));
     process.exit(0);
@@ -220,29 +229,52 @@ if (isMain) {
   const checker = checkerOf(raw);
   const rulesFile = rulesPath(state, key);
   const rules = readJson(rulesFile);
+  if (rules?.settles) process.exit(0);
   let result;
   if (!checker) {
     console.log(`[semantic] ${key}  checks skipped: ${ROW} is off, so triage runs on the code rules`);
     result = { checker: 'off', results: [], failures: [], disagreements: [] };
-  } else if (rest.includes('--kept') && readJson(statePath(state, 'triage', key))?.semantic?.checker === 'on') {
+  } else if (rest.includes('--kept') && (readJson(join(state, 'triage', `${key}.earlier.json`)) ?? readJson(statePath(state, 'triage', key)))?.semantic?.checker === 'on') {
     console.log(`[semantic] ${key}  inputs unchanged: the checker's answers from its triage are kept`);
     process.exit(0);
   } else {
     let text = null;
     try { text = readTicket(key); } catch (e) {
       const why = String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
-      console.log(`[semantic] ${key}  the checker was not asked: the ticket's text could not be read (${why}); triage proceeds on the code rules`);
+      console.log(`[semantic] ${key}  the checker was not asked: the ticket's text could not be read (${why})`);
       result = { checker: 'on', results: [], failures: KINDS.map((kind) => ({ kind, why: `the ticket's text could not be read (${why})` })), disagreements: [] };
     }
     if (text !== null) {
       const secs = Number(process.env.DESK_TRIAGE_CHECKER_TIMEOUT_S);
       let name = null;
       try { name = E.ghRepo(); } catch { /* unread: no name */ }
-      const r = await semanticChecks({ key, checker, text, rules, cwd: process.cwd(),
+      const route = process.env.DESK_TRIAGE_ROUTE ? JSON.parse(process.env.DESK_TRIAGE_ROUTE) : triageRoute();
+      let calls = 0;
+      let limit = null;
+      const ask = async (_cmd, request, { timeoutMs }) => {
+        try {
+          calls += 1;
+          const stdout = await triageCall(route, semanticPrompt(request), timeoutMs / 1000);
+          return Buffer.byteLength(stdout) > MAX_REPLY ? { tooBig: true } : { stdout };
+        } catch (e) {
+          if (e.usageLimit) limit ??= e;
+          return { error: e.message };
+        }
+      };
+      const r = await semanticChecks({ key, checker, text, rules, cwd: process.cwd(), ask,
         repo: { name, root: process.cwd(), base },
         timeoutMs: (secs > 0 ? secs : 300) * 1000 });
       for (const l of r.lines) console.log(l);
       result = r.result;
+      if (pending) writeFileSync(join(state, 'triage', `${key}.semantic.calls`), String(calls));
+      if (limit) {
+        console.error(`USAGE LIMIT: ${key} ${limit.message}`);
+        process.exit(3);
+      }
+    }
+    if (result.results.length !== KINDS.length || result.results.some((r) => !r.verdict)) {
+      console.error(`FAIL: ${key} semantic checks did not return valid verdicts`);
+      process.exit(1);
     }
   }
   if (rules) writeFileSync(rulesFile, `${JSON.stringify({ ...rules, semantic: result }, null, 2)}\n`);
