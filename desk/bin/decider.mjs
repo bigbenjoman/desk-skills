@@ -932,12 +932,14 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
   const dir = join(state, kind);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${id}.settings.json`);
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
   writeFileSync(join(dir, `${id}.prompt.md`), prompt);
   const args = ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
-    '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort];
+    '--permission-mode', 'dontAsk', '--settings', JSON.stringify(settings), ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort];
   // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
   const call = fixedClaude(args, { ...env, FORCE_PROMPT_CACHING_5M: '1' });
+  const settingsAt = call.args.indexOf('--settings') + 1;
+  writeFileSync(file, `${JSON.stringify(JSON.parse(call.args[settingsAt]), null, 2)}\n`);
+  call.args[settingsAt] = file;
   return { args: call.args, env: call.env, out: join(dir, `${id}.json`), login: login?.name ?? null };
 }
 

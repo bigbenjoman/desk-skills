@@ -107,7 +107,7 @@ const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in�
 // The selection moved down onto a Claude row: a on a Codex row adds a Codex login. The rows follow the
 // file's numbers, and codexmain is #1.
 const onClaude = async (u) => { for (let i = 0; i < 6 && !/^› [ \d]{3}\S+@example\.test /.test(u.frame().find((l) => l.startsWith('›')) ?? ''); i++) await u.press(DOWN); };
-const KEYS = '1 2 3 choose a kind · y copy command · esc stop adding';
+const KEYS = '↑↓ select · x cancel add · 1 2 3 choose a kind · y copy command · esc stop adding';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
 
@@ -298,7 +298,7 @@ t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
   `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it. Press r on it to review with it.`);
 t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
 t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
-t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
+t('DS-1281 AC2 the keys', f.at(-1), '↑↓ select · x cancel add · 1 2 3 choose a kind · y copy the path · esc stop adding');
 await G.press('y');
 t('DS-1281 AC2 y copies the path', G.copied.at(-1), '~/.config/desk/opencode-logins/work-kimi.key');
 G.noCopy(true);
@@ -355,9 +355,9 @@ t('DS-1281 AC7 and it is', existsSync(KEY), true);
 // ---- DS-1281: esc while the key is awaited writes nothing
 await G.press('a', '3', ...'spare-go', '\r');
 await G.until((x) => has(x, 'Add #'));
-await G.press(ESC);
+await G.press('x');
 f = await G.until((x) => has(x, 'Cancelled:'));
-t('DS-1281 esc stops adding and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+t('x cancels the pending add and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
 // A name that is not one is refused before any wait.
 await G.press('a', '3', ...'bad name', '\r');
 t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" is not a name: use letters, digits, dots, dashes or underscores. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
@@ -387,7 +387,9 @@ const held = folderOf(W.frame());
 const BEGUN = L(held ?? 'missing');
 mkdirSync(BEGUN, { recursive: true });
 writeFileSync(join(BEGUN, 'begun'), '');
-await W.press('\x1b[A', 'x', 'y');
+await W.press('\x1b[A');
+t('while another account is selected during an add, Usage offers x remove', W.frame().at(-1).includes('x remove'), true);
+await W.press('x', 'y');
 t('a removal on another row is saving', writes.map((w) => w.args[0]).join(), 'remove');
 await W.press(ESC);
 f = await W.until((x) => has(x, 'Still saving the last change.'));

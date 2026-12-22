@@ -712,8 +712,12 @@ export function interactive({
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: fb.chain(now), order: adding || picking ? null : fb.order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
-      if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
-      if (adding) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy command · esc stop adding' };
+      if (adding) {
+        const selectedAdd = selId === 'adding';
+        const remove = selectedAdd ? 'x cancel add' : 'x remove';
+        const copy = adding.tool === GO ? 'y copy the path' : 'y copy command';
+        return { badge: '', ...s, keys: `↑↓ select · ${remove} · 1 2 3 choose a kind · ${copy} · esc stop adding` };
+      }
       if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
@@ -1156,7 +1160,7 @@ export function interactive({
     if (saving) { msg = 'Still saving the last change.'; return; }
     const a = adding;
     stopAdding();
-    selId = null;
+    selId = selBeforeAdd;
     const name = addingName(a);
     if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; after?.(); return; }
     if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; after?.(); return; }
@@ -1188,6 +1192,7 @@ export function interactive({
     if (kind === 'claude') { picking = null; return startAdding('claude'); }
     if (name) { picking = null; return kind === GO ? startGo(name) : startAdding('codex', name); }
     picking = { kind, name: '' };
+    selId = 'adding';
     msg = '';
   }
   // The keys while the kind and name are chosen: 1 2 3 pick the kind until one is picked, enter adds,
@@ -1472,7 +1477,11 @@ export function interactive({
       catch (e) { msg = `Could not copy the command (${describeCrash(e)}). Run it in another terminal: ${shell}`; }
       return;
     }
-    if (!x?.login) return;
+    if (k === 'x' && adding && x?.id === 'adding') return stopWaiting();
+    if (!x?.login) {
+      if (k === 'x') msg = 'Select a subscription above the repo table, then press x to remove it.';
+      return;
+    }
     const l = x.login, label = loginLabel(l);
     if (k === 'y') {
       if (!x.fix) { msg = `${label} is signed in, so there is no sign-in command to copy.`; return; }

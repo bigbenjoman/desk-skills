@@ -2294,7 +2294,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 and once its rebuild is spent it parks naming the step', `${resumedSpent?.call} ${resumedSpent?.why.includes('(escalated: rebuild on the base) made no progress, and no escalation step is left')}`, 'stuck true');
   t('issue-1924 AC1 lever off: the resume keeps today\'s answer', resumeConflict(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' })?.call, 'stuck');
   t('issue-1924 AC5 and does not merge the base in again', rbBrief.includes('merge origin/main in steps'), false);
-  // DS-1856: a stalled try never generates a model escalation.
+  // A stalled try never generates a model escalation.
   const fCheckStalled = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx());
   t('DS-1856 a red-check stall parks', fCheckStalled?.call, 'stuck');
   const fSame = fixCall(tk({ ...ON, fix_tries: [chk(HEAD, ['tests', 'lint'])] }), stillRed, cx());

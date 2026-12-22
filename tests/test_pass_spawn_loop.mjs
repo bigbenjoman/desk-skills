@@ -219,8 +219,7 @@ const { threw, calls } = withNoIo(() => {
     t('a new session with no login to start on is skipped without a slot', j([noLogin.verdict.type, types(noLogin.actions).includes('take-slot')]), j(['skip', false]));
     const handoff = step(snap(ticket('A', { handoff: 'pending' }), { handoff: true }), { fresh: false });
     t('a handoff starts on the repo login', j([handoff.verdict.how, handoff.verdict.pick === PICK]), j(['handoff', true]));
-    // DS-1274: a legacy Fable escalation is parked before choosing a login (start-login.mjs startPick), so a Go or
-    // Codex repo starts it on Claude; any other fix try asks as work that commits.
+    // A legacy Fable escalation is parked before choosing a login; any other fix try asks as work that commits.
     const asked = (fix) => { let a = null; step(snap(ticket('A', { fix })), { login: (x) => { a = x; return PICK; } }); return a && { task: a.task, fable: a.fable }; };
     t('DS-1274 a legacy Fable escalation is parked before choosing a login', j(asked({ kind: 'review', try: 2, of: 3, pr: 31, escalate: 'fable', model: 'fable', effort: 'high' })), j(null));
     t('DS-1274 any other fix try asks as work that commits, not Fable', j(asked({ kind: 'review', try: 1, of: 3, pr: 31 })), j({ task: true }));
