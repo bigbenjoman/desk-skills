@@ -6,7 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useRef, useState } from 'react';
-import { repoCount, ResourceStamp, useSized } from './loading.jsx';
+import { repoCount, ResourceStamp } from './loading.jsx';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -53,7 +53,7 @@ function Meter({ label, w, off = false, tight = false, now }) {
   return (
     <div className={`grid grid-cols-[28px_1fr_40px_auto] items-center gap-2 text-[12.5px] ${off ? 'opacity-55' : ''}`}>
       <span className="text-muted-fg">{label}</span><Bar label={`${label} ${w.pct}%`} pct={w.pct} tone={l.tone} full={tight} />
-      <b className={`text-right font-medium tabular-nums ${l.tone === 'done' ? '' : TEXT[l.tone]}`}>{w.pct}%</b>
+      <b key={w.pct} className={`text-right font-medium tabular-nums ${l.tone === 'done' ? '' : TEXT[l.tone]}`}>{w.pct}%</b>
       <span className="text-muted-fg tabular-nums">resets {resetText(w.resets_at, now)}</span>
     </div>
   );
@@ -92,10 +92,11 @@ function Hero({ subs, chain, now }) {
         <h2 className="text-[14px] font-semibold" data-hero-line="">
           {`Claude ${email} (default) · 7d `}<Pct pct={pct} />{resets != null && ` · resets ${dayTime(resets)}`}
         </h2>
-        {pct != null && <Badge tone={l.tone}>{l.word}</Badge>}
+        {pct != null && <Badge key={`${pct} ${resets}`} tone={l.tone}>{l.word}</Badge>}
       </div>
       {pct == null ? (
-        <p className="text-[13px] text-muted-fg">No 7-day reading yet. The server reads it every few minutes while it runs.</p>
+        // As tall as the figure and the bar it waits for, so the first reading moves nothing under the hero.
+        <p className="min-h-19 text-[13px] text-muted-fg">No 7-day reading yet. The server reads it every few minutes while it runs.</p>
       ) : (
         <>
           <div className="flex items-baseline gap-2.5">
@@ -124,8 +125,9 @@ function Hero({ subs, chain, now }) {
   );
 }
 
+// A window not read yet takes the room of one that is, so its first reading wraps nothing onto another line.
 function Secondary({ label, w, tight, now }) {
-  if (!w) return <span className="text-muted-fg">{label} not read</span>;
+  if (!w) return <span key="unread" className="inline-flex items-center gap-2 text-muted-fg"><span>{label}</span><span className="min-w-[calc(72px+0.5rem+3.4ch+0.5rem+6.5rem)]">not read</span></span>;
   const l = level(w.pct, tight);
   return (
     <span className="inline-flex items-center gap-2">
@@ -211,7 +213,7 @@ function ReposTable({ subs, picks, onAdd }) {
       <tr key={r.slug} className="h-10 border-t border-border" data-repo={r.name}>
         <td className="px-3 font-medium">{r.name}</td>
         <td className="px-3"><RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} /></RepoMenu></td>
-        <td className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pct == null ? '—' : `${pct}%`}</td>
+        <td key={`share ${pct}`} className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pct == null ? '—' : `${pct}%`}</td>
         <td className="px-3">{now_}</td>
       </tr>,
     );
@@ -282,8 +284,9 @@ function SectionHead({ id, title, children }) {
 
 const TABS = [['subscriptions', 'Subscriptions', '/usage/subscriptions'], ['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
 
-// `get` is the window's fetch, through which the costs read and every subscription write go.
-export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFetch }) {
+// `get` is the window's fetch, through which the costs read and every subscription write go. `sized` is
+// whether the hero has its size, so what sits under it can be drawn (App.jsx).
+export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go = () => {}, get = plainFetch }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
   const chain = chainOf(snapshot);
@@ -308,7 +311,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read, once the
   // hero over it has its size.
-  const spend = useSized(snapshot) && (
+  const spend = sized && (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
         drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />

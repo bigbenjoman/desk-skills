@@ -89,6 +89,13 @@ describe('Usage & costs', () => {
     expect(within(hero).getByText('Watch')).toBeTruthy();
   });
 
+  it('DS-1851 with no 7-day reading yet, the hero holds the height of the figure and bar to come', () => {
+    const subs = subscriptions();
+    subs.claude[0].reading = null;
+    draw(subs);
+    expect(screen.getByText(/^No 7-day reading yet/).className).toContain('min-h-19');
+  });
+
   it('AC2 lists each repo with its subscription, and ops@studia.example reads Pinned · 2 repos', () => {
     draw(subscriptions());
     const card = screen.getByRole('article', { name: 'ops@studia.example' });

@@ -1,7 +1,7 @@
 // The frame every Desk screen sits in (screen-spec §2.1-2.5): the 40 px title bar, the sidebar (232 px,
 // or the 56 px rail in Compact), the banner slot and the 28 px status bar, all read from the live snapshot.
 import { useEffect, useRef, useState } from 'react';
-import { AsOf, Field, useSized } from './loading.jsx';
+import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
 import { keep, kept } from './kept.js';
@@ -222,9 +222,10 @@ function Pill({ needs, count, broken, onClick }) {
   const { n, current } = count;
   const tip = n == null ? 'Needs-you count pending'
     : `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
-  const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
+  const cls = `relative inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span key={n} data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
+  // The ◌ hangs beside the pill, so its coming and going leaves the pill where it is.
+  const body = <><span aria-hidden="true">◆</span><span key={n} data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="" className="absolute right-full mr-px">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -269,7 +270,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
         {asOf != null && <span title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0"><AsOf at={asOf} /></span>}
-        {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
+        {compact && m && <span key={m.running} data-count="running" title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
         <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
     </header>
@@ -385,7 +386,7 @@ function UsageFigure({ u, rail = false }) {
   const tip = `Fullest usage window: ${u.pct}%`;
   if (rail) {
     return (
-      <span data-badge="usage" title={tip}
+      <span key={u.pct} data-badge="usage" title={tip}
         className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${u.hot ? 'bg-needs-solid text-[#1c1917]' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
         {u.pct}
       </span>
@@ -400,14 +401,12 @@ function UsageFigure({ u, rail = false }) {
 const INERT = 'Opens once the server is back';
 const inert = (reach, to) => reach != null && !reach(to);
 
-function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
+function Sidebar({ snapshot, sized, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
   // A repo set up with no batch yet: home lists it by name in no_batch, with nothing to count.
   const idle = (snapshot?.no_batch ?? []).filter((name) => !repos.some((r) => r.name === name));
   const shipped = screens.filter((s) => s.id !== 'repos');
   const broken = repos.some((r) => r.production_broken?.length);
-  // The rows under the repos wait until how many repos there are is known, or the server is down.
-  const sized = useSized(snapshot) || reach != null;
   const item = (s) => (
     <li key={s.id}>
       <button type="button" onClick={() => go(s.path)} aria-current={path.startsWith(s.path) ? 'page' : undefined}
@@ -428,7 +427,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
   const openRepo = (id) => (routes.repos && !inert(reach, `/repos/${id}`) ? () => go(`/repos/${id}`) : null);
   return (
     <nav aria-label="Desk" data-kept={reach ? '' : undefined}
-      className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
+      className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto *:shrink-0 border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
         <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
@@ -459,7 +458,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
       </ul>
       {sized && <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>}
-      {settings && <ul className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
+      {sized && settings && <ul className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
     </nav>
   );
 }
@@ -472,7 +471,7 @@ function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
         className={`relative flex h-9 w-10 items-center justify-center rounded-md hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? `${ON} before:-left-1.5` : ''}`}>
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
-          <span data-badge={s.id}
+          <span key={badge[s.id]} data-badge={s.id}
             className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : s.id === 'health' ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
             {countText(badge[s.id])}
           </span>
@@ -505,9 +504,10 @@ function StatusBar({ snapshot, live }) {
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
 // While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
 // (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
-// oldest saved copy on screen was read, once past its freshness window (null for none). HistoryScreen
-// owns each visit's scroll position.
-export function Frame({ snapshot, live, path, jumped = null, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
+// oldest saved copy on screen was read, once past its freshness window (null for none). `sized` is whether
+// how many repos there are is settled, so the sidebar's rows under them can be drawn; while the server is
+// down they are drawn whatever it says. HistoryScreen owns each visit's scroll position.
+export function Frame({ snapshot, sized = snapshot != null, live, path, jumped = null, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -533,7 +533,7 @@ export function Frame({ snapshot, live, path, jumped = null, go, routes, title, 
     <div className="flex h-full flex-col bg-background text-foreground">
       <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} asOf={asOf} />
       <div className="flex min-h-0 flex-1">
-        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} folds={folds} />)}
+        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} sized={sized || reach != null} folds={folds} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
           <div className="min-h-0 flex-1 overflow-auto">{children}</div>

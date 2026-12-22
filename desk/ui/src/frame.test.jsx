@@ -125,6 +125,21 @@ describe('the title bar, sidebar and status bar', () => {
     expect(before.map((e) => e.isConnected)).toEqual([false, false]);
   });
 
+  it('DS-1851 AC3 in the rail too: a badge, the usage figure and the running count are each drawn afresh', () => {
+    const usage = (pct) => ({ claude: [{ name: 'a', email: 'a@studia.example', label: 'a', is_default: true, off: false, pinned: [], reading: { at: Date.now(), five_hour: { pct, resets_at: Date.now() + 1e7 }, seven_day: null }, limit: null }], codex: [],
+      default_email: 'a@studia.example', repos: [{ slug: 'x', name: 'x', source: 'default', known: true, email: 'a@studia.example', on: 'a', workers: 1, ready: 0 }], waiting: [] });
+    const snap = (n, pct) => ({ ...fixture(), needs_you: { count: n, put_off: 0, oldest_at: null }, machine: { ...fixture().machine, running: n }, subscriptions: usage(pct) });
+    const frame = (s) => <Frame snapshot={s} live path="/inbox" go={() => {}} routes={{ ...SOME, usage: () => null }} title="Inbox" />;
+    window.innerWidth = 1024;
+    const { rerender } = render(frame(snap(9, 8)));
+    const counts = () => ['[data-rail] [data-badge="inbox"]', '[data-rail] [data-badge="usage"]', '[data-count="running"]'].map((q) => document.querySelector(q));
+    const before = counts();
+    expect(before.map((e) => e.textContent)).toEqual(['9', '8', '9']);
+    rerender(frame(snap(12, 11)));
+    expect(counts().map((e) => e.textContent)).toEqual(['12', '11', '12']);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false, false]);
+  });
+
   it('DS-1727 AC8 once the Inbox list is held, the pill and the Inbox badge count it, marked ◌ while the snapshot\'s count has moved from it', async () => {
     const s = await open();
     s.send('inbox', { at: AT, count: 27, needs_you: 25 });
@@ -628,7 +643,8 @@ describe('Health ⌘7 and Decisions ⌘8 (DS-732)', () => {
 });
 
 describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
-  const frame = (snapshot, reach = null) => <Frame snapshot={snapshot} live path="/inbox" go={() => {}} routes={SOME} title="Inbox" reach={reach} />;
+  const frame = (snapshot, more = {}) => <Frame snapshot={snapshot} live path="/inbox" go={() => {}} routes={{ ...SOME, settings: () => null }} title="Inbox" {...more} />;
+  const settings = () => within(nav()).queryByRole('button', { name: /Settings/ });
   const workers = () => within(nav()).queryByRole('button', { name: /Workers/ });
   beforeEach(() => { window.innerWidth = 1440; });
   afterEach(() => { vi.useRealTimers(); });
@@ -636,19 +652,30 @@ describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
   it('draws the rows under the repos once the snapshot says how many repos there are', () => {
     const { rerender } = render(frame(null));
     expect(within(nav()).getByRole('button', { name: /Inbox/ })).toBeTruthy();
-    expect(workers()).toBeNull();
+    expect([workers(), settings()]).toEqual([null, null]);
     expect(within(nav()).queryByText('No repos set up yet')).toBeNull();
     rerender(frame(fixture()));
     expect(workers()).toBeTruthy();
+    expect(settings()).toBeTruthy();
   });
 
-  it('draws them after 3 s where no snapshot comes, and at once while the server is down', () => {
-    vi.useFakeTimers();
-    const { unmount } = render(frame(null));
-    act(() => { vi.advanceTimersByTime(3000); });
+  it('draws them while the server is down, whatever was read', () => {
+    render(frame(null, { reach: () => false }));
     expect(workers()).toBeTruthy();
-    unmount();
-    render(frame(null, () => false));
+    expect(settings()).toBeTruthy();
+  });
+
+  it('waits for a slow snapshot however long it takes, and no longer once the server answers without one', async () => {
+    let answer;
+    const s = stubServer();
+    const served = s.get.getMockImplementation();
+    s.get.mockImplementation((url, o) => (url === '/api/snapshot' ? new Promise((ok) => { answer = () => ok(json({ error: { code: 'read' } }, 500)); }) : served(url, o)));
+    vi.useFakeTimers();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME }} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(answer).toBeTruthy();
+    expect(workers()).toBeNull();
+    await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
     expect(workers()).toBeTruthy();
   });
 });

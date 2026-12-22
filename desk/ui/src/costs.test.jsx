@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
@@ -233,6 +233,16 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(within(place()).getByRole('alert').textContent).toBe('No callers.');
   });
 
+  it('DS-1851: Budgets keeps the height of its rows when their read fails', () => {
+    const body = () => document.querySelector('[data-budgets-body]');
+    const { rerender } = render(<Budgets read={null} held={3} />);
+    const tall = body().style.minHeight;
+    expect(tall).toContain('3rem');
+    rerender(<Budgets read={{ budgets: null }} held={3} />);
+    expect(within(body()).getByRole('alert')).toBeTruthy();
+    expect(body().style.minHeight).toBe(tall);
+  });
+
   it('DS-1851: a ticket whose rank changes is drawn afresh, and one that keeps its rank stays', () => {
     const [a, b, c] = TOP;
     const row = (key) => document.querySelector(`[data-top="${key}"]`);
@@ -241,6 +251,16 @@ describe('Usage: tokens by day and top tickets', () => {
     rerender(<TopTickets read={{ tokens: { top: [b, a, c] } }} repos={[]} />);
     expect(row(b.ticket)).not.toBe(first);
     expect(row(c.ticket)).toBe(last);
+  });
+
+  it('DS-1851: a caller whose rank changes is drawn afresh, and one that keeps its rank stays', () => {
+    const [a, b, c] = ['worker', 'triage', 'probe'].map((caller, i) => ({ caller, total: 9e6 - i * 1e6, share: 30, hit: 0.9 }));
+    const row = (key) => document.querySelector(`[data-caller="${key}"]`);
+    const { rerender } = render(<ByCaller read={{ callers: [a, b, c] }} days={14} />);
+    const [first, last] = [row('triage'), row('probe')];
+    rerender(<ByCaller read={{ callers: [b, a, c] }} days={14} />);
+    expect(row('triage')).not.toBe(first);
+    expect(row('probe')).toBe(last);
   });
 
   it('DS-1851: on a first load with no snapshot, the cards wait for the usage over them', async () => {

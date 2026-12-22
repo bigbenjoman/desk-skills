@@ -273,23 +273,25 @@ export function ByCaller({ read, days, retry }) {
       {!read ? <div className="p-4"><RowsHold rows={CALLER_SERIES.length} /></div>
         : !read.callers ? <div className="p-4"><Failed retry={retry}>{read.error ?? "The callers can't be read."}</Failed></div>
           : (
-            <table className="w-full text-[12.5px]">
+            // Fixed columns, and a row or figure drawn afresh once its rank or value changes, as Top tickets' are.
+            <table className="w-full table-fixed text-[12.5px]">
+              <colgroup><col className="w-24" /><col className="w-[4.5rem]" /><col /><col className="w-20" /></colgroup>
               <thead className="sr-only"><tr><th>Caller</th><th>Tokens</th><th>Share</th><th>Cache hit</th></tr></thead>
               <tbody>
-                {read.callers.map((c) => (
-                  <tr key={c.caller} data-caller={c.caller} className="h-8 border-t border-border first:border-t-0">
-                    <td className="w-[84px] pl-4">{c.caller}</td>
-                    <td className="px-2 text-right tabular-nums">{mtok(c.total)}</td>
-                    <td className="w-full px-2">
+                {read.callers.map((c, i) => (
+                  <tr key={`${i} ${c.caller}`} data-caller={c.caller} className="h-8 border-t border-border first:border-t-0">
+                    <td className="pl-4">{c.caller}</td>
+                    <td key={`total ${c.total}`} className="px-2 text-right tabular-nums">{mtok(c.total)}</td>
+                    <td className="px-2">
                       <span className="flex items-center gap-2">
                         <span role="meter" aria-label={`${c.caller} share`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={c.share ?? 0}
                           className="relative block h-1.5 grow overflow-hidden rounded-full bg-muted">
                           <span className="absolute inset-y-0 left-0 rounded-full bg-run" style={{ width: `${c.share ?? 0}%` }} />
                         </span>
-                        <span className="w-9 text-right tabular-nums">{c.share == null ? '—' : `${c.share}%`}</span>
+                        <span key={c.share} className="w-9 text-right tabular-nums">{c.share == null ? '—' : `${c.share}%`}</span>
                       </span>
                     </td>
-                    <td className="pr-4 text-right text-muted-fg tabular-nums whitespace-nowrap">{`hit ${pct(c.hit)}`}</td>
+                    <td key={`hit ${c.hit}`} className="pr-4 text-right text-muted-fg tabular-nums whitespace-nowrap">{`hit ${pct(c.hit)}`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -310,12 +312,14 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is. It
 // is a style, not a class: theme.css's own min-height on a hold wins over a class's.
 const BUDGET_ROW = { minHeight: 'calc(1lh + 0.625rem)' };
+// The body, padding included, as tall as `held` rows, so a read that fails shrinks it no more than one that answers.
+const budgetsTall = (held) => (held ? { minHeight: `calc(${held} * (1lh + 0.625rem) + ${(held - 1) * 0.75 + 1.5}rem)` } : undefined);
 export function Budgets({ read, retry, held = 0 }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
-      <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
+      <div data-budgets-body="" style={budgetsTall(held)} className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
         {!read ? (held ? Array.from({ length: held }, (_, i) => <Hold key={i} className="w-full" style={BUDGET_ROW} />) : <Skeleton h="h-16" />)
           : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
