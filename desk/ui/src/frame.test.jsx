@@ -223,6 +223,13 @@ describe('the title bar, sidebar and status bar', () => {
     const open4 = ['studia-web', 'ai-agents', 'studia-zendesk', 'desk-skills'];
     const expanded = () => open4.map((n) => chevron(n).getAttribute('aria-expanded'));
     const turned = (name) => chevron(name).querySelector('svg').classList.contains('rotate-90');
+    // Opens the command palette's first row for `query`.
+    const pick = (query) => {
+      act(() => { fireEvent.keyDown(window, { key: 'k', metaKey: true }); });
+      const field = screen.getByRole('combobox', { name: 'Type a ticket, PR, repo or command' });
+      fireEvent.change(field, { target: { value: query } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+    };
 
     beforeEach(() => localStorage.removeItem(FOLDED));
     afterEach(() => localStorage.removeItem(FOLDED));
@@ -317,25 +324,37 @@ describe('the title bar, sidebar and status bar', () => {
     it('AC8 the command palette lists a batch, and opening it opens its folded repo', async () => {
       localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
       await open({ routes: REPOS, snapshot: several() });
-      act(() => { fireEvent.keyDown(window, { key: 'k', metaKey: true }); });
-      const field = screen.getByRole('combobox', { name: 'Type a ticket, PR, repo or command' });
-      fireEvent.change(field, { target: { value: 'ds-1795' } });
-      fireEvent.keyDown(field, { key: 'Enter' });
+      pick('ds-1795');
       expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
       expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
       expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+    });
+
+    it('AC8 the palette opens a repo folded over its open batch, from the batch itself and from its ticket page', async () => {
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      await open({ routes: { ...REPOS, ticket: ({ path }) => <p>Ticket page {path}</p> }, snapshot: several() });
+      for (const from of ['/repos/owner__desk-skills:DS-1795', '/t/desk-skills/DS-1795']) {
+        act(() => links[0](from));
+        fireEvent.click(chevron('desk-skills'));
+        expect(shown('desk-skills')).toEqual([]);
+        pick('ds-1795');
+        expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+        expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      }
     });
 
     it("AC8 the page of the ticket a batch is named for, as the Inbox opens it, opens the folded repo with that batch selected, and a fold there holds across its tabs", async () => {
       localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
       const links = [];
       window.desk = { onDeepLink: (fn) => links.push(fn) };
-      await open({ routes: { ...REPOS, ticket: ({ path }) => <p>Ticket page {path}</p> }, snapshot: several() });
+      await open({ routes: { ...REPOS, ticket: ({ path, go }) => <button type="button" onClick={() => go(`${path}/pr`)}>Tab of {path}</button> }, snapshot: several() });
       act(() => links[0]('/t/desk-skills/DS-1795'));
       expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
       expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
       fireEvent.click(chevron('desk-skills'));
-      act(() => links[0]('/t/desk-skills/DS-1795/pr'));
+      fireEvent.click(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795' }));
+      expect(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795/pr' })).toBeTruthy();
       expect(shown('desk-skills')).toEqual([]);
     });
 

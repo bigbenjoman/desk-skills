@@ -301,8 +301,9 @@ const atBatch = (path, r, b) => {
 };
 
 // Which repos are folded, and `toggle(id, every)` to fold or open one, or with `every` all of them
-// the way `id` goes. A folded repo opens itself when the window moves to one of its batches.
-function useFolds(snapshot, path) {
+// the way `id` goes. A folded repo opens itself when the window moves to one of its batches, or when a
+// link or the palette opens one (`jumped`, new each time), the page already open included.
+function useFolds(snapshot, path, jumped) {
   const [folded, setFolded] = useState(readFolded);
   const save = (next) => { keep('localStorage', FOLDED_KEY, JSON.stringify([...next])); setFolded(next); };
   const toggle = (id, every = false) => {
@@ -314,14 +315,16 @@ function useFolds(snapshot, path) {
   };
   const start = useRef(path); // the page the window opened on, which leaves the folds as they were kept
   const at = useRef(null); // the batch the window is at, once the snapshot lists it
+  const last = useRef(jumped);
   useEffect(() => {
+    if (jumped !== last.current) { last.current = jumped; start.current = null; at.current = null; }
     if (path !== start.current) start.current = null;
     const owner = (snapshot?.repos ?? []).find((r) => (r.batches ?? []).some((b) => atBatch(path, r, b)));
     const batch = owner?.batches.find((b) => atBatch(path, owner, b)).id ?? null;
     if (batch === at.current) return;
     at.current = batch;
     if (batch && start.current == null && folded.has(owner.id)) toggle(owner.id);
-  }, [path, snapshot]);
+  }, [path, snapshot, jumped]);
   return { folded, toggle };
 }
 
@@ -500,7 +503,7 @@ function StatusBar({ snapshot, live }) {
 // (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
 // oldest saved copy on screen was read, once past its freshness window (null for none). HistoryScreen
 // owns each visit's scroll position.
-export function Frame({ snapshot, live, path, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
+export function Frame({ snapshot, live, path, jumped = null, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -520,7 +523,7 @@ export function Frame({ snapshot, live, path, go, routes, title, banners = [], s
     return () => window.removeEventListener('keydown', key);
   }, [routes, go]);
 
-  const folds = useFolds(snapshot, path);
+  const folds = useFolds(snapshot, path, jumped);
   const side = { snapshot, path, routes, go, reach, nav: navOf(snapshot, routes) };
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
