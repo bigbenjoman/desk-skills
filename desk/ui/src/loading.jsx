@@ -16,15 +16,19 @@ export function useDelay(pending, ms = 300) {
   return pending && shown;
 }
 
-// The faces theme.css bundles. One that loads after the first frame re-flows every line drawn in it.
-const FACES = ['400', '500', '600', '700'].map((w) => `${w} 13px "Geist Sans"`).concat(['400', '500', '600'].map((w) => `${w} 13px "Geist Mono"`));
-// Resolves once the window's fonts are loaded, or after `waitMs` where one does not load.
+// Resolves once every face the stylesheet declares is loaded, or after `waitMs` where one does not load.
+// A face that loads after the first frame re-flows every line drawn in it.
 export function fontsReady(fonts = globalThis.document?.fonts, waitMs = 300) {
   if (!fonts?.load) return Promise.resolve();
+  // One load per family, weight and style: a face's subsets share them, and only the one the text needs loads.
+  const faces = new Set(Array.from(fonts, (f) => `${f.style} ${f.weight} 13px "${f.family.replace(/["']/g, '')}"`));
   let timer;
-  return Promise.race([Promise.all(FACES.map((f) => fonts.load(f))), new Promise((ok) => { timer = setTimeout(ok, waitMs); })])
+  return Promise.race([Promise.all([...faces].map((f) => fonts.load(f))), new Promise((ok) => { timer = setTimeout(ok, waitMs); })])
     .catch(() => {}).then(() => { clearTimeout(timer); });
 }
+
+// How many repos a snapshot names, with a batch or without: the rows a list of every repo holds until it is read.
+export const repoCount = (snapshot) => new Set([...(snapshot?.repos ?? []).map((r) => r.name), ...(snapshot?.no_batch ?? [])]).size;
 
 export const isStale = (at, now = Date.now()) => at != null && now - new Date(at).getTime() > FRESH_MS;
 

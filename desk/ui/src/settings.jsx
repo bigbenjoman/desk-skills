@@ -3,7 +3,7 @@
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
 import { useEffect, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { Hold, repoCount, ResourceStamp, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
@@ -343,7 +343,7 @@ export function Settings({ path, go, get, routes, snapshot = null }) {
   const list = useRead(get, '/api/settings/repos');
   const repos = list.data ?? [];
   // Until the list is read, a row's place is held for each repo the sidebar names, so Desk install stays put.
-  const held = list.data || list.failed ? 0 : new Set([...(snapshot?.repos ?? []).map((r) => r.name), ...(snapshot?.no_batch ?? [])]).size;
+  const held = list.data || list.failed ? 0 : repoCount(snapshot);
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
   const updates = useRead(get, '/api/meta').data?.updates;

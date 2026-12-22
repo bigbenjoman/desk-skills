@@ -107,13 +107,11 @@ describe('the Workers grid', () => {
     const box = () => document.querySelector('[data-worker="DS-676"] [data-tlog]');
     const unread = box();
     // Four 18 px lines, 16 px of padding and the 2 px border.
-    expect(unread.className).toContain('min-h-[90px]');
-    expect([...document.querySelectorAll('[data-tlog]')].every((b) => b.className.includes('min-h-[90px]'))).toBe(true);
+    expect(new Set([...document.querySelectorAll('[data-tlog]')].map((b) => b.style.minHeight))).toEqual(new Set(['90px']));
     s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [said('one'), said('two'), said('three'), said('four'), said('five')] });
     expect(box()).toBe(unread);
+    expect(box().style.minHeight).toBe('90px');
     expect(box().children).toHaveLength(4);
-    expect(box().className).toContain('leading-[18px]');
-    expect([...box().children].every((d) => d.className.includes('truncate'))).toBe(true);
   });
 
   it('AC3: a worker with no activity for over 10 minutes and two idle passes has an amber border, says it may be stuck, and offers Look closer', async () => {

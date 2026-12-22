@@ -38,22 +38,24 @@ describe('shared loading states', () => {
     expect(document.body.innerHTML).not.toMatch(/animate-|transition/);
   });
 
-  it('fontsReady waits for every bundled face, and no longer than its limit where one never loads', async () => {
+  it('fontsReady waits for every face the page declares, once each, and no longer than its limit where one never loads', async () => {
     vi.useFakeTimers();
     const asked = [];
     let done = false;
-    await fontsReady({ load: (f) => { asked.push(f); return Promise.resolve([]); } }).then(() => { done = true; });
+    // A face's subsets (here Geist Sans 600 twice) share one family, weight and style, and a browser may quote the family.
+    const declared = [{ family: 'Geist Sans', weight: '400', style: 'normal' }, { family: '"Geist Sans"', weight: '600', style: 'normal' },
+      { family: 'Geist Sans', weight: '600', style: 'normal' }, { family: 'Geist Mono', weight: '500', style: 'normal' }];
+    const set = (load) => ({ load, [Symbol.iterator]: () => declared[Symbol.iterator]() });
+    await fontsReady(set((f) => { asked.push(f); return Promise.resolve([]); })).then(() => { done = true; });
     expect(done).toBe(true);
-    expect(asked).toHaveLength(7);
-    expect(asked).toContain('600 13px "Geist Sans"');
-    expect(asked).toContain('500 13px "Geist Mono"');
+    expect(asked).toEqual(['normal 400 13px "Geist Sans"', 'normal 600 13px "Geist Sans"', 'normal 500 13px "Geist Mono"']);
     let late = false;
-    fontsReady({ load: () => new Promise(() => {}) }, 300).then(() => { late = true; });
+    fontsReady(set(() => new Promise(() => {})), 300).then(() => { late = true; });
     await act(async () => { await vi.advanceTimersByTimeAsync(299); });
     expect(late).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(late).toBe(true);
-    await expect(fontsReady({ load: () => Promise.reject(new Error('no face')) })).resolves.toBeUndefined();
+    await expect(fontsReady(set(() => Promise.reject(new Error('no face'))))).resolves.toBeUndefined();
     await expect(fontsReady(null)).resolves.toBeUndefined();
   });
 

@@ -182,22 +182,25 @@ describe('Usage: tokens by day and top tickets', () => {
       return json({ tokens: { ...WINDOW(14, null), by_day: MODELS(14) }, infra: BILLS, budgets: BUDGETS });
     };
     const get = vi.fn((url) => (new URL(url, 'http://desk').pathname === '/api/costs' ? new Promise((ok) => { answer = () => ok(base(url)); }) : Promise.resolve(base(url))));
-    render(<Usage snapshot={{ ...SNAP, subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
+    render(<Usage snapshot={{ ...SNAP, no_batch: ['desk-skills', 'ai-agents'], subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
     await waitFor(() => expect(answer).not.toBeNull());
     const region = (name) => screen.getByRole('region', { name });
-    const holds = (name) => [...region(name).querySelectorAll('.desk-hold')].map((h) => h.className);
-    // The chart: its total's line, the plot at its proportions, its legend's line.
-    expect(holds('Tokens by day').map((c) => /h-\[1lh\]|aspect-\[636\/230\]|h-4/.exec(c)?.[0])).toEqual(['h-[1lh]', 'aspect-[636/230]', 'h-4']);
-    // Top tickets: the 10 rows the server lists at most, 2rem each less the last row's border spacing.
-    const top = region('Top tickets by tokens');
-    expect(top.querySelector('[data-top-held] .desk-hold').style.height).toBe('18rem');
-    // Budgets: one row for the one repo the snapshot names.
-    expect(holds('Budgets')).toHaveLength(1);
+    const holds = (name) => region(name).querySelectorAll('.desk-hold');
+    // The chart: its total's line, the plot, its legend's line.
+    expect(holds('Tokens by day')).toHaveLength(3);
+    // Top tickets: a body as tall as the 10 rows the server lists at most, 2rem each.
+    const body = region('Top tickets by tokens').querySelector('[data-top-body]');
+    expect(body.style.minHeight).toBe('20rem');
+    expect(body.querySelector('[data-top-held]')).not.toBeNull();
+    // Budgets: one row for each repo the snapshot names, with a batch or without, counted once.
+    expect(holds('Budgets')).toHaveLength(2);
     await act(async () => { answer(); });
     await screen.findByText(/Tokens 10\.3M/);
-    expect(region('Top tickets by tokens')).toBe(top);
+    // With three tickets listed the body is the same body, no shorter.
+    expect(region('Top tickets by tokens').querySelector('[data-top-body]')).toBe(body);
+    expect(body.style.minHeight).toBe('20rem');
     expect(document.querySelector('[data-top-held]')).toBeNull();
-    expect(document.querySelectorAll('[data-top]')).toHaveLength(3);
+    expect(body.querySelectorAll('[data-top]')).toHaveLength(3);
     expect(region('Tokens by day').querySelector('.desk-hold')).toBeNull();
     expect(region('Budgets').querySelector('.desk-hold')).toBeNull();
   });

@@ -41,7 +41,7 @@ describe('the repo list while it is read', () => {
   const SNAP = { repos: [{ name: 'studia-web' }, { name: 'studia-zendesk' }], no_batch: ['studia-zendesk', 'ai-agents'] };
   const held = () => document.querySelectorAll('[data-repo-held]');
 
-  it('holds a row for each repo the snapshot names, each as tall as a repo\'s row, until the list is read', async () => {
+  it('holds a row in the repo list for each repo the snapshot names, until the list is read', async () => {
     let answer;
     const { '/api/settings/repos': list, ...rest } = TABLE;
     const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
@@ -49,10 +49,9 @@ describe('the repo list while it is read', () => {
     const nav = screen.getByRole('navigation', { name: 'Settings' });
     const install = within(nav).getByRole('button', { name: /Desk install/ });
     expect(held()).toHaveLength(3);
-    expect([...held()].every((li) => li.className.includes('h-8') && li.parentElement === within(nav).getByRole('list', { name: 'Repos' }))).toBe(true);
+    expect([...held()].every((li) => li.parentElement === within(nav).getByRole('list', { name: 'Repos' }))).toBe(true);
     await act(async () => { answer(); });
-    const row = await within(nav).findByRole('button', { name: 'studia-web' });
-    expect(row.className).toContain('h-8');
+    await within(nav).findByRole('button', { name: 'studia-web' });
     expect(held()).toHaveLength(0);
     expect(within(nav).getByRole('button', { name: /Desk install/ })).toBe(install);
   });

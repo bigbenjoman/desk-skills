@@ -121,9 +121,11 @@ function modelSeries(days) {
     .map((m) => [m, m, MODEL_FILL[m] ?? 'var(--muted-fg)']);
 }
 
+// The chart's own width and height, which its hold keeps the proportions of.
+const CHART_W = 636, CHART_H = 230;
 // Stacked bars by day in `series` (the four token kinds unless given), with cache hit % as a line on the right axis.
 function Chart({ days, series = KINDS, part = KIND_PART }) {
-  const W = 636, H = 230, L = 44, R = 40, T = 12, B = 28;
+  const W = CHART_W, H = CHART_H, L = 44, R = 40, T = 12, B = 28;
   const pw = W - L - R, ph = H - T - B, n = days.length, bw = (pw / n) * 0.62;
   const top = Math.max(...days.map((d) => d.total), 1);
   const step = [1e4, 1e5, 1e6, 5e6, 1e7, 2.5e7, 5e7, 1e8, 2.5e8, 5e8, 1e9].find((s) => s * 4 >= top) ?? 1e9;
@@ -175,7 +177,7 @@ function Seg({ value, options, onChange, label }) {
 const Skeleton = ({ h }) => <Hold className={`block w-full ${h}`} />;
 // The tokens card's body while its read is out, in the body's own shape: the total's line, the chart at
 // its proportions and the legend's line.
-const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="aspect-[636/230] w-full" /><Hold className="h-4 w-80" /></>;
+const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="w-full" style={{ aspectRatio: `${CHART_W} / ${CHART_H}` }} /><Hold className="h-4 w-80" /></>;
 // A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
 const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
@@ -293,20 +295,22 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Each repo's batch budget and how much of it its current batch has used, toned as the usage meters
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
-// Until the costs are read, a budget row's place is held for each of `repos`, the repos the snapshot names.
-export function Budgets({ read, retry, repos = [] }) {
+// Until the costs are read, a row's place is held for each of the `held` repos the snapshot names.
+// Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is.
+const BUDGET_ROW = 'min-h-[calc(1lh+0.625rem)]';
+export function Budgets({ read, retry, held = 0 }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
       <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
-        {!read ? (repos.length ? repos.map((r) => <Hold key={r.slug} className="h-[calc(1lh+0.625rem)] w-full" />) : <Skeleton h="h-16" />)
+        {!read ? (held ? Array.from({ length: held }, (_, i) => <Hold key={i} className={`${BUDGET_ROW} w-full`} />) : <Skeleton h="h-16" />)
           : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {
-                if (b.error) return <p key={b.slug} data-budget={b.name} className="m-0"><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
-                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className="m-0"><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
+                if (b.error) return <p key={b.slug} data-budget={b.name} className={`m-0 ${BUDGET_ROW}`}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
+                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className={`m-0 ${BUDGET_ROW}`}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
                 const tone = level(b.used, false).tone;
                 return (
                   <div key={b.slug} data-budget={b.name} className="flex flex-col gap-1">
@@ -327,7 +331,8 @@ export function Budgets({ read, retry, repos = [] }) {
 
 // The window's tickets by tokens, highest first; one with an unrecorded run reads unknown. A key opens
 // its ticket page only where the server found it in a batch (`open`), so an archived one never 404s.
-// Until the costs are read its place is held at TOP_ROWS rows, the most the server lists.
+// Its body is always as tall as TOP_ROWS rows of 2rem, the most the server lists, read or not and
+// however few it lists, so the cards under it stay put.
 const TOP_ROWS = 10;
 export function TopTickets({ read, repos, open }) {
   const top = read?.tokens?.top;
@@ -336,6 +341,7 @@ export function TopTickets({ read, repos, open }) {
   return (
     <section aria-labelledby="top-tickets" className="rounded-lg border border-border">
       <h2 id="top-tickets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Top tickets by tokens</h2>
+      <div data-top-body="" style={{ minHeight: `${TOP_ROWS * 2}rem` }}>
       {!read ? <div className="p-4" data-top-held=""><Hold className="w-full" style={{ height: `${TOP_ROWS * 2 - 2}rem` }} /></div>
         : !top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
         <table className="w-full text-[12.5px]">
@@ -353,6 +359,7 @@ export function TopTickets({ read, repos, open }) {
           </tbody>
         </table>
       )}
+      </div>
     </section>
   );
 }

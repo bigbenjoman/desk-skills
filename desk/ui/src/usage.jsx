@@ -6,7 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useRef, useState } from 'react';
-import { ResourceStamp } from './loading.jsx';
+import { repoCount, ResourceStamp } from './loading.jsx';
 import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
@@ -311,7 +311,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
       <div className="flex min-w-0 flex-col gap-4">
         <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
         <ByCaller read={callers} days={callersFor.current} retry={refreshCallers} />
-        <Budgets read={costs} retry={refreshCosts} repos={repos} />
+        <Budgets read={costs} retry={refreshCosts} held={repoCount(snapshot)} />
       </div>
     </div>
   );

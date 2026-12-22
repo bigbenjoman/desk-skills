@@ -299,8 +299,8 @@ function Tile({ w, log, now, open, get, held, stopped }) {
       <div className="-mt-1 text-xs text-muted-fg tabular-nums">
         {[since != null && `${took(now - since)} in stage`, start != null && `${took(now - start)} total`].filter(Boolean).join(' · ')}
       </div>
-      {/* Held at TLOG_LINES lines (18 px each, with the box's padding and border), so a log arriving moves no tile. */}
-      <div data-tlog="" className="flex min-h-[90px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
+      {/* Held at TLOG_LINES lines of 18 px, plus the box's 18 px of padding and border, so a log arriving moves no tile. */}
+      <div data-tlog="" style={{ minHeight: TLOG_LINES * 18 + 18 }} className="flex flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
           : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
       </div>
