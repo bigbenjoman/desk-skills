@@ -56,7 +56,7 @@ const baseCtx = (state, extra = {}) => {
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
     BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
-    models: { off: false, deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
+    models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     memHeld: () => null,
     sayWait: (cause, line) => rec.waits.push([cause, line]),

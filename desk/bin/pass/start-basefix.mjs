@@ -200,7 +200,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
     report.failed.push(`${key}: ${line}`);
   };
   ctx.attempts += 1;
-  const model = models.off ? '' : models[tierFor({ key })];
+  const model = models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
@@ -288,7 +288,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   }
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
-  const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? (models.off ? 'opus' : models[tierFor({ key })]);
+  const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }

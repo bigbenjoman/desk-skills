@@ -106,7 +106,7 @@ const report = renderReport({ rows: list, m, decision: noWorse(m), sources: [arc
 t('AC3 the report has the three measures for both rules', ['| Park rate | 1 of 4 (25%) | 2 of 4 (50%) |', '| Time to merge, median over the 2 ticket(s) both merge | 48.0 h | 48.0 h |', '| Escaped bugs (stopped-chasing findings in review-misses.jsonl) | 0 | 1 |'].every((l) => report.includes(l)), true);
 t('AC4 a report with escalations not replayed keeps the lever off and says why', report.includes('The progress-budget lever stays off: 5 escalation(s) the new rules make were not replayed and judged (run with --escalate). On the record so far the new rules are worse on park rate and escaped bugs.'), true);
 t('AC4 a worse report keeps the lever off and names the measure', renderReport({ rows: list, m, decision: { ok: false, worse: ['park rate', 'escaped bugs'] }, sources: [archive] }).includes('The progress-budget lever stays off: the new rules are worse on park rate and escaped bugs.'), true);
-t('AC2 an escalation not replayed says so', report.includes('- T-2 (PR #102) try 2: escalated: Fable at high effort with a Codex diagnosis — not replayed'), true);
+t('AC2 an escalation not replayed says so', report.includes('- T-2 (PR #102) try 2: escalated: Opus at high effort with a Codex diagnosis — not replayed'), true);
 
 // ---- AC4: turning the lever on in a repo's config ----
 const root = join(dir, 'config');
@@ -148,7 +148,8 @@ t('AC2 each replay is kept under the repo\'s id, and a later run reuses it witho
 const calls = [];
 const stub = (cmd, args) => {
   calls.push([cmd, ...args].join(' '));
-  if (cmd === 'claude' && args.includes('--model') && args[args.indexOf('--model') + 1] === 'opus') return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'OPEN: none', total_cost_usd: 0.5 }) };
+  // The judge and the worker both run on Opus; only the worker is given an effort.
+  if (cmd === 'claude' && args[args.indexOf('--model') + 1] === 'opus' && !args.includes('--effort')) return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'OPEN: none', total_cost_usd: 0.5 }) };
   if (cmd === 'claude') return { status: 0, stdout: JSON.stringify({ type: 'result', result: 'done', total_cost_usd: 2 }) };
   return { status: 0, stdout: 'a diagnosis', stderr: '' };
 };
@@ -157,7 +158,7 @@ const e = rows['T-2'].escalations[0];
 const got = runEscalation(rows['T-2'], e, '/repo', { run: stub, now: () => (clock += 60000) });
 t('AC2 a replayed Fable step made progress when the judge leaves nothing open', [got.ok, got.progress, got.cost], [true, true, 2.5]);
 t('AC2 it runs on a detached checkout of the recorded head, and is never pushed', [calls.some((c) => /^git worktree add --detach \S+ b2$/.test(c)), calls.some((c) => /\bgit push\b/.test(c) && !c.includes('disallowedTools')), calls.some((c) => c.startsWith('git worktree remove --force'))], [true, false, true]);
-t('AC2 its worker runs on Fable at high effort, git push and gh denied', calls.some((c) => c.startsWith('claude -p') && c.includes('--model fable --effort high') && c.includes('Bash(git push:*)') && c.includes('Bash(gh:*)')), true);
+t('AC2 its worker runs on Opus at high effort, git push and gh denied', calls.some((c) => c.startsWith('claude -p') && c.includes('--model opus --effort high') && c.includes('Bash(git push:*)') && c.includes('Bash(gh:*)')), true);
 t('AC2 the brief says push nothing', escalationBrief(rows['T-2'], e).includes('Push nothing, open no PR'), true);
 t('AC2 the judge is asked about each finding', judgePrompt(e, 'b2').includes(`F1: P1: ${F_A.text}`), true);
 t('AC2 the judge\'s reply is read', [openIds('x\nOPEN: F1, C2\n'), openIds('OPEN: none'), openIds('no line')], [['F1', 'C2'], [], null]);

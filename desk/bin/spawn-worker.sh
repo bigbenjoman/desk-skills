@@ -121,12 +121,8 @@ CODEX_PERM="$(desk_perm codex-review)"
 
 # The ticket's model (config §3b Worker models, chosen per ticket by pass.mjs). A worker always has
 # an explicit model: the session default may be Fable, which workers may not use.
-MODEL="${AUTOPILOT_MODEL:-opus}"
-case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
-  default|fable|fable\[*|claude-fable-*) MODEL=opus ;;
-esac
-MODEL_ARGS=()
-[ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
+MODEL="$(node "$BIN/worker-model.mjs" safe "${AUTOPILOT_MODEL:-}" </dev/null)"
+MODEL_ARGS=(--model "$MODEL")
 
 if [ -n "${AUTOPILOT_LOGIN_DIR+set}" ]; then
   if [ -n "$AUTOPILOT_LOGIN_DIR" ]; then export CLAUDE_CONFIG_DIR="$AUTOPILOT_LOGIN_DIR"; else unset CLAUDE_CONFIG_DIR; fi

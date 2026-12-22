@@ -550,19 +550,23 @@ function modeRefusal(out) {
 // environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
 // dropped: a session without it would run in whatever environment the login saved, which may hold
 // another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
-// true`, and is never made again without it.
+// true`, and is never made again without it. A start whose `flags` name no `--model` runs on Opus: the
+// login's own default may be Fable, which workers may not use, so a refusal of that `--model` returns too.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const pinned = [{ flag: '--model', value: 'opus' }, ...(environment ? [{ flag: '--environment', value: String(environment) }] : [])];
+  const envArg = environment ? [{ flag: '--environment', value: String(environment) }] : [];
   const modeArg = mode ? [{ flag: '--permission-mode', value: mode }] : [];
   let extra = flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) }));
+  const modelArg = extra.some((x) => x.flag === '--model') ? [] : [{ flag: '--model', value: 'opus' }];
+  const pinned = [...modelArg, ...envArg];
   const refused = [];
   const withRefused = (x) => (refused.length ? { ...x, refused } : x);
   let first = null;
   for (;;) {
     const [got, no, modeLine] = startCloudOnce(prompt, { claude, name, extra: [...pinned, ...extra, ...modeArg], platform, timeout, env, cwd });
     if (!no) return withRefused(got);
-    if (pinned.some((p) => [p.flag, p.value].some((w) => String(got.error).includes(w)))) return { ...withRefused(got), environmentRefused: true };
+    if (envArg.length && [envArg[0].flag, envArg[0].value].some((w) => String(got.error).includes(w))) return { ...withRefused(got), environmentRefused: true };
+    if (modelArg.length && String(got.error).includes('--model')) return withRefused(got);
     if (mode && modeLine) return withRefused({ error: `claude --cloud refused --permission-mode ${mode}: ${modeLine}`, modeRefused: true });
     first ??= got;
     if (!extra.length) return first;

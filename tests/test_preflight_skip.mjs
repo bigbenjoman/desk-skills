@@ -160,7 +160,8 @@ t('a status field that is not who is signed in changes nothing', ran(preflight()
 say('account', '{"loggedIn":true,"email":"a@example.com"}');
 whenChanged('desk commit', () => installed({ commit: 'c2', dirty: false, at: 'x' }), () => installed({ commit: 'c1', dirty: false, at: 'x' }));
 whenChanged('dirty install', () => installed({ commit: 'c1', dirty: true, at: 'later' }), () => installed({ commit: 'c1', dirty: false, at: 'x' }));
-whenChanged('model', () => {}, () => {}, { AUTOPILOT_MODEL: 'opus' });
+whenChanged('model', () => {}, () => {}, { AUTOPILOT_MODEL: 'sonnet' });
+t('a start naming no model, or Fable, is the Opus start it runs as, so it skips', ['opus', 'fable', 'claude-fable-1'].map((m) => ran(preflight({ AUTOPILOT_MODEL: m }))), [SKIPPED, SKIPPED, SKIPPED]);
 whenChanged('finder model', () => {}, () => {}, { AUTOPILOT_FINDER_MODEL: 'opus' });
 whenChanged('text model', () => {}, () => {}, { AUTOPILOT_TEXT_MODEL: 'opus' });
 whenChanged('tool list', () => {}, () => {}, { AUTOPILOT_DEFAULT_TOOLS: '1' });
@@ -410,7 +411,7 @@ say('reply', result(GOOD));
   const recs = readdirSync(join(T, 'state', 'preflight')).filter((n) => n.endsWith('.inputs.json')).map((n) => JSON.parse(readFileSync(join(T, 'state', 'preflight', n), 'utf8')));
   t('DS-1441 the bench\'s record names the model the checks ran on', recs.some((x) => x.model === 'haiku'), true);
   r = haikuRun({ AUTOPILOT_MODEL: '' });
-  t('DS-1441 AC1 on the session default the worker-model call passes no --model', [r.status, r.calls.length, /--model/.test(r.calls[1] ?? 'x'), /^ {2}MODEL +default +ok$/m.test(r.out)], [0, 2, false, true]);
+  t('DS-1441 AC1 with no model named the worker-model call runs on Opus', [r.status, r.calls.length, /--model opus( |$)/.test(r.calls[1] ?? ''), /^ {2}MODEL +opus +ok$/m.test(r.out)], [0, 2, true, true]);
   // The worker's own model cannot start: its call fails the preflight, naming it.
   say('reject-model', 'opus');
   r = haikuRun();

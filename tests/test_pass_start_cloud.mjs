@@ -157,9 +157,9 @@ calls();
     review: null, desk: DESK, env: OWN_ENV, needs: ticketNeeds(null), setup: cloudSetupRows(), shots: shotsRef('task/K-1-x', started), handoff: null });
   const started1 = calls();
   t('AC2 DS-1480 AC1 one session request: the ticket\'s prompt, named, in the repo\'s own environment, in Auto, and no follow-up sent', j(started1),
-    j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--environment', 'env_01Widgets', '--permission-mode', 'auto']]));
-  t('DS-1444 AC6 a pass at Worker location cloud starts no smoke session: no smoke prompt, probe ref, --model or --effort',
-    started1.flat().some((a) => a.includes('Smoke-test this cloud environment') || a.includes('refs/desk-usage/') || a === '--model' || a === '--effort'), false);
+    j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--model', 'opus', '--environment', 'env_01Widgets', '--permission-mode', 'auto']]));
+  t('DS-1444 AC6 a pass at Worker location cloud starts no smoke session: no smoke prompt, probe ref or --effort',
+    started1.flat().some((a) => a.includes('Smoke-test this cloud environment') || a.includes('refs/desk-usage/') || a === '--effort'), false);
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-1 in a cloud session on ada@example.com (login main): ${URL}`]));
   t('AC2 it counts as a cloud session started, running in the cloud', `${ctx.cloudSpawned} ${ctx.runningKeys.has('K-1')} ${ctx.cloudKeys.has('K-1')} ${rec.acted}`, '1 true true K-1');
   t('DS-1831 AC4 a cloud start records one launch line, its effective model unobserved', j(launchLines(state, 'K-1').map((l) => [l.path, l.kind, l.outcome, l.session, l.effective_model, l.fallback])),
@@ -334,7 +334,7 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   const sentAt = JSON.parse(rec.running[0][1][1].slice('cloud='.length)).fix.sent_at;
   const relay = relayFor({ brief: '', notesTxt: '', key: 'K-2', relayed: null, now: sentAt });
   t('AC3 one follow-up to the session, the try\'s message', j(calls()),
-    j([['-p', cloudFixMsg({ pr: 12, branch: 'task/K-2-x', fix, rules: RULES, relay, lease: null, claim: null, desk: DESK }), '--cloud', SESSION, '--output-format', 'json']]));
+    j([['-p', cloudFixMsg({ pr: 12, branch: 'task/K-2-x', fix, rules: RULES, relay, lease: null, claim: null, desk: DESK }), '--cloud', SESSION, '--model', 'opus', '--output-format', 'json']]));
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-2: ${tryLabel(fix)} on PR #12 sent to its cloud session ${URL} on login main`]));
   t('AC3 it counts as running in the cloud', `${ctx.runningKeys.has('K-2')} ${ctx.cloudKeys.has('K-2')} ${rec.acted}`, 'true true K-2');
 }

@@ -231,7 +231,9 @@ export function parseBudget(raw, label) {
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
-/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
+// The family of a model a worker is asked to run on, an alias or a full name, or null for any other.
+export const workerFamily = (model) => /(?:^|[-/])(fable|opus|sonnet)(?:$|[-[.:])/i.exec(model ?? '')?.[1].toLowerCase() ?? null;
+/** @returns {{ standard: string, high: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);
@@ -245,7 +247,7 @@ export function parseWorkerModels(raw) {
     && keys.filter((k) => !EXTRA_MODELS.includes(k)).sort().join() === want.join();
   if (!ok) throw bad('');
   const m = Object.fromEntries(pairs);
-  if (Object.values(m).some((model) => /(?:^|[-/])fable(?:$|[-[.:])/i.test(model))) throw bad('workers may not use Fable; ');
+  if (Object.values(m).some((model) => workerFamily(model) === 'fable')) throw bad('workers may not use Fable; ');
   if (m.finder && !ALIAS.test(m.finder)) throw bad(`the finder model \`${m.finder}\` is not an alias the Agent tool takes (\`sonnet\`, \`haiku\`); `);
   return { ...(off ? { standard: 'opus', high: 'opus' } : { standard: m.standard === 'default' ? 'opus' : m.standard, high: m.high === 'default' ? 'opus' : m.high }),
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };

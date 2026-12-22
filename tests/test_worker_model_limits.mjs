@@ -2,7 +2,8 @@
 // layer: L1
 import assert from 'node:assert/strict';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
-import { modelFamily, rememberModelLimit, resumeOnModel, safeWorkerModel, workerModel } from '../desk/bin/worker-model.mjs';
+import { workerFamily } from '../desk/bin/config-schema.mjs';
+import { rememberModelLimit, resumeOnModel, safeWorkerModel, workerModel } from '../desk/bin/worker-model.mjs';
 import { preflight, preflightHitLimit } from '../desk/bin/pass/start-login.mjs';
 
 const now = Date.parse('2026-12-22T01:00:00Z');
@@ -32,7 +33,7 @@ window.rate_limit_info.unifiedWindows.five_hour.status = 'rejected';
 assert.equal(usageLimit(log(window)).last.type, 'seven_day_overage_included');
 
 for (const model of [null, '', 'default', 'fable', 'Fable', 'claude-fable-5-2', 'fable[1m]']) assert.equal(safeWorkerModel(model), 'opus');
-assert.equal(modelFamily('claude-opus-5-5[1m]'), 'opus');
+assert.equal(workerFamily('claude-opus-5-5[1m]'), 'opus');
 const writes = [];
 const ctx = { modelLimits: [], q: (...args) => writes.push(args) };
 rememberModelLimit(ctx, fable, login);
@@ -83,6 +84,9 @@ const unknownReset = { modelLimits: [] };
 rememberModelLimit(unknownReset, { type: 'seven_day_opus', resetsAt: null }, login);
 assert.equal(workerModel('opus', unknownReset.modelLimits, login), 'sonnet');
 assert.equal(workerModel('opus', unknownReset.modelLimits, login, Date.now() + 301_000), 'opus');
+const knownReset = { modelLimits: [{ type: 'seven_day_opus', resetsAt: reset, login_dir: login.dir }] };
+rememberModelLimit(knownReset, { type: 'seven_day_opus', resetsAt: null }, login);
+assert.equal(knownReset.modelLimits[0].resetsAt, reset);
 const codexEnv = { AUTOPILOT_CODEX_HOME: '/codex', AUTOPILOT_MODEL: '' };
 assert.equal(preflight(preCtx, 'DS-1856', '/wt', codexEnv).failure, null);
 assert.equal(codexEnv.AUTOPILOT_MODEL, '');

@@ -2296,11 +2296,11 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // AC2: a review-finding or red-check try with no progress is followed by one Fable try.
   const fCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx());
   t('issue-1924 AC2 a red-check try with no progress is followed by a Fable try at high effort', `${fCheck?.call} ${fCheck?.fix.escalate} ${fCheck?.fix.model} ${fCheck?.fix.effort} ${fCheck?.fix.try}/${fCheck?.fix.of}`, `requeue fable ${ESCALATE_MODEL} ${ESCALATE_EFFORT} 2/6`);
-  t('issue-1924 AC2 the model is the fable alias, at high effort', `${ESCALATE_MODEL} ${ESCALATE_EFFORT}`, 'fable high');
+  t('issue-1924 AC2 the model is the opus alias, at high effort', `${ESCALATE_MODEL} ${ESCALATE_EFFORT}`, 'opus high');
   const fSame = fixCall(tk({ ...ON, fix_tries: [chk(HEAD, ['tests', 'lint'])] }), stillRed, cx());
   t('issue-1924 AC2 even at the head the stalled try left', fSame?.fix.escalate, 'fable');
   const fReview = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
-  t('issue-1924 AC2 a review-finding try with no progress is followed by a Fable try', `${fReview?.call} ${fReview?.fix.kind} ${fReview?.fix.escalate} ${fReview?.fix.model}`, 'requeue review fable fable');
+  t('issue-1924 AC2 a review-finding try with no progress is followed by a Fable try', `${fReview?.call} ${fReview?.fix.kind} ${fReview?.fix.escalate} ${fReview?.fix.model}`, 'requeue review fable opus');
   const sameHead = reviewFix(tk({ ...ON, fix_tries: [rv(HEAD, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
   t('issue-1924 AC2 a review-finding try that pushed nothing is escalated too, not parked on its finding\'s head', `${sameHead?.call} ${sameHead?.fix?.escalate}`, 'requeue fable');
   const dReview = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['lint'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
@@ -2312,7 +2312,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const dx = { ...fReview.fix, diagnosis: { text: '`cartTotal` sums before filtering empties.\nFix the reducer, not the caller.' } };
   const fb = fixBrief(tk({ fix: dx }));
   t('issue-1924 AC2 the Fable brief carries the Codex diagnosis, quoted', fb.includes('> `cartTotal` sums before filtering empties.\n> Fix the reducer, not the caller.'), true);
-  t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the fable model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
+  t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the opus model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
   t('issue-1924 AC2 a diagnosis that failed is said, with why', fixBrief(tk({ fix: { ...fCheck.fix, diagnosis: { why: 'codex did not start' } } })).includes('gave none (codex did not start)'), true);
   const prompt = diagnosisPrompt({ ...fReview.fix, base: 'epic/x' });
   t('issue-1924 AC2 the Codex prompt is diagnose-only, over the finding and the diff', ['Diagnose only: change no file', 'git diff $(git merge-base origin/epic/x HEAD) HEAD', 'The review findings an earlier fix try did not clear:\n- P1: ', '`src/cart.ts:40` `cartTotal` returns NaN'].every((x) => prompt.includes(x)), true);
@@ -2448,7 +2448,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const done3 = [...fabled, chk(HEAD, ['tests', 'lint'], { escalate: 'clean' })];
   const parked = fixCall(tk({ ...ON, fix_tries: done3 }), stillRed, cx());
   t('issue-1924 AC3 a clean rebuild with no progress parks: no step is left', `${parked?.call} ${parked?.why.includes('fix try 3 (escalated: clean rebuild from the ticket) made no progress, and no escalation step is left')}`, 'stuck true');
-  t('issue-1924 AC4 the park report names every step', ['try 2 (checks at cccccccccccc, escalated: Fable at high effort with a Codex diagnosis)', 'try 3 (checks at ' + HEAD.slice(0, 12) + ', escalated: clean rebuild from the ticket)'].every((x) => parked?.why.includes(x)), true);
+  t('issue-1924 AC4 the park report names every step', ['try 2 (checks at cccccccccccc, escalated: Opus at high effort with a Codex diagnosis)', 'try 3 (checks at ' + HEAD.slice(0, 12) + ', escalated: clean rebuild from the ticket)'].every((x) => parked?.why.includes(x)), true);
   t('issue-1924 AC3 each step is made once: a later stall after both goes to the person', escalationStep([...done3.slice(0, 2), chk(C, ['tests', 'lint', 'e2e'], { escalate: 'clean' }), chk(HEAD, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), null);
   t('issue-1924 AC3 a later stall after a Fable try that made progress takes the clean rebuild', escalationStep([chk(B, ['tests', 'lint', 'e2e'], { escalate: 'fable' }), chk(C, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), 'clean');
   // AC4: each step counts toward the ceiling of 6, and is named in the pass output.
@@ -2458,8 +2458,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 escalation tries count toward the ceiling: at 6 no step is made', `${ceil?.call} ${ceil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
   const cCeil = conflictFix(tk({ ...ON, fix_tries: [...five, { try: 6, head: HEAD, kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
   t('issue-1924 AC4 a conflict at the ceiling gets no rebuild', `${cCeil?.call} ${cCeil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
-  t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Fable at high effort with a Codex diagnosis)');
-  t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Fable at high effort with a Codex diagnosis; red: '), true);
+  t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Opus at high effort with a Codex diagnosis)');
+  t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Opus at high effort with a Codex diagnosis; red: '), true);
   t('issue-1924 AC1 the pass lands a finished rebuild try with that push, before it marks the try finished', [/'fix-finished': \(a\) => \{\n\s+const t = qNow\.tickets\[a\.key\];\n[^\n]*\n\s+if \(landRebuild\(t\)\) return;/,/const p = rebuildPush\(t\);/, /landingRefusal\(f, \{ perm: \(k\) => E\.permission\(k\)/, /const slot = previewSlot\(t, t\.branch\);/, /const push = git\(p\.push\);/, /keepSlot\(slot, f\.pr\)/, /freeSlot\(slot\)/, /const git = \(args\) => shOut\('git'/].every((r) => r.test(readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8'))), true);
   // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
   const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
@@ -2467,10 +2467,10 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // AC4: a park the budget does not make itself still names every step made, once one is.
   const afterSteps = [chk(B, ['tests'], { escalate: 'fable' })];
   const capPark = conflictFix(tk({ ...ON, fix_tries: [...afterSteps.slice(0, 1), { try: 2, head: C, kind: 'conflict' }, { try: 3, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
-  t('issue-1924 AC4 a conflict parked on its own caps names the earlier Fable try', `${capPark?.call} ${capPark?.why.includes('progress budget: the tries so far [try 1 (checks at bbbbbbbbbbbb, escalated: Fable at high effort with a Codex diagnosis)')}`, 'stuck true');
+  t('issue-1924 AC4 a conflict parked on its own caps names the earlier Fable try', `${capPark?.call} ${capPark?.why.includes('progress budget: the tries so far [try 1 (checks at bbbbbbbbbbbb, escalated: Opus at high effort with a Codex diagnosis)')}`, 'stuck true');
   t('issue-1924 AC4 with no step made, the conflict park reads as before', conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: C, kind: 'conflict' }, { try: 2, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null })?.why.includes('progress budget'), false);
   const itemPark = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10], { escalate: 'fable' }), rv(HEAD, [{ sev: 'P1', text: '- **P1** `src/cart.ts:40` `cartTotal` returns NaN for an empty cart' }], { escalate: 'clean' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
-  t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Fable at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
+  t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Opus at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
   t('issue-1924 the try\'s record keeps its step', `${fixTryQuote(fCheck.fix).escalate} ${fixTryQuote(cOn.fix).escalate} ${'escalate' in fixTryQuote(progressing.fix)}`, 'fable rebuild false');
 }
 

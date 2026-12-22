@@ -951,7 +951,7 @@ export function* decideUsageLimit(s) {
   // and a worker there never moves. While that login is held nothing moves onto it, as a fresh session
   // there could not run: each worker waits on its own login, as before.
   const stored = s.stored;
-  const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.model ? `seven_day_${stored.model.toLowerCase()}` : stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
+  const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
   const modelLimits = [...(s.modelLimits ?? []), ...[...(pre ? [pre] : []), ...running].filter((h) => modelOnly(h.limit)).map((h) => ({ ...h.limit, login_dir: h.login?.dir }))];
   const nextModel = (model, login) => workerModel(model, modelLimits, login, s.now);
   let holding = null;

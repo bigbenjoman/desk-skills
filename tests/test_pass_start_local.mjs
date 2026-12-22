@@ -131,7 +131,7 @@ const spawnCtx = (state, extra = {}) => {
     DEFAULT_BRANCH: 'main', GH_REPO: 'o/r',
     E: { configValue: (k) => (k === 'dev-port' ? '3200' : null), ticketKind: () => ({ kind: 'jira' }), uuid: () => 'sid-new', rotateRound: () => {} },
     RESUME: { limit: 2 },
-    models: { finder: null, text: null, off: false, deep: 'opus' },
+    models: { finder: null, text: null, standard: 'sonnet', high: 'opus', deep: 'opus' },
     report: { parked: [], paused: [], spawned: [], stalled: [] },
     q: (...args) => { rec.q.push(args); return true; },
     recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
@@ -190,7 +190,7 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
 }
 
-// DS-1856: a session paused on Fable resumes on Opus without changing its session or login.
+// A session paused on Fable resumes on Opus without changing its session or login.
 {
   const { state, wt } = dirs();
   const loginDir = join(T, 'login');
@@ -321,7 +321,7 @@ const spawnCtx = (state, extra = {}) => {
   mkdirSync(loginDir, { recursive: true });
   const asked = [];
   const extra = {
-    models: { finder: null, text: 'haiku', off: false, deep: 'opus' },
+    models: { finder: null, text: 'haiku', standard: 'sonnet', high: 'opus', deep: 'opus' },
     textModel: (tk, tierBase) => (tk.arm ? { env: { AUTOPILOT_MODEL: tk.arm, AUTOPILOT_EFFORT: 'high' }, base: 'haiku', text: tk.arm } : null),
     preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
     loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },

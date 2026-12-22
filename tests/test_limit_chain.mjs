@@ -91,7 +91,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('pacing is not a limit: with no Claude hold nothing moves', j([paced.chain, paced.line]), j([null, null]));
   const go = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: w, prev: EMPTY_PREV, now: NOW });
   t('AC1 at a Claude limit new coding work goes to Go', j([go.chain?.vendor, go.state.active, go.state.since, go.state.claude_back_at]), j(['go', 'go', new Date(NOW).toISOString(), new Date(claude.resetsAt * 1000).toISOString()]));
-  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at its usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
+  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at the 5-hour usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
   const again = decideChain({ applies: true, fallback: on(['go']), claude, walk: w, prev: { ...go.state }, now: NOW + 60_000 });
   t('AC8 no line while it stays, and since is kept', j([again.line, again.state.since]), j([null, go.state.since]));
   const back = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: null, prev: go.state, now: NOW });

@@ -2957,7 +2957,7 @@ runSteps({
   name: 'usage limit',
   snapshot: () => {
     const { tickets, usage_hold: stored = null } = queue();
-    if (stored) WM.rememberModelLimit(CTX, { type: stored.model ? `seven_day_${stored.model.toLowerCase()}` : stored.type, resetsAt: stored.resets_at }, storedHoldLogin(stored, REPO_LOGIN));
+    if (stored) WM.rememberModelLimit(CTX, { type: stored.type, resetsAt: stored.resets_at }, storedHoldLogin(stored, REPO_LOGIN));
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
@@ -5397,9 +5397,9 @@ try {
   BUDGET = E.batchBudgetOf(fresh);
 } catch (e) { BUDGET = { error: e.message }; }
 
-// Config §3b "Worker models": each worker runs on its ticket's tier, or on the session default
-// when the row is `default`. A malformed row holds every spawn, the way a malformed budget does.
-let models = { off: true };
+// Config §3b "Worker models": each worker runs on its ticket's tier, Opus for both when the
+// row is `default`. A malformed row holds every spawn, the way a malformed budget does.
+let models = E.parseWorkerModels('default');
 let modelsBad = null;
 try { models = E.workerModels(); } catch (e) { modelsBad = e.message; }
 // §3b "Check-in times": when the digest goes out. A row that does not read holds spawns, since the

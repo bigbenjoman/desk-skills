@@ -14,8 +14,8 @@ import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
-import { limitModel, limitName } from '../usage-limit.mjs';
-import { modelFamily, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
+import { limitName } from '../usage-limit.mjs';
+import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -220,7 +220,7 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const login = Object.hasOwn(workerEnv, 'AUTOPILOT_LOGIN_DIR') ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR || join(homedir(), '.claude') } : ctx.ownLogin;
   const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
   if (!model) return { failure: 'all allowed worker models are at their weekly limits', limit: true,
-    limitDetails: ctx.modelLimits.find((l) => limitModel(l.type) === modelFamily(workerEnv.AUTOPILOT_MODEL) && (!l.login_dir || l.login_dir === login?.dir) && (l.resetsAt == null || l.resetsAt * 1000 > Date.now())),
+    limitDetails: modelCap(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login),
     cost: { usd: null, turns: null, skipped: true } };
   workerEnv.AUTOPILOT_MODEL = model;
   const pre = preflightOnce(ctx, key, wt, workerEnv, drawnFinder);

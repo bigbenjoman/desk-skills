@@ -415,6 +415,11 @@ const refusesEnv = fake('claude-no-env', `printf x >> "${join(S, 'env-starts.txt
 rmSync(join(S, 'env-starts.txt'), { force: true });
 const envNo = startCloud(prompt, { claude: refusesEnv, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
 t('DS-1480 a start whose --environment is refused returns the refusal, marked, after one start', `${envNo.error} ${envNo.environmentRefused} ${!!envNo.session} ${readFileSync(join(S, 'env-starts.txt'), 'utf8')}`, 'Error: environment env_01W not found (exit 1) true false x');
+// A worker's start is never made again without its model: the login's own default may be Fable.
+const refusesModel = fake('claude-no-model', `printf x >> "${join(S, 'model-starts.txt')}"\nfor a in "$@"; do [ "$a" = --model ] && { echo "error: unknown option '--model'" >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+rmSync(join(S, 'model-starts.txt'), { force: true });
+const modelNo = startCloud(prompt, { claude: refusesModel, mode: 'auto', environment: 'env_01W', flags: [['--effort', 'high']], timeout: 30_000 });
+t('a start whose own --model is refused returns the refusal after one start, not read as the environment\'s', `${modelNo.session ?? null} ${modelNo.environmentRefused} ${modelNo.error.includes("'--model'")} ${readFileSync(join(S, 'model-starts.txt'), 'utf8')}`, 'null undefined true x');
 const envKept = fake('claude-env-kept', `printf x >> "${join(S, 'env-kept.txt')}"\nhas_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; done\nfor a in "$@"; do [ "$a" = --permission-mode ] && { echo "Error: Auto mode is not available for this account. env=$has_env" >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 rmSync(join(S, 'env-kept.txt'), { force: true });
 const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
