@@ -6,9 +6,8 @@
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
 # merges onto that batch's base, a red base holds only its own batch, one PR list (a page at a time) serves a sweep,
-# a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
-# into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
-# under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
+# a sweep's lines are not said again on the next, and TERM lets every lock go. PRs no ticket owns and a
+# failing PR list are in test_merge_driver_repo_features.sh.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=merge_driver_repo_setup.sh
@@ -34,14 +33,12 @@ check "AC3: the PRs into main and feat/x merge, each onto its own base, while fe
 check "AC2: a merge in any batch pauses 30s" '[ "$(cat "$T/sleeps")" = 30 ]'
 check "one gh pr list in that sweep too" '[ "$(lists)" = 1 ]'
 check "a merge is recorded in its own batch's queue" '[ "$(jq -r ".tickets[\"T-2\"].merged_at" "$XQ")" != null ] && [ "$(jq -r ".tickets[\"T-1\"].merged_at" "$SQ")" != null ]'
-printf '{"tip":"%s","commits":{"%s":{"parent":null,"runs":[["test","completed","success"]]}}}\n' "$G" "$G" > "$T/base.json"
+bases_green
 sweep; sweep
 check "AC2: once feat/y is green, its PR merges onto feat/y" 'grep -qx "203 feat/y $SHA3" "$T/merges.log"'
 
 # ---- a sweep's lines are said once across sweeps, and every sweep reads the PRs once ------------
-SHA4=4444444444444444444444444444444444444444
-node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p["204"] = { head: "fix/T-4", base: "feat/x", sha: process.argv[2], state: "open", draft: false, checks: [["test", "PENDING"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json" "$SHA4"
-DESK_BATCH=X-1 node "$B/queue.mjs" add T-4 Task A >/dev/null 2>&1; DESK_BATCH=X-1 node "$B/queue.mjs" set T-4 branch=fix/T-4 state=running >/dev/null 2>&1
+add204
 echo 1 > "$T/sleep.pass"
 sweep
 check "two sweeps in one run read the PRs once each" '[ "$(lists)" = 2 ] && [ "$(wc -l < "$T/sleeps" | tr -d " ")" = 2 ]'

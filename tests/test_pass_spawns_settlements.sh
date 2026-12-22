@@ -3,13 +3,9 @@
 # runs: tests/test_pass_spawns_recovery.sh
 # layer: L3
 # budget: 550 DS-1857 (43 of 86 pass launch sites times the unsplit 663 CPU s CI p90, plus 20% and fixture allowance)
-# pass.mjs deciding what starts and what it settles itself: a spawn whose state=running write the queue
-# refuses, a deep test lock queue and the person using this computer (DS-662, issue-1587), one queue write
-# a pass (DS-757), a kept worktree in use and the last worker's unpushed commits, DS-397's routine
-# recoveries and red-base repairs, DS-431's read-only repo clones, issue links, base drift, post-merge
-# follow-on steps, pass metrics, priority holds and sweeps. The third of five parts of the old
-# tests/test_pass_spawns.sh, which keeps the opening sections; the others are
-# tests/test_pass_spawns_cloud.sh, tests/test_pass_spawns_files.sh and tests/test_pass_spawns_screenshots.sh.
+# The rest of tests/test_pass_spawns_recovery.sh, what pass.mjs settles itself: routine recoveries and
+# red-base repairs, a Codex worker's parked patch, the clones behind §4 Worker read-only repos, issue
+# links a worker asks for, base drift, post-merge follow-on steps, pass metrics, priority holds and sweeps.
 # Runs the real pass.mjs, queue.mjs, harvest.mjs, batch-state.mjs, briefing.mjs and answer.mjs with stub
 # claude, gh, desk-jira, setup-worktree and spawn-worker (tests/pass_setup.sh, via
 # tests/pass_spawns_setup.sh). Scratch HOME only.

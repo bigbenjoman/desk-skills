@@ -60,4 +60,12 @@ lists(){ grep -c "^pr list" "$T/gh.log"; }
 RL="$SS/merge-driver/repo.lock.d"
 locks(){ for d in "$RL" "$SS/merge-driver.lock.d" "$XS/merge-driver.lock.d" "$YS/merge-driver.lock.d"; do cat "$d/pid" 2>/dev/null || echo -; done | paste -sd' ' -; }
 
+# Every base green, its newest run of the required check passed.
+bases_green(){ printf '{"tip":"%s","commits":{"%s":{"parent":null,"runs":[["test","completed","success"]]}}}\n' "$G" "$G" > "$T/base.json"; }
+# PR 204 into feat/x, its check pending, and its ticket T-4 in X-1's queue.
+SHA4=4444444444444444444444444444444444444444
+add204(){
+  node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p["204"] = { head: "fix/T-4", base: "feat/x", sha: process.argv[2], state: "open", draft: false, checks: [["test", "PENDING"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json" "$SHA4"
+  DESK_BATCH=X-1 node "$B/queue.mjs" add T-4 Task A >/dev/null 2>&1; DESK_BATCH=X-1 node "$B/queue.mjs" set T-4 branch=fix/T-4 state=running >/dev/null 2>&1
+}
 checks204(){ node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p["204"].checks = [["test", process.argv[2]]]; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json" "$1"; }

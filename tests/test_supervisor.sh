@@ -3,11 +3,12 @@
 # layer: L2
 # budget: 600 DS-1857 (193 of 308 tick launch sites times the unsplit 774 CPU s CI p90, plus 20% and fixture allowance)
 # supervisor.mjs with a fake pass.mjs, a fake merge driver, a fake launchctl and a fake osascript, as
-# on macOS (DESK_PLATFORM=darwin), then a fake systemctl and a fake notify-send, as on Linux:
+# on macOS (DESK_PLATFORM=darwin), over one batch (supervisor_setup.sh):
 # install writes a RunAtLoad agent with the interval, a tick runs one pass for a handed-over batch and
 # logs its report, starts one merge driver while tickets are still to merge, skips while a pass runs,
-# notifies once per new set of items, passes on only the approvals recorded with the batch, runs
-# nothing for an idle batch until it changes, and uninstall removes the agent. Scratch HOME only.
+# notifies once per new set of items, passes on only the approvals recorded with the batch, and runs
+# nothing for an idle batch until it changes. Rounds over several batches, uninstall and systemd are in
+# test_supervisor_batches.sh. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=supervisor_setup.sh
@@ -333,7 +334,6 @@ check "the recorded approvals are passed on" '[ "$(cat "$T/pass.calls")" = "1 1"
 config yes yes; queue true '{}' "$RUNNING"
 
 # ---- DS-872: a config row today's readers refuse stops the tick before the pass ---------------------
-EVIDENCE_BAD='| Evidence workflow | `none` `pr-evidence.yml` |'
 SECTION4="$EVIDENCE_BAD"; config yes yes; verdict "$NOTHING"
 calls=$(count "$T/pass.calls"); n=$(started); notified=$(count "$T/notify.calls")
 out=$(tick); rc=$?
@@ -664,7 +664,6 @@ queue true '{}' "$DONE" b1216b
 # ---- DS-1469: an idle batch owning a design ref wakes for the repo's daily design ref sweep ---------
 # Only a pass sweeps, and its sweep deletes the ref on origin (design-refs.mjs). The repo's refs are read
 # as last fetched; design-refs.jsonl's scan line says when the sweep last ran.
-G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
 $G init -q
 # design_ref <name> <ticket>: a design ref whose source.json lists that ticket.
 design_ref(){
@@ -835,9 +834,7 @@ held(){ cat "$T/state/merge-driver.lock.d/pid" 2>/dev/null; }
 # A driver an earlier tick left, detached, that runs from the older release old0 while installed.json
 # names new1: it writes its lock's version itself. It waits for the driver's sleep (or, mid-loop,
 # tail): the node writing its version has finished by then.
-OLDREL="$DESK_HOME/releases/old0"; mkdir -p "$OLDREL/bin"; printf '{"commit":"old0","release":"old0"}\n' > "$OLDREL/release.json"
-cp "$T/bin/merge-driver.sh" "$T/bin/installed.mjs" "$OLDREL/bin/"
-link_bin "$T/bin" "$OLDREL/bin"
+old_release
 olddriver(){
   kid='sleep'; [ -f "$T/busy" ] && kid='tail'
   echo loop > "$T/driver.mode"; rm -rf "$T/state/merge-driver.lock.d"

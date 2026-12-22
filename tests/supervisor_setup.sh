@@ -21,6 +21,8 @@ check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+
 # config <autopilot-workers> <autopilot-merge> [<running on WSL?>, default no, so a WSL host reads as plain Linux]
 # $SECTION3B and $SECTION4, where set, are a §3b and a §4 table's rows, written after §3.
 SECTION3B=""; SECTION4=""
+# A §4 row today's readers refuse.
+EVIDENCE_BAD='| Evidence workflow | `none` `pr-evidence.yml` |'
 config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widgets/config.md" <<EOF
 ## 0. Repo
 | Field | Value |
@@ -179,3 +181,8 @@ ticked_next(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.
 drv(){ node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).driver ?? {}; console.log(s[process.argv[2]])' "$T/state/supervisor.json" "$1"; }
 backdate(){ node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); s.idle_at = new Date(Date.parse(s.idle_at) - Number(process.argv[2]) * 1000).toISOString(); fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json" "$1"; }
 PL="$HOME/Library/LaunchAgents/com.desk-skills.supervisor.acme__widgets.plist"
+G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
+# The older release old0, which a driver on old code runs from.
+OLDREL="$DESK_HOME/releases/old0"
+old_release(){ mkdir -p "$OLDREL/bin"; printf '{"commit":"old0","release":"old0"}\n' > "$OLDREL/release.json"
+  cp "$T/bin/merge-driver.sh" "$T/bin/installed.mjs" "$OLDREL/bin/"; link_bin "$T/bin" "$OLDREL/bin"; }

@@ -3,12 +3,10 @@
 # runs: tests/test_supervisor.sh
 # layer: L2
 # budget: 600 DS-1857 (115 of 308 tick launch sites, weighted for up to three batches per tick, times the unsplit 774 CPU s CI p90 plus 20%)
-# supervisor.mjs with a fake pass.mjs, a fake merge driver, a fake launchctl and a fake osascript, as
-# on macOS (DESK_PLATFORM=darwin), then a fake systemctl and a fake notify-send, as on Linux:
-# install writes a RunAtLoad agent with the interval, a tick runs one pass for a handed-over batch and
-# logs its report, starts one merge driver while tickets are still to merge, skips while a pass runs,
-# notifies once per new set of items, passes on only the approvals recorded with the batch, runs
-# nothing for an idle batch until it changes, and uninstall removes the agent. Scratch HOME only.
+# The rest of test_supervisor.sh, on the same fakes (supervisor_setup.sh): a tick runs every batch in the
+# repo, a worker's exit wakes only its own batch, a finished feature batch is archived, the log rotates,
+# the Mac is kept awake while work runs, and uninstall removes the agent; then a fake systemctl and
+# notify-send, as on Linux, and the checks a tick makes beside its passes. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=supervisor_setup.sh
@@ -16,10 +14,7 @@
 # The opening part leaves a 300-second agent on the installed release.
 mkdir -p "$DESK_HOME"; printf '{"commit":"new1"}\n' > "$DESK_HOME/installed.json"
 out=$(sup install --interval 300)
-G="git -C $T/repo -c user.name=t -c user.email=t@example.com"
-OLDREL="$DESK_HOME/releases/old0"; mkdir -p "$OLDREL/bin"; printf '{"commit":"old0","release":"old0"}\n' > "$OLDREL/release.json"
-cp "$T/bin/merge-driver.sh" "$T/bin/installed.mjs" "$OLDREL/bin/"
-link_bin "$T/bin" "$OLDREL/bin"
+old_release
 verdict "$NOTHING"
 # ---- DS-309: a tick runs every batch in the repo, each on its own base ---------------------------
 # No explicit queue or state here: the repo's own paths, the standing batch and batches/<name>/ under it.

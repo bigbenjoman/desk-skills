@@ -3,21 +3,17 @@
 # runs: tests/test_merge_driver_repo.sh
 # layer: L3
 # budget: 550 DS-1857 (30 of 59 sweep launch sites times the unsplit 724 CPU s CI p90, plus 20% and fixture allowance)
-# The real merge-driver.sh --all-batches (merge-driver-repo.sh) over the standing batch and two named
-# batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
-# an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
-# merges onto that batch's base, a red base holds only its own batch, one PR list (a page at a time) serves a sweep,
-# a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
-# into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
-# under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
+# The rest of test_merge_driver_repo.sh, on the same batches (merge_driver_repo_setup.sh). A desk PR no
+# ticket owns into a live batch's base merges in that batch's loop; into a base no live batch owns, in a
+# light loop under the standing grant, which lists a PR without desk's fence and leaves a production
+# branch alone. A PR list that fails, is signed out or is held for the GitHub budget is handled, and
+# another author's PR gets no write.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=merge_driver_repo_setup.sh
 . "$(dirname "$0")/merge_driver_repo_setup.sh"
-# Rebuild the opening part's merged PRs and remaining pending ticket.
-SHA4=4444444444444444444444444444444444444444
-node -e 'const f = process.argv[1]; const p = JSON.parse(require("fs").readFileSync(f, "utf8")); p["204"] = { head: "fix/T-4", base: "feat/x", sha: process.argv[2], state: "open", draft: false, checks: [["test", "PENDING"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json" "$SHA4"
-DESK_BATCH=X-1 node "$B/queue.mjs" add T-4 Task A >/dev/null 2>&1; DESK_BATCH=X-1 node "$B/queue.mjs" set T-4 branch=fix/T-4 state=running >/dev/null 2>&1
+# The opening part's end state: every base green, its first three PRs merged and T-4 pending.
+bases_green; add204
 jq '."201".state = "merged" | ."202".state = "merged" | ."203".state = "merged"' "$T/prs.json" > "$T/prs.tmp"; mv "$T/prs.tmp" "$T/prs.json"
 
 # ---- desk PRs into a feature base: its live batch's loop, else a light loop -------------------------

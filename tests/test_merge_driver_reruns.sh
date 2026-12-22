@@ -3,10 +3,9 @@
 # layer: L3
 # budget: 450 DS-1857 (22 of 85 loop launch sites times the unsplit 559 CPU s CI p90, plus 20% and fixture allowance)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: §4 Known
-# flaky checks waived, a signed-out gh, why a red PR is not merged, §4 State checks never rerun, an
-# approval check rerun once for an approval its run never saw, a preview check's rerun and a
-# BEHIND update waiting on its Vercel team's preview-build lease, and BEHIND updates made only for the
-# next PR in order, at most 3 a UTC day.
+# flaky checks waived, a signed-out gh, why a red PR is not merged, §4 State checks never rerun, and
+# an approval check rerun once for an approval its run never saw. Preview leases and BEHIND updates are in
+# test_merge_driver_updates.sh.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -16,12 +15,7 @@ S="$(cd "$(dirname "$0")" && pwd)"
 
 # ---- DS-141: the written waiver for §4 Known flaky checks -----------------------------------------
 q init merge-flaky
-# A config that reruns, files tickets in Jira, and names `e2e` (and the required `test`) as flaky.
-sed -e 's/| `ci-rerun` | Rerun CI | `yes` | `no` |/| `ci-rerun` | Rerun CI | `yes` | `yes` |/' -e 's/| Tracker | `none` |/| Tracker | `jira` |/' "$T/config.md" \
-  | awk '{ print } /^\| `pr-ready`/ { print "| `jira-create` | File tickets | `yes` | `yes` |" }' > "$T/config-flaky.md"
-cp "$T/config-flaky.md" "$T/config-bad.md"
-echo '| Known flaky checks | `e2e: e2e/** playwright.config.ts` `test: src/**` `smoke: smoke/**` |' >> "$T/config-flaky.md"
-echo '| Known flaky checks | `e2e: e2e/**` `lint` |' >> "$T/config-bad.md"
+write_flaky_config config-flaky.md "$FLAKY"; write_flaky_config config-bad.md '`e2e: e2e/**` `lint`'
 cat > "$T/stub/desk-jira" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/jira.log"; cp "\$4" "$T/jira-body.md"; echo "created DS-999  https://example.atlassian.net/browse/DS-999"
