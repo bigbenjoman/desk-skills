@@ -51,7 +51,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
-  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: true,
+  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
   // opt-in: 2026-12-12 desk (DS-1149): it runs in shadow first, and goes on only where the gate report shows standing waits over the queue deadline, so no channel turns it on
   { name: 'lock-exit-resume', where: 'machine', shipped: '2026-12-04', default: 'off', isNew: false,
