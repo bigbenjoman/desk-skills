@@ -141,6 +141,10 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
   return { ...entry, ...done, ...s.fields, allowance: s.allowance };
 }
 
+// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit or
+// with a key Go will not take: both pass, so the start waits (pass/advance.mjs). Any other refusal needs a fix.
+export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
+
 // One start of a worker on the model.  -> Promise of its exit code
 export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
   ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey }) {
@@ -154,7 +158,7 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
   const checked = keyFile ? await check(a.sub) : null;
-  if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
+  if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);

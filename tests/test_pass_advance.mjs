@@ -1073,6 +1073,28 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1427 nor one with no exit recorded', asked, null);
 }
 
+// A start worker-endpoint.mjs refused for its Go subscription after the pass recorded it running: no
+// session was made, so nothing is there to resume. It goes back to where it stood and waits for Go.
+{
+  const pre = '[preflight] DS-7 cost=0.12\n';
+  const at = (key, why, x = {}, code = 1) => {
+    const text = `${pre}${JSON.stringify({ type: 'desk_launch' })}\nworker-endpoint: refusing to start ${key} on opencode-go/kimi-k3.1-pro: ${why}\n`;
+    const raw = Buffer.from(text);
+    let outageAsked = false;
+    const out = advance(snap(ticket(key, { log_bytes: pre.length, ...x }), { path: `/state/logs/${key}.log`, h: '', raw, text, size: raw.length, mtimeMs: NOW - HOUR }),
+      { 'exit-code': code, outage: () => { outageAsked = true; return false; } });
+    return { back: sets(out).filter((f) => /^(state|port|resume|resumes|resumed_as|session_id|handoff)=/.test(f)), outageAsked };
+  };
+  const FULL = 'usage_limit_reached: #4 Go is at its 7-day limit until 2026-12-25 13:54 UTC';
+  t('DS-1855 a fresh start Go refused at its limit goes back with no session, not queued to resume', j(at('DS-21', FULL)), j({ back: ['state=triaged', 'port=null', 'session_id=null'], outageAsked: false }));
+  t('DS-1855 so does one whose key Go refused', j(at('DS-22', 'key_unusable: #4 Go: OpenCode answered 401: the key is not valid').back), j(['state=triaged', 'port=null', 'session_id=null']));
+  t('DS-1855 a handoff goes back to its pending handoff', j(at('DS-23', FULL, { handoff_stage: 7, stage: '7' }).back), j(['state=triaged', 'port=null', 'session_id=null', 'handoff=pending']));
+  t('DS-1855 a resume keeps its session and its count', j(at('DS-24', FULL, { resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }).back),
+    j(['state=triaged', 'port=null', 'resume=pending', 'resumes=1', 'resumed_as=null']));
+  const other = at('DS-25', 'its config folder /x is gone, so its session cannot be resumed there');
+  t('DS-1855 any other refusal is handled as before', j([other.outageAsked, other.back.includes('resume=pending')]), j([true, true]));
+}
+
 // DS-1724 the fallback order at a real Claude limit: a worker paused on the repo's Claude login moves to
 // OpenCode Go (`chainGo`), never to Codex (chainGo null), and only while the limit holds the batch.
 {

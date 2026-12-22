@@ -121,6 +121,7 @@ import {
   workerWrote,
   wroteSince,
 } from '../worker-cost.mjs';
+import { waitsForGo } from '../worker-endpoint.mjs';
 import {
   progressMs,
   suiteHoldMs,
@@ -758,7 +759,11 @@ export function* decideAdvance(s) {
     if (refused) {
       const code = yield { type: 'exit-code', key: t.key };
       const handoffAt = !resumedAs && t.handoff_stage != null ? String(t.handoff_stage) : null;
-      if (code != null && code !== 0 && (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt })) {
+      // Its Go subscription refused the start after the pass recorded it running (worker-endpoint.mjs
+      // runWorker): it made no session, so it goes back the same way, and the next start check waits for Go.
+      const goWait = waitsForGo(refused);
+      if (code != null && code !== 0 && (goWait || (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt }))) {
+        if (goWait) yield say(t.key, 'advanced', `${t.key}: its start was refused, so it waits: ${refused}`);
         const back = resumedAs ? [`resume=${resumedAs.resume ?? 'pending'}`, `resumes=${resumedAs.resumes ?? 'null'}`, 'resumed_as=null']
           : ['session_id=null', ...(handoffAt ? ['handoff=pending'] : [])];
         yield set(t.key, 'state=triaged', 'port=null', ...back);

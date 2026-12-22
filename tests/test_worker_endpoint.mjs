@@ -20,7 +20,7 @@ writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us 
 // DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointResumeWhy, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
+const { addDenies, endpointResumeWhy, endpointStartWhy, keyDenies, ledgerLine, runWorker, waitsForGo, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
 const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
@@ -221,9 +221,11 @@ try {
   for (const state of ['missing', 'refused']) {
     await start({ ...onSub, keyFile: keyFile2, check: async () => ({ state, why: 'check failed' }) });
     t(`DS-1855 a ${state} check is not a ledger usage limit`, refusal.includes('check failed') && !refusal.includes('usage_limit_reached'), true);
+    t(`DS-1855 a ${state} check's refusal is one the start waits on`, waitsForGo(refusal), true);
   }
   await start({ settings: { cap: 0.4, reserve: 10 } });
   t('DS-1855 a drawn endpoint allowance retains base-model fallback', /usage_limit_reached/.test(refusal), false);
+  t('DS-1855 and is not a wait for Go', waitsForGo(refusal), false);
 } finally { console.error = oldError; }
 // Each start on a config folder of its own: a fresh start is refused in one an earlier start filled.
 const onFresh = (session) => start({ ...onSub, keyFile: keyFile2, session, configDir: join(dir, 'endpoint', 'DS-9', session), check: async () => ({ state: 'error', why: 'timeout' }) });
@@ -233,6 +235,7 @@ try {
   t('DS-1855 a failed usage check still respects a full ledger', await onFresh('s-full-ledger'), 1);
 } finally { console.error = oldError; }
 t('DS-1855 and that refusal is the ledger\'s usage limit', refusal.includes('usage_limit_reached'), true);
+t('DS-1855 which the start waits on too', waitsForGo(refusal), true);
 writeFileSync(ledger2, '');
 t('DS-1855 a failed usage check with ledger room starts the worker', await onFresh('s-ledger-room'), 0);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
