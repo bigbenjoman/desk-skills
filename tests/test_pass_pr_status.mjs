@@ -70,7 +70,7 @@ const lists = (acts) => acts.at(-1);
   t('AC1 and is in the merges the metrics count', lists(acts).merges.length, 1);
   t('AC1 its status is kept on the ticket', j(ofType(acts, 'pr-status').map((a) => a.key)), j(['A']));
 }
-// ---- DS-1834: a finished review try's round is marked on the status kept from the first read after it
+// ---- a finished review try's round is marked on the status kept from the first read after it
 {
   const fix = { kind: 'rereview', try: 1, of: 2, pr: 12, head: 'h1', what: 'review its head', at: '2026-11-19T09:00:00.000Z', finished: '2026-11-19T09:30:00.000Z' };
   const read = { 12: status(12, 'OPEN', { head: 'h1', checks: [{ workflow: 'ci', name: 'tests', status: 'completed', conclusion: 'SUCCESS' }], review_mark: { n: 1, at: '2026-11-19T09:20:00Z' } }) };

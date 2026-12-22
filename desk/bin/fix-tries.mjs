@@ -2590,8 +2590,8 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
 // head has ended, a verdict still for the older head is no new change.
 export const ROUND_LOG = 'review-rounds.jsonl';
 export const ROUND_WATCH = 'a new commit on its head, a new review on the PR, or a check changing state';
-export const ROUND_MODES = Object.freeze(['off', 'report', 'on']);
-export const roundMode = (v) => (ROUND_MODES.includes(v) ? v : 'report');
+// The row's mode, read as the other off/report/on row's is: unset or unknown is report.
+export const roundMode = repeatStopMode;
 // What a round compares in PR status s: each check's state (its conclusion once completed, else
 // pending) by workflow and name, and the PR's reviews as pr-status.mjs statusOfView marks them.
 export function roundMark(s) {
@@ -2608,7 +2608,9 @@ export function roundSeenOwed(t, s) {
 export function roundUnchanged(t, s) {
   const f = t?.fix;
   if (!f || f.kind !== 'rereview' || !f.finished || !f.seen || !s?.head || f.head !== s.head) return null;
-  if ((t.fix_tries ?? []).at(-1)?.at !== f.at) return null;
+  // A try given back unrun (refunded or withdrawn) reviewed no head, so the one made in its place is no repeat.
+  const last = (t.fix_tries ?? []).at(-1);
+  if (last?.at !== f.at || last.refunded || last.withdrawn) return null;
   return JSON.stringify(roundMark(s)) === JSON.stringify(f.seen) ? { pr: f.pr, head: s.head, try_at: f.at, since: f.finished } : null;
 }
 // Whether t's held round (round_wait) still stands at PR status s: the same finished try, at its head, and

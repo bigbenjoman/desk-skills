@@ -195,7 +195,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1668 F1 nor a payload with no reviews', record(ticket(), {}), j([false, [], []]));
 }
 
-// DS-1834: a second review try at a head, with nothing changed on the PR since the first ended (its head,
+// A second review try at a head, with nothing changed on the PR since the first ended (its head,
 // its reviews and its check states as the first read after it found them, fix.seen), is a round with
 // nothing to act on: at report it goes out and one would_skip_round line is logged, at on it waits.
 {
@@ -242,6 +242,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1834 AC4 a verdict for an older head than the PR\'s: the last review try was at that head, so one try at the head goes', j(moved(PS, reviewed(OLD))), queued);
   t('DS-1834 AC4 once that one try at the head has ended with the verdict still for the older head and nothing changed, the next waits', j(moved(PS, reviewed(HEAD))), j([undefined, 1, 1]));
   t('DS-1834 a try of another kind since the review try is a change', j(moved(PS, { ...reviewed(), fix_tries: [...reviewed().fix_tries, { try: 2, head: HEAD, kind: 'feedback', person: true, at: '2026-12-08T11:10:00.000Z' }] })), queued);
+  t('DS-1834 a review try given back unrun (a full disk) is made again at on, and logs no round', j([true, false].map((refunded) => moved(PS, { ...reviewed(), fix_tries: [{ ...reviewed().fix_tries[0], ...(refunded ? { refunded: 'disk full' } : { withdrawn: true }) }] }))), j([JSON.parse(queued), JSON.parse(queued)]));
   t('DS-1834 a review try not yet marked from a read after it ended holds nothing', j(moved(PS, { ...reviewed(), fix: { ...reviewed().fix, seen: undefined } })), queued);
   t('DS-1834 at off, nothing is read or logged', j((({ r, lines, log }) => [r, lines.length, log.waits.length])(round('off'))), queued);
   t('DS-1834 a try of any other kind is never held', applyFix(fakeCtx({ rounds: 'on' }).ctx, reviewed(), 702, HEAD, { call: 'requeue', fix }, { status: PS }), 'requeued');
