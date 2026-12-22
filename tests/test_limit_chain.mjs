@@ -107,7 +107,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('pacing is not a limit: with no Claude hold nothing moves', j([paced.chain, paced.line]), j([null, null]));
   const go = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: w, prev: EMPTY_PREV, now: NOW });
   t('AC1 at a Claude limit new coding work goes to Go', j([go.chain?.vendor, go.state.active, go.state.since, go.state.claude_back_at]), j(['go', 'go', new Date(NOW).toISOString(), new Date(claude.resetsAt * 1000).toISOString()]));
-  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at its usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
+  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at the 5-hour usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
   const again = decideChain({ applies: true, fallback: on(['go']), claude, walk: w, prev: { ...go.state }, now: NOW + 60_000 });
   t('AC8 no line while it stays, and since is kept', j([again.line, again.state.since]), j([null, go.state.since]));
   const back = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: null, prev: go.state, now: NOW });
@@ -156,14 +156,12 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
     checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexUntil: () => null, repoCheck: null, noLoginWhy: null };
   const w = await walk(['go']);
   const p = chainPick(ctx, w.pick);
-  t('the Go pick runs on its model and key', j([p?.vars.AUTOPILOT_MODEL, p?.vars.AUTOPILOT_GO_KEY, p?.go?.name]), j([goRow.model, goRow.dir, 'go1']));
-  t('and keeps the pass\'s own login for everything else', p?.login.name, 'own');
+  t('DS-1856 the Go fallback cannot replace the configured coding subscription', p, null);
   const c = chainPick(ctx, (await walk(['codex'])).pick);
-  t('the Codex pick is codex exec on its login', j([c?.vars.AUTOPILOT_CODEX_HOME, c?.codex?.name]), j(['/cx', 'cx']));
+  t('DS-1856 the Codex fallback cannot replace the configured coding subscription', c, null);
   t('AC4 a review on this repo stays on its Claude login', reviewPick(ctx)?.login.name, 'work');
   t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
-  t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
-  t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
+  t('DS-1856 a Fable start is refused', startPick(ctx, { fixing: true, fable: true }), null);
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
@@ -238,7 +236,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('DS-1848 AC2 and it is said', j(lifts.report.advanced), j(['fallback: Claude\'s limit lifted: new coding work goes back to Claude; workers already running on Codex finish their stage there']));
   const hold5 = { type: 'five_hour', resets_at: Math.floor(Date.now() / 1000) + HOUR, preflight: null, login_dir: '/login-5' };
   t('DS-1848 AC3 a stored hold on login-5 starts no walk', (await on6({ stored: hold5 })).walk, null);
-  t('DS-1848 AC3 one on login-6, the default, still does', j((await on6({ stored: { ...hold5, login_dir: '/login-6' } })).walk?.skipped.map((s) => s.vendor)), j(['go']));
+  t('DS-1856 a hold on the configured default also starts no vendor walk', (await on6({ stored: { ...hold5, login_dir: '/login-6' } })).walk, null);
   record('/login-6');
   const real = await on6();
   t('DS-1848 AC5 a limit recorded for login-6, the default, still stands on it', j([real.still?.type, real.still?.login.name, real.prev.since]), j(['unknown', 'login-6', since]));

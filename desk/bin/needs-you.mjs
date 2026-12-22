@@ -535,7 +535,7 @@ import {
   promotionItems,
   viaBase,
 } from './needs-you-promotion.mjs';
-import { offJson } from './needs-you-put-off.mjs';
+import * as NYOff from './needs-you-put-off.mjs';
 import {
   READS,
   defaultOf,
@@ -3698,7 +3698,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   };
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
-    scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(offJson),
+    scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json), put_off_items: c.offList.map(NYOff.offJson),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
@@ -4198,7 +4198,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (item.kind === 'usage') {
       const k = putOffKey(r, x.t, item);
       dismissPutOff({ r, t: x.t, putOffKey: k, putOffDir: r.stateDir }, now);
-      return say(true, 'noted: the batch carries on by itself once the usage limit lifts, and this hold is not shown again; a new hold is.');
+      return say(true, NYOff.usagePutOffNote(r.q?.usage_hold?.type));
     }
     if (item.kind === 'base-sync') return say(true, 'noted: the next pass reads the base again, and spawns once it is current.');
     if (item.kind === 'base-fix-start') return say(true, 'noted: the next pass syncs the base again, and drops this item once it is current.');

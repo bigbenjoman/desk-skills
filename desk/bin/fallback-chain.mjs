@@ -69,14 +69,15 @@ function pick(subs, vendor) {
 
 // `config` is a repo's parsed config, given only by a reader in that repo; the machine-wide readers give
 // none, so their Go entry shows the row skip the pass recorded rather than one repo's row.
-export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings, config = null } = {}) {
+export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings, config = null, goChecks = new Map() } = {}) {
   const goConfig = config?.exists ? config : null;
   const s = subs ?? E.readSubs(L);
   const st = state ?? (() => { try { return readFallbackState(); } catch { return { ...EMPTY, skipped: [] }; } })();
   const vendors = profile.order.map((vendor) => {
     const { sub, subscription } = pick(s, vendor);
     const skipped = (st.skipped ?? []).find((x) => x?.vendor === vendor);
-    const r = { ...readings, ...read };
+    const live = vendor === 'go' && sub ? goChecks.get(sub.dir) : null;
+    const r = { ...readings, ...read, ...(live ? { go: (s, at) => goUsageBySubscription({ subs: [s], checks: { [s.name]: live }, now: at })[0]?.reading } : {}) };
     const before = vendorSkip(vendor, sub, { goConfig, now });
     if (vendor === 'codex' && !before) {
       const walked = recent(st, now) && (!!skipped || st.active === 'codex');
@@ -87,7 +88,7 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
     }
     const rowSkip = vendor === 'go' && !goConfig && skipped?.kind === 'config' && skipped.why ? { why: String(skipped.why) } : null;
     const own = before ?? rowSkip ?? (vendor === 'go' ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), goConfig, now }) : null);
-    const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
+    const why = own?.why ?? (live?.state === 'accepted' && live.usage ? null : skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, checked: true, subscription };
   });
   const unused = Object.keys(VENDOR_LABEL).filter((v) => !profile.order.includes(v))
