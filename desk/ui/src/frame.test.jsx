@@ -135,11 +135,12 @@ describe('the title bar, sidebar and status bar', () => {
 
   it("AC2 the Repos section lists each repo with its running and needs-you counts, a named batch under its repo", async () => {
     const s = await open();
-    const rows = [...document.querySelectorAll('[data-repos] li')].map((li) => li.textContent);
+    // Each row's own text: a repo's row is the first child of its item, its batches listed after it.
+    const rows = [...document.querySelectorAll('[data-repos] li')].map((li) => (li.dataset.under ? li : li.firstElementChild).textContent);
     expect(rows).toEqual(['desk-skills● 4', 'DS-631', 'studia-web◆ 14', 'studia-zendesk◆ 5', 'ai-agents◆ 6● 3']);
     const batch = within(document.querySelector('[data-repos]')).getByText('DS-631').closest('li');
     expect(batch.dataset.under).toBe('bigbenjoman__desk-skills');
-    expect(batch.previousElementSibling.textContent).toBe('desk-skills● 4');
+    expect(batch.parentElement.previousElementSibling.textContent).toBe('desk-skills● 4');
     // A repo's row changes on its own event.
     s.send('repo', { slug: 'owner__studia-web', summary: repo('studia-web', { needs_you: 13 }) });
     expect(within(document.querySelector('[data-repos]')).getByText('◆ 13')).toBeTruthy();
@@ -196,6 +197,212 @@ describe('the title bar, sidebar and status bar', () => {
       const [row] = await batchRows('studia-web', ['studia-web:nightly-release-candidate-2']);
       expect(row.textContent).toBe('nightly-release-can…');
       expect(row.title).toBe('studia-web:nightly-release-candidate-2');
+    });
+  });
+
+  describe('DS-1846 a repo with batches folds and opens with its chevron', () => {
+    const FOLDED = 'desk.sidebar-folded';
+    const batchesOf = (name, keys) => keys.map((k) => ({ id: `owner__${name}:${k}`, name: `${name}:${k}`, running: 0, needs_you: 0 }));
+    const WEB = ['SV-4204', 'SV-4173', 'SV-4185', 'SV-5318', 'SV-5213', 'SV-5291', 'SV-4153', 'SV-4164', 'SV-4221', 'SV-4840', 'SV-5642', 'SV-4928'];
+    // Four repos with batches, and one set up with none yet.
+    const several = () => ({
+      ...fixture(),
+      repos: [
+        repo('studia-web', { needs_you: 29, running: 6, batches: batchesOf('studia-web', WEB) }),
+        repo('ai-agents', { needs_you: 29, batches: batchesOf('ai-agents', ['AA-222', 'AA-237']) }),
+        repo('studia-zendesk', { needs_you: 8, batches: batchesOf('studia-zendesk', ['SV-3456']) }),
+        repo('desk-skills', { needs_you: 4, running: 15, batches: batchesOf('desk-skills', ['DS-1762', 'DS-1795']) }),
+      ],
+      no_batch: ['new-repo'],
+    });
+    const REPOS = { ...SOME, repos: ({ path }) => <p>Repos page {path}</p> };
+    const list = () => document.querySelector('[data-repos]');
+    const chevron = (name) => within(list()).getByRole('button', { name: new RegExp(`^(Show|Hide) ${name} tickets$`) });
+    const row = (name) => within(list()).getByRole('button', { name: new RegExp(`^${name}`) });
+    const shown = (name) => [...list().querySelectorAll(`li[data-under="owner__${name}"]`)].filter((li) => !li.closest('[hidden]')).map((li) => li.textContent);
+    const open4 = ['studia-web', 'ai-agents', 'studia-zendesk', 'desk-skills'];
+    const expanded = () => open4.map((n) => chevron(n).getAttribute('aria-expanded'));
+    const turned = (name) => chevron(name).querySelector('svg').classList.contains('rotate-90');
+    // Opens the command palette's first row for `query`.
+    const pick = (query) => {
+      act(() => { fireEvent.keyDown(window, { key: 'k', metaKey: true }); });
+      const field = screen.getByRole('combobox', { name: 'Type a ticket, PR, repo or command' });
+      fireEvent.change(field, { target: { value: query } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+    };
+
+    beforeEach(() => localStorage.removeItem(FOLDED));
+    afterEach(() => localStorage.removeItem(FOLDED));
+
+    it('AC1 AC2 the chevron hides the batch rows and points right, and again shows them and points down', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      expect(shown('studia-web').length).toBe(12);
+      expect(turned('studia-web')).toBe(true);
+      fireEvent.click(chevron('studia-web'));
+      expect(shown('studia-web')).toEqual([]);
+      expect(within(list()).queryByRole('button', { name: /^SV-4204/ })).toBeNull();
+      expect(turned('studia-web')).toBe(false);
+      expect(shown('ai-agents')).toEqual(['AA-222', 'AA-237']);
+      fireEvent.click(chevron('studia-web'));
+      expect(shown('studia-web')[0]).toBe('SV-4204');
+      expect(shown('studia-web').length).toBe(12);
+      expect(turned('studia-web')).toBe(true);
+    });
+
+    it("AC3 the repo's name opens its queue and leaves it open", async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(row('studia-web'));
+      expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
+      expect(chevron('studia-web').getAttribute('aria-expanded')).toBe('true');
+      expect(shown('studia-web').length).toBe(12);
+    });
+
+    it('AC4 Option-click on a chevron folds every repo, and again opens every repo', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(chevron('ai-agents'), { altKey: true });
+      expect(expanded()).toEqual(['false', 'false', 'false', 'false']);
+      fireEvent.click(chevron('desk-skills'), { altKey: true });
+      expect(expanded()).toEqual(['true', 'true', 'true', 'true']);
+    });
+
+    it('AC5 with the repo row focused, the left arrow folds it and the right arrow opens it', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      row('studia-web').focus();
+      fireEvent.keyDown(document.activeElement, { key: 'ArrowLeft' });
+      expect(shown('studia-web')).toEqual([]);
+      fireEvent.keyDown(document.activeElement, { key: 'ArrowLeft' });
+      expect(shown('studia-web')).toEqual([]);
+      fireEvent.keyDown(document.activeElement, { key: 'ArrowRight' });
+      expect(shown('studia-web').length).toBe(12);
+      expect(document.activeElement).toBe(row('studia-web'));
+    });
+
+    it("AC6 the chevron is a button named for showing or hiding the repo's tickets, which says expanded or collapsed and names the list it controls", async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      const c = chevron('studia-web');
+      expect(c.tagName).toBe('BUTTON');
+      expect(c.getAttribute('aria-label')).toBe('Hide studia-web tickets');
+      expect(c.getAttribute('aria-expanded')).toBe('true');
+      const controlled = document.getElementById(c.getAttribute('aria-controls'));
+      expect(controlled.querySelectorAll('li[data-under="owner__studia-web"]').length).toBe(12);
+      fireEvent.click(c);
+      expect(c.getAttribute('aria-label')).toBe('Show studia-web tickets');
+      expect(c.getAttribute('aria-expanded')).toBe('false');
+      expect(document.getElementById(c.getAttribute('aria-controls'))).toBe(controlled);
+    });
+
+    it('AC7 AC11 folded over its open batch, the repo row is the selected one, its counts as they were', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(within(list()).getByRole('button', { name: /^DS-1795/ }));
+      expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+      const selected = (el) => el.className.includes(' bg-sidebar-accent') && el.className.includes('before:w-0.5');
+      expect(selected(row('desk-skills'))).toBe(false);
+      expect(row('desk-skills').textContent).toBe('desk-skills◆ 4● 15');
+      fireEvent.click(chevron('desk-skills'));
+      expect(shown('desk-skills')).toEqual([]);
+      expect(selected(row('desk-skills'))).toBe(true);
+      expect(row('desk-skills').textContent).toBe('desk-skills◆ 4● 15');
+      // Another folded repo, with no open batch, is not selected.
+      fireEvent.click(chevron('ai-agents'));
+      expect(selected(row('ai-agents'))).toBe(false);
+    });
+
+    it('AC8 opening a batch of a folded repo opens the repo, the batch row selected', async () => {
+      localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      await open({ routes: REPOS, snapshot: several() });
+      cmd('1');
+      expect(chevron('desk-skills').getAttribute('aria-expanded')).toBe('false');
+      act(() => links[0]('/repos/owner__desk-skills:DS-1795'));
+      expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+      expect(chevron('desk-skills').getAttribute('aria-expanded')).toBe('true');
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+    });
+
+    it('AC8 the command palette lists a batch, and opening it opens its folded repo', async () => {
+      localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
+      await open({ routes: REPOS, snapshot: several() });
+      pick('ds-1795');
+      expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+    });
+
+    it('AC8 the palette opens a repo folded over its open batch, from the batch itself and from its ticket page', async () => {
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      await open({ routes: { ...REPOS, ticket: ({ path }) => <p>Ticket page {path}</p> }, snapshot: several() });
+      for (const from of ['/repos/owner__desk-skills:DS-1795', '/t/desk-skills/DS-1795']) {
+        act(() => links[0](from));
+        fireEvent.click(chevron('desk-skills'));
+        expect(shown('desk-skills')).toEqual([]);
+        pick('ds-1795');
+        expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
+        expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      }
+    });
+
+    it("AC8 the page of the ticket a batch is named for, as the Inbox opens it, opens the folded repo with that batch selected, and a fold there holds across its tabs", async () => {
+      localStorage.setItem(FOLDED, JSON.stringify(['owner__desk-skills']));
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      await open({ routes: { ...REPOS, ticket: ({ path, go }) => <button type="button" onClick={() => go(`${path}/pr`)}>Tab of {path}</button> }, snapshot: several() });
+      act(() => links[0]('/t/desk-skills/DS-1795'));
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+      fireEvent.click(chevron('desk-skills'));
+      fireEvent.click(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795' }));
+      expect(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795/pr' })).toBeTruthy();
+      expect(shown('desk-skills')).toEqual([]);
+    });
+
+    it('AC8 a batch opened before the snapshot lists it opens its folded repo once it does, and a later fold holds', async () => {
+      const links = [];
+      window.desk = { onDeepLink: (fn) => links.push(fn) };
+      const s = await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(chevron('desk-skills'));
+      act(() => links[0]('/repos/owner__desk-skills:DS-1900'));
+      expect(shown('desk-skills')).toEqual([]);
+      const next = several();
+      next.repos[3].batches = batchesOf('desk-skills', ['DS-1762', 'DS-1795', 'DS-1900']);
+      s.send('home', next);
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795', 'DS-1900']);
+      fireEvent.click(chevron('desk-skills'));
+      s.send('home', { ...next, needs_you: { ...next.needs_you } });
+      expect(shown('desk-skills')).toEqual([]);
+    });
+
+    it('AC9 the folded repos are still folded after a relaunch, every other repo open', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(chevron('studia-web'));
+      fireEvent.click(chevron('ai-agents'));
+      expect(JSON.parse(localStorage.getItem(FOLDED))).toEqual(['owner__studia-web', 'owner__ai-agents']);
+      cleanup();
+      await open({ routes: REPOS, snapshot: several() });
+      expect(expanded()).toEqual(['false', 'false', 'true', 'true']);
+      expect(shown('studia-web')).toEqual([]);
+      expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
+    });
+
+    it('AC10 a repo with no batch yet has no chevron, its name in line with the others', async () => {
+      await open({ routes: REPOS, snapshot: several() });
+      const idle = within(list()).getByText('new-repo').closest('li');
+      expect(within(idle).queryByRole('button')).toBeNull();
+      const indent = (el) => el.className.split(' ').filter((c) => c.startsWith('pl-'));
+      expect(indent(within(list()).getByText('new-repo').parentElement)).toEqual(indent(row('studia-web')));
+    });
+
+    it('AC12 a repo set up while others are folded starts open', async () => {
+      const s = await open({ routes: REPOS, snapshot: several() });
+      fireEvent.click(chevron('ai-agents'), { altKey: true });
+      const next = several();
+      next.repos.push(repo('forewatt', { batches: batchesOf('forewatt', ['FW-1']) }));
+      s.send('home', next);
+      expect(chevron('forewatt').getAttribute('aria-expanded')).toBe('true');
+      expect(shown('forewatt')).toEqual(['FW-1']);
+      expect(expanded()).toEqual(['false', 'false', 'false', 'false']);
     });
   });
 
@@ -354,7 +561,8 @@ describe('only the screens that exist', () => {
 
   it('AC13 with no screen shipped, nothing opens one: no item, no pill link, the repos only listed', async () => {
     await open({ routes: {} });
-    expect(within(nav()).queryAllByRole('button')).toEqual([]);
+    // The one button left folds a repo's batches, and opens no screen.
+    expect(within(nav()).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Hide desk-skills tickets']);
     expect(screen.queryByRole('button', { name: /need you/ })).toBeNull();
     expect(document.querySelectorAll('[data-repos] li').length).toBe(5);
   });

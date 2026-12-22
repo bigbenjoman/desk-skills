@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (refused spawn writes, the lock queue, person use, kept worktrees, recoveries, read-only clones, links, post-merge steps)
 # layer: L3
-# budget: 440 DS-1425 (est. 1397 CPU s p90 × 73 of 278 pass.mjs runs)
+# budget: 800 DS-1858 (663 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # pass.mjs deciding what starts and what it settles itself: a spawn whose state=running write the queue
 # refuses, a deep test lock queue and the person using this computer (DS-662, issue-1587), one queue write
 # a pass (DS-757), a kept worktree in use and the last worker's unpushed commits, DS-397's routine
