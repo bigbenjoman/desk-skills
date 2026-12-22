@@ -17,7 +17,8 @@
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
-import { claudeHold, fixedExec, FIXED_MODEL, HOLD, nativeModel, routeGuard } from './worker-policy.mjs';
+import { fixedExec, FIXED_MODEL, HOLD, nativeModel, routeGuard } from './worker-policy.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -81,8 +82,8 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
 // Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
 // With `out`, its stdout is collected and returned as `stdout`; otherwise it is dropped.
 //   -> Promise<{ code, timedOut, stdout, tail, error }>
-export function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, out = false }) {
-  if (bin !== 'codex' || !quarantine) throw new Error(HOLD);
+function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, out = false }) {
+  if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
     const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
     let tail = '';
@@ -95,13 +96,13 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
       if (mismatch) return;
       mismatch = true;
       group('SIGKILL');
-      quarantine(reason);
+      quarantine?.(reason);
     };
     child.stderr.on('data', (d) => {
       tail = (tail + d).slice(-4000);
       // The CLI writes tool results to stderr too. Only startup metadata can
       // attest the route here; later turns are checked in the structured session.
-      if (verified && provider) return;
+      if (!quarantine || (verified && provider)) return;
       const lines = (pending + d).split('\n');
       pending = lines.pop();
       if (pending.length > 65536 && (!verified || !provider)) reject('missing startup route');
@@ -135,7 +136,7 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
     child.on('close', (code, signal) => {
       // The command itself has closed, but a descendant that ignored the SIGTERM would outlive the
       // grace timer, which is unref'd: end the group now.
-      if (code === 0 && (!verified || !provider)) reject('missing startup route');
+      if (quarantine && code === 0 && (!verified || !provider)) reject('missing startup route');
       if (mismatch) return settle({ code: 1, timedOut, stdout: '', tail: '', error: HOLD });
       if (timedOut) group('SIGKILL');
       settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
@@ -216,17 +217,21 @@ export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
 const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
 const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
-  if (claudeHold()) return { code: 1, timedOut: false, message: '', tail: '', error: claudeHold(), limit: false, refused: claudeHold() };
   const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
   const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
+  let fixed;
+  try { if (!go) fixed = fixedClaude(args, env); }
+  catch (e) { return { code: 1, timedOut: false, message: '', tail: '', error: e.message, limit: false, refused: e.message }; }
   const call = go
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
-    : { bin, args };
+    : { bin, args: fixed.args };
   try {
-    const r = await groupExec({ ...call, env, cwd: cd ?? undefined, timeout, out: true });
+    const r = await groupExec({ ...call, env: fixed?.env ?? env, cwd: cd ?? undefined, timeout, out: true });
     const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
+    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(m));
+    if (drift) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, limit: false, refused: HOLD };
     const failed = j?.is_error === true;
     return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
       tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: j?.api_error_status === 429, refused };

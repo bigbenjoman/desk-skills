@@ -20,7 +20,6 @@
 //       subscription's) has no room, a resume included. The ledger line is written when it starts, again
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs.
-import { claudeHold } from './worker-policy.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
@@ -33,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
+import { goReading, goStartWhy, goSubscriptions, readGoCheck, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -63,8 +62,10 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
 // Why a worker may not start on Go subscription `sub` with `limit` now: a window of its own at its limit.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now() } = {}) {
-  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, now }), now);
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = readGoCheck(sub.dir) } = {}) {
+  const why = check.state !== 'accepted' || !check.usage
+    ? check.why ?? check.usageWhy ?? 'live usage could not be verified'
+    : goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
   return why ? `${subTitle(sub)} is ${why}` : null;
 }
 
@@ -88,7 +89,7 @@ const goRowWhy =(model, config = null) => (armVendor({ model }) === GO ? goModel
 // Why a worker may not start on the model now, or null: the repo's opencode-go row, its key file, then
 // its bench row and allowance. On a Go subscription's `keyFile`: that key file, then the model's bench
 // result and the subscription's own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null } = {}) {
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = undefined } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
   const row = goRowWhy(model, config);
   if (row) return row;
@@ -96,7 +97,7 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now });
+    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
@@ -135,9 +136,9 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = undefined }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
-  if (claudeHold()) return refuse(claudeHold());
+  if (armVendor({ model }) !== GO || /fable/i.test(model)) return refuse('the worker endpoint requires an approved non-Fable OpenCode Go model');
   const row = goRowWhy(model, config);
   if (row) return refuse(row);
   const ep = workerEndpoint(model, { providers, keyFile });
@@ -146,7 +147,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now() }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
@@ -165,7 +166,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
-  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command);
+  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command, ep.endpoint.model);
   const child = spawnFn(node, [...proxy, ...args], { stdio: 'inherit', env: e });
   const update = (ended = null) => {
     const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended, meter: () => meter(ep.endpoint.keyFile) });

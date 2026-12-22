@@ -642,7 +642,7 @@ export function interactive({
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
   // The vendor fallback's chain and the order editor o opens on Usage (desk-q-fallback.mjs; fb.order while it is open).
-  const fb = fallbackControl({ repos: () => repos, clock, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
+  const fb = fallbackControl({ repos: () => repos, clock, goChecks, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -1243,7 +1243,7 @@ export function interactive({
     try { subs = goSubscriptions(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
-    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; fb.stale(); if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();

@@ -26,6 +26,7 @@
 set -euo pipefail
 
 # Check the release beside this script before loading settings, probing or resuming.
+export AUTOPILOT_MODEL="${AUTOPILOT_MODEL:-opus}"
 PINNED_MODEL="$(node "$(dirname "${BASH_SOURCE[0]}")/worker-policy.mjs" </dev/null)" || exit 1
 [ -n "$PINNED_MODEL" ] && [ "$PINNED_MODEL" = "${AUTOPILOT_MODEL:-}" ] || exit 1
 
@@ -125,6 +126,7 @@ CODEX_PERM="$(desk_perm codex-review)"
 
 MODEL="$AUTOPILOT_MODEL"
 MODEL_ARGS=(--model "$MODEL")
+CLAUDE_CALL=(node "$BIN/claude-policy.mjs")
 
 if [ -n "${AUTOPILOT_LOGIN_DIR+set}" ]; then
   if [ -n "$AUTOPILOT_LOGIN_DIR" ]; then export CLAUDE_CONFIG_DIR="$AUTOPILOT_LOGIN_DIR"; else unset CLAUDE_CONFIG_DIR; fi
@@ -188,7 +190,8 @@ case "$MODEL" in */*)
     [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
     exit 1
   fi
-  MODEL_ARGS=(--model "${MODEL#*/}") ;;
+  MODEL_ARGS=(--model "${MODEL#*/}")
+  CLAUDE_CALL=(claude) ;;
 esac
 ENDPOINT_HOME="$STATE/endpoint/$TICKET"
 endpoint_launch() { # <session> [--resume]: ENDPOINT_LAUNCH, the command claude runs behind, for that session
@@ -269,7 +272,7 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model --codex-home "$CODEX_HOME_DIR" </dev/null)
   [ "$MODEL" = "$PINNED_MODEL" ] || { echo "FAIL: worker model changed" >&2; exit 1; }
 fi
-[ -n "$CODEX_HOME_DIR" ] || { echo "FAIL: unverified worker harness" >&2; exit 1; }
+
 unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB AUTOPILOT_CODEX_FIX
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
@@ -448,7 +451,7 @@ $CHECKS" ;;
   preflight_call() {
     # On an endpoint, every preflight call starts on a fresh config folder of its own.
     if [ -n "$ENDPOINT" ]; then rm -rf "$ENDPOINT_HOME/preflight" "$ENDPOINT_HOME/preflight.allowance.json"; endpoint_launch preflight; fi
-    RAW=$(desk_timeout 300 ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PRE_PROMPT" \
+    RAW=$(desk_timeout 300 ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} "${CLAUDE_CALL[@]}" -p "$PRE_PROMPT" \
       --setting-sources "" --strict-mcp-config \
       ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"} \
       --settings "$SETTINGS" \
@@ -656,7 +659,7 @@ $CHECKS" ;;
     [ -n "$val" ] || continue
     if [ "$LISTED_READ" = 0 ]; then LISTED="$(desk_timeout 60 node "$BIN/model-list.mjs" < /dev/null 2>/dev/null || true)"; LISTED_READ=1; fi
     if grep -qxF -- "$val" <<< "$LISTED"; then printf '  %-6s %-8s ok\n' "$(printf '%s' "$key" | tr 'a-z' 'A-Z')" "$val"; continue; fi
-    GOT=$(desk_timeout 120 claude -p "Reply with exactly one word: MODEL_OK" --setting-sources "" --strict-mcp-config \
+    GOT=$(desk_timeout 120 node "$BIN/claude-policy.mjs" -p "Reply with exactly one word: MODEL_OK" --setting-sources "" --strict-mcp-config \
       ${NO_TOOL_ARGS[@]+"${NO_TOOL_ARGS[@]}"} --model "$val" ${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"} --max-budget-usd 1 --output-format text 2>&1 < /dev/null | tr -d '\r') || true
     if grep -q MODEL_OK <<< "$GOT"; then printf '  %-6s %-8s ok\n' "$(printf '%s' "$key" | tr 'a-z' 'A-Z')" "$val"
     elif [ "$key" = finder-drawn ]; then echo "  FINDER-DRAWN  FAIL     (the finder-model lever drew \"$val\", and the CLI did not answer on it: $(grep -m 1 . <<< "$GOT" | cut -c1-200))"; fail=1
@@ -985,7 +988,7 @@ if [ -n "$CODEX_HOME_DIR" ]; then
 fi
 # ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
 desk_detach bash -c "$EXIT_WRAP" desk-worker \
-  ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PROMPT" \
+  ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} "${CLAUDE_CALL[@]}" -p "$PROMPT" \
   "${RESUME_ARGS[@]}" \
   --name "$WORKER_NAME" \
   --output-format stream-json --verbose \

@@ -12,7 +12,7 @@
 //
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
-import { claudeHold } from './worker-policy.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
@@ -32,7 +32,7 @@ export const PROBE_EVERY_MS = 5 * 60 * 1000;
 export const PROBE_GAP_MS = 60 * 1000;
 const PROBE_LOCK = 'desk-usage-probe.lock.d';
 export const PROBE_ARGS = ['-p', 'Reply with: ok', '--model', 'haiku', '--output-format', 'stream-json', '--verbose',
-  '--setting-sources', '', '--strict-mcp-config', '--tools', ''];
+  '--setting-sources', '', '--strict-mcp-config', '--tools', '', '--safe-mode', '--restricted', '--disable-slash-commands', '--no-session-persistence'];
 export { usageDir, probeLog };
 // The login a caller names: a login as given, or by name, the Claude login of that name the
 // subscriptions file lists (or finds) whatever its rule, `default` being ~/.claude where no login
@@ -210,7 +210,6 @@ function claimProbeStart({ dir, lockDir, login, now }) {
 export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {}, held: given } = {}) {
   const held = given === undefined ? probeHeld({ dir, login, claude, env, now }) : given;
   if (held) return { ran: false, why: held.why };
-  if (claudeHold()) return { ran: false, why: claudeHold() };
   const claim = claimProbeStart({ dir, lockDir, login, now });
   if (!claim.mine) return { ran: false, why: claim.started != null ? 'one started under a minute ago' : 'another desk-q is starting one' };
   // Written beside the last output and moved over it at exit, so the last reading stays while it runs.
@@ -225,7 +224,8 @@ export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 
     done();
   };
   try {
-    const child = spawn(claude, PROBE_ARGS, { env: probeEnv(env, login), stdio: ['ignore', fd, 'ignore'] });
+    const call = fixedClaude(PROBE_ARGS, probeEnv(env, login));
+    const child = spawn(claude, call.args, { env: call.env, stdio: ['ignore', fd, 'ignore'] });
     child.on('error', () => end(false));
     child.on('exit', (code) => end(code === 0));
     child.unref();
@@ -249,8 +249,8 @@ export function probeNow({ dir = usageDir(), claude = 'claude', env = process.en
 // The call itself, its output kept as the login's probe log. The log is written beside it and moved
 // over it whole, so a pass waiting on this probe (probeShared) never reads it half written.
 function runProbe({ dir, claude, env, login, timeoutMs, stampEnd = false }) {
-  if (claudeHold()) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
-  const r = spawnSync(claude, PROBE_ARGS, { env: probeEnv(env, login), encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
+  const call = fixedClaude(PROBE_ARGS, probeEnv(env, login));
+  const r = spawnSync(claude, call.args, { env: call.env, encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = r.stdout ?? '';
   try {
     mkdirSync(dir, { recursive: true });
@@ -312,11 +312,7 @@ export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 
   if (held) return { ok: false, limit: held.limit, refused: held.refused, held: true, why: held.why };
   const until = Date.now() + timeoutMs;
   let started;
-  // A policy hold prevents new inference; recorded or already-started probes remain readable.
-  if (claudeHold()) {
-    started = lastProbeAt(dir, login);
-    if (started == null || Date.now() - started >= PROBE_GAP_MS) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
-  } else for (;;) {
+  for (;;) {
     let claim;
     try { claim = claimProbeStart({ dir, lockDir, login, now: Date.now() }); } catch { claim = { mine: true }; }
     if (claim.why) return probeNow({ dir, claude, env, login, timeoutMs });

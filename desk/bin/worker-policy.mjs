@@ -2,6 +2,7 @@
 // (including redirected endpoints and cloud sessions) cannot currently pin
 // every delegated call. Never run a probe to decide whether it is safe.
 import { readCatalog } from './codex-catalog.mjs';
+import { claudeModel } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ export const claudeHold = () => HOLD;
 export function configuredRoute() {
   try {
     const subs = L.readSubscriptions(E.subscriptionsPath());
-    if (subs.errors.length) return null;
+    if (subs.errors.length || !E.parseConfig().exists) return null;
     return E.thisRepoSubscription(L, subs, {});
   } catch { return null; }
 }
@@ -47,6 +48,18 @@ export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
 export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
 
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
+  if (env.AUTOPILOT_GO_KEY) {
+    const go = route?.go;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !/^opencode-go\/[a-z0-9.-]+$/i.test(go.model) || /fable/i.test(go.model)) return HOLD;
+    if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+    return inheritedHold(env);
+  }
+  if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
+    const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
+    if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
+    if (['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]))) return HOLD;
+    return inheritedHold(env);
+  }
   const home = env.AUTOPILOT_CODEX_HOME;
   const model = qualifiedRoute(route, home) && modelOf(home);
   if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
@@ -128,5 +141,5 @@ export function routeGuard(env) {
 if (import.meta.main) {
   const why = workerHold(process.env);
   if (why) { console.error('FAIL: ' + why); process.exitCode = 1; }
-  else console.log(nativeModel(process.env.AUTOPILOT_CODEX_HOME));
+  else console.log(process.env.AUTOPILOT_CODEX_HOME ? nativeModel(process.env.AUTOPILOT_CODEX_HOME) : process.env.AUTOPILOT_MODEL);
 }

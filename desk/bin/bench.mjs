@@ -315,7 +315,8 @@ export function keepSystem(arm, dir) {
   return join(dir, SYSTEM_FILE);
 }
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
-  if (claudeHold()) throw new Error(claudeHold());
+  const fixedEndpoint = arm.endpoint && command[1] === join(HERE, 'endpoint-proxy.mjs') && command[4] === arm.model && !/fable/i.test(arm.model);
+  if (!fixedEndpoint && claudeHold()) throw new Error(claudeHold());
   const file = join(dir, 'transcript.jsonl');
   const kept = keepSystem(arm, dir);
   const system = kept ? ['--append-system-prompt-file', kept] : [];
@@ -504,7 +505,7 @@ export function runBench(opts, log = () => {}) {
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
       const vendor = Q.armVendor(arm);
-      const refused = (vendor === 'codex' ? null : claudeHold()) ?? arm.refuse?.(env) ?? null;
+      const refused = (vendor === 'codex' || (arm.endpoint && !/fable/i.test(arm.model)) ? null : claudeHold()) ?? arm.refuse?.(env) ?? null;
       if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
       const paid = guard.begin({ vendor, env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };

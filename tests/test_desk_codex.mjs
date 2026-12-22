@@ -458,11 +458,14 @@ const { claudeArgs } = await import('../desk/bin/codex-exec.mjs');
 t('DS-1279 the legacy Claude review arguments still restrict tools and settings',
   claudeArgs({ prompt: 'Find bugs in the diff', model: 'opus', effort: 'medium' }),
   ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff']);
-t('DS-1856 a Claude reviewer is held before running its executable', [c.code, !!c.error, existsSync(join(T, 'fake-claude-argv'))], [1, true, false]);
+const fixedArgs = readFileSync(join(T, 'fake-claude-argv'), 'utf8').trim().split('\n');
+t('DS-1856 a Claude reviewer uses the verified Opus ID', [c.code, c.message, fixedArgs[fixedArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'claude-opus-5-5']);
+t('DS-1856 the reviewer keeps only approved model IDs', JSON.parse(fixedArgs[fixedArgs.indexOf('--settings') + 1]).availableModels, ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
 const fakeNode = recorder('fake-node');
 const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
 c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
-t('DS-1856 a Go reviewer is held before running its proxy', [c.code, !!c.error, existsSync(join(T, 'fake-node-argv'))], [1, true, false]);
+const goArgs = readFileSync(join(T, 'fake-node-argv'), 'utf8').trim().split('\n');
+t('DS-1856 a Go reviewer calls the guarded endpoint on its own model', [c.code, c.message, goArgs[goArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'opencode-go/kimi-k3.1-pro']);
 t('DS-1279 key denies remain in the legacy argument builder', JSON.parse(claudeArgs({ prompt: 'x', deny: keyDeny }).find((arg) => arg.startsWith('{'))), { permissions: { deny: keyDeny } });
 
 rmSync(T, { recursive: true, force: true });

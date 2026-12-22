@@ -83,9 +83,14 @@ export function batchHold(q, { env = process.env, now = Date.now() } = {}) {
 // -> { login, env, wait, refuse }: the login new work starts on (null when the call keeps the caller's
 // environment), the environment the call runs in, why the decider waits (null when it starts), and why
 // no call may run at all (null unless the subscription has no login here).
-export function callLogin({ env = process.env, now = Date.now() } = {}) {
-  const refuse = claudeHold();
-  const { sub, keeps } = repoWork(env);
+export function callLogin({ env = process.env, now = Date.now(), fixed = false } = {}) {
+  const refuse = fixed ? null : claudeHold();
+  if (fixed) {
+    const subs = readSubscriptions(subscriptionsPath());
+    const selected = thisRepoSubscription({ repoSubscription }, subs, {});
+    if (selected.go || selected.codex || subs.errors.length) return { login: null, env, wait: claudeHold(), refuse: claudeHold() };
+  }
+  const { sub, keeps } = repoWork(fixed ? { ...env, DESK_SUBSCRIPTION: undefined } : env);
   if (keeps) return { login: null, env, wait: refuse, refuse };
   if (!sub.login) {
     const why = `the repo's subscription, ${sub.email}, is not signed in to any login here`;
@@ -118,6 +123,6 @@ if (isMain) {
     console.error('usage: call-login.mjs dir');
     process.exit(2);
   }
-  const c = callLogin();
+  const c = callLogin({ fixed: process.argv[3] === '--fixed' });
   console.log(c.refuse ? `none: ${c.refuse}` : !c.login ? 'keep' : c.login.configDir ?? 'default');
 }

@@ -15,6 +15,7 @@ import { preflight } from '../desk/bin/pass/start-login.mjs';
 import { usageLimit } from '../desk/bin/usage-limit.mjs';
 import { probeNow } from '../desk/bin/usage-probe.mjs';
 import { HOLD, workerHold, nativeModel, fixedExec } from '../desk/bin/worker-policy.mjs';
+import { fixedClaude } from '../desk/bin/claude-policy.mjs';
 
 const FIXED_MODEL = 'gpt-6.2-sol';
 const dir = mkdtempSync(join(tmpdir(), 'worker-policy-'));
@@ -44,7 +45,29 @@ echo ok > "$HOME/last"
   const configured = { codex: { dir, rule: 'on' } };
   assert.equal(workerHold(good, configured, (home) => nativeModel(home, dir)), null);
   assert.equal(workerHold(good, { login: { dir } }), HOLD);
+  const claude = fixedClaude(['-p', 'a prompt mentioning Fable', '--model', 'opus', '--setting-sources', '', '--strict-mcp-config', '--settings', '{"permissions":{"deny":["Bash"]}}'], { ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: 'test', CLAUDE_CONFIG_DIR: dir });
+  assert.equal(claude.model, 'claude-opus-5-5');
+  assert.equal(claude.env.CLAUDE_CONFIG_DIR, dir);
+  assert.equal(claude.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(claude.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(claude.env.ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-opus-5-5');
+  assert.deepEqual(JSON.parse(claude.args[claude.args.indexOf('--settings') + 1]).permissions.deny, ['Bash']);
+  assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'claude-fable-5-2']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model', 'fable']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--resume', 'legacy']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'opus', '--setting-sources', 'user']));
+  assert.throws(() => fixedClaude(['-p', 'probe', '--agents', '{"reviewer":{"model":"fable"}}']));
+  assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: dir, AUTOPILOT_MODEL: 'opus' }, { login: { dir } }), null);
+  assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: join(dir, 'other'), AUTOPILOT_MODEL: 'opus' }, { login: { dir } }), HOLD);
+
   assert.equal(workerHold(good, { go: { dir } }), HOLD);
+  const go = { AUTOPILOT_GO_KEY: join(dir, 'go.key'), AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro' };
+  const goRoute = { go: { dir: go.AUTOPILOT_GO_KEY, model: go.AUTOPILOT_MODEL } };
+  assert.equal(workerHold(go, goRoute), null);
+  assert.equal(workerHold({ ...go, AUTOPILOT_MODEL: 'opencode-go/claude-fable-5' }, goRoute), HOLD);
+  assert.equal(workerHold({ ...go, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, goRoute), HOLD);
+  assert.equal(workerHold({ ...go, AUTOPILOT_RESUME: 'legacy' }, goRoute), HOLD);
+
   assert.equal(workerHold(good, { codex: { dir: join(dir, 'other'), rule: 'on' } }), HOLD);
   assert.equal(workerHold(good, { codex: { dir, rule: 'off' } }), HOLD);
   const ctx = { models: {}, ownLogin: { dir }, bin: fileURLToPath(new URL('../desk/bin', import.meta.url)), main: dir,
@@ -73,10 +96,12 @@ echo ok > "$HOME/last"
     assert.equal(decideSpawn({ t, cloudFix }).next().value.type, 'park-ask');
     assert.equal(t.fix.escalate, 'fable');
   }
-  assert.equal((await claudeReviewCall({ env, prompt: 'test', model: 'opus' })).refused, HOLD);
+  assert.match((await claudeReviewCall({ env, prompt: 'test', model: 'fable' })).refused, /fixed non-Fable Claude model/);
   assert.equal(startCloud('test', { env }).error, HOLD);
   assert.equal(sendCloud('session_1', 'test', { env }).error, HOLD);
   assert.equal(probeNow({ env, dir }).ok, false);
+  assert.match(readFileSync(calls, 'utf8'), /--model claude-haiku-5-5/);
+  rmSync(calls);
   assert.equal((await run(FIXED_MODEL, {}, ['model="fable"'])).error, HOLD);
   assert.equal((await run(FIXED_MODEL, { OPENAI_BASE_URL: 'override' })).error, HOLD);
   assert.ok(!existsSync(calls));

@@ -4114,7 +4114,7 @@ function addAccountPanel(a, w) {
     : [{ ...segLine([['  ', null], ['1', BOLD], ['  In another terminal, run ', null], [shell, HUE.cyan]]), whole: true },
       ...stepLines('2', [['Type ', null], [then, HUE.cyan], [' and sign in to the account you want to add.', null]], w)];
   return [
-    ...kindLines('claude', '', false).slice(0, 1),
+    kindLines('claude', '', false)[0],
     bold('  ADD A CLAUDE ACCOUNT'),
     '',
     ...steps,
@@ -4127,7 +4127,7 @@ function addAccountPanel(a, w) {
 function addPanel(a, w) {
   const { shell } = signInParts(a.login);
   return [
-    ...kindLines('codex', a.label, false).slice(0, 1),
+    kindLines('codex', a.label, false)[0],
     bold('  Add another Codex account'),
     ...leadLines('  ', [["Workers are shared across your accounts, so a batch keeps running when one reaches its limit. desk never sees your password: you sign in with Codex's own login, in a folder of its own.", GREY]], w),
     '',

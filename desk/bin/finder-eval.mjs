@@ -355,7 +355,7 @@ function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settin
     env = endpointEnv(env, endpoint, configDir);
     const reach = loginReach(env);
     if (reach) return { status: 'failed', why: `refusing the endpoint seat: ${reach}`, cost: null };
-    command = proxyCommand(endpoint.keyFile, '-', 'claude');
+    command = proxyCommand(endpoint.keyFile, '-', 'claude', endpoint.model);
   }
   const p = spawnSync(command[0], [...command.slice(1), ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeout * 1000, killSignal: endpoint ? 'SIGTERM' : 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   writeFileSync(join(dir, `${name}.json`), `${p.stdout ?? ''}${p.stderr ? `\n--- stderr ---\n${p.stderr}` : ''}`);
