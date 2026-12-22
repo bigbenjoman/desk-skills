@@ -88,8 +88,9 @@ function readPushed(state) {
 
 // The pushes due now from batch state folder `state` for queue `q` (its file `queue`, of repo `slug`):
 // each park handed on, unanswered since, that its arm pushes and nothing has presented by push or
-// digest. Run under the supervisor's batch lock, through to markPushed. -> [{ key, text, ticket, since }]
-export function duePushes(state, q, { queue, slug, now = new Date() } = {}) {
+// digest, but one that is another person's step (`theirs(t)`, needs-you.mjs theirTicket). Run under the
+// supervisor's batch lock, through to markPushed. -> [{ key, text, ticket, since }]
+export function duePushes(state, q, { queue, slug, now = new Date(), theirs = () => false } = {}) {
   if (quiet(now)) return [];
   const handed = Object.values(readHanded(state)).filter((e) => e.kind === 'parked');
   const asks = handed.flatMap((e) => {
@@ -100,7 +101,7 @@ export function duePushes(state, q, { queue, slug, now = new Date() } = {}) {
     if (!(arm === 'one-at-a-time' || (arm === 'mixed' && blocking(e.ticket, q)))) return [];
     const question = String(t.park.question ?? e.text ?? '');
     // A browser read waits for the next interactive session (needs-you queued), so it is never pushed.
-    if (urgentPark({ question, expedited: t.expedited }) || browserRead(question)) return [];
+    if (urgentPark({ question, expedited: t.expedited }) || browserRead(question) || theirs(t)) return [];
     return [{ entry: e, ask: askId(e.ticket, since), ticket: e.ticket, since, question }];
   });
   if (!asks.length) return [];

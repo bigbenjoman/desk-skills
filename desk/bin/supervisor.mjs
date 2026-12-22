@@ -187,7 +187,7 @@ import {
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
 import { readWatch, WATCH_EVERY_MS } from './promises.mjs';
-import { outAt, pushClaim } from './needs-you.mjs';
+import { outAt, pushClaim, theirTicket } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
@@ -599,7 +599,7 @@ function toPush(v) {
 function needsPushes(v, others) {
   const named = new Set(others.map((p) => p.ticket ?? /^urgent:[^:]+:(.+)$/.exec(p.key)?.[1]).filter(Boolean));
   const items = [
-    ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
+    ...(Array.isArray(v.parked) ? v.parked : []).filter((p) => p?.key && !p.theirs).map((p) => ({ ticket: p.key, text: `${p.key}: ${p.question || 'parked'}` })),
     ...(Array.isArray(v.waiting) ? v.waiting : []).filter((w) => typeof w === 'string' && w).map((w) => ({ ticket: w.split(':')[0], text: w })),
   ].map((i) => ({ key: `needs:${cutText(i.text, 160)}`, text: cutText(i.text, 300), ticket: i.ticket }));
   return { pushes: items.filter((i) => !named.has(i.ticket)), covered: items.filter((i) => named.has(i.ticket)).map((i) => i.key) };
@@ -607,6 +607,8 @@ function needsPushes(v, others) {
 
 // The interactive session holding ticket `key` of batch `state`, or null (needs-you.mjs pushClaim).
 const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state }, q);
+// Whether a ticket's park in batch `state` is another person's step, which is never pushed to the person.
+const theirsIn = (state) => (t) => theirTicket({ slug: E.repoSlug(), stateDir: state }, t);
 
 // One notification: -> { err, said, unshown }. `err` is why it failed, so the next tick tries again;
 // `said` is what the log says went out. A computer with no notifier that works shows none: that is not
@@ -1817,7 +1819,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   // ask handed on that its question-handling arm pushes goes out with it.
   // One a live interactive session has claimed is left out: that session is already answering it.
   const held = claimedBy(state, qAfter);
-  const due = pushList(duePushes(state, qAfter, { queue: qf, slug }), held);
+  const due = pushList(duePushes(state, qAfter, { queue: qf, slug, theirs: theirsIn(state) }), held);
   const passPush = pushList(toPush(v), held);
   const asks = due.push;
   // "Something new needs me" skips a ticket a push going out names (recorded as told with it), and one a
@@ -2035,7 +2037,7 @@ function idleAskPushes(state, s, log, q) {
   try {
     // One a live interactive session has claimed is left out, as a pass leaves it out (runPass, which
     // logs it; an idle tick comes too often to log each one again).
-    const due = pushList(duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug() }), claimedBy(state, q)).push;
+    const due = pushList(duePushes(state, q, { queue: E.queueFile(), slug: E.repoSlug(), theirs: theirsIn(state) }), claimedBy(state, q)).push;
     for (const p of due) pushOnce(state, s, log, stamp, 'ask', p);
     const lines = markPushed(state, shownOnly(s, due.filter((p) => s.notified.includes(p.key))), { queue: E.queueFile() });
     if (lines.length) log([`== ${stamp()} ${lines.join('\n')}`]);

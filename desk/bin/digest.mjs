@@ -110,6 +110,7 @@ import {
   followChecks,
   parkClaim,
   putOffItemsByState,
+  theirTicket,
 } from './needs-you.mjs';
 import {
   NOT_NOW,
@@ -805,10 +806,13 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       let jira;
       try { jira = checkJira(r); } catch (e) { jira = { unchecked: e.message }; }
       const done = new Set(jira?.done ?? []);
+      // A park or triage question that is another person's step is not asked here: needs-you names its owner.
+      const held = readJson(r.queue, null)?.tickets ?? {};
+      const theirs = (q) => ['parked', 'triage'].includes(q.kind) && !!held[q.ticket] && theirTicket({ slug: r.slug, stateDir: r.state }, held[q.ticket]);
       return {
         slug: r.slug,
         batch: r.batch ?? null,
-        questions: openQuestions(r, answered, register).filter((q) => !(q.kind === 'parked' && done.has(q.ticket))),
+        questions: openQuestions(r, answered, register).filter((q) => !(q.kind === 'parked' && done.has(q.ticket)) && !theirs(q)),
         follows: followsOf(r, register),
         sessions: sessionWork(r).filter((s) => !done.has(s.ticket)),
         // A lever's adopt or revert is listed with its evidence under Levers instead.

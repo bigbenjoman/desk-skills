@@ -2019,8 +2019,8 @@ const noHistoryText = (F) => `no ship estimate yet, with ${F.count} of the ${MIN
 const stoppedNote = (r, now) => (r.last == null ? 'no pass yet, so no dates until passes start' : `passes stopped ${ago(now - r.last)}, so no dates until they resume`);
 export { needsSession };
 function idleNote(r) {
-  const { shown: you, putOff, rows } = needsCount(r);
-  const off = putOff ? `${putOff} put off with not-now` : '';
+  const { shown: you, putOff, rows, fyiRows: { size: others } } = needsCount(r);
+  const off = [putOff && `${putOff} put off with not-now`, others && `${others} wait${others === 1 ? 's' : ''} on someone else`].filter(Boolean).join(', ');
   if (!you) return `Nothing left for autopilot: ${off || 'every ticket is done'}.`;
   const session = rows.filter((x) => x.k === 'needs' && needsSession(x.t)).length;
   return `Nothing left for autopilot: ${you} ticket${you === 1 ? ' needs' : 's need'} you`
@@ -2075,18 +2075,18 @@ function undatedWhy(r, F, x) {
 // A repo's batches together (DS-357 AC2): the latest of their dates, or "no date yet" if any batch
 // with work left has none. A repo with one batch left says what that batch says ("no history" too).
 /** @returns {string} */
-// An idle batch with a ticket left (parked, held on the person, stopped) still has work: it waits on you.
-const idleWord = (r) => (r.rows?.length ? 'waits on you' : 'nothing left');
+// An idle batch with a ticket left (parked, stopped) still has work: it waits on you, or on whoever takes its steps.
+const idleWord = (rs) => { const left = rs.filter((r) => r.rows?.length); return !left.length ? 'nothing left' : left.map((r) => needsCount(r)).every((c) => c.fyiRows.size && !c.shown && !c.putOff) ? 'waits on others' : 'waits on you'; };
 export function queueDone(r, now, checkin) {
   if (r.batches) {
     const left = r.batches.filter((b) => { const F = forecastOf(b, { now, checkin }); return F && !F.idle; });
-    if (!left.length) return r.batches.some((b) => b.rows?.length) ? 'waits on you' : 'nothing left';
+    if (!left.length) return idleWord(r.batches);
     if (left.length === 1) return queueDone(left[0], now, checkin);
     const Fs = left.map((b) => forecastOf(b, { now, checkin }));
     return Fs.every((F) => !F.none && !F.paused && F.clears) ? shipWhen(Math.max(...Fs.map((F) => F.clears)), now) : 'no date yet';
   }
   const F = forecastOf(r, { now, checkin });
-  return !F ? '' : F.idle ? idleWord(r) : F.none ? 'no history' : F.paused ? 'passes stopped' : F.clears ? shipWhen(F.clears, now) : 'no date yet';
+  return !F ? '' : F.idle ? idleWord([r]) : F.none ? 'no history' : F.paused ? 'passes stopped' : F.clears ? shipWhen(F.clears, now) : 'no date yet';
 }
 
 // `desk-q ships [<repo>]`: one line per unfinished ticket, the form Claude reads.
@@ -2137,8 +2137,8 @@ function epicWhy(r, F, e, checkin) {
   const c = (k) => undated.filter((x) => x.k === k).length;
   const nc = needsCount(r), needs = new Set([...nc.rows, ...nc.stepRows]);
   const asks = undated.filter((x) => groupOf(x.k) === 'needs').length;
-  const you = undated.filter((x) => needs.has(x)).length, off = asks - you;
-  const why = [...(you ? [`${you} need${you === 1 ? 's' : ''} you`] : []), ...(off ? [`${off} put off`] : [])];
+  const you = undated.filter((x) => needs.has(x)).length, others = undated.filter((x) => nc.fyiRows.has(x)).length, off = asks - you - others;
+  const why = [...(you ? [`${you} need${you === 1 ? 's' : ''} you`] : []), ...(others ? [`${others} wait${others === 1 ? 's' : ''} on someone else`] : []), ...(off ? [`${off} put off`] : [])];
   const rest = undated.length - asks;
   if (rest) why.push(`${rest} behind those`);
   return `No date: ${why.join(', ')}${c('needs') && !checkin ? ' · c: date them as if answered at the next check-in' : ''}`;

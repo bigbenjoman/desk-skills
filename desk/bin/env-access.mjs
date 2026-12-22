@@ -14,7 +14,12 @@ const SECRET = '(?:credentials?|creds|secrets?|(?:api|access|signing) keys?|(?:a
 const OP = '(?:back-?fill(?:s|ing)?|dry[- ]runs?|psql|sql|seed|re-?index(?:ing)?|migrate|(?:re-?run|run|running|apply|applying|execute)\\s+(?:\\S+\\s+){0,4}?migrations?)';
 // A word that may stand between an environment and what it holds: "staging AWS creds", never "production has access".
 const BETWEEN = "(?!(?:has|have|had|is|are|was|were|with|and|or|shows?|gives?|page|pages)\\b)[\\w./'’-]+";
+// What only a credential is, for the joined form, where a looser word ("access") would read a verb as one.
+const KEYS = '(?:credentials?|creds|secrets?|(?:api|access|signing) keys?|(?:api|auth|access) tokens?|env(?:ironment)? var(?:iable)?s?)';
+const NOT_ENV = '(?!(?:staging|production|prod)\\b)';
 const needs = (env) => new RegExp([
+  // "production Mux and database credentials", "production Mux, database and AWS credentials".
+  `\\b${env}(?:['’]s)?(?:[\\s/-]+${NOT_ENV}${BETWEEN},?){1,3}\\s+(?:and|or|&)\\s+(?:${NOT_ENV}${BETWEEN}\\s+)?${KEYS}\\b`,
   `\\b${env}(?:['’]s)?(?:[\\s/-]+${BETWEEN}){0,2}[\\s/-]+${SECRET}\\b`,
   `\\b${SECRET}\\s+(?:to|for|on|in|of)\\s+(?:\\S+\\s+){0,2}?${env}\\b`,
   `\\b${OP}\\b(?:\\s+\\S+){0,8}?\\s+(?:on|against|in|to|for|into)\\s+(?:the\\s+)?(?:live\\s+)?${env}\\b`,

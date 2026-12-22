@@ -672,6 +672,7 @@ import {
   keptBySession,
   outAt,
   pushClaim,
+  theirTicket,
 } from './needs-you.mjs';
 import {
   sessionProcs,
@@ -1331,6 +1332,7 @@ import {
   undoOf,
   undoSets,
 } from './step-label.mjs';
+import * as SO from './step-owner.mjs';
 import {
   recordBaseStop,
   recordSessionStop,
@@ -3510,7 +3512,7 @@ function recordAnswer(key, text, at, by) {
     given: answerDecision({ text, by, at }) });
   if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
 }
-runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: PHASE_HANDLERS, report }));
+runSteps(askApprovalsStep({ slug: E.repoSlug(), repo: GH_REPO, queue, gate: gateLists, perm: E.permission, dry: DRY, passAt: PASS_AT, shOut, handlers: PHASE_HANDLERS, report }));
 // The decision is pass/route-steps.mjs decideRouteSteps: a park, or the review gaps of a done ticket's open
 // PR, whose step config §4 People gives another role is routed to that person under §3 jira-route, and their
 // answer on the ticket brings it back. Every Jira read and write is one of the handlers below (route-step.mjs).
@@ -4738,7 +4740,7 @@ const linkLines = [];
       if (failed.length) linkLines.push(`blocker link: ${key}: linked as blocked by ${failed.join(', ')}, which failed in this batch: not held, as nothing would release it: requeue or drop ${failed.length === 1 ? 'it' : 'them'}, then hold ${key} with queue.mjs hold if it still needs ${failed.length === 1 ? 'it' : 'them'}`);
       if (steps.length) {
         q('set', key, `merge_after=${[...keysOf(t.merge_after), ...steps].join('|')}`);
-        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${steps.join(', ')}, your step: built as before, merges only once ${steps.length === 1 ? 'it is' : 'they are'} Done`);
+        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${SO.stepWords(steps, SO.stepNamer(E.repoSlug(), t, rec))}: built as before, merges only once ${steps.length === 1 ? 'it is' : 'they are'} Done`);
       }
       if (!holds.length) return;
       const all = [...by, ...holds];
@@ -9691,10 +9693,8 @@ const merger = spineMerger(qNow);
 // ticket a worker builds in one of the repo's batches or another ticket's code triage gated the merge on.
 let batchKeysNow;
 const mergeWaits = (t) => {
-  let rec = null;
-  try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
-  const m = mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() });
-  return { steps: m.steps, admit: m.admit, order: [...m.order, ...m.gate] };
+  let rec = null; try { rec = readTriage(STATE, t.key); } catch { /* no record: no key reads as a step from it */ }
+  return SO.mergeSteps(REPO_SLUG, t, rec, mergeAfterKinds(t, { keys: (batchKeysNow ??= repoBatchKeys(REPO_SLUG, [qNow])), rec, ...personLabels() }));
 };
 const admitWords = (keys) => `${keys.join(', ')}, in no batch, so nothing builds ${keys.length === 1 ? 'it' : 'them'}: admit ${keys.length === 1 ? 'it' : 'them'} with /desk-admit ${keys.join(' ')}`;
 for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true && r.state === 'done' && r.result?.pr != null)) {
@@ -9703,7 +9703,7 @@ for (const t of Object.values(qNow.tickets).filter((r) => r.approved === true &&
   if (readPr(n) === 'MERGED') continue;
   const w = mergeWaits(t);
   if (w.steps.length) {
-    sayWait('step', `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after your step ${w.steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
+    sayWait(w.cause, `${t.key}: MERGE HELD — spine PR #${n} is approved, but it merges only after ${w.words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold`);
     continue;
   }
   if (w.admit.length) {
@@ -9748,9 +9748,9 @@ if (!merger.driver && undrafted.length) {
     }
     // The person's steps hold the merge here as they hold the driver's: needs-you asks for the step,
     // and the PR is put to them to merge only once the pass has lifted the last one.
-    const { steps, admit, order } = mergeWaits(t);
+    const { steps, admit, order, words, cause } = mergeWaits(t);
     if (steps.length) {
-      sayWait('step', `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after your step ${steps.join(', ')} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
+      sayWait(cause, `${t.key}: MERGE HELD — PR #${s.pr} is out of draft and green, but it merges only after ${words} is Done in Jira: do not merge it yet; the next pass that reads the step Done lifts the hold and puts it to you to merge`);
       continue;
     }
     if (admit.length) {
@@ -10238,7 +10238,7 @@ let capDropFailed = false, spellFailed = false;
 // The report's lines after the ledger (pass/report.mjs decideReportLines): a §4 Merge hold on the
 // promotion, overridden calls, the review rows, WAITING ON YOU, BLOCKED ON ANSWERS, the held-back,
 // resume and reboot waits, put-off parks asked again, PARKED and the rest, and the base drift.
-const blocked = blockedOf(all);
+const isTheirs = (t) => theirTicket({ slug: E.repoSlug(), stateDir: STATE }, t), blocked = blockedOf(all).filter((r) => !isTheirs(r)); // another person's question is not the person's
 const heldBack = all.filter((r) => r.state === 'triaged' && (r.open_questions ?? 0) === 0 && collidesWithRunning(r));
 // A put-off park whose inputs changed (pass/report.mjs decidePutOffRefresh) gets its refreshed inputs
 // only onto the park it read: a requeue or answer landing during the remote read stands. Each park's
@@ -10325,7 +10325,7 @@ PASS_CLOCK.mark('verdict'); // -------------------------------------------------
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
+  theirs: new Set(Object.values(qEnd.tickets).filter((t) => t.state === 'parked' && isTheirs(t)).map((t) => t.key)), parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);

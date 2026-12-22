@@ -13,6 +13,7 @@
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
 import { repoConfigValue, repoConfigValues, repoPermission } from './desk-env.mjs';
+import { parseHoldNote } from './desk-q-waits.mjs';
 import { approvalHand, approvalOnly, peopleLogin } from './feedback-options.mjs';
 import { approvalFiles } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
@@ -84,15 +85,22 @@ export function approverOf(slug, t) {
 
 // A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere.
 const HOLD_APPROVAL = /\b(?:code ?owners?|reviewers?)\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
+// What the merge hold in a ticket's merge note wants the PR approved for, or null where it wants no approval.
+export function holdApproval(note) {
+  const why = one(parseHoldNote(note)?.why);
+  return HOLD_APPROVAL.test(why) ? why : null;
+}
+// The reason of an approval wait, without who approves it.
+export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an
 // approval alone. `w` is prWhy's.
 export function ownApproval(slug, t, w) {
   if (!w || !ownPr(slug, t)) return null;
   const ask = approvalAsk(t, w);
   if (ask) return ask.left.length ? null : ask.cause.why;
-  if (w.code === 'approval') return one(w.text).replace(/: a person approves it before desk merges it$/, '');
+  if (w.code === 'approval') return approvalReason(one(w.text));
   const open = w.code === 'hold' && w.checks?.state !== 'failing' && !(t.pr_status?.approvals ?? []).length;
-  return open && HOLD_APPROVAL.test(String(w.why ?? '')) ? one(w.why) : null;
+  return open ? holdApproval(t.merge_blocked) : null;
 }
 // The hand options of an approval item: one for each reviewer of the person's own PR with a GitHub login,
 // else the code reviewer's.
@@ -113,20 +121,23 @@ function askedText(slug, t) {
 }
 
 // ---- who takes a step ------------------------------------------------------------------------------
-// `assignee`, where they are not the person: null too where none was read, or §1 names no one to compare.
-function otherAssignee(slug, assignee) {
-  const who = one(assignee), mine = myNames(slug);
+// Whether `key` is a GitHub issue's, whose assignee is a login and not a name.
+const isIssue = (key) => /^issue-\d+$/i.test(String(key ?? ''));
+// The `assignee` of ticket `key`, where they are not the person: null too where none was read, or §1 names
+// no one to compare.
+function otherAssignee(slug, assignee, key) {
+  const who = one(assignee), mine = isIssue(key) ? [myLogin(slug)].filter(Boolean) : myNames(slug);
   return who && mine.length && !mine.some((n) => same(n, who)) ? who : null;
 }
 const peopleOf = (slug) => peopleRows((id) => repoConfigValue(slug, id), (id) => repoConfigValues(slug, id));
 // Whether step `text` needs credentials §4 says the person lacks. `opts` is env-access.mjs envsNeeded's.
 export const needsAccess = (slug, text, opts) => envRole(text, peopleOf(slug).lacks, opts) != null;
 
-// Who but the person takes a step on a ticket assigned to `assignee`, whose words are `text`: { name, why },
+// Who but the person takes a step on ticket `key`, assigned to `assignee`, whose words are `text`: { name, why },
 // { none } where it needs credentials no one is named for, or null where it is the person's.
-export function ownerOfStep(slug, { assignee = null, text = '', opts = {} } = {}) {
-  const who = otherAssignee(slug, assignee);
-  if (who) return { name: who, why: 'its ticket is assigned to them in Jira' };
+export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts = {} } = {}) {
+  const who = otherAssignee(slug, assignee, key);
+  if (who) return { name: who, why: `its ticket is assigned to them ${isIssue(key) ? 'on GitHub' : 'in Jira'}` };
   const people = peopleOf(slug), role = envRole(text, people.lacks, opts);
   if (!role) return null;
   const names = myNames(slug), o = ownerOf(role, people, { me: names.at(-1) });
@@ -140,12 +151,23 @@ export function stepOwner(slug, waits, key, triageOf) {
   const read = waits.map(([b, t]) => ({ now: (Array.isArray(t?.outside_blockers) ? t.outside_blockers : []).find((x) => x?.key === key),
     then: (triageOf(b, t?.key)?.blockers ?? []).find((x) => x?.key === key) }));
   const last = [...read.map((x) => x.now), ...read.map((x) => x.then)].find((x) => x?.assignee !== undefined);
-  return ownerOfStep(slug, { assignee: last?.assignee, text: read.map((x) => x.then?.summary).find(Boolean) ?? '' });
+  return ownerOfStep(slug, { key, assignee: last?.assignee, text: read.map((x) => x.then?.summary).find(Boolean) ?? '' });
 }
 // Steps `keys` as desk-q names them: "your step A-1, A-2", or each by its owner (`owner(key)`, a name) where one is not yours.
 export function stepWords(keys, owner = () => null) {
   const named = keys.map((k) => [k, owner(k)]);
   return named.some(([, o]) => o) ? named.map(([k, o]) => `${o ? `${o}'s` : 'your'} step ${k}`).join(', ') : `your step ${keys.join(', ')}`;
+}
+// (key) -> the name of who but the person takes step `key` that ticket `t` waits on, or null, from `t` and
+// its triage record `rec`.
+export const stepNamer = (slug, t, rec) => (key) => stepOwner(slug, [[null, t]], key, () => rec)?.name ?? null;
+// What holds ticket t's merge, from its merge_after keys by kind (`m`, batches.mjs mergeAfterKinds), for the
+// pass's lines: { steps, admit, order, words, cause }. A ticket in no batch that someone else takes is their
+// step, never one to admit; `words` names the steps, and `cause` whether any is the person's (pass/causes.mjs).
+export function mergeSteps(slug, t, rec, m) {
+  const own = stepNamer(slug, t, rec), theirs = m.admit.length > 0 && m.admit.every(own);
+  const steps = theirs ? [...m.steps, ...m.admit] : m.steps;
+  return { steps, admit: theirs ? [] : m.admit, order: [...m.order, ...m.gate], words: stepWords(steps, own), cause: steps.every(own) ? 'others-step' : 'step' };
 }
 
 // Item `item` handed to owner `o` (ownerOfStep's): for information, its need saying whose it is and why, with
@@ -155,7 +177,7 @@ const ended = (s) => (/[.?!]["”)]?$/.test(s) ? s : `${s}.`);
 export function handItem(item, o) {
   if (!o) return item;
   if (o.none) return { ...item, note: [item.note, o.none].filter(Boolean).join(' ') };
-  return { ...item, fyi: true, owner: o.name, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${o.said ?? `This is ${o.name}'s step, not yours: ${o.why}.`}`,
+  return { ...item, fyi: true, theirs: true, owner: o.name, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${o.said ?? `This is ${o.name}'s step, not yours: ${o.why}.`}`,
     actions: item.actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name])) };
 }
 
@@ -172,6 +194,6 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
   }
   if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
   const step = w ? [w.code === 'hold' ? w.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
-  const o = ownerOfStep(r.slug, { assignee, text: step });
+  const o = ownerOfStep(r.slug, { key: t.key, assignee, text: step });
   return o && !mine() ? handItem(item, o) : item;
 }

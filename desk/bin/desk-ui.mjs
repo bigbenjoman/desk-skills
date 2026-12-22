@@ -1807,7 +1807,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         try { grants[r.word] = { merge: mergeGrantState(r).state }; } catch { /* a grant that cannot be read is offered nowhere */ }
       }
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
-      const items = (list.items ?? []).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
+      // Another person's step is not the person's to act on, so the Inbox leaves it out, as its count does.
+      const items = (list.items ?? []).filter((i) => !i.theirs).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
       // The levers waiting on Ben, from the last Levers build: needs-you neither lists nor counts them.
       let leverItems = [];
       try { leverItems = (await leversOf()).inboxItems(); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }

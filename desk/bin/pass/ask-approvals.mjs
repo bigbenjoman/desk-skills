@@ -10,24 +10,26 @@
 //
 // A generator run by runSteps. Its one action beside the shared `set` and `report`:
 //   request-review {key, pr, to}   -> {ok, out} (gh pr edit --add-reviewer)
-import { approvalCause, ownPr, reviewersOf } from '../step-owner.mjs';
+import { evaluateGate } from '../gate.mjs';
+import { approvalCause, holdApproval, ownPr, reviewersOf } from '../step-owner.mjs';
 import { set, say } from './shared.mjs';
 
-// What a ready PR's approval is asked for, or null: a red check's error line, else the merge driver's note.
-function wanted(t) {
+// What a ready PR's approval is asked for, or null: a red check's error line, else the merge driver's note,
+// GitHub's review decision or, with no check failing (`red`), a merge hold that wants the PR approved.
+function wanted(t, red) {
   const cause = (t.pr_status.checks ?? []).map((c) => approvalCause(c.error)).find(Boolean);
-  return cause ?? (/^approval: /.test(String(t.merge_blocked ?? '')) ? { then: '' } : null);
+  return cause ?? (/^approval: /.test(String(t.merge_blocked ?? '')) || (!red(t) && holdApproval(t.merge_blocked)) ? { then: '' } : null);
 }
 
-// The snapshot: tickets, own (whether the person's account opened a ticket's PR), reviewers ({name, login}s),
-// perm (§3 pr-request-review), passAt (ISO), dry.
+// The snapshot: tickets, own (whether the person's account opened a ticket's PR), red (whether a check of a
+// ticket's PR failed), reviewers ({name, login}s), perm (§3 pr-request-review), passAt (ISO), dry.
 export function* decideAskApprovals(s) {
   const to = s.reviewers.map((p) => p.login).filter(Boolean);
   if (s.perm !== 'yes' || !to.length) return;
   for (const t of Object.values(s.tickets)) {
     const ps = t.pr_status, pr = t.result?.pr;
     if (t.state !== 'done' || pr == null || t.merged_at || ps?.pr !== pr || ps.state !== 'OPEN' || ps.isDraft !== false || !s.own(t)) continue;
-    const ask = wanted(t);
+    const ask = wanted(t, s.red);
     if (!ask || (ps.approvals ?? []).some((a) => to.includes(a))) continue;
     const was = t.approval_asked?.pr === pr ? t.approval_asked : null;
     if (was && (was.head === ps.head || (!was.why && !ask.then))) continue;
@@ -42,10 +44,10 @@ export function* decideAskApprovals(s) {
 }
 
 // The step runSteps (run-phase.mjs) runs in repo `slug` (GitHub `repo`). `queue()` reads the queue as it
-// stands, and `shOut`, `handlers` and `report` are the pass's.
-export const askApprovalsStep = ({ slug, repo, queue, perm, dry, passAt, shOut, handlers, report }) => ({
+// stands, `gate()` gives the pass's check lists, and `shOut`, `handlers` and `report` are the pass's.
+export const askApprovalsStep = ({ slug, repo, queue, gate, perm, dry, passAt, shOut, handlers, report }) => ({
   name: 'approvals asked',
-  snapshot: () => ({ tickets: queue().tickets, own: (t) => ownPr(slug, t), reviewers: reviewersOf(slug), perm: perm('pr-request-review'), dry, passAt }),
+  snapshot: () => ({ tickets: queue().tickets, own: (t) => ownPr(slug, t), red: (t) => evaluateGate(t.pr_status?.checks ?? [], gate()).failing.length > 0, reviewers: reviewersOf(slug), perm: perm('pr-request-review'), dry, passAt }),
   decide: decideAskApprovals,
   handlers: { ...handlers, 'request-review': (a) => shOut('gh', ['pr', 'edit', String(a.pr), '--repo', repo, '--add-reviewer', a.to.join(',')]) },
   report,

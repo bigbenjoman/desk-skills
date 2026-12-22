@@ -18,6 +18,7 @@ export const CAUSES = Object.freeze({
   'usage-reset': { whose: 'nobody', why: 'a usage limit to reset' },
   rerun: { whose: 'nobody', why: 'the next pass trying again' },
   handoff: { whose: 'nobody', why: 'a pending handoff' },
+  'others-step': { whose: 'nobody', why: 'a step someone else takes' },
 });
 // The report list a line of cause `cause` goes on: 'waits' for a nobody cause, else 'waiting'.
 export const listOf = (cause) => (CAUSES[cause]?.whose === 'nobody' ? 'waits' : 'waiting');

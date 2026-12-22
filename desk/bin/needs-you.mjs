@@ -1178,7 +1178,7 @@ function prPlain(r, t, gapLines = null, reads = null) {
     case 'draft': return offHeadNeed(n, offHeadNow(r, t, w.undraft, reads), () => capital(plainWords(whileBaseRed(r, w.undraft?.action) ?? 'review it at its head'))) ?? draftPlain(r, n, w.undraft, gapLines, t, reads);
     case 'hold': return holdPlain(n, w, reads && holdStepDone(r, t, w, reads));
     case 'feedback': return `${n} is held for review: ${one(w.text)}. Resolve or answer it; desk then merges it.`;
-    case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${plainWords(w.text).replace(/: a person approves it before desk merges it$/, '')}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
+    case 'approval': return `${n} waits on ${own ? SO.approverOf(r.slug, t) : "a person's approval"}: ${SO.approvalReason(plainWords(w.text))}. ${own ? 'Only their approving review on GitHub clears it' : 'Review and approve it on GitHub'}; desk then merges it.`;
     case 'merge-ref': return `${n} looks stuck on GitHub: ${plainWords(w.text).replace(/: push a new commit .*$/, '')}. Push a new commit to its branch (an empty one will do) for a fresh merge ref, or open a new PR from it; desk then merges it once it is green.`;
     case 'conflict': return conflictPlain(r, t, n, w.base);
     case 'red': {
@@ -1748,7 +1748,7 @@ function followItems(r, reads = null) {
   return items;
 }
 // A follow item handed to whoever takes its steps; one a session can do is no assignee's (forSession).
-const ownedFollow = (r, t, ready, item) => SO.handItem(item, SO.ownerOfStep(r.slug, { assignee: item.who === 'agent' ? null : triageOf(r, t.key)?.assignee, text: ready.map((x) => x.s.step).join('\n'), opts: ready.length === 1 ? ready[0].s : {} }));
+const ownedFollow = (r, t, ready, item) => SO.handItem(item, SO.ownerOfStep(r.slug, { key: t.key, assignee: item.who === 'agent' ? null : triageOf(r, t.key)?.assignee, text: ready.map((x) => x.s.step).join('\n'), opts: ready.length === 1 ? ready[0].s : {} }));
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
 // The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
 export { heldPast, holdingOf, liveClaim, parkClaim, pushClaim };
@@ -2908,9 +2908,11 @@ function deadRootItems(batches, inScope = batches) {
 function itemOf(r, x, reads = null, finds = reads) {
   const item = itemFor(r, x, reads, finds), t = x.t;
   if (!SO.HANDED_KINDS.includes(item.kind)) return item;
-  const mine = () => item.kind === 'parked' && !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
-  return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine });
+  return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
+const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
+// Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
+export const theirTicket = (r, t) => forInfo(SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
 // The need of row x where its step is another person's, for desk-q's ticket page, or null.
 export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
 function itemFor(r, x, reads, finds) {
@@ -3680,7 +3682,7 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: approveOf(i.t),
-    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.owner ? { owner: i.owner } : {}) } : {}),
+    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true, ...(i.theirs ? { theirs: true } : {}), ...(i.owner ? { owner: i.owner } : {}) } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
     contract: i.contract ?? null };
 }
@@ -3699,7 +3701,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
   // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
   const roots = new Map();
-  for (const h of byRoot(c.items)) for (const m of h.members ?? []) roots.set(m, h);
+  for (const h of byRoot(c.items.filter((i) => !forInfo(i)))) for (const m of h.members ?? []) roots.set(m, h);
   const json = (i) => {
     const j = itemJson(i, now), h = roots.get(i);
     if (!h) return j;

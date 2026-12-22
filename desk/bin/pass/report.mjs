@@ -253,8 +253,9 @@ export function decideGroups(s) {
 //   queue                    the queue as the pass ends
 //   report, blocked          the report lists, and blockedOf the pass's rows
 //   putOff                   a Set of the keys of put-off parks
+//   theirs                   a Set of the keys of parks that are another person's step (needs-you.mjs theirTicket)
 //   parkNotes                a Map of a parked ticket's note, by key
-//   prStates                 { [pr]: state } for each PR the pass read
+//   prStates                { [pr]: state } for each PR the pass read
 //   gatePending, epicPending, promotionPending   a base gate, epic PR or promotion still to come
 //   followPending            a follow-step checker running or still to start (pass/follow-steps.mjs)
 //   previewDbPending         a preview database still to delete (preview-db.mjs records)
@@ -282,6 +283,7 @@ const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state ===
 // hold. So is one that has waited past §3b's limit on something no PR or CI run settles, whatever its
 // note, and one whose condition no pass checks.
 const personsPark = ({ t, p }) => !!(p.note || p.ageing || !passChecks(t));
+const isTheirs = (s, t) => !!s.theirs?.has(t.key);
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -290,10 +292,12 @@ export function verdictOf(s) {
     ...r.personStalls,
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
-  const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
+  // One that is another person's step is not the person's, and stays only while the decider is to restate it.
+  const parked = ownParks(s).filter((o) => personsPark(o) && (!isTheirs(s, o.t) || restating(o.t.park?.clears_when)))
+    .map(({ t, p }) => (isTheirs(s, t) ? { ...p, theirs: true } : p));
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending && !s.uploadFaultPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
-  const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
+  const needsYou = [...parked.filter((p) => !p.theirs).map((p) => p.key),...waiting.map((x) => x.split(':')[0])];
   return { waiting, parked, idle, status, needsYou };
 }
 
@@ -393,7 +397,7 @@ export function decideVerdict(s) {
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
   // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
   // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
-  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) })), s.slug)) acts.push({ type: 'push', push: p });
+  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) && !isTheirs(s, o.t) })), s.slug)) acts.push({ type: 'push', push: p });
   for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
   return acts;
 }
