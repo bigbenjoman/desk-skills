@@ -5171,9 +5171,9 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const park = (more) => ({ park: { question: 'Which plan name goes on the invoice?', since: minsAgo(30), ...more } });
   t('DS-1861 AC2 a park is another person\'s by its assignee, never one of the person\'s, a live outage or a write awaiting their approval',
     [isTheirs('S-6'), isTheirs('S-7'), isTheirs('S-6', park({ question: 'PRODUCTION BROKEN: checkout is down' })), isTheirs('S-6', park({ approve: { kind: 'jira-comment', target: 'S-6', body: 'x' } }))].join(), 'true,false,false,false');
-  // A repo whose only ticket left is another person's says so, in the ships view and in its finish time.
+  // A repo with no live pass whose only ticket left is another person's says so, in the ships view and in its finish time.
   const { shipsScreen, queueDone } = await import('../desk/bin/desk-q-model.mjs');
-  const last = (name, port, assignee) => put(name, { port, beat: 1, supervised: true, owner: 'Avery Dev', tickets: { 'S-6': parked('A', 30, 'Which plan name goes on the invoice?') }, triage: { 'S-6': { assignee } } });
+  const last = (name, port, assignee) => put(name, { port, beat: 20, supervised: true, owner: 'Avery Dev', tickets: { 'S-6': parked('A', 30, 'Which plan name goes on the invoice?') }, triage: { 'S-6': { assignee } } });
   last('others1861', 4864, 'Chris Anthony');
   last('mine1861', 4865, 'Avery Dev');
   const done = (name) => queueDone(world(name), Date.now());

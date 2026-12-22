@@ -62,9 +62,12 @@ mpj "$T/config-ask.md"
 check "DS-1221 AC2: a green PR merging after a code ticket in no batch is held, asking for it to be admitted" 'js ".waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after OPS-77, in no batch, so nothing builds it: admit it with /desk-admit OPS-77" && ! js ".message, .waiting[]" | grep -q "T-21: MERGE HELD.*your step"'
 # DS-1861 AC2: a step assigned to someone else holds the PR as theirs, and is not put to the person.
 sed -e 's/^| Name | `Tester` |$/&\n| Jira display name | `Avery Dev` |/' "$T/config-ask.md" > "$T/config-ask-name.md"
+# Whose step it is comes from the repo's config by slug, which reads the config root and never DESK_CONFIG.
+SLUG=$(node --input-type=module -e "console.log((await import('$B/desk-env.mjs')).repoSlug());")
+mkdir -p "$T/cfg-name/repos/$SLUG"; cp "$T/config-ask-name.md" "$T/cfg-name/repos/$SLUG/config.md"
 printf '{"ticket":"T-21","blockers":[{"key":"OPS-9","category":"new","type":"Task","summary":"Add the agent to the help desk","assignee":"Chris Anthony"}]}\n' > "$T/state/triage/T-21.json"
 q set T-21 merge_after=OPS-9
-mpj "$T/config-ask-name.md"
+DESK_CONFIG_ROOT="$T/cfg-name" mpj "$T/config-ask-name.md"
 check "DS-1861 AC2: a green PR waiting on someone else's step is held naming them, and is not waiting on the person" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but it merges only after Chris Anthony'"'"'s step OPS-9 is Done in Jira: do not merge it yet" && ! js ".waiting[]" | grep -q "^T-21:"'
 rm -f "$T/state/triage/T-21.json"
 q set T-21 merge_after=null
