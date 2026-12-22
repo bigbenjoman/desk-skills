@@ -909,4 +909,24 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1251 AC6 and reads them again, with no ETag to send', `${six.n(standsAt)} ${six.n(sinceMb)} ${six.n(runsAt(TIP))} ${six.n(`repos/${R}/actions/jobs/3/logs`)} ${six.calls.some((a) => a.some((x) => String(x).startsWith('If-None-Match')))}`, '1 1 1 1 false');
 }
 
+{
+  const rows = Array.from({ length: 124 }, (_, i) => ({ name: `watcher ${i}`, status: 'completed', conclusion: 'success' }));
+  rows.push({ name: 'tests', status: 'completed', conclusion: 'success' });
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    if (args.includes('-i')) return { ok: true, out: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ total_count: 125, check_runs: rows.slice(0, 100) })}` };
+    return { ok: true, out: rows.map((r) => JSON.stringify(r)).join('\n') };
+  };
+  const reads = makeBaseReads({ gh, repo: 'acme/widgets', branch: 'main', disk: openCache(null) });
+  t('DS-1860 a disk read with more check runs reads all 125, including tests on page two', reads.checkRunsAt(MB, 'tests')?.[0]?.conclusion, 'success');
+  t('DS-1860 more triggers a paginated read', calls[1]?.includes('--paginate'), true);
+  const fallback = makeBaseReads({ repo: 'acme/widgets', branch: 'main', gh: (args) => {
+    if (!args[1].includes('check_name=')) return { ok: false, out: '' };
+    t('DS-1860 a read by check name also pages', args.includes('--paginate') && args.includes('--slurp'), true);
+    return { ok: false, out: '[{"conclusion":"failure"}]' };
+  } });
+  t('DS-1860 an incomplete named read discards partial output', fallback.checkRunsAt(MB, 'tests'), null);
+}
+
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

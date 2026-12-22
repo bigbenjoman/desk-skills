@@ -162,7 +162,7 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
     const all = runsByName(sha);
     if (all) return all.get(name) ?? [];
     return cached(`check-runs:${sha}:${name}`, () => {
-      const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`, '--jq', '[.check_runs[] | {status, conclusion, details_url}]']);
+      const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`, '--paginate', '--slurp', '--jq', '[.[].check_runs[] | {status, conclusion, details_url}]']);
       try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; }
     });
   };

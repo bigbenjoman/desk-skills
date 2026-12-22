@@ -761,6 +761,32 @@ const R = 'acme/widgets';
 const commitAt = (s, parent) => ({ etag: `W/"c${s.slice(0, 4)}"`, body: { sha: s, parents: parent ? [{ sha: parent }] : [] } });
 const runsAt = (tag, runs) => ({ etag: `W/"r${tag}"`, body: { total_count: runs.length, check_runs: runs.map((r) => ({ ...r, details_url: r.url, url: undefined })) } });
 const tipPath = `repos/${R}/commits/main`, runsPath = (s) => `repos/${R}/commits/${s}/check-runs?filter=latest&per_page=100`;
+test('DS-1860 a passing check on page two stops the walk below an in-progress tip', () => {
+  const store = {
+    [tipPath]: commitAt(sha('d'), sha('b')),
+    [`repos/${R}/commits/${sha('b')}`]: commitAt(sha('b'), sha('a')),
+    [runsPath(sha('a'))]: runsAt('old', [run('tests', 'failure')]),
+  };
+  store[runsPath(sha('d'))] = runsAt('tip', [{ name: 'tests', status: 'in_progress', conclusion: null }]);
+  const rows = Array.from({ length: 124 }, (_, i) => run(`watcher ${i}`, 'success'));
+  rows.push(run('tests', 'success'));
+  store[runsPath(sha('b'))] = runsAt('first', rows.slice(0, 100));
+  store[runsPath(sha('b'))].body.total_count = 125;
+  store[`${runsPath(sha('b'))}&page=2`] = runsAt('second', rows.slice(100));
+  store[`${runsPath(sha('b'))}&page=2`].body.total_count = 125;
+  const read = () => {
+    const gh = api(store);
+    const state = baseState({ required: ['tests'], branch: 'main', read: ghRead(R, { run: gh.run, viaGit: false }) });
+    assert.equal(gh.calls.some((c) => c.path === runsPath(sha('a'))), false);
+    return state.state;
+  };
+  assert.equal(read(), 'green');
+  delete store[`${runsPath(sha('b'))}&page=2`];
+  assert.equal(read(), 'unread');
+  store[`${runsPath(sha('b'))}&page=2`] = runsAt('empty', []);
+  store[`${runsPath(sha('b'))}&page=2`].body.total_count = 125;
+  assert.equal(read(), 'unread');
+});
 // A base whose required `review` check runs only on PRs, so it is never on the tip: the ticket's repro.
 const base = () => ({
   [tipPath]: commitAt(sha('d'), sha('b')),
