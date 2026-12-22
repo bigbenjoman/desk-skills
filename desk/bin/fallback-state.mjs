@@ -10,6 +10,8 @@ import * as E from './desk-env.mjs';
 //   active: null | vendor,           // vendor new coding work goes to now; null = Claude
 //   since: ISO | null,               // when active was set
 //   claude_back_at: ISO | null,      // when Claude's limit resets, if known
+//   claude_login?: string | null,    // the folder of the Claude login that limit is on (null: the default
+//                                    // folder); a record without it is read as the pass's own login
 //   hold: null | { first_back: { vendor: 'claude' | vendor, at: ISO | null } },  // every vendor in the order is full
 //   skipped: [{ vendor, why: string }],  // vendors in the order passed over, and why
 //   updated_at: ISO
