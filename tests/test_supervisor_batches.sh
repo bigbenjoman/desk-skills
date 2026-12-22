@@ -108,6 +108,7 @@ out=$(mtick)
 check "DS-1618 AC1: a named batch with a ready ticket passes before the standing one with none" '[ "$(order)" = "Y-1 - X-1 " ] && grep -q "^intake: nothing new" "$SS/supervisor.log" && ! grep -q "^intake:" "$YS/supervisor.log"'
 : > "$T/pass.batches"; out=$(mtick)
 check "DS-1618 AC2: the next round skips the unchanged batches, saying so, and passes the one with a ready ticket" '[ "$(order)" = "Y-1 " ] && tail -3 "$XS/supervisor.log" | grep -q "skipped as unchanged" && grep -q "skipped as unchanged" "$SS/supervisor.log" && ! grep -q "skipped as unchanged" "$YS/supervisor.log"'
+check "DS-1828 AC1: the unchanged batch records the pass it relies on and the recheck deadline" '[ "$(tick_record "$XS" outcome)" = skipped_unchanged ] && node -e '\''const fs = require("fs"), dir = process.argv[1], s = JSON.parse(fs.readFileSync(dir + "/supervisor.json")), t = JSON.parse(fs.readFileSync(dir + "/supervisor.ticks.jsonl", "utf8").trim().split("\n").at(-1)); if (t.pass_at !== s.unchanged.at || Date.parse(t.pass_by) !== Date.parse(t.pass_at) + 1800000 || t.wake_cause !== "timer") process.exit(1)'\'' "$XS"'
 python3 - "$XQ" <<'PY'
 import json, sys
 q = json.load(open(sys.argv[1])); q["version"] = 9; q["pass"] = {"at": "2026-12-12T10:00:00.000Z"}; json.dump(q, open(sys.argv[1], "w"))

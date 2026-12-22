@@ -211,6 +211,7 @@ import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
+import { appendTick, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // A filing run is due, or a filed ticket's admit refused only for now is due again.
@@ -713,6 +714,12 @@ let tickHeld = null;
 // installed interval on, so a long --interval never reads as a supervisor gone quiet between ticks. A
 // tick that crashes in the batch records nothing. A batch an archive moved away, or with no queue, gets none.
 const tickEveryMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+function recordTick(state, record, wake = {}, batch = E.batchName() || null) {
+  try {
+    const now = Date.now();
+    appendTick(state, { now, repo: E.repoSlug(), batch, ...record, ...nextWake({ now, everyMs: tickEveryMs(), ...wake }) });
+  } catch { /* evidence is advisory */ }
+}
 const ticked = (b, held = null, step = {}) => {
   if (!existsSync(b.queue) || !existsSync(b.state)) return;
   const now = Date.now();
@@ -871,15 +878,31 @@ function interval() {
   // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
   // is never owed one.
   const fullOwed = () => !named && fullDue();
+  const recordSkipped = (record, wake = {}) => {
+    for (const b of tickBatches(named)) {
+      if (!sideTried.has(b.state) && (existsSync(b.queue) || existsSync(b.state))) recordTick(b.state, record, wake, b.name || null);
+    }
+  };
   // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
-  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) return;
+  if (!woken && !pushWaiting(E.stateDir()) && !fullOwed() && Date.now() - wakeAt('consumed') < WAKE_QUIET_MS) {
+    recordSkipped({ outcome: 'wake_consumed' }); return;
+  }
   // An interval's tick that finds the lock held runs as it always has; it takes the lock when free, so a
   // woken tick waits for its round.
   const held = takeTickLock(woken);
-  if (woken && !held) return;
+  if (woken && !held) {
+    const lock = readTickLock(E.repoStateOf(E.stateDir()));
+    recordSkipped(lockOutcome(tickLock(), lock?.pid), {
+      exitAt: exitFiles(exits).length ? Math.max(Date.now(), wakeAt('round') + WAKE_GAP_MS) : null,
+      intake: pushWaiting(E.stateDir()),
+    });
+    return;
+  }
   try {
     if (woken) sleep(wakeAt('round') + WAKE_GAP_MS - Date.now());
-    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) return;
+    if (woken && !exitFiles(exits).length && !pushWaiting(E.stateDir()) && !fullOwed()) {
+      recordSkipped({ outcome: 'wake_consumed' }); return;
+    }
     for (let round = 1; ; round += 1) {
       const start = Date.now();
       noteWake('round', start);
@@ -929,7 +952,10 @@ function passBatch(b, standing, { named = null, intake = [] } = {}) {
   const wanted = driverWanted;
   driverWanted = false;
   try {
-    if (!named && b.name && archived(b, standing)) { ticked(b); return null; }
+    if (!named && b.name && archived(b, standing)) {
+      if (existsSync(b.queue)) recordTick(b.state, { outcome: 'archive_pending' });
+      ticked(b); return null;
+    }
     if (b.name && planAnswered(b, standing)) return null;
     tickHeld = null;
     const began = Date.now();
@@ -1014,8 +1040,12 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
     // so the batch is not passed again. The standing batch always is: its pass reports the intake lines.
     // A woken round leaves a feature batch no exit is in to its timer (wokenSkips).
     const standing = b === batches[0], t = standing ? null : lastTick(b.state);
-    if (t && !t.held && t.began > start) return;
-    if (!standing && wokenSkips(b, own)) return;
+    if (t && !t.held && t.began > start) {
+      recordTick(b.state, { outcome: 'already_ticked' }, { passBy: t.next }, b.name || null); return;
+    }
+    if (!standing && wokenSkips(b, own)) {
+      recordTick(b.state, { outcome: 'waiting_for_timer' }, { passBy: t?.next }, b.name || null); return;
+    }
     firstPass ??= Date.now() - start;
     if (passBatch(b, batches[0].state, { named, intake: standing ? intake : [] }) === 'skipped') ran = false;
   });
@@ -1336,10 +1366,11 @@ function batchInterval(intake) {
     if (intake.length) log([`== ${stamp()} intake`, ...intake]);
     // With no batch there is no pass, but what intake or the Sentry watcher handed on still goes out at each check-in.
     if (handedByIntake(state).length || handedBySentry(state).length) idleCheckin(state, readState(state), log, stamp, { maintenance: false });
+    recordTick(state, { outcome: 'no_queue' });
     return;
   }
   let q;
-  try { q = readQueue(E.queueFile()); } catch (e) { log([`== ${stamp()} queue unreadable, no pass run: ${describeCrash(e)}`, ...intake]); return; }
+  try { q = readQueue(E.queueFile()); } catch (e) { log([`== ${stamp()} queue unreadable, no pass run: ${describeCrash(e)}`, ...intake]); recordTick(state, { outcome: 'queue_unreadable' }); return; }
   const s = readState(state);
   // What intake did goes in the pass's report; a tick that runs no pass logs it alone.
   const intakeAlone = () => { if (intake.length) log([`== ${stamp()} intake`, ...intake]); };
@@ -1347,7 +1378,7 @@ function batchInterval(intake) {
     const t = takeOver(state, q);
     if (t.took) {
       log([`== ${stamp()} ${t.line}`]);
-      try { q = readQueue(E.queueFile()); } catch (e) { log([`== ${stamp()} queue unreadable, no pass run: ${describeCrash(e)}`, ...intake]); return; }
+      try { q = readQueue(E.queueFile()); } catch (e) { log([`== ${stamp()} queue unreadable, no pass run: ${describeCrash(e)}`, ...intake]); recordTick(state, { outcome: 'queue_unreadable' }); return; }
     }
     if (q.supervised !== true) {
       intakeAlone();
@@ -1358,6 +1389,7 @@ function batchInterval(intake) {
         log([`== ${stamp()} batch ${q.batch ?? '?'} is not handed over: ${t.wait ?? 'no pass until Stage 4 runs queue.mjs set-batch supervised=true'}`]);
         writeState(state, { ...s, unsupervised: `${q.batch ?? null}${t.wait ? '|session' : ''}` });
       }
+      recordTick(state, { outcome: 'not_supervised' });
       return;
     }
   }
@@ -1420,6 +1452,11 @@ function batchInterval(intake) {
   const designDue = () => { try { return designRefSweepDue(E.repoStateOf(state)) && ownsDesignRef(E.repoRoot(), q); } catch { return false; } };
   if ((idle || unchanged) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue && !designDue()) {
     intakeAlone();
+    const retryAt = unchanged ? s.unchanged.next : s.idle_next;
+    const parkAt = all.filter((t) => t.state === 'parked' && t.park?.clears_when?.kind === 'after')
+      .map((t) => t.park.clears_when.at).filter((at) => Date.parse(at) > Date.now()).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+    const recheckAt = Math.min(unchanged ? idleAt + IDLE_RECHECK_MS : Infinity,
+      all.some(waitingOnRun) || all.some(bareHold) ? idleAt + RUN_RECHECK_MS : Infinity);
     if (unchanged) {
       log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(Math.min(idleAt + IDLE_RECHECK_MS, Date.parse(s.unchanged.next ?? '') || Infinity)).toISOString()}`]);
       // Its pass would have asked for the driver where PRs wait to merge and none runs.
@@ -1431,16 +1468,21 @@ function batchInterval(intake) {
     idleUnshown(state, s, log);
     idleBeat(state, q);
     idleCheckin(state, s, log, stamp);
+    recordTick(state, unchanged ? unchangedTick(s.unchanged.at, recheckAt, retryAt)
+      : { outcome: 'idle' }, { retryAt, parkAt, passBy: recheckAt });
     return;
   }
-  const holder = takeLock(state);
+  const holder = takeLock(state, (file, pid) => recordTick(state, lockOutcome(file, pid), {
+    exitAt: exitFiles(exitsDir()).length ? Math.max(Date.now(), wakeAt('round') + WAKE_GAP_MS) : null,
+    intake: pushWaiting(state),
+  }));
   if (holder) { tickHeld = { by: 'lock', pid: holder }; log([`== ${stamp()} skipped: a pass is still running (pid ${holder})`, ...intake]); return 'skipped'; }
   try {
     if (!configRefused(state, s, log, intake)) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
       try { keepAwake(roundBatches, true); } catch { /* the round's end tries again */ }
       runPass(state, q, s, log, stamp, intake, outside);
-    }
+    } else recordTick(state, { outcome: 'config_refused' });
   } finally { dropLock(state); }
 }
 
@@ -1576,10 +1618,11 @@ function pushFresh(state, s, all, named, again) {
 // Takes <state>/supervisor.lock for this process: -> null, or the pid of the live run that holds it
 // (or the orchestrator's pass lock). Taken exclusively (dir-lock.mjs tryLockFile), so of two ticks
 // that both find a dead holder's lock only one takes it over.
-function takeLock(state) {
+function takeLock(state, refused = () => {}) {
   const pass = orchestratorHolder(state);
-  if (pass) return pass;
+  if (pass) { refused(join(state, 'orchestrator.lock'), pass); return pass; }
   const got = tryLockFile(supervisorLock(state));
+  if (got !== true) refused(supervisorLock(state), got);
   return got === true ? null : (got ?? '?');
 }
 const dropLock = (state) => unlockFile(supervisorLock(state));
@@ -1789,6 +1832,8 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   const r = spawnSync(process.execPath, [join(HERE, 'pass.mjs'), '--json', '--by', 'supervisor', ...(every > 0 ? ['--next', `+${every}`] : []), ...(woken ? ['--woken'] : [])], {
     cwd: process.cwd(), env, encoding: 'utf8', timeout: PASS_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024,
   });
+  const killed = killedPass(r, startedAt);
+  if (killed) recordTick(state, killed);
   let v;
   try { v = JSON.parse(String(r.stdout ?? '').trim()); }
   catch {
