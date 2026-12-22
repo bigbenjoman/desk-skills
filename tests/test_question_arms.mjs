@@ -78,6 +78,7 @@ t('and none with the lever off', Object.keys(QA.raisedOf(parked('A'), queue(park
     parked('BW', 'one-at-a-time', 'No worker has a browser: click Publish on the Zendesk article in Chrome?'), running('R'));
   t('DS-1170 AC1/AC3: a browser read handed on is never pushed; a browser write still is', due(batch(qb, ['BR', 'BW']), qb), ['BW']);
   t('not yet sent, the same asks are due again the next tick', due(b, q), ['O', 'MB']);
+  t('DS-1861 AC2 one that is another person\'s step is not pushed', QA.duePushes(b.state, q, { queue: b.file, slug: 'acme__widgets', now: DAY, theirs: (x) => x.key === 'O' }).map((p) => p.ticket), ['MB']);
   t('a register write that fails is a report line, not a throw', (() => {
     mkdirSync(join(b.state, 'ask-pushes.json'));
     try { return QA.markPushed(b.state, [first[0]], { queue: b.file, now: DAY }).some((l) => l.startsWith('question-handling: O pushed, but not recorded')); } catch { return 'threw'; }

@@ -24,10 +24,14 @@ const NEEDS = {
   'set `API_KEY` in the production env vars': ['production'],
   'credentials for the prod account': ['production'],
   'dry run on staging, then the backfill on production': ['staging', 'production'],
+  'It needs production Mux and database credentials': ['production'],
+  'production Mux, database and AWS credentials': ['production'],
+  'Check production works and staging credentials': ['staging'],
 };
 t('AC3 steps that need an environment\'s credentials', Object.keys(NEEDS).map((s) => envsNeeded(s)), Object.values(NEEDS));
 const FREE = ['Which colour should the production banner be?', 'Open the pricing page on production and check the total', 'Check that staging shows the new copy',
-  'The backfill ran in CI. Check the page on staging.', 'the page on production has access to the new font', 'Which wording for the empty state?', 'run the backfill locally'];
+  'The backfill ran in CI. Check the page on staging.', 'the page on production has access to the new font', 'Which wording for the empty state?', 'run the backfill locally',
+  'Check the production banner and access the page'];
 t('AC3 steps that only name one need none', FREE.map((s) => envsNeeded(s)), FREE.map(() => []));
 t('AC3 a check held until production runs its operation there, unless it names staging', [envsNeeded('run the caption backfill', { after: 'production' }), envsNeeded('run the caption backfill'), envsNeeded('compare the backfill with staging', { after: 'production' })], [['production'], [], []]);
 t('AC3 a step under §3 staging-write writes to staging', envsNeeded('run the seed script', { row: 'staging-write' }), ['staging']);
@@ -56,13 +60,16 @@ const LINE = 'Approval required — 1 protected file(s): `apps/web/package.json`
 const pr = (n, more = {}, status = {}) => ({ key: `K-${n}`, state: 'done', result: { pr: n }, ...more,
   pr_status: { pr: n, state: 'OPEN', isDraft: false, author: 'acme-dev', head: `h${n}`, approvals: [], checks: [{ name: 'gate', error: LINE }], ...status } });
 function drive(tickets, more = {}, answer = { ok: true, out: '' }) {
-  const s = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), own: (x) => x.pr_status.author === 'acme-dev', reviewers: [{ name: 'Chris', login: 'mousedown' }, { name: 'Jo', login: null }], perm: 'yes', passAt: '2026-12-20T00:00:00.000Z', dry: false, ...more };
+  const s = { tickets: Object.fromEntries(tickets.map((x) => [x.key, x])), own: (x) => x.pr_status.author === 'acme-dev', red: () => false, reviewers: [{ name: 'Chris', login: 'mousedown' }, { name: 'Jo', login: null }], perm: 'yes', passAt: '2026-12-20T00:00:00.000Z', dry: false, ...more };
   return runSteps({ name: 'approvals asked', snapshot: () => s, decide: decideAskApprovals, report: { failed: [] }, handlers: { set: () => null, report: () => null, 'request-review': () => answer } });
 }
 const asked = (as) => as.filter((a) => a.type === 'request-review').map((a) => `${a.pr} ${a.to.join()}`);
 const record = (as) => as.filter((a) => a.type === 'set').map((a) => JSON.parse(a.fields[0].slice('approval_asked='.length)));
 t('AC1 a review of the person\'s own PR is requested from the reviewers with a login, and recorded', [asked(drive([pr(1)])), record(drive([pr(1)]))], [['1 mousedown'], [{ pr: 1, head: 'h1', to: ['mousedown'], at: '2026-12-20T00:00:00.000Z' }]]);
 t('AC1 so is one held by GitHub\'s review decision alone', asked(drive([pr(2, { merge_blocked: 'approval: GitHub needs an approving review' }, { checks: [] })])), ['2 mousedown']);
+const heldFor = (n, why) => pr(n, { merge_blocked: `merge hold: ${why} — \`apps/web/**\`` }, { checks: [] });
+t('AC1 so is one a merge hold keeps for an approving review, never one held for a sign-off elsewhere or with a check failing',
+  [asked(drive([heldFor(8, 'needs an approving review')])), asked(drive([heldFor(9, 'legal signs off the copy in Jira')])), asked(drive([heldFor(8, 'needs an approving review')], { red: () => true }))], [['8 mousedown'], [], []]);
 t('AC1 never for a PR someone else opened, a draft, one closed, one approved, or one asking for no approval',
   asked(drive([pr(3, {}, { author: 'other' }), pr(4, {}, { isDraft: true }), pr(5, {}, { state: 'CLOSED' }), pr(6, {}, { approvals: ['mousedown'] }), pr(7, {}, { checks: [{ name: 'lint', error: 'x is unused' }] })])), []);
 t('AC1 nothing is asked unless §3 pr-request-review is yes, nor with no login to ask, nor on a dry run', [asked(drive([pr(1)], { perm: 'ask' })), asked(drive([pr(1)], { reviewers: [{ name: 'Jo', login: null }] })), asked(drive([pr(1)], { dry: true }))], [[], [], []]);

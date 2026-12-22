@@ -5164,6 +5164,27 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     'OPS-8 ("Add the agent to the help desk") is in no batch, so desk does not build it, and one ticket waits to merge on it: PR #218 (S-8). Once Chris Anthony has it Done in Jira, the next pass lifts the hold, and you merge them on GitHub. This is Chris Anthony\'s step, not yours: its ticket is assigned to them in Jira.');
   const rows2 = strip(repoScreen(world('assigned1861')));
   t('DS-1861 AC2 desk-q\'s rows for the PRs behind each name them too', ['OPS-1', 'OPS-8'].filter((k) => rows2.includes(`waits on Chris Anthony's step ${k}`)).join(), 'OPS-1,OPS-8');
+  // What the app, the pushes, the digest and the pass read of it: theirs on the item, and theirTicket.
+  const listed2 = N.listItems({ word: 'assigned1861' }).items;
+  t('DS-1861 AC2 the list marks each of theirs for the app to leave out', listed2.filter((i) => i.theirs).map((i) => i.key).sort().join(), 'S-6,step:OPS-1,step:OPS-8');
+  const isTheirs = (key, more = {}) => N.theirTicket(world('assigned1861'), { ...world('assigned1861').q.tickets[key], ...more });
+  const park = (more) => ({ park: { question: 'Which plan name goes on the invoice?', since: minsAgo(30), ...more } });
+  t('DS-1861 AC2 a park is another person\'s by its assignee, never one of the person\'s, a live outage or a write awaiting their approval',
+    [isTheirs('S-6'), isTheirs('S-7'), isTheirs('S-6', park({ question: 'PRODUCTION BROKEN: checkout is down' })), isTheirs('S-6', park({ approve: { kind: 'jira-comment', target: 'S-6', body: 'x' } }))].join(), 'true,false,false,false');
+  // A repo whose only ticket left is another person's says so, in the ships view and in its finish time.
+  const { shipsScreen, queueDone } = await import('../desk/bin/desk-q-model.mjs');
+  const last = (name, port, assignee) => put(name, { port, beat: 1, supervised: true, owner: 'Avery Dev', tickets: { 'S-6': parked('A', 30, 'Which plan name goes on the invoice?') }, triage: { 'S-6': { assignee } } });
+  last('others1861', 4864, 'Chris Anthony');
+  last('mine1861', 4865, 'Avery Dev');
+  const done = (name) => queueDone(world(name), Date.now());
+  const ships = (name) => strip(shipsScreen([world(name)], `acme__${name}`));
+  t('DS-1861 AC2 the last ticket left being someone else\'s, the repo waits on others, not on the person', `${done('others1861')} | ${done('mine1861')}`, 'waits on others | waits on you');
+  t('DS-1861 AC2 and the ships view counts it apart', `${ships('others1861').includes('Nothing left for autopilot: 1 waits on someone else.')} ${ships('mine1861').includes('Nothing left for autopilot: 1 ticket needs you.')}`, 'true true');
+  // A GitHub issue's assignee is a login, so it is compared with the person's own login and not their name.
+  put('issues1861', { port: 4866, beat: 1, supervised: true, handle: 'acme-dev', owner: 'Avery Dev', tickets: { 'issue-1': parked('A', 30, 'Which plan name goes on the invoice?'), 'issue-2': parked('A', 30, 'Which plan name goes on the receipt?') },
+    triage: { 'issue-1': { assignee: 'acme-dev' }, 'issue-2': { assignee: 'mousedown' } } });
+  const g = split('issues1861');
+  t('DS-1861 AC2 an issue assigned to the person\'s login is theirs, and one assigned to another login is that person\'s', `${g.mine} | ${g.fyi} | ${g.of('issue-2')?.need.endsWith("This is mousedown's step, not yours: its ticket is assigned to them on GitHub.")}`, 'issue-1 | issue-2 | true');
 
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
   const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });

@@ -2064,7 +2064,7 @@ function undatedWhy(r, F, x) {
   if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
   const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
   if (sh) return sh.text;
-  if (x.k === 'needs') return isHeld(x.t) && !heldAsks(x.t) ? holdOf(r.q, x.t, r.ctx).text : `needs your answer · ~${typical(F, x.t.key)} h once answered`;
+  if (x.k === 'needs') return isHeld(x.t) && !heldAsks(x.t) ? holdOf(r.q, x.t, r.ctx).text : `${handedNeed(x.b ?? r, x) ? 'waits on someone else' : 'needs your answer'} · ~${typical(F, x.t.key)} h once answered`;
   if (x.k === 'stuck') return outsideText(x.t);
   if (x.k === 'failed') return stoppedText(x.t);
   const b = undatedBlockers(r, F, x.t);

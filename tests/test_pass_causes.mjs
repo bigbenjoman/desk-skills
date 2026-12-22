@@ -14,8 +14,8 @@ const PERSON_CAUSES = Object.keys(CAUSES).filter((c) => CAUSES[c].whose === 'per
 const NOBODY_CAUSES = Object.keys(CAUSES).filter((c) => CAUSES[c].whose === 'nobody');
 
 // ---- AC1: the closed list
-t('DS-1192 AC1 the list is closed: three person causes and seven nobody causes, each one whose',
-  j([PERSON_CAUSES, NOBODY_CAUSES]), j([['step', 'answer', 'grant'], ['timer', 'slot', 'priority', 'test-lock', 'usage-reset', 'rerun', 'handoff']]));
+t('DS-1192 AC1 the list is closed: three person causes and eight nobody causes, each one whose',
+  j([PERSON_CAUSES, NOBODY_CAUSES]), j([['step', 'answer', 'grant'], ['timer', 'slot', 'priority', 'test-lock', 'usage-reset', 'rerun', 'handoff', 'others-step']]));
 t('DS-1192 AC1 the list cannot be added to at run time', Object.isFrozen(CAUSES), true);
 {
   const r = fresh();

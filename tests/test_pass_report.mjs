@@ -322,6 +322,13 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-209 AC4 an expedited park a pass settles (checks passing) is not pushed', j(decideVerdict(vsnap([exRun])).filter((a) => a.type === 'push')), '[]');
   t('DS-209 AC4 it is pushed once a note makes it the person\'s', j(decideVerdict(vsnap([exRun], { parkNotes: new Map([['X-2', 'PR #12 was closed unmerged']]) })).filter((a) => a.type === 'push')),
     j([{ type: 'push', push: { key: 'urgent:o__r:X-2', text: 'X-2 (expedited): X-2?' } }]));
+  // DS-1861: a park that is another person's step is not the person's: no NOTIFY names it and none is pushed.
+  const their = (tickets, more = {}) => vsnap(tickets, { theirs: new Set(['P-1']), ...more });
+  const [p1, p2] = ['P-1', 'P-2'].map((key) => ({ key, state: 'parked', lane: 'A', expedited: true, park: { question: `${key}?` } }));
+  t('DS-1861 AC2 another person\'s park is not parked for the person, and shows them nothing', j([verdictOf(their([p1])).parked, verdictOf(their([p1])).needsYou, verdictOf(their([p1])).status === 'show_person']), '[[],[],false]');
+  t('DS-1861 AC2 beside one of the person\'s, only theirs is named and pushed', j(decideVerdict(their([p1, p2])).map((a) => a.line ?? a.push.key)), j(['NOTIFY: 1 item(s) need you — P-2', 'urgent:o__r:P-2']));
+  const restate = verdictOf(their([waits('P-1', { kind: 'unreadable', text: 'when the deploy looks fine', at: '2026-11-20T10:00:00Z' })]));
+  t('DS-1861 one whose clears-when is to be restated stays for the decider, marked, and is not the person\'s', j([restate.parked, restate.needsYou]), j([[{ key: 'P-1', question: 'P-1?', theirs: true }], []]));
   // An idle batch whose only park waits on a run is not finished.
   const idleRun = vsnap([waits('S-1', { kind: 'run-completed', run: 44719886024 }), { key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);

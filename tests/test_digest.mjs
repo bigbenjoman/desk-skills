@@ -344,6 +344,19 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   t('DS-1005 AC4 the push says so', /1 wait\(s\) holding tickets/.test(r1005.push?.text), true);
 }
 
+// DS-1861 AC2: a park or triage question on a ticket assigned to someone else is not asked of the person.
+{
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__o'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__o', 'config.md'), '# desk config\n\n## 1. Who you are\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
+  const O = repo('acme__o', { 'O-1': parked('O-1', 'which plan name?'), 'O-2': parked('O-2', 'which tier?'), 'O-3': { key: 'O-3', state: 'triaged', open_questions: 1 }, 'O-4': { key: 'O-4', state: 'triaged', open_questions: 1 } });
+  const assigned = { 'O-1': 'Chris Anthony', 'O-2': 'Avery Dev', 'O-3': 'Chris Anthony', 'O-4': 'Avery Dev' };
+  for (const [k, assignee] of Object.entries(assigned)) writeFileSync(join(O.state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, assignee, unknowns: [`${k} unknown?`] }));
+  const r1861 = await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861'), list: [O], bin: BIN, self: 'acme__o', promote: () => null, checkJira: () => null });
+  const page1861 = readFileSync(r1861.page, 'utf8');
+  t('DS-1861 AC2 the digest asks the person\'s own park and triage question, and neither of another assignee\'s', Object.keys(assigned).filter((k) => page1861.includes(`\`${k}\` (`)).join(), 'O-2,O-4');
+  t('DS-1861 AC2 and its push counts only those', r1861.push?.text.includes('2 question(s)'), true);
+}
+
 // issue-1384: a page whose only news is work a session claimed still shows it, and counts it.
 {
   const { renderPage } = await import('../desk/bin/digest.mjs');
