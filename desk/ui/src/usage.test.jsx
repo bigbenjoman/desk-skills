@@ -140,7 +140,7 @@ describe('Usage & costs', () => {
     expect([on.textContent, off.textContent]).toEqual(['Turn off', 'Set to unused']);
     expect(on.className).toBe(off.className);
     expect(on.className).toContain('min-w-28');
-    expect(document.querySelector('[data-actions]').className).toContain('@max-[19rem]:min-h-16');
+    expect(document.querySelector('[data-actions]').className).toContain('@max-[20rem]:min-h-16');
   });
 
   it("DS-1851 the line under Subscriptions and each card's note keep two lines, whole in their tooltips, however long they are", () => {

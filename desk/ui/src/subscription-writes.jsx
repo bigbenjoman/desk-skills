@@ -116,7 +116,7 @@ export function CardActions({ s, subs, write }) {
       {/* The middle button is as wide whatever it says, and a card too narrow for three on a line keeps two
           lines, so a subscription turned off or on elsewhere moves nothing. */}
       <div className="@container">
-        <div className="flex flex-wrap content-start gap-2 @max-[19rem]:min-h-16" data-actions="">
+        <div className="flex flex-wrap content-start gap-2 @max-[20rem]:min-h-16" data-actions="">
           {!s.is_default && <WriteButton variant="outline" disabled={busy} onClick={() => setAsking('default')}>Make default</WriteButton>}
           {s.off && s.is_default ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('on')}>Turn on</WriteButton>
             : s.off ? <WriteButton variant="outline" className={ONE_WIDTH} disabled={busy} onClick={() => go('unused')}>Set to unused</WriteButton>
