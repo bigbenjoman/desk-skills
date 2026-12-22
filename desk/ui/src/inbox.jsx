@@ -15,7 +15,8 @@ import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } 
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { ticketPath } from './routes.js';
-import { client, INBOX_KEY, rememberAnswer, useSaved } from './resources.js';
+import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resources.js';
+import { usePreload } from './preload.js';
 import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
@@ -1046,6 +1047,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   }, [shown]);
   const isOpen = (cause) => folded[cause] ?? groups.get(cause).length <= 5;
   const visible = shown.filter((i) => !(groups.has(i.cause) && !isOpen(i.cause)));
+  // The items j and k reach from the open one, two each way, the nearest first: each one's ticket page and
+  // PR are preloaded (preload.js), so j or k lands on an item whose ticket is already held. The detail
+  // itself draws from the list, which is held already.
+  const openAt = visible.findIndex((i) => i.id === sel);
+  const near = openAt < 0 ? [] : [1, -1, 2, -2].map((n) => visible[openAt + n]).filter((i) => i?.ticket && i.repo);
+  usePreload(get, near.map((i) => ticketPath(i.repo, i.ticket)), snapshot);
 
   // The detail opens by itself on a production-broken item, or on the only item; otherwise Ben picks.
   // A refresh that drops the open item Desk did not record: it was answered elsewhere (or settled by
@@ -1265,7 +1272,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const slug = repoOf(snapshot, t.item.repo)?.slug;
     let failed = null;
     try {
-      const r = await get(`/api/repos/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(t.item.key)}/undo-not-now`, {
+      const r = await get(`${ticketUrl(slug, t.item.key)}/undo-not-now`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       });
       if (r.status !== 200) failed = (await resultOf(r)).message;
