@@ -241,8 +241,8 @@ const windowOf = (extra, log) => {
 const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
 t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
-t('DS-1435 AC5 one on pinned Sonnet gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-5-5' }, 'win-sonnet'), '1000000');
-t('DS-1435 an unqualified older Sonnet with [1m] is refused before launching', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), null);
+t('DS-1435 AC5 one on Sonnet gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-5-5' }, 'win-sonnet'), '1000000');
+t('DS-1907 one named an older Sonnet runs on the newest, whose window is 1M', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), '1000000');
 t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
 t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');

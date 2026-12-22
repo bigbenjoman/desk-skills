@@ -459,8 +459,8 @@ t('DS-1279 the legacy Claude review arguments still restrict tools and settings'
   claudeArgs({ prompt: 'Find bugs in the diff', model: 'opus', effort: 'medium' }),
   ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff']);
 const fixedArgs = readFileSync(join(T, 'fake-claude-argv'), 'utf8').trim().split('\n');
-t('DS-1856 a Claude reviewer uses the verified Opus ID', [c.code, c.message, fixedArgs[fixedArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'claude-opus-5-5']);
-t('DS-1856 the reviewer keeps only approved model IDs', JSON.parse(fixedArgs[fixedArgs.indexOf('--settings') + 1]).availableModels, ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+t('DS-1856 a Claude reviewer asks for the newest Opus', [c.code, c.message, fixedArgs[fixedArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'opus']);
+t('DS-1856 the reviewer keeps only approved model families', JSON.parse(fixedArgs[fixedArgs.indexOf('--settings') + 1]).availableModels, ['opus', 'sonnet', 'haiku']);
 const fakeNode = recorder('fake-node');
 const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
 c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
