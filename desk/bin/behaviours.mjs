@@ -62,7 +62,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
   { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
-  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: true,
+  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'on', isNew: false,
     what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
   // opt-in: 2026-12-16 Ben (DS-1724): it spends other vendors' subscriptions, so it goes on only where its user sets it, on no channel by itself
   { name: 'vendor-fallback', where: 'machine', shipped: '2026-12-16', default: 'off', isNew: false,
