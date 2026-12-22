@@ -417,6 +417,7 @@ import {
   personGapLines,
   personGapsIn,
   personReviewFix,
+  prInConflict,
   reviewFix,
   reviewGaps as reviewGapLines,
   reviewGapsHeld,
@@ -2910,6 +2911,15 @@ function itemOf(r, x, reads = null, finds = reads) {
   if (!SO.HANDED_KINDS.includes(item.kind)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
+// The stuck PRs' items (pass/stuck-prs.mjs), each handed as its ticket's own item is, but for a held ticket,
+// which is the person's to let go. One held by nothing but the approval of the person's own PR is not listed
+// again: the PR's item says who gives it.
+const stuckItems = (batches, now) => stuckPrItems(batches, triageOf, now).flatMap((s) => {
+  const { r } = s, t = r.q.tickets[s.item.ticket], w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
+  if (holdsKept(t)) return [s];
+  if (SO.ownApproval(r.slug, t, w)) return [];
+  return [{ ...s, item: SO.handed(r, t, s.item, { w, assignee: triageOf(r, t.key)?.assignee, mine: () => t.state === 'parked' && ownRowPark(r, t) }) }];
+});
 const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 export const theirTicket = (r, t) => forInfo(SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
@@ -3323,7 +3333,7 @@ export function needsCount(r) {
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckPrItems(own, triageOf)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...routedItems(own), ...proposalItems(own), ...stuckItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi, fyiRows };
@@ -3488,7 +3498,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of [...proposalItems(inScope), ...stuckPrItems(inScope, triageOf, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of [...proposalItems(inScope), ...stuckItems(inScope, now)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
   const waiting = [];
   for (const s of ticketlessItems(inScope)) {

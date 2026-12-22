@@ -5,7 +5,10 @@ import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals } from '../desk/bin/pass/ask-approvals.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { peopleIn, stepWords } from '../desk/bin/step-owner.mjs';
+import { mergeSteps, peopleIn, prCause, stepWords, theirParks } from '../desk/bin/step-owner.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 let fails = 0;
 const t = (name, got, want) => {
@@ -54,6 +57,31 @@ const me = { login: 'acme-dev', names: ['Avery Dev'] };
 t('AC1 each reviewer with a login but the person', peopleIn('Avery Dev (@acme-dev), Chris Anthony (@mousedown) and Joni Park (joni-p); reviews apps/web', me), [{ name: 'Chris Anthony', login: 'mousedown' }, { name: 'Joni Park', login: 'joni-p' }]);
 t('AC1 names with no login, `you`, a login alone and no row', [peopleIn('Chris Anthony', me), peopleIn('you', me), peopleIn('@mousedown', me), peopleIn(null, me)], [[{ name: 'Chris Anthony', login: null }], [], [{ name: 'mousedown', login: 'mousedown' }], []]);
 t('AC2 steps by their owner', [stepWords(['A-1', 'A-2']), stepWords(['A-1', 'A-2'], (k) => (k === 'A-1' ? 'Chris' : null))], ['your step A-1, A-2', "Chris's step A-1, your step A-2"]);
+
+// ---- the pass's lines: whose the steps holding a merge are, and whose a stuck PR is
+process.env.DESK_CONFIG_ROOT = scratch('desk-step-owner-');
+const SLUG = 'acme__owner';
+mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG), { recursive: true });
+writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n| Jira display name | `Avery Dev` |\n\n'
+  + '## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | `Avery Dev (@acme-dev), Chris Anthony (@mousedown)` | `yes` |\n');
+const rec = { blockers: [{ key: 'A-1', assignee: 'Chris Anthony' }, { key: 'B-1', assignee: 'Avery Dev' }, { key: 'B-2', assignee: null }, { key: 'A-2', assignee: 'Jo Park' }] };
+const merge = (m) => { const { steps, admit, words, cause } = mergeSteps(SLUG, {}, rec, { steps: [], admit: [], order: [], gate: [], ...m }); return [steps, admit, words, cause]; };
+t('AC2 a merge held only by other people\'s steps, admitted or not, is not the person\'s', [merge({ steps: ['A-1'] }), merge({ steps: ['A-1'], admit: ['A-2'] })],
+  [[['A-1'], [], "Chris Anthony's step A-1", 'others-step'], [['A-1', 'A-2'], [], "Chris Anthony's step A-1, Jo Park's step A-2", 'others-step']]);
+t('AC2 held by another\'s step and by a ticket the person must admit, it is the person\'s and names both', merge({ steps: ['A-1'], admit: ['B-2'] }),
+  [['A-1'], ['B-2'], "Chris Anthony's step A-1 and B-2 (in no batch, so nothing builds it: admit it with /desk-admit B-2)", 'step']);
+t('AC2 of two tickets in no batch only the one that is not another\'s is the person\'s to admit', merge({ admit: ['A-2', 'B-2'] }).slice(0, 2), [['A-2'], ['B-2']]);
+t('AC2 one of the person\'s own steps beside another\'s keeps it theirs', merge({ steps: ['A-1', 'B-1'] })[3], 'step');
+const gated = (author, checks = [{ name: 'gate', error: 'Approval required — 1 protected file(s): `apps/web/package.json`.' }]) => ({ key: 'K-1', result: { pr: 1 }, pr_status: { pr: 1, state: 'OPEN', author, approvals: [], checks } });
+const red = (...names) => ({ why: 'still red after 2 fix tries', checks: names.map((name) => ({ name })) });
+t('AC1 a stuck PR of the person\'s own waiting only on an approval is its reviewer\'s; beside another red check, or opened by someone else, it is the person\'s',
+  [prCause(SLUG, gated('acme-dev'), null, red('gate')), prCause(SLUG, gated('acme-dev'), null, red('gate', 'lint')), prCause(SLUG, gated('other'), null, red('gate'))], ['others-step', 'step', 'step']);
+t('AC2 a line on a PR whose ticket is someone else\'s is theirs, stuck or not; the person\'s, no one\'s and one with no record are the person\'s',
+  [prCause(SLUG, gated('acme-dev', []), { assignee: 'Chris Anthony' }, red('lint')), ...['Chris Anthony', 'Avery Dev', null].map((assignee) => prCause(SLUG, gated('acme-dev', []), { assignee })), prCause(SLUG, gated('acme-dev', []), null), prCause(null, gated('acme-dev'), { assignee: 'Chris Anthony' })],
+  ['others-step', 'others-step', 'step', 'step', 'step', 'step']);
+const parkOf = (key, more = {}) => ({ key, state: 'parked', park: { question: 'q', since: '2026-12-20T00:00:00.000Z' }, ...more });
+t('AC2 another person\'s park the person answered is acted on, so it is left out of theirs',
+  [...theirParks([parkOf('P-1'), parkOf('P-2'), parkOf('P-3'), parkOf('P-4', { state: 'done' })], (x) => x.key !== 'P-3', (x) => x.key === 'P-2')], ['P-1']);
 
 // ---- the approvals a pass asks for on GitHub
 const LINE = 'Approval required — 1 protected file(s): `apps/web/package.json`.';

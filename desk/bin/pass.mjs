@@ -9138,7 +9138,7 @@ runSteps({
       upload: uploadPerm === 'yes' || process.env.DESK_UPLOAD_APPROVED ? 'yes' : uploadPerm,
     },
     gates: gateLists(), mergeExtra: mergeExtra(), evidenceErrors: evidenceRow?.errors ?? null, buildErrors: buildRow.errors, fixRowErrors, clearsRows, failureClass: (t) => leverFor('failure-class', t),
-    gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
+    causeOf: (t) => SO.prCause(REPO_SLUG, t, triageRec(t.key)), gatedByReviewer, reviewerMismatch: HEALTH.reviewer?.kind === 'mismatch', outage: CTX.outageHeld, outageRerun: CTX.outageRerun,
     reads: {
       untriggered: untriggeredOf, runOf, fault: faultOf,
       // A reopen already made at this base head is not waited on again: the check is the person's then.
@@ -10325,7 +10325,7 @@ PASS_CLOCK.mark('verdict'); // -------------------------------------------------
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  theirs: new Set(Object.values(qEnd.tickets).filter((t) => t.state === 'parked' && isTheirs(t)).map((t) => t.key)), parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
+  theirs: SO.theirParks(Object.values(qEnd.tickets), isTheirs, (t) => answered(STATE, { ticket: t.key, at: t.park.since })), parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);

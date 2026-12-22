@@ -5186,6 +5186,22 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const g = split('issues1861');
   t('DS-1861 AC2 an issue assigned to the person\'s login is theirs, and one assigned to another login is that person\'s', `${g.mine} | ${g.fyi} | ${g.of('issue-2')?.need.endsWith("This is mousedown's step, not yours: its ticket is assigned to them on GitHub.")}`, 'issue-1 | issue-2 | true');
 
+  // A P1's PR stuck for hours is handed as its ticket's own item is: not listed again where only the approval
+  // of the person's own PR holds it, the assignee's where the ticket is someone else's, and the person's where
+  // it is in conflict too, is on their own ticket, or is held by them.
+  const stuckFor = (x, more = {}) => ({ ...x, pr_status: { ...x.pr_status, red_since: minsAgo(240), red_why: 'red on a check', ...more } });
+  const lintStuck = (pr) => stuckFor(by('acme-dev', stuckPr(pr, [lintRed, ...passed], why375([{ name: LINT, step: 'Run eslint' }]))));
+  const heldPr = { state: 'parked', lane: 'A', held_by: 'U-3', park: { question: 'held by orchestrator: blocked by U-3', kind: 'hold' }, stuck_pr: { ...lintStuck(234).pr_status, left: 'held', held: true } };
+  const high = (assignee) => ({ priority: 'High', assignee });
+  put('stuck1861', { port: 4867, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', owner: 'Avery Dev', people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' }, tickets: {
+    'U-1': stuckFor(by('acme-dev', gateStuck(231, protectedLine))), 'U-2': lintStuck(232), 'U-3': lintStuck(233), 'U-4': heldPr, 'U-5': stuckFor(by('acme-dev', gateStuck(235, protectedLine)), { mergeable: 'CONFLICTING' }),
+  }, triage: { 'U-1': high('Avery Dev'), 'U-2': high('Chris Anthony'), 'U-3': high('Avery Dev'), 'U-4': high('Chris Anthony'), 'U-5': high('Avery Dev') } });
+  const st = split('stuck1861'), prs = (keys) => keys.split(',').filter((k) => k.startsWith('stuck-pr:')).map((k) => k.slice(9)).join();
+  t('DS-1861 AC1 AC2 a stuck PR waiting on another\'s approval or on another\'s ticket is not the person\'s', `${prs(st.mine)} | ${prs(st.fyi)}`, 'U-3,U-4,U-5 | U-2');
+  t('DS-1861 AC1 AC2 and desk-q counts the same', `${prs(st.counted)} | ${prs(st.theirs)}`, 'U-3,U-4,U-5 | U-2');
+  t('DS-1861 AC1 the PR waiting on an approval is still listed once, for its reviewer', `${st.of('U-1')?.fyi} ${st.of('U-1')?.owner}`, 'true Chris Anthony');
+  t('DS-1861 AC2 the stuck PR names its assignee as its owner', `${st.of('stuck-pr:U-2')?.owner} ${st.of('stuck-pr:U-2')?.need.endsWith("This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira.")}`, 'Chris Anthony true');
+
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
   const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });
   const env3 = (more = {}) => put('env1861', { port: 4863, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging', 'production'], people: { 'Infra and security owner': 'Sam Ops', 'Production owner': 'Pat Prod (pat-prod)', 'Staging owner': 'none' }, tickets: {
@@ -6862,6 +6878,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     worktree: 'committing, pushing or discarding what a worktree holds',
     follow: 'running a step once the PR has merged',
     'base-red': 'fixing a red base desk\'s own repairs could not',
+    'stuck-pr': 'fixing a PR no fix try is on, or sending it one by the command its need gives',
     'promotion-refused': 'reading why a promotion was refused, which done clears',
     // Named by key, as their kind is pr: a promotion PR's checks, its owner's merge, and the person's own
     // production approval, which desk leaves to their command by design.
@@ -6895,7 +6912,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait', 'stuck-pr'],
   };
   // login-trust is built from its builder above, in either part.
   BUILT[PART].push('login-trust');

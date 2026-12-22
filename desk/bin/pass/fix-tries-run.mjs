@@ -47,6 +47,7 @@ import {
   outOfScope,
   triagedScope,
 } from '../scope-report.mjs';
+import { prCause } from '../step-owner.mjs';
 import {
   buildCall,
   humanReviewed,
@@ -101,6 +102,13 @@ export function scopeOutside(ctx, n, head, key) {
 }
 export function triageTitle(ctx, key) {
   try { return readTriage(ctx.state, key)?.summary ?? null; } catch { return null; }
+}
+// Whose step stuck fix call `c` on ticket t's PR is (step-owner.mjs prCause); the person's outside a repo.
+function stuckCause(ctx, t, c) {
+  let slug = null, rec = null;
+  try { slug = ctx.E.repoSlug(); } catch { return 'step'; }
+  try { rec = readTriage(ctx.state, t.key); } catch { /* no record: no assignee read */ }
+  return prCause(slug, t, rec, c);
 }
 // A PR's reviews in a THREADS_QUERY payload, or undefined.
 const reviewNodes = (payload) => payload?.data?.repository?.pullRequest?.reviews?.nodes;
@@ -350,7 +358,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
       const now = ctx.queue().tickets[t.key];
       if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && ctx.settleAcceptance(now)) return;
     }
-    ctx.sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
+    ctx.sayWait(stuckCause(ctx, t, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;

@@ -87,6 +87,13 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('DS-1567 AC5 a red state check a person clears is kept with them, one a review clears is not', j(rec(stated).failing), j([{ name: 'lint' }, { name: 'PR title' }]));
 }
 
+// DS-1861: a DRAFT line is put to whoever the snapshot's causeOf says takes ticket t's step.
+{
+  const run = (fields) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], { fixRowErrors: ['x'], ...fields }),
+    { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }] }) }).actions.find((a) => a.line?.startsWith('A: DRAFT — '));
+  t('DS-1861 AC2 a draft\'s line on another person\'s ticket waits on them, else on the person', j([run({}).cause, run({ causeOf: (x) => (x.key === 'A' ? 'others-step' : 'step') }).cause]), j(['step', 'others-step']));
+}
+
 // DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as
 // a follow-on step under §3 pr-edit, and raises one machine push; a UI one, or a repo with §4 Evidence
 // workflow set, stays draft.

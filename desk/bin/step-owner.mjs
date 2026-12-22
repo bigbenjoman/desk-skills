@@ -163,11 +163,13 @@ export function stepWords(keys, owner = () => null) {
 export const stepNamer = (slug, t, rec) => (key) => stepOwner(slug, [[null, t]], key, () => rec)?.name ?? null;
 // What holds ticket t's merge, from its merge_after keys by kind (`m`, batches.mjs mergeAfterKinds), for the
 // pass's lines: { steps, admit, order, words, cause }. A ticket in no batch that someone else takes is their
-// step, never one to admit; `words` names the steps, and `cause` whether any is the person's (pass/causes.mjs).
+// step, never one to admit; `words` names the steps and the tickets left to admit beside them, and `cause`
+// whether any of either is the person's (pass/causes.mjs).
 export function mergeSteps(slug, t, rec, m) {
-  const own = stepNamer(slug, t, rec), theirs = m.admit.length > 0 && m.admit.every(own);
-  const steps = theirs ? [...m.steps, ...m.admit] : m.steps;
-  return { steps, admit: theirs ? [] : m.admit, order: [...m.order, ...m.gate], words: stepWords(steps, own), cause: steps.every(own) ? 'others-step' : 'step' };
+  const own = stepNamer(slug, t, rec);
+  const steps = [...m.steps, ...m.admit.filter((k) => own(k))], admit = m.admit.filter((k) => !own(k));
+  const toAdmit = admit.map((k) => `${k} (in no batch, so nothing builds it: admit it with /desk-admit ${k})`);
+  return { steps, admit, order: [...m.order, ...m.gate], words: [stepWords(steps, own), ...toAdmit].join(' and '), cause: !admit.length && steps.every(own) ? 'others-step' : 'step' };
 }
 
 // Item `item` handed to owner `o` (ownerOfStep's): for information, its need saying whose it is and why, with
@@ -197,3 +199,13 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
   const o = ownerOfStep(r.slug, { key: t.key, assignee, text: step });
   return o && !mine() ? handItem(item, o) : item;
 }
+// The cause (pass/causes.mjs) of a pass line putting ticket t's PR to the person: another's step where its
+// item would be handed to them. `rec` is t's triage record, `stuck` a stuck fix call's { why, checks }.
+export function prCause(slug, t, rec, stuck = null) {
+  if (!slug) return 'step';
+  const checks = stuck?.checks ?? [], w = stuck ? { code: 'stuck', stuck: { why: stuck.why, checks, outside: checks.filter((c) => c.command) } } : {};
+  return handed({ slug }, t, { need: '', actions: [] }, { w, assignee: rec?.assignee }).theirs ? 'others-step' : 'step';
+}
+// The keys of the parks among `tickets` that are another person's step (`isTheirs(t)`), less those answered
+// since they parked (`answered(t)`): an answer is acted on whoever's step it was.
+export const theirParks = (tickets, isTheirs, answered) => new Set(tickets.filter((t) => t.state === 'parked' && isTheirs(t) && !(t.park?.since && answered(t))).map((t) => t.key));
