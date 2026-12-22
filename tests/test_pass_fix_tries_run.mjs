@@ -2,6 +2,13 @@
 // layer: L1
 import { fixClass } from '../desk/bin/failure-class.mjs';
 import {
+  ROUND_LOG,
+  ROUND_WATCH,
+  roundMark,
+  roundSeenOwed,
+  roundWaiting,
+} from '../desk/bin/fix-tries.mjs';
+import {
   applyFix,
   recordPosted,
   scopeOutside,
@@ -11,6 +18,7 @@ import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
+  readFileSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -24,12 +32,12 @@ const HEAD = 'b'.repeat(40);
 
 // The context pass.mjs builds, as far as applyFix reads it: queue writes, requeues, gh calls and wait
 // lines go to lists the test reads; the base is green, the disk has room and the failure-class lever is off.
-const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' }, live = {} } = {}) => {
+const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' }, live = {}, rounds = undefined } = {}) => {
   const log = { q: [], run: [], sh: [], waits: [], wrote: [] };
   const ctx = {
     state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null, queue: () => ({ tickets: live }),
     out: [], report: { recovered: [] }, baseRedHeld: [], stuckWaits: [], frozen: { prs: [], why: null }, outageHeld: null,
-    E: { adoptedTicketless: () => false },
+    E: { adoptedTicketless: () => false, configValue: (id) => (id === 'review-round-change' ? rounds : undefined) },
     q: (...args) => { log.q.push(args); return ''; },
     qRun: (args) => { log.run.push(args); return requeue; },
     shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
@@ -185,6 +193,61 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1668 F1 a verdict for an older head records nothing', record(ticket(), payload(verdict(OLD, 'me'))), j([false, [], []]));
   t('DS-1668 F1 nor does one another login posted', record(ticket(), payload(verdict(HEAD, 'stranger'))), j([false, [], []]));
   t('DS-1668 F1 nor a payload with no reviews', record(ticket(), {}), j([false, [], []]));
+}
+
+// A second review try at a head, with nothing changed on the PR since the first ended (its head,
+// its reviews and its check states as the first read after it found them, fix.seen), is a round with
+// nothing to act on: at report it goes out and one would_skip_round line is logged, at on it waits.
+{
+  const OLD = 'c'.repeat(40);
+  const TRY_AT = '2026-12-08T10:30:00.000Z', ENDED = '2026-12-08T11:00:00.000Z';
+  const PS = { pr: 702, head: HEAD, checks: [{ workflow: 'ci', name: 'tests', status: 'completed', conclusion: 'SUCCESS' }, { workflow: 'review', name: 'gate', status: 'completed', conclusion: 'NEUTRAL' }], review_mark: '1@2026-12-08T09:00:00Z' };
+  const reviewed = (head = HEAD, more = {}) => ticket({
+    fix: { kind: 'rereview', try: 1, of: 2, pr: 702, head, what: 'review its head', at: TRY_AT, finished: ENDED, seen: roundMark({ ...PS, head }) },
+    fix_tries: [{ try: 1, head, kind: 'rereview', what: 'review its head', at: TRY_AT }], ...more });
+  const again = { call: 'requeue', fix: { kind: 'rereview', try: 2, of: 2, pr: 702, head: HEAD, what: 'review its head: no verdict at it' } };
+  const logged = () => { try { return readFileSync(join(T, ROUND_LOG), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const round = (rounds, tk = reviewed(), s = PS) => {
+    const before = logged().length;
+    const { ctx, log } = fakeCtx({ rounds });
+    const r = applyFix(ctx, tk, 702, HEAD, again, { status: s });
+    return { r, log, ctx, lines: logged().slice(before), tk };
+  };
+
+  const rep = round('report');
+  t('DS-1834 AC1 at report, an unchanged round still queues the review try', j([rep.r, rep.log.run]), j(['requeued', [['requeue', 'K-2']]]));
+  t('DS-1834 AC1 and logs one would_skip_round line for it', j(rep.lines.map((l) => [l.event, l.ticket, l.pr, l.head, l.mode, l.held, l.try_at])), j([['would_skip_round', 'K-2', 702, HEAD, 'report', false, TRY_AT]]));
+  t('DS-1834 AC1 the report says what on would do', rep.ctx.out[0].startsWith('review rounds (report): K-2: PR #702 waits for a change'), true);
+  t('DS-1834 AC5 unset reads as report', round(undefined).r, 'requeued');
+  const again2 = round('report', { ...reviewed(), round_wait: { try_at: TRY_AT, head: HEAD, pr: 702, held: false } });
+  t('DS-1834 AC1 the same round is logged once, however many passes read it', j([again2.r, again2.lines.length]), j(['requeued', 0]));
+
+  const on = round('on');
+  const wait = on.log.q.find((x) => String(x[2]).startsWith('round_wait='));
+  t('DS-1834 AC2 at on, an unchanged round queues no try', j([on.r, on.log.run, on.log.q.some((x) => String(x[2]).startsWith('fix='))]), j([undefined, [], false]));
+  t('DS-1834 AC2 it waits on nobody, naming the three things it watches', j(on.log.waits), j([['rerun', `K-2: PR #702 waits for a change before another review try at ${HEAD.slice(0, 12)}: ${ROUND_WATCH}; its last review try ended ${ENDED} and nothing has changed since`]]));
+  t('DS-1834 AC2 the held round is kept on the ticket for desk-q', j(JSON.parse(wait[2].slice('round_wait='.length))), j({ try_at: TRY_AT, head: HEAD, pr: 702, at: AT, held: true }));
+  t('DS-1834 AC2 and logged as held', j(on.lines.map((l) => [l.event, l.mode, l.held])), j([['would_skip_round', 'on', true]]));
+  t('DS-1834 AC2 desk-q reads the held round at that head', j([roundWaiting(on.tk, PS), roundWaiting(on.tk, { ...PS, head: OLD })]), j([true, false]));
+  t('DS-1834 AC2 a review or check that changes with no new try ends the wait', j([roundWaiting(on.tk, { ...PS, review_mark: '2@2026-12-08T11:30:00Z' }), roundWaiting(on.tk, { ...PS, checks: [PS.checks[0], { ...PS.checks[1], conclusion: 'FAILURE' }] })]), j([false, false]));
+
+  const moved = (s, tk) => { const x = round('on', tk, s); return [x.r, x.lines.length, x.log.waits.length]; };
+  const queued = j(['requeued', 0, 0]);
+  t('DS-1834 AC3 a new commit on the head queues the try at on', j(moved(PS, reviewed(OLD))), queued);
+  t('DS-1834 AC3 so does a new review on the PR', j(moved({ ...PS, review_mark: '2@2026-12-08T11:30:00Z' })), queued);
+  t('DS-1834 AC3 and the first review posted', j(moved(PS, { ...reviewed(), fix: { ...reviewed().fix, seen: roundMark({ ...PS, review_mark: undefined }) } })), queued);
+  t('DS-1834 AC3 so does a check that changed state', j(moved({ ...PS, checks: [PS.checks[0], { ...PS.checks[1], conclusion: 'SUCCESS' }] })), queued);
+  t('DS-1834 AC3 or one running again', j(moved({ ...PS, checks: [PS.checks[0], { ...PS.checks[1], status: 'in_progress', conclusion: null }] })), queued);
+  t('DS-1834 AC3 a check that ran again to the same state is no change', j(moved({ ...PS, checks: [{ ...PS.checks[0], completed: '2026-12-08T11:40:00Z' }, PS.checks[1]] })), j([undefined, 1, 1]));
+  t('DS-1834 AC4 a verdict for an older head than the PR\'s: the last review try was at that head, so one try at the head goes', j(moved(PS, reviewed(OLD))), queued);
+  t('DS-1834 AC4 once that one try at the head has ended with the verdict still for the older head and nothing changed, the next waits', j(moved(PS, reviewed(HEAD))), j([undefined, 1, 1]));
+  t('DS-1834 a try of another kind since the review try is a change', j(moved(PS, { ...reviewed(), fix_tries: [...reviewed().fix_tries, { try: 2, head: HEAD, kind: 'feedback', person: true, at: '2026-12-08T11:10:00.000Z' }] })), queued);
+  t('DS-1834 a review try given back unrun (a full disk) is made again at on, and logs no round', j([true, false].map((refunded) => moved(PS, { ...reviewed(), fix_tries: [{ ...reviewed().fix_tries[0], ...(refunded ? { refunded: 'disk full' } : { withdrawn: true }) }] }))), j([JSON.parse(queued), JSON.parse(queued)]));
+  t('DS-1834 a review try not yet marked from a read after it ended holds nothing', j(moved(PS, { ...reviewed(), fix: { ...reviewed().fix, seen: undefined } })), queued);
+  t('DS-1834 at off, nothing is read or logged', j((({ r, lines, log }) => [r, lines.length, log.waits.length])(round('off'))), queued);
+  t('DS-1834 a try of any other kind is never held', applyFix(fakeCtx({ rounds: 'on' }).ctx, reviewed(), 702, HEAD, { call: 'requeue', fix }, { status: PS }), 'requeued');
+
+  t('DS-1834 the mark is owed once a review try has ended, from the first read after it', j([roundSeenOwed(reviewed(HEAD, { fix: { ...reviewed().fix, seen: undefined } }), PS), roundSeenOwed(reviewed(), PS), roundSeenOwed(ticket({ fix: { ...fix, finished: ENDED } }), PS)]), j([roundMark(PS), null, null]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
