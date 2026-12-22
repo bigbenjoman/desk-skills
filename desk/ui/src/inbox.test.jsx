@@ -625,9 +625,15 @@ describe('drop, in two steps', () => {
     fireEvent.click(within(detail().querySelector('[data-confirm]')).getByRole('button', { name: 'Drop SV-3957' }));
     await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__studia-web/tickets/SV-3957/record', body: { action: 'drop', batch: 'studia-web' } }]));
     expect(within(detail()).getByText('Dropping SV-3957…')).toBeTruthy();
-    await act(async () => { finish(json({ exit: 0, stdout: 'studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.\n', stderr: '' })); });
-    const at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-    const done = await waitFor(() => { const n = detail().querySelector('[data-recorded]'); expect(n).toBeTruthy(); return n; });
+    // The clock stands still from here, so the minute stamped on the drop is the one read below.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let done;
+    let at;
+    try {
+      await act(async () => { finish(json({ exit: 0, stdout: 'studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.\n', stderr: '' })); });
+      at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      done = await waitFor(() => { const n = detail().querySelector('[data-recorded]'); expect(n).toBeTruthy(); return n; });
+    } finally { vi.useRealTimers(); }
     expect(within(done).getByText(`Dropped SV-3957 at ${at}. Its worktree was removed. /desk-admit brings it back.`)).toBeTruthy();
     expect(done.querySelector('[data-record-line]').textContent).toBe('studia-web SV-3957: dropped SV-3957 (queue.mjs drop); Jira is left as it is.');
     expect(within(detail()).queryByRole('button', { name: /undo/i })).toBeNull();
@@ -858,10 +864,14 @@ describe('put off and taken back', () => {
     expect(within(toast).getByRole('button', { name: 'Undo (⌘Z)' })).toBeTruthy();
     expect(row('SV-3957')).toBeUndefined();
     expect(toast.querySelector('span[aria-hidden]').style.transitionDuration).toBe('10000ms');
-    // The toast's own timer is the one 10 s long; when it fires, the toast goes.
-    const ends = timers.mock.calls.filter(([, ms]) => ms === 10_000);
+    // The toast's own timer is the one 10 s long; when it fires, the toast goes. It is set in an
+    // effect that can run after the toast is painted, so wait for it.
+    const ends = await waitFor(() => {
+      const e = timers.mock.calls.filter(([, ms]) => ms === 10_000);
+      expect(e.length).toBeGreaterThan(0);
+      return e;
+    });
     timers.mockRestore();
-    expect(ends.length).toBeGreaterThan(0);
     act(() => { ends.at(-1)[0](); });
     expect(document.querySelector('[data-toast]')).toBeNull();
   });
