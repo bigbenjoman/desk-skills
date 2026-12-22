@@ -72,13 +72,14 @@ function pick(subs, vendor) {
   return { sub, subscription: sub ? { n: sub.n, name: sub.name } : null };
 }
 
-export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings } = {}) {
+export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, state = undefined, now = Date.now(), read = readings, goChecks = new Map() } = {}) {
   const s = subs ?? E.readSubs(L);
   const st = state ?? (() => { try { return readFallbackState(); } catch { return { ...EMPTY, skipped: [] }; } })();
   const vendors = profile.order.map((vendor) => {
     const { sub, subscription } = pick(s, vendor);
     const skipped = (st.skipped ?? []).find((x) => x?.vendor === vendor);
-    const r = { ...readings, ...read };
+    const live = vendor === 'go' && sub ? goChecks.get(sub.dir) : null;
+    const r = { ...readings, ...read, ...(live ? { go: (s, at) => goUsageBySubscription({ subs: [s], checks: { [s.name]: live }, now: at })[0]?.reading } : {}) };
     const before = vendorSkip(vendor, sub, { now });
     if (vendor === 'codex' && !before) {
       const walked = recent(st, now) && (!!skipped || st.active === 'codex');
@@ -88,7 +89,7 @@ export function fallbackChain({ profile = E.vendorFallback(), subs = undefined, 
       return { vendor, label: VENDOR_LABEL[vendor], usable: !own, why: own?.why ?? NOT_CHECKED, checked: false, subscription };
     }
     const own = before ?? (isEndpointVendor(vendor) ? vendorSkip(vendor, sub, { gate: goGate(sub, now, r), now }) : null);
-    const why = own?.why ?? (skipped?.why ? String(skipped.why) : null);
+    const why = own?.why ?? (live?.state === 'accepted' && live.usage ? null : skipped?.why ? String(skipped.why) : null);
     return { vendor, label: VENDOR_LABEL[vendor], usable: !why, why, checked: true, subscription };
   });
   const unused = Object.keys(VENDOR_LABEL).filter((v) => !profile.order.includes(v))

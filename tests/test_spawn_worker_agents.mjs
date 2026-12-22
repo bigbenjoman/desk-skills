@@ -59,6 +59,10 @@ if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; ex
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+prev=""; for arg in "$@"; do
+  if [ "$prev" = --settings ]; then cp "$arg" "$STUB_LOG.$n.settings"; break; fi
+  prev="$arg"
+done
 printf '%s' "\${DESK_CONTEXT_WINDOW-unset}" > "$STUB_LOG.$n.window"
 printf '%s' "\${FORCE_PROMPT_CACHING_5M-unset}" > "$STUB_LOG.$n.cache"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
@@ -85,7 +89,7 @@ t('AC4 and with --setting-sources "", so the agents reach it only through --agen
 const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
 // ---- AC1/AC2: the learned-checks step either runs or is skipped with a stated reason
-const perms = json(val('--settings')).permissions ?? {};
+const perms = json(join(T, 'run.0.settings')).permissions ?? {};
 const glob = (s) => new RegExp(`^${s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
 // A `prefix:*` rule is read both as a bare and a word-bounded prefix, as test_worker_settings.sh does.
 const matches = (rule, cmd, bounded) => {
@@ -237,8 +241,8 @@ const windowOf = (extra, log) => {
 const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
 t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
-t('DS-1435 AC5 one on a 200k-window model gets 200000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6' }, 'win-200k'), '200000');
-t('DS-1435 a [1m] model gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), '1000000');
+t('DS-1435 AC5 one on pinned Sonnet gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-5-5' }, 'win-sonnet'), '1000000');
+t('DS-1435 an unqualified older Sonnet with [1m] is refused before launching', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), null);
 t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
 t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');

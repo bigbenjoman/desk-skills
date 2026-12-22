@@ -1,6 +1,6 @@
 // Runs claude behind a local forwarding proxy that alone holds the provider's key, and on OpenCode Go
 // records what each Messages response counted against its allowance:
-//   node endpoint-proxy.mjs <key file> <allowance file | -> <command> [args...]
+//   node endpoint-proxy.mjs <key file> <allowance file | -> <model> <command> [args...]
 // The command and every process it starts (the tools the model under test runs) never see the key:
 // they get this proxy's address as ANTHROPIC_BASE_URL and a token made for this run only as
 // ANTHROPIC_AUTH_TOKEN. A request carrying that token is sent on to the upstream (the ANTHROPIC_BASE_URL
@@ -63,7 +63,22 @@ export function withKey(headers, token, key) {
   return h;
 }
 
-function main([keyFile, file, command, ...args]) {
+// Only the fixed endpoint model may cross the proxy, including any auxiliary token count.
+export function fixedRequest(method, url, raw, model) {
+  if (typeof model !== 'string' || !model || /fable/i.test(model)) return null;
+  let path;
+  try { path = new URL(url, 'http://x'); } catch { return null; }
+  if (method !== 'POST' || path.origin !== 'http://x' || !url.startsWith('/') || url.startsWith('//') || !['/v1/messages', '/v1/messages/count_tokens'].includes(path.pathname)) return null;
+  if ([...path.searchParams].some(([name, value]) => name !== 'beta' || value !== 'true')) return null;
+  let body;
+  try { body = JSON.parse(raw.toString('utf8')); } catch { return null; }
+  if (!body || body.model !== model || body.mcp_servers || body.container) return null;
+  if (body.tools && (!Array.isArray(body.tools) || body.tools.some((tool) => tool?.type && tool.type !== 'custom'))) return null;
+  return Buffer.from(JSON.stringify(body));
+}
+
+function main([keyFile, file, model, command, ...args]) {
+  if (!model || /fable/i.test(model) || !command) throw new Error('endpoint-proxy needs a fixed non-Fable model');
   const upstream = new URL(process.env.ANTHROPIC_BASE_URL);
   const base = upstream.pathname.replace(/\/$/, '');
   const key = readFileSync(keyFile, 'utf8').trim();
@@ -71,7 +86,7 @@ function main([keyFile, file, command, ...args]) {
   const values = [];
   const save = () => { if (file !== '-') writeFileSync(file, `${JSON.stringify(values)}\n`); };
   save();
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const keyed = withKey(req.headers, token, key);
     if (!keyed) {
       req.resume();
@@ -79,7 +94,23 @@ function main([keyFile, file, command, ...args]) {
       res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'the endpoint proxy takes only its own run\'s token' } }));
       return;
     }
-    const headers = { ...keyed, host: upstream.host, 'accept-encoding': 'identity' };
+    const chunks = [];
+    let size = 0;
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 32 * 1024 * 1024) throw new Error('request too large');
+        chunks.push(chunk);
+      }
+    } catch { res.writeHead(413).end(); return; }
+    const body = !req.headers['content-encoding'] && fixedRequest(req.method, req.url, Buffer.concat(chunks), model);
+    if (!body) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'model_not_granted', message: 'the endpoint proxy only forwards requests for its fixed model' } }));
+      return;
+    }
+    const headers = { ...keyed, host: upstream.host, 'accept-encoding': 'identity', 'content-length': body.length };
+    delete headers['transfer-encoding'];
     delete headers.connection;
     const send = (upstream.protocol === 'https:' ? https : http).request(
       { protocol: upstream.protocol, hostname: upstream.hostname, port: upstream.port || undefined, method: req.method, path: base + req.url, headers },
@@ -99,7 +130,7 @@ function main([keyFile, file, command, ...args]) {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ type: 'error', error: { type: 'proxy_error', message: `the endpoint proxy could not reach ${upstream.origin}: ${e.code ?? e.message}` } }));
     });
-    req.pipe(send);
+    send.end(body);
   });
   server.listen(0, '127.0.0.1', () => {
     const env = { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_AUTH_TOKEN: token };

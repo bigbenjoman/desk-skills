@@ -11,13 +11,18 @@ import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
 import { armVendor } from '../desk/bin/bench-quota.mjs';
 import { isModel } from '../desk/bin/launched-model.mjs';
-import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
+import { bodyAllowance, fixedRequest, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+const fixedBody = (model) => Buffer.from(JSON.stringify({model}));
+t('fixed endpoint forwards the selected model', fixedRequest('POST', '/v1/messages', fixedBody('kimi-k3.1-pro'), 'kimi-k3.1-pro')?.toString(), fixedBody('kimi-k3.1-pro').toString());
+t('fixed endpoint refuses Fable before sending', fixedRequest('POST', '/v1/messages', fixedBody('claude-fable-5-2'), 'kimi-k3.1-pro'), null);
+t('fixed endpoint refuses Fable as the configured model', fixedRequest('POST', '/v1/messages', fixedBody('claude-fable-5-2'), 'claude-fable-5-2'), null);
+t('fixed endpoint refuses a different protocol route', fixedRequest('POST', '/v1/responses', fixedBody('kimi-k3.1-pro'), 'kimi-k3.1-pro'), null);
 const throws = (fn) => { try { fn(); return ''; } catch (e) { return e.message; } };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

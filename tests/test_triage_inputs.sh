@@ -363,8 +363,16 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `
 hold(){ printf '{"version":1,"tickets":{},"usage_hold":{"type":"five_hour","resets_at":null,"preflight":"X-1","paused":[]}}\n' > "$T/queue.json"; }
 logins(){ tr '\n' ' ' < "$T/logins" | sed 's/ $//'; }
 hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_SUBSCRIPTIONS="$T/subs.md" DESK_SUBSCRIPTION=b@example.com STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-621 AC1 AC6: with the repo's subscription b, triage and its challenge both run on login b" \
+cp "$T/config.md" "$T/config-b.md"
+cat >> "$T/config-b.md" <<'EOF'
+
+## 3b. Cost and autonomy
+| Field | Recommended | Your setting |
+|---|---|---|
+| Subscription | `default` | `b@example.com` |
+EOF
+out=$(DESK_CONFIG="$T/config-b.md" DESK_SUBSCRIPTIONS="$T/subs.md" DESK_SUBSCRIPTION=default STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-621 AC1 AC6: with the repo's subscription b, triage and its challenge both run on login b despite a caller override" \
   '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.claude-logins/b $T/home/.claude-logins/b" ]'
 hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
 out=$(DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?

@@ -16,6 +16,7 @@
 // row's plan the newest report's plan table names sets the monthly limit. DESK_OPENCODE_USAGE_URL
 // names another endpoint (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
 import { realpathSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
@@ -150,6 +151,13 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.
   return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
 }
 
+// Synchronous callers use the same live usage endpoint, with the key read by this child.
+export function readGoCheck(keyFile, { timeout = 20000 } = {}) {
+  const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'check', keyFile], { encoding: 'utf8', timeout });
+  try { if (run.status === 0) return JSON.parse(run.stdout); } catch { /* no readable check */ }
+  return { state: 'error', why: 'OpenCode usage could not be checked' };
+}
+
 // A key check's monthly window, as bench-quota.mjs readGoMeter takes it.  -> { monthly, resetsAt } | { why }
 export function meterOf(c) {
   if (c.state !== 'accepted') return { why: c.why };
@@ -223,8 +231,9 @@ export function goReadingsText(rows, now = Date.now()) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain && process.argv[2] === 'meter' && process.argv[3]) {
-  console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] }))));
+if (isMain && ['meter', 'check'].includes(process.argv[2]) && process.argv[3]) {
+  const check = await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] });
+  console.log(JSON.stringify(process.argv[2] === 'meter' ? meterOf(check) : check));
 } else if (isMain) {
   if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); }
   const subs = goSubscriptions();

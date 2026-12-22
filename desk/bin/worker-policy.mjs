@@ -1,0 +1,152 @@
+// Only qualified local Claude, Codex and fixed-model Go routes may launch.
+// Unverified adapters, including cloud, remain held regardless of quota.
+import { readCatalog } from './codex-catalog.mjs';
+import { claudeModel } from './claude-policy.mjs';
+import * as E from './desk-env.mjs';
+import * as L from './logins.mjs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isAbsolute, join } from 'node:path';
+
+export const FIXED_MODEL = 'gpt-6.1-sol';
+const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
+export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
+export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
+export const claudeHold = () => HOLD;
+
+// Resolve the configured coding subscription. An alternate route may never be
+// supplied by an environment override, a retry, an exhausted quota or a probe.
+export function configuredRoute() {
+  try {
+    const subs = L.readSubscriptions(E.subscriptionsPath());
+    if (subs.errors.length || !E.parseConfig().exists) return null;
+    return E.thisRepoSubscription(L, subs, {});
+  } catch { return null; }
+}
+
+export function qualifiedRoute(route, home) {
+  // Native Codex is the only adapter with a qualified local launch guard today.
+  // A different configured method waits for its own qualification.
+  return route?.codex?.rule !== 'off' && isAbsolute(home || '') && route?.codex?.dir === home;
+}
+
+// Resolve the selected adapter's native model, never a guessed CLI default. The
+// config reader returns only a validated model and server names, never credentials.
+export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
+  if (!isAbsolute(home || '')) return null;
+  try {
+    const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
+    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
+    if (!isFixedNativeModel(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
+    return cfg;
+  } catch { return null; }
+}
+
+export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
+
+export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
+  if (env.AUTOPILOT_GO_KEY) {
+    const go = route?.go;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !/^opencode-go\/[a-z0-9.-]+$/i.test(go.model) || /fable/i.test(go.model)) return HOLD;
+    if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+    return inheritedHold(env);
+  }
+  if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
+    const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
+    if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
+    if (['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]))) return HOLD;
+    return inheritedHold(env);
+  }
+  const home = env.AUTOPILOT_CODEX_HOME;
+  const model = qualifiedRoute(route, home) && modelOf(home);
+  if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
+  if (env.AUTOPILOT_MODEL_FALLBACK && /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK)) return HOLD;
+  if (env.AUTOPILOT_TASK && !/^[1-9]\d*$/.test(env.AUTOPILOT_CODEX_FIX ?? '')) return HOLD;
+  if (['RESUME', 'START_STAGE', 'GO_KEY', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+  return inheritedHold(env);
+}
+
+function inheritedHold(env) {
+  return Object.keys(env).some((k) => env[k] && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
+}
+
+// The CLI reports its effective MCP configuration without starting a model or a server. A
+// root-table override would be merged with existing servers, so disable and verify each effective
+// server using the very same CLI and subscription that will run the requested model.
+const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins'];
+function mcpRestrictions(home, cwd, env) {
+  const list = (overrides = []) => {
+    const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];
+    const rows = JSON.parse(execFileSync('codex', args, { cwd, env: { ...env, CODEX_HOME: home }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    if (!Array.isArray(rows) || rows.some((row) => !/^[A-Za-z0-9_-]+$/.test(row?.name ?? '') || typeof row.enabled !== 'boolean')) throw new Error(HOLD);
+    return rows;
+  };
+  try {
+    const overrides = list().filter(({ enabled }) => enabled).map(({ name }) => `mcp_servers.${name}.enabled=false`);
+    return list(overrides).every(({ enabled }) => !enabled) ? overrides : null;
+  } catch { return null; }
+}
+
+// Reject competing switches, including overrides supplied by JSON callers.
+// The prompt after -- is data. Only the verified native adapter and model can run, with
+// the existing policy layers and delegated inference tools disabled.
+export function fixedExec(args, env, cwd, review = false) {
+  if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
+  const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
+  if (codingWorker && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
+  let model;
+  let sandbox;
+  for (let i = 1; i < args.length - 2; i++) {
+    const flag = args[i];
+    if (flag === '--skip-git-repo-check') continue;
+    const value = args[++i];
+    if (i >= args.length - 2 || typeof value !== 'string' || value.startsWith('-')) return null;
+    if (flag === '--sandbox') { if (sandbox || !['workspace-write', 'read-only'].includes(value)) return null; sandbox = value; }
+    if (flag === '--cd') {
+      if (!isAbsolute(value)) return null;
+      cwd = value;
+    }
+    if (flag === '-m' && model === undefined) model = value;
+    else if (flag === '-c' && /^(?:model_reasoning_effort="[a-z]+"|sandbox_workspace_write\.(?:network_access=false|exclude_tmpdir_env_var=true|exclude_slash_tmp=true)|approval_policy="never")$/.test(value)) continue;
+    else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return null;
+  }
+  const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
+  const cfg = nativeConfig(home, cwd, sandbox === 'read-only' && !codingWorker ? model : null);
+  if (!sandbox || (review && sandbox !== 'read-only')) return null;
+  if (!cfg || !isFixedNativeModel(model) || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
+  if (codingWorker && model !== cfg.model) return null;
+  // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
+  const mcp = mcpRestrictions(home, cwd, env);
+  if (!mcp) return null;
+  const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp];
+  return ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
+}
+
+const quarantined = new Set();
+export function routeGuard(env) {
+  const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
+  if (!home || !isAbsolute(home) || !existsSync(home)) return null;
+  const path = join(home, '.desk-model-mismatch');
+  if (quarantined.has(path) || existsSync(path)) return null;
+  return (reason = 'route mismatch') => {
+    quarantined.add(path);
+    try { writeFileSync(path, HOLD + '\n' + reason + '\n', { flag: 'wx', mode: 0o600 }); }
+    catch { /* still quarantined for this process */ }
+  };
+}
+
+if (import.meta.main) {
+  const why = workerHold(process.env);
+  if (why) {
+    const env = process.env;
+    const model = !env.AUTOPILOT_CODEX_HOME && !env.AUTOPILOT_GO_KEY && [
+      ['worker', env.AUTOPILOT_MODEL], ['finder', env.AUTOPILOT_FINDER_MODEL],
+      ['finder', env.AUTOPILOT_FINDER_DRAWN], ['text', env.AUTOPILOT_TEXT_MODEL],
+    ].find(([, value]) => value && !claudeModel(value));
+    console.error('FAIL: ' + why + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
+    process.exitCode = 1;
+  }
+  else console.log(process.env.AUTOPILOT_CODEX_HOME ? nativeModel(process.env.AUTOPILOT_CODEX_HOME) : process.env.AUTOPILOT_MODEL);
+}

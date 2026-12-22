@@ -43,7 +43,7 @@ export { chainPick } from './start-login.mjs';
 // as `on` where both are on one account.
 //   -> { fallback, applies, prev, still, walk }
 export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
-  const fallback = E.vendorFallback();
+  const fallback = { ...E.vendorFallback(), on: false };
   const applies = chainApplies(repoSub);
   const read = readFallbackState();
   const here = (h) => sameLogin(repoLogin, holdLogin(h, repoLogin));
@@ -53,7 +53,7 @@ export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted,
   const prev = stale ? { ...read, since: null } : read;
   const back = prev.claude_back_at ? Math.floor(Date.parse(prev.claude_back_at) / 1000) : null;
   const resetsAt = Number.isFinite(back) ? back : null;
-  const held = applies && fallback.on && recorded && !stale && !lifted({ resetsAt }, repoLogin);
+  const held = applies && recorded && !stale && !lifted({ resetsAt }, repoLogin);
   const still = held && !freeSince(reading(repoLogin), prev.since)
     ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
@@ -87,7 +87,7 @@ export function chainAfter(before, { usageHold, dry, report }) {
   if (!dry) {
     try { writeFallbackState(d.state); } catch (e) { report.stalled.push(`fallback: its state was not recorded (${String(e?.message ?? e).split('\n')[0]})`); }
   }
-  return { chain: d.chain, hold: (d.chain || d.state.hold) && !usageHold && before.still ? before.still : null };
+  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null };
 }
 
 // What chainTakes reads of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR open, or

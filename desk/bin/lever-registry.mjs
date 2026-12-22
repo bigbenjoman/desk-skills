@@ -654,12 +654,12 @@ export function trialable(items, registry = REGISTRY) {
 // repo's (the levers view). `worker-finder-model` is §3b Worker models' `finder=`, `none` when unset,
 // and null when the row cannot be read (a malformed row holds spawns on its own).
 const finderOf = (read) => { try { return read().finder ?? 'none'; } catch { return null; } };
-// `worker-model` is its standard model, `default` for a row of `default`, null when unreadable.
-const standardOf = (read) => { try { const m = read(); return m.off ? 'default' : m.standard; } catch { return null; } };
+// `worker-model` is its standard model, null when unreadable.
+const standardOf = (read) => { try { return read().standard; } catch { return null; } };
 // `worker-text-model` is the model its Stage 7 starts run on: `text=`, else its tier's, named where either
-// tier is one the text-model lever tries; `default` for a row of `default`, null when unreadable.
+// tier is one the text-model lever tries; null when unreadable.
 const textOf = (read) => {
-  try { const m = read(); return m.text ?? (m.off ? 'default' : [m.standard, m.high].find((x) => TEXT_MODELS.includes(x)) ?? m.high); } catch { return null; }
+  try { const m = read(); return m.text ?? [m.standard, m.high].find((x) => TEXT_MODELS.includes(x)) ?? m.high; } catch { return null; }
 };
 // `ledger` is `on` where the Phase 0 levers row names the ledger lever, as the ledger's writers read it
 // (queue-ledger.mjs ledgerOn), else `off`; null when the row cannot be read.

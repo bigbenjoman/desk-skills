@@ -40,6 +40,7 @@ export const COMMANDS = Object.freeze({
   'cache-report.mjs': { '': R },
   'call-login.mjs': { dir: R },
   'candidates.mjs': { '': R },
+  'claude-policy.mjs': { '': W },
   'claude-logins.mjs': { agents: R, 'login-event': R },
   'clears-when.mjs': { '': R },
   'closeout.mjs': { '': W },
@@ -265,6 +266,7 @@ export const COMMANDS = Object.freeze({
   'worker-endpoint.mjs': { deny: W, run: W },
   'worker-settings.mjs': { worker: W, triage: W },
   'worker-stop.mjs': { exit: W },
+  'worker-model.mjs': { '': R, safe: R },
   'worker-tools.mjs': { worker: R, triage: R, none: R },
   // A module, not a command: it names process's argv only to read the running script (launchRefusal),
   // and a direct run of it does nothing.
@@ -366,6 +368,7 @@ export const EXEMPT = Object.freeze({
 // Writing subcommands no person runs: desk's own pass, supervisor, merge driver, workers, hooks, install
 // and skill steps run them as part of their own procedure. The reason names who runs it.
 export const INTERNAL = Object.freeze({
+  'claude-policy.mjs': 'The worker launcher uses this wrapper to pin a verified Claude model and settings.',
   'admission.mjs judge': 'with-lock.sh judges a waiting run',
   'admission.mjs watch': 'with-lock.sh watches a waiting run',
   'admission.mjs grant': 'with-lock.sh admits a run above its floor',

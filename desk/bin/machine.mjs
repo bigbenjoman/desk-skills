@@ -128,7 +128,6 @@ export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 // A worker paused at a usage limit on a login other than its repo's: with this row on, the pass ends it
 // and starts it again on the repo's login. Off unless the row is exactly `on`: it waits on its own login.
 export const PAUSED_LOGIN_MOVE_KEY = 'paused-login-move';
-export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // desk-q's home: with this row on, each Claude login a repo is pinned to gets a usage line under the
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';

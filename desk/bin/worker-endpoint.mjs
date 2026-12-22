@@ -36,7 +36,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { endpointModelWhy, parseConfig } from './desk-env.mjs';
-import { endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
+import { endpointSubscriptions, goReading, goStartWhy, readGoCheck, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
 import { checkTokenPassKey } from './token-pass-usage.mjs';
@@ -81,10 +81,13 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
 // Why a worker may not start on endpoint subscription `sub` with `limit` now: a window of its own at its
-// limit. Only a Go subscription has windows desk reads.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now() } = {}) {
+// limit, read with its live usage check. Only a Go subscription has windows desk reads.
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = undefined } = {}) {
   if (sub.tool && sub.tool !== GO) return null;
-  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, now }), now);
+  const c = check ?? readGoCheck(sub.dir);
+  const why = c.state !== 'accepted' || !c.usage
+    ? c.why ?? c.usageWhy ?? 'live usage could not be verified'
+    : goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check: c, now }), now);
   return why ? `${subTitle(sub)} is ${why}` : null;
 }
 
@@ -113,7 +116,7 @@ const endpointRowWhy = (model, config = null) => {
 // Why a worker may not start on the model now, or null: the repo's §3 row for its kind, its key file,
 // then its bench row and allowance. On an endpoint subscription's `keyFile`: that key file, then, on Go,
 // the model's bench result and the subscription's own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null } = {}) {
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = undefined } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
   const row = endpointRowWhy(model, config);
   if (row) return row;
@@ -121,7 +124,7 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now });
+    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
@@ -178,8 +181,11 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = undefined }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+  // Only a non-Fable model of an endpoint subscription kind, which that kind's §3 row then approves
+  // (endpointRowWhy); whether such a worker may launch at all is worker-policy.mjs's at its spawn.
+  if (!isEndpointKind(armVendor({ model })) || /fable/i.test(model)) return refuse('the worker endpoint requires an approved non-Fable endpoint subscription model');
   const row = endpointRowWhy(model, config);
   if (row) return refuse(row);
   // Go's usage meter is read with the key, so only a Go key is ever sent to it.
@@ -191,7 +197,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now() }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
@@ -210,7 +216,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
-  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command);
+  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command, ep.endpoint.model);
   const child = spawnFn(node, [...proxy, ...args], { stdio: 'inherit', env: e });
   const update = (ended = null) => {
     const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended, meter: () => readMeter(ep.endpoint.keyFile) });

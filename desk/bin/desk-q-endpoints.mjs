@@ -12,7 +12,6 @@ import {
   YOU,
   bold,
   goChecks,
-  kindLines,
   leadLines,
   segLine,
   segText,
@@ -120,7 +119,6 @@ export function keyAddPanel(a, w) {
       : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
         : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : `${words.by} accepted the key.`;
   return [
-    ...kindLines(kind, a.label, false),
     '',
     bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[kind]} (${a.label})`),
     '',

@@ -35,6 +35,7 @@ import { checkText, creditJson, creditWhy } from './token-pass-usage.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
+import { nativeModel } from './worker-policy.mjs';
 
 export const DEFAULT_CAP = 10;
 export const DEFAULT_RESERVE = 25;
@@ -151,7 +152,12 @@ const CODEX_PROBE_PROMPT = 'Reply with: ok';
 export function codexProbeNow({ env = process.env, login, timeoutS = 120 }) {
   const tmp = mkdtempSync(join(tmpdir(), 'desk-bench-codex-probe-'));
   const last = join(tmp, 'last-message.txt');
-  const call = { args: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-c', 'model_reasoning_effort="low"',
+  const model = nativeModel(login.dir, tmp);
+  if (!model) {
+    rmSync(tmp, { recursive: true, force: true });
+    return ': the Codex usage probe has no verified model';
+  }
+  const call = { args: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '-m', model, '-c', 'model_reasoning_effort="low"',
     '--output-last-message', last, '--', CODEX_PROBE_PROMPT], last, cwd: tmp, timeout: timeoutS };
   const bridge = join(dirname(fileURLToPath(import.meta.url)), 'codex-exec.mjs');
   const r = spawnSync(process.execPath, [bridge], { input: JSON.stringify(call), env: { ...env, CODEX_HOME: login.dir }, encoding: 'utf8', timeout: (timeoutS + 30) * 1000 });

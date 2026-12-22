@@ -9,7 +9,7 @@
 import { servesModel } from '../endpoint-subscriptions.mjs';
 import { KIND_LABEL, aKind, fallbackSubscription, subTitle } from '../logins.mjs';
 import { isEndpointVendor, vendorKind } from '../machine.mjs';
-import { resetText } from '../usage-limit.mjs';
+import { limitName, resetText } from '../usage-limit.mjs';
 
 const vendorLabel = (vendor) => KIND_LABEL[vendorKind(vendor)] ?? vendor;
 
@@ -94,7 +94,7 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
   const state = { active, since, claude_back_at: engaged ? claudeBack : null, ...(engaged && claude.login ? { claude_login: claude.login.configDir ?? null } : {}), hold, skipped };
   const was = prev?.active ?? null;
   const skippedText = skipped.length ? ` (skipped: ${skipped.map((s) => s.why).join('; ')})` : '';
-  const claudeText = `Claude is at its usage limit${claudeBack ? ` until ${resetText(claude.resetsAt)}` : ''}`;
+  const claudeText = `Claude is at ${limitName(claude?.type)}${claudeBack ? ` until ${resetText(claude.resetsAt)}` : ''}`;
   let line = null;
   if (active && active !== was) line = `fallback: ${claudeText}: new coding work goes to ${pick.label}${skippedText}`;
   else if (hold && (was || !prev?.hold)) line = `fallback: ${claudeText} and every vendor in the order is full${skippedText}: new work waits, first back ${hold.first_back.vendor}${hold.first_back.at ? ` at ${resetText(Date.parse(hold.first_back.at) / 1000)}` : ''}`;
