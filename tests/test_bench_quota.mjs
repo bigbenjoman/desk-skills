@@ -405,7 +405,7 @@ t('DS-1495 a key refused is the meter\'s error', G.meterOf({ state: 'refused', w
 t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage: { weekly: fxWin('weekly') } }).windows.five_hour), 'null');
 const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
 t('DS-1281 a 200 that is not JSON still accepts the key, with no usage', JSON.stringify([notJson.state, notJson.usage]), JSON.stringify(['accepted', null]));
-// DS-1855: the walk and the synchronous start share the key check despite an overfull ledger.
+// The walk and the synchronous start share the key check despite an overfull ledger.
 const { subscriptionFullWhy } = await import("../desk/bin/worker-endpoint.mjs");
 const disagreementLedger = join(T, "disagreement.jsonl");
 Q.record({ id: "overcount", account: "opencode-go:" + subA.model, keyFile: subA.dir,

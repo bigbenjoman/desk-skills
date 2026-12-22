@@ -536,7 +536,9 @@ const vsnap = (tickets, fields = {}) => {
 {
   const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
     said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
-  t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base,
+  const claudeHold = { cause: 'usage', scope: 'batch', numbers: null, holders: [], tickets: [], action: null, detail: "Claude's weekly limit holds every spawn" };
+  t("DS-1855 Claude's hold alone is the reason", whyIdle({ ...base, hold: claudeHold, usage: true }).line, `why idle: 6 eligible ticket(s) spawned nothing — ${claudeHold.detail}`);
+  t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base, hold: claudeHold,
     usage: true, login: { why: "Go preflight refused at its usage limit", keys: ["A"] } }).line,
     "why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: Go preflight refused at its usage limit");
   const w = whyIdle(base);

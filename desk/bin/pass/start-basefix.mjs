@@ -54,6 +54,7 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  goResumeHitLimit,
   goWaitWhy,
   loginVars,
   preflight,
@@ -306,7 +307,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
   // base sync's moved-off branch requires a repo login too.
   if (pre.limit) {
-    if (go) { preflightHitLimit(ctx, { key }, pre.cost, login, go, pre.limitWhy); return undefined; }
+    if (go) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }
     if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
     ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;

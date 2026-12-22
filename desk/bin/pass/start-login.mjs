@@ -234,10 +234,20 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
     said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null,
     haikuFallback: /^\[preflight\] haiku-fallback: (.*)$/m.exec(pre)?.[1].trim() ?? null };
 }
+// A resume its OpenCode Go subscription refused at its limit: that ticket waits, as a hold set on purpose
+// (start-local.mjs records the same wait where the limit shows before the preflight). Other new work may
+// run on another login, so `ctx.noLoginWhy` stays unset and a signed-out login is still said.
+export function goResumeHitLimit(ctx, t, cost, go, why = null) {
+  ctx.logPreflight(t.key, cost);
+  const wait = `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
+  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${wait}`));
+  ctx.sayWait('usage-reset', wait);
+}
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
-// Nothing moves to another Claude login.
+// Nothing moves to another Claude login. With `go`, a new session's own OpenCode Go subscription refused
+// it, and the pass's new work waits for that reset; a resume's refusal is goResumeHitLimit's.
 export function preflightHitLimit(ctx, t, cost, login, go = null, why = null) {
   if (go) {
     ctx.logPreflight(t.key, cost);

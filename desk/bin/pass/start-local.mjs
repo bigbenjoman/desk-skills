@@ -75,6 +75,7 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
+  goResumeHitLimit,
   limitPreflight,
   loginVars,
   onSubscription,
@@ -166,7 +167,8 @@ export async function resumeKilled(ctx, t) {
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login, go, pre.limitWhy);
+    if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
+    else preflightHitLimit(ctx, t, pre.cost, login);
     return undefined;
   }
   if (pre.failure) {
