@@ -272,7 +272,7 @@ import { SCOPED_KEY_COMMAND } from './token-pass-usage.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { agentLoaded, installArgs, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
+import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -1530,8 +1530,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // POST /api/repos/<slug>/supervisor {on, confirm?}: supervisor.mjs install or uninstall in the repo's
   // checkout, as desk-q's supervisor on and off run it: on reads the agent's status first, so one
-  // installed keeps its interval, one loaded is left as it is, and a failed install from none is taken
-  // away (run-by.mjs installArgs, undoInstall). Off stops every pass, so it needs the repo's name typed,
+  // loaded is left as it is, and a failed install from none is taken away (run-by.mjs undoInstall).
+  // install itself picks the interval. Off stops every pass, so it needs the repo's name typed,
   // checked here against desk's state read in turn.
   async function setSupervisor(req, res, path, slugPart, query) {
     const body = await jsonOnly(req, res, query, SUPERVISOR_FIELDS);
@@ -1555,7 +1555,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const was = supervisorState(() => ({ out: supervisorSaid(st.stdout), err: supervisorSaid(st.stderr).join(' ') || `exited ${st.exit}` }));
       if (!was.state) return { refuse: [409, 'supervisor', `Could not read ${repo}'s supervisor status: ${was.err}. Nothing changed.`] };
       if (was.state === 'loaded') return { already: `The supervisor for ${repo} is already on, a pass every ${was.every}s.` };
-      const args = ['install', ...installArgs(was)];
+      const args = ['install'];
       return { args, shown: args, changed: true, at: spot,
         readBack: async (ran) => {
           if (!undoInstall(was, ran.exit)) return {};
