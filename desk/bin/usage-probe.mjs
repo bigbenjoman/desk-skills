@@ -12,6 +12,7 @@
 //
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
+import { claudeHold } from './worker-policy.mjs';
 import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
@@ -207,6 +208,7 @@ function claimProbeStart({ dir, lockDir, login, now }) {
 // probe, already read by the caller (null: not held), so it is not read again here.
 //   -> { ran: true } | { ran: false, why }
 export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {}, held: given } = {}) {
+  if (claudeHold()) return { ran: false, why: claudeHold() };
   const held = given === undefined ? probeHeld({ dir, login, claude, env, now }) : given;
   if (held) return { ran: false, why: held.why };
   const claim = claimProbeStart({ dir, lockDir, login, now });
@@ -247,6 +249,7 @@ export function probeNow({ dir = usageDir(), claude = 'claude', env = process.en
 // The call itself, its output kept as the login's probe log. The log is written beside it and moved
 // over it whole, so a pass waiting on this probe (probeShared) never reads it half written.
 function runProbe({ dir, claude, env, login, timeoutMs, stampEnd = false }) {
+  if (claudeHold()) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
   const r = spawnSync(claude, PROBE_ARGS, { env: probeEnv(env, login), encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = r.stdout ?? '';
   try {
@@ -305,6 +308,7 @@ function answerSince(dir, login, since) {
 // A login probeHeld holds is not probed: its answer is `held: true`, with the limit that holds it.
 //   -> probeNow's answer, with `shared: true` when it is another probe's
 export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, timeoutMs = 120_000, pollMs = 1000 } = {}) {
+  if (claudeHold()) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
   const held = probeHeld({ dir, login, claude, env });
   if (held) return { ok: false, limit: held.limit, refused: held.refused, held: true, why: held.why };
   const until = Date.now() + timeoutMs;

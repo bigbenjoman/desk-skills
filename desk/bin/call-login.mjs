@@ -8,6 +8,7 @@
 // repo holds on it) the decider waits for the next one; triage and epic planning still run on it. With
 // the subscription naming an account no login here is signed in to, there is no login to run on: no
 // call runs (`refuse` says why), and none falls back to the caller's login.
+import { claudeHold } from './worker-policy.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -83,6 +84,7 @@ export function batchHold(q, { env = process.env, now = Date.now() } = {}) {
 // environment), the environment the call runs in, why the decider waits (null when it starts), and why
 // no call may run at all (null unless the subscription has no login here).
 export function callLogin({ env = process.env, now = Date.now() } = {}) {
+  if (claudeHold()) return { login: null, env, wait: claudeHold(), refuse: claudeHold() };
   const { sub, keeps } = repoWork(env);
   if (keeps) return { login: null, env, wait: null, refuse: null };
   if (!sub.login) {

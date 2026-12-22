@@ -498,7 +498,7 @@ const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
   return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => cutText(l, LINE_CHARS)) }));
 };
-// A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
+// A clean rebuild after a historical escalation keeps the failed checks as evidence. The historical
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
 // (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones. It carries each
 // check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`, and each
@@ -506,7 +506,7 @@ const withLines = (mine, checks) => {
 // (diagnose.mjs namedSuite) and quotes that suite's line.
 const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
 const withFailLines = (c, mine, checks) => {
-  if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
+  if (c?.call !== 'requeue' || c.fix.escalate !== 'clean' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
   const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
@@ -731,15 +731,12 @@ export function budgetSpent(done, head, now, excused = () => false) {
 //   rebuild  after a conflict try: a fresh branch from the current base with the PR's change reapplied,
 //            landed on the same PR (conflictEscalation, as a conflict try judges progress: the PR is
 //            still in conflict and that try's repair did not work, repairWorked)
-//   fable    after a review-finding or red-check try: one try on the ESCALATE_MODEL alias (Opus: the
-//            step keeps the name queues record it by) at ESCALATE_EFFORT, whose brief carries a diagnose-only Codex run's root cause (diagnose.mjs)
-//   clean    after that Fable try, or a later review or red-check try once it is made, makes none: a
-//            rebuild from the ticket on a clean branch from the base, keeping the tests and what the
-//            earlier tries learned, landed on the same PR
+//   clean    only for historical completed Fable tries. A new stall parks.
 // Each step is made once per PR and counts toward PROGRESS_CEILING like any try (budgetTries); a stall
 // with its step already made, or of a step's own try with none after it, parks as before. The step is
 // kept on the try as `escalate`, named in the pass's line for it (tryLabel) and in the park report
 // (budgetReport).
+// Historical records still use these fields for display and replay descriptions.
 export const ESCALATE_MODEL = 'opus';
 export const ESCALATE_EFFORT = 'high';
 export const ESCALATIONS = { rebuild: 'escalated: rebuild on the base', fable: `escalated: Opus at ${ESCALATE_EFFORT} effort with a Codex diagnosis`, clean: 'escalated: clean rebuild from the ticket' };
@@ -750,11 +747,11 @@ export function escalationStep(done, now) {
   const last = budgetTries(done).at(-1);
   if (!last || (last.kind !== 'review' && last.kind !== 'checks') || last.escalate === 'clean') return null;
   if (progressOf(trySnapshot(last), stateAfter(done, last, now)).progress !== false) return null;
-  if (last.escalate !== 'fable' && !escalated(done, 'fable')) return 'fable';
+  if (last.escalate !== 'fable' && !escalated(done, 'fable')) return null;
   return escalated(done, 'clean') ? null : 'clean';
 }
-// A requeue's try as its step makes it: the step kept (`escalate`), and on a Fable try its model and effort.
-const withStep = (fix, step) => (step ? { ...fix, escalate: step, what: `${ESCALATIONS[step]}; ${fix.what}`, ...(step === 'fable' ? { model: ESCALATE_MODEL, effort: ESCALATE_EFFORT } : {}) } : fix);
+// Historical model and effort fields remain readable but never become a launch request.
+const withStep = (fix, step) => (step ? { ...fix, escalate: step, what: `${ESCALATIONS[step]}; ${fix.what}` } : fix);
 // A PR still in conflict under the budget (fixCall, conflictFix): where the last counted try was a
 // conflict try that made no progress, at the same head or with a repair that did not work, the rebuild
 // step, once; with it made, or at the ceiling, stuck with the budget's reason. null: the conflict tries'

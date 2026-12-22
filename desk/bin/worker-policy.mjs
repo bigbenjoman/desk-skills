@@ -1,0 +1,110 @@
+// DS-1856. No preference, quota reset or fallback can qualify a harness. Claude
+// (including redirected endpoints and cloud sessions) cannot currently pin
+// every delegated call. Never run a probe to decide whether it is safe.
+import { readCatalog } from './codex-catalog.mjs';
+import * as E from './desk-env.mjs';
+import * as L from './logins.mjs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isAbsolute, join } from 'node:path';
+
+export const FIXED_MODEL = 'gpt-6.1-sol';
+export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
+export const claudeHold = () => HOLD;
+
+// Resolve the configured coding subscription. An alternate route may never be
+// supplied by an environment override, a retry, an exhausted quota or a probe.
+export function configuredRoute() {
+  try {
+    const subs = L.readSubscriptions(E.subscriptionsPath());
+    if (subs.errors.length) return null;
+    return E.thisRepoSubscription(L, subs, {});
+  } catch { return null; }
+}
+
+export function qualifiedRoute(route, home) {
+  // Native Codex is the only adapter with a qualified local launch guard today.
+  // A different configured method waits for its own qualification.
+  return route?.codex?.rule !== 'off' && isAbsolute(home || '') && route?.codex?.dir === home;
+}
+
+// Resolve the selected adapter's native model, never a guessed CLI default. The
+// config reader returns only a validated model and server names, never credentials.
+export function nativeConfig(home, cwd = process.cwd()) {
+  if (!isAbsolute(home || '')) return null;
+  try {
+    const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
+    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
+    if (!/^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
+    return cfg;
+  } catch { return null; }
+}
+
+export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null;
+
+export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
+  const home = env.AUTOPILOT_CODEX_HOME;
+  const model = qualifiedRoute(route, home) && modelOf(home);
+  if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
+  if (env.AUTOPILOT_MODEL_FALLBACK && /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK)) return HOLD;
+  if (env.AUTOPILOT_TASK && !/^[1-9]\d*$/.test(env.AUTOPILOT_CODEX_FIX ?? '')) return HOLD;
+  if (['RESUME', 'START_STAGE', 'GO_KEY', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+  return inheritedHold(env);
+}
+
+function inheritedHold(env) {
+  return Object.keys(env).some((k) => env[k] && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
+}
+
+// Reject competing switches, including overrides supplied by JSON callers.
+// The prompt after -- is data. Only the verified native adapter and model can run, with
+// the existing policy layers and delegated inference tools disabled.
+export function fixedExec(args, env, cwd) {
+  if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
+  if (env.DESK_AUTOPILOT_WORKER === '1' && !qualifiedRoute(configuredRoute(), env.CODEX_HOME)) return null;
+  let model;
+  let sandbox;
+  for (let i = 1; i < args.length - 2; i++) {
+    const flag = args[i];
+    if (flag === '--skip-git-repo-check') continue;
+    const value = args[++i];
+    if (i >= args.length - 2 || typeof value !== 'string' || value.startsWith('-')) return null;
+    if (flag === '--sandbox') { if (sandbox || !['workspace-write', 'read-only'].includes(value)) return null; sandbox = value; }
+    if (flag === '--cd') {
+      if (!isAbsolute(value)) return null;
+      cwd = value;
+    }
+    if (flag === '-m' && model === undefined) model = value;
+    else if (flag === '-c' && /^(?:model_reasoning_effort="[a-z]+"|sandbox_workspace_write\.(?:network_access=false|exclude_tmpdir_env_var=true|exclude_slash_tmp=true)|approval_policy="never")$/.test(value)) continue;
+    else if (!['--cd', '--sandbox', '--output-last-message'].includes(flag)) return null;
+  }
+  const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
+  const cfg = nativeConfig(home, cwd);
+  if (!sandbox) return null;
+  if (!cfg || !/^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(model || '') || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
+  if (env.DESK_AUTOPILOT_WORKER === '1' && model !== cfg.model) return null;
+  // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
+  const restrictions = ['model_provider="openai"', 'notify=[]', ...cfg.servers.map((name) => `mcp_servers.${name}.enabled=false`)];
+  return ['exec', '--no-subagents', '--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins', ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
+}
+
+const quarantined = new Set();
+export function routeGuard(env) {
+  const home = env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex'));
+  if (!home || !isAbsolute(home) || !existsSync(home)) return null;
+  const path = join(home, '.desk-model-mismatch');
+  if (quarantined.has(path) || existsSync(path)) return null;
+  return () => {
+    quarantined.add(path);
+    try { writeFileSync(path, HOLD + '\n', { flag: 'wx', mode: 0o600 }); }
+    catch { /* still quarantined for this process */ }
+  };
+}
+
+if (import.meta.main) {
+  const why = workerHold(process.env);
+  if (why) { console.error('FAIL: ' + why); process.exitCode = 1; }
+  else console.log(nativeModel(process.env.AUTOPILOT_CODEX_HOME));
+}

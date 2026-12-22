@@ -22,6 +22,7 @@
 // listed in result.json's `refusals`; the run is still scored on its hidden tests. A Codex side whose
 // model that login's catalog does not list (codex-catalog.mjs) is stopped before any call, naming the
 // model and the models the login offers, and the other sides run.
+import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -158,6 +159,7 @@ export const ARMS = Object.freeze([
 
 // The Fable side: a Claude run while usage credits read off, watched for a request that uses them.
 export function runFable(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
+  if (claudeHold()) throw new Error(claudeHold());
   const refused = fableRefusal({ env });
   if (refused) return { ok: false, why: refused, cost: 0, tokens: null, attempts: [], ranAt: null, stopArm: refused };
   const run = runClaude(task, arm, wt, settings, opts, dir, { command: [process.execPath, join(HERE, 'overage-watch.mjs'), 'claude'], killSignal: 'SIGTERM', env: fableEnv(env) });

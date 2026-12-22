@@ -12,6 +12,7 @@
 // Nothing gives a cloud session an effort: no recording or doc shows `claude --cloud` passing --effort
 // on, and local settings do not reach the session. So with the effort lever on, which promises each
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
+import { claudeHold } from './worker-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -580,6 +581,7 @@ export function startCloud(prompt, { claude = 'claude', name = null, mode = null
 // -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero, and the
 //    line refusing the permission mode (modeRefusal, with its exit code) where it was refused, or null]
 function startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd }) {
+  if (claudeHold()) return [{ error: claudeHold() }, false, null];
   const pairs = extra.flatMap((x) => [x.flag, x.value]);
   const args = platform === 'darwin' || platform.endsWith('bsd')
     ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...pairs]
@@ -763,6 +765,7 @@ export const cloudSendEnded = (error) => /session id was not recorded/.test(Stri
 // Sends `msg` to cloud session `session` as a follow-up. Print mode takes a follow-up to an existing
 // session, so no terminal is needed. -> parseCloudSend's result
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
+  if (claudeHold()) return { error: claudeHold() };
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded' };
   const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message };

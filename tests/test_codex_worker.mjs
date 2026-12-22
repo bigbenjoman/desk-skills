@@ -26,6 +26,9 @@ const home = join(dir, 'home');
 mkdirSync(home);
 const codexHome = join(dir, 'codex-pro');
 mkdirSync(codexHome);
+writeFileSync(join(codexHome, 'auth.json'), j({ auth_mode: 'chatgpt' }));
+writeFileSync(join(codexHome, 'config.toml'), `model = "${CODEX_MODEL}"\n`);
+writeFileSync(join(codexHome, 'models_cache.json'), j({ models: [{ slug: CODEX_MODEL }] }));
 
 // AC1/AC2: the command line, fixed: Codex's model at medium, workspace-write on the worktree, the sandbox config.
 {
@@ -113,6 +116,7 @@ const fs = require('fs'), path = require('path'), cp = require('child_process');
 const ctl = fs.existsSync(${j(stubCtl)}) ? JSON.parse(fs.readFileSync(${j(stubCtl)}, 'utf8')) : {};
 const a = process.argv.slice(2);
 if (a[0] === 'login') { process.stdout.write(ctl.STUB_SIGNIN || 'Logged in'); process.exit(ctl.STUB_SIGNIN ? 1 : 0); }
+process.stderr.write('provider: openai\\nmodel: ' + a[a.indexOf('-m') + 1] + '\\n');
 fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
 if (ctl.STUB_PIDFILE) fs.writeFileSync(ctl.STUB_PIDFILE, String(process.pid));
 // A session log as codex writes one: its session_meta names the folder it ran in, its turn_context the model and effort.
@@ -158,13 +162,16 @@ const state = join(dir, 'state');
 mkdirSync(join(state, 'tickets'), { recursive: true });
 mkdirSync(join(state, 'logs'), { recursive: true });
 writeFileSync(join(state, 'tickets', 'DS-1.md'), '# DS-1\n\nFix the widget.\n');
-const runEnv = { ...gitEnv, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
+writeFileSync(join(dir, 'subscriptions.md'), `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | pro | ${codexHome} | default |\n\n| Coding default |\n|---|\n| codex pro |\n`);
+const repoConfig = join(dir, 'repo.md');
+writeFileSync(repoConfig, '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n');
+const runEnv = { ...gitEnv, DESK_CONFIG: repoConfig, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
 const worker = (cmd, ctl = {}, more = []) => {
   writeFileSync(stubCtl, j(ctl));
   return spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
     { env: runEnv, cwd: wt, encoding: 'utf8' });
 };
-const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop());
+const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop()); call.args = [call.args[0], ...call.args.slice(call.args.indexOf('--sandbox'))]; return call; };
 
 // AC1/AC3/AC5: a build leaves its patch uncommitted, its final message beside the log, and waits.
 {
@@ -184,7 +191,7 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC5 its park reaches the pass as the one marker harvest reads, with no stage that would make a requeue a Claude resume',
     `${said.length} ${said[0]?.[0]} ${said[0]?.[1].startsWith('codex patch: DS-1')}`, '1 AUTOPILOT_PARK true');
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
-  t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([null, true, 'feat: DS-1 Codex build', false]));
+  t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([1, true, 'feat: DS-1 Codex build', false]));
   t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
   git(wt, 'checkout', '--', 'src.txt');
 }
@@ -275,7 +282,7 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   const pidFile = join(dir, 'stub-6.pid');
   writeFileSync(stubCtl, j({ STUB_SLEEP: 30, STUB_PIDFILE: pidFile }));
   const last = join(dir, 'last-6.md');
-  const r = await codexExec({ args: workerArgs({ wt, last, prompt: 'x' }), last, env: runEnv, cwd: wt, timeout: 1 });
+  const r = await codexExec({ args: workerArgs({ wt, last, prompt: 'x' }), last, env: { ...runEnv, CODEX_HOME: codexHome }, cwd: wt, timeout: 1 });
   const pid = Number(readFileSync(pidFile, 'utf8'));
   t('DS-1315 AC6 a run past its deadline is ended, its codex process gone', `${r.timedOut} ${await waitFor(() => !alive(pid))}`, 'true true');
   t('DS-1315 AC6 and its exit reason is a timeout', j([exitReason(r, { kind: 'failed' }), exitReason({ timedOut: false }, { kind: 'patch' })]), j(['timeout', 'patch']));

@@ -42,7 +42,7 @@ export { chainPick } from './start-login.mjs';
 // as `on` where both are on one account.
 //   -> { fallback, applies, prev, still, walk }
 export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
-  const fallback = E.vendorFallback();
+  const fallback = { ...E.vendorFallback(), on: false };
   const applies = chainApplies(repoSub);
   const read = readFallbackState();
   const here = (h) => sameLogin(repoLogin, holdLogin(h, repoLogin));

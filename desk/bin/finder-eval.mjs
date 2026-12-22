@@ -41,6 +41,7 @@
 // budget is spent (a finding it raises still needs the refuter). A seat with any run not finished gets no
 // result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
 // printed.
+import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -344,6 +345,7 @@ function credentialSettings(seats) {
 
 // One claude -p call in `cwd`.  -> { status, why?, reply?, cost }
 function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settingsFile, budget, timeout, cwd, dir, name }) {
+  if (claudeHold()) return { status: 'failed', why: claudeHold(), cost: null };
   const args = claudeArgs({ prompt, arm: 'base', budget, model: endpoint ? endpoint.model : model, effort,
     extra: ['--no-session-persistence', '--settings', settingsFile, '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent] });
   let command = ['claude'], env = armEnv();

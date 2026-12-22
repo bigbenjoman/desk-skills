@@ -384,7 +384,6 @@ import {
   keysOf,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
-import { diagnose } from './diagnose.mjs';
 import {
   checkin,
   checkinRow,
@@ -641,9 +640,7 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
-  PAUSED_LOGIN_MOVE_KEY,
   SPEND_CEILING_KEY,
-  pausedLoginMoveOn,
 } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
@@ -1382,6 +1379,7 @@ import {
   recordSessions,
 } from './usage-ledger.mjs';
 import {
+  fableOnly,
   limitModel,
   limitName,
 } from './usage-limit.mjs';
@@ -1855,7 +1853,7 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // sessions start on is moved to a fresh session instead (pass/advance.mjs decideUsageLimit). With no subscriptions file and
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
-const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
+const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS, {});
 // A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
 // goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
 const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
@@ -2952,7 +2950,7 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
-const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
+const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: fableOnly(queue().usage_hold) ? null : queue().usage_hold, pausedHere: usageHolds.some((h) => !fableOnly(h.limit) && onRepoLogin(h.login)) });
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -2961,7 +2959,7 @@ runSteps({
     const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
-    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), retired: retiredFallbacks(SUBS), stored, preLogin, repoLogin: REPO_LOGIN,
+    return { tickets, holds: [...usageHolds], waiting, modelLimits: CTX.modelLimits, moves: false, retired: [], stored, preLogin, repoLogin: REPO_LOGIN,
       chainGo: CHAIN_IN.walk?.pick?.vendor === 'go' ? CHAIN_IN.walk.pick.label : null, claudeStill: !!CHAIN_IN.still, now: Date.now() };
   },
   decide: decideUsageLimit,
@@ -7704,10 +7702,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The preflight runs on the worker's own model, so a model the CLI rejects fails it here: one the
   // worker-model lever drew falls back to the tier's (preflightStart).
   const tier = tierFor(t);
-  const base = WM.safeWorkerModel(models[tier]);
-  const fable = t.fix && !t.fix.finished && t.fix.escalate === 'fable' ? t.fix : null;
-  if (fable && !fable.diagnosis) { t.fix = { ...fable, diagnosis: DRY ? { why: 'dry run' } : diagnosed(fable, wt) }; if (!DRY) q('set', t.key, `fix=${JSON.stringify(t.fix)}`); }
-  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: WM.safeWorkerModel(fable ? fable.model : startModel(t, base)), ...(fable ? { AUTOPILOT_EFFORT: fable.effort } : {}) };
+  const base = models[tier];
+  const baseEnv = { AUTOPILOT_BRANCH: branch, AUTOPILOT_DATABASE: database, AUTOPILOT_MODEL: startModel(t, base) };
   let workerEnv = { ...baseEnv, ...pick.vars };
 
   // A fix try keeps its own task (fixTask); any other ticket with a PR whose Decisions changed since its

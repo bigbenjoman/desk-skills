@@ -53,6 +53,7 @@
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
 // An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
 // model: otherwise the bench is refused before any run.
+import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -314,6 +315,7 @@ export function keepSystem(arm, dir) {
   return join(dir, SYSTEM_FILE);
 }
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
+  if (claudeHold()) throw new Error(claudeHold());
   const file = join(dir, 'transcript.jsonl');
   const kept = keepSystem(arm, dir);
   const system = kept ? ['--append-system-prompt-file', kept] : [];

@@ -20,6 +20,7 @@
 //       subscription's) has no room, a resume included. The ledger line is written when it starts, again
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs.
+import { claudeHold } from './worker-policy.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
@@ -136,6 +137,7 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
   ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+  if (claudeHold()) return refuse(claudeHold());
   const row = goRowWhy(model, config);
   if (row) return refuse(row);
   const ep = workerEndpoint(model, { providers, keyFile });

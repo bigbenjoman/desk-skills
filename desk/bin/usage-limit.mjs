@@ -61,9 +61,10 @@ export function usageLimit(text) {
       let ev = null;
       try { ev = JSON.parse(line); } catch { /* not an event */ }
       if (limitEnded(ev)) {
-        if (!(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
-        const params = ev.api_error_params;
-        if (params?.limit_kind === 'model' && params.limit_model) last.type = `seven_day_${String(params.limit_model).toLowerCase()}`;
+        if (!(last?.kind === 'limit' && !last.resumed)) {
+          const params = ev.api_error_params;
+          reached(params?.limit_kind === 'model' && params.limit_model ? `seven_day_${String(params.limit_model).toLowerCase()}` : 'unknown', null);
+        }
       }
       continue;
     }
@@ -111,6 +112,7 @@ export const limitWord = (type) => limitModel(type) ? `${modelTitle(limitModel(t
 const modelTitle = (model) => model[0].toUpperCase() + model.slice(1);
 // Model rejections use a canonical window type, including those named by the 429's limit_model.
 // `seven_day_opus` is opus; `seven_day_overage_included` alone names no model.
+export const fableOnly = (limit) => limitModel(limit?.type) === 'fable';
 export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {

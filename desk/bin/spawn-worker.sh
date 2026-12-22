@@ -25,6 +25,10 @@
 # caller's own.
 set -euo pipefail
 
+# Check the release beside this script before loading settings, probing or resuming.
+PINNED_MODEL="$(node "$(dirname "${BASH_SOURCE[0]}")/worker-policy.mjs" </dev/null)" || exit 1
+[ -n "$PINNED_MODEL" ] && [ "$PINNED_MODEL" = "${AUTOPILOT_MODEL:-}" ] || exit 1
+
 # shellcheck source=desk-env.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/desk-env.sh"
 desk_take_batch "$@" || exit 2
@@ -119,9 +123,7 @@ BUDGET_ARGS=()
 [ "$BUDGET" != "none" ] && BUDGET_ARGS=(--max-budget-usd "$BUDGET")
 CODEX_PERM="$(desk_perm codex-review)"
 
-# The ticket's model (config §3b Worker models, chosen per ticket by pass.mjs). A worker always has
-# an explicit model: the session default may be Fable, which workers may not use.
-MODEL="$(node "$BIN/worker-model.mjs" safe "${AUTOPILOT_MODEL:-}" </dev/null)"
+MODEL="$AUTOPILOT_MODEL"
 MODEL_ARGS=(--model "$MODEL")
 
 if [ -n "${AUTOPILOT_LOGIN_DIR+set}" ]; then
@@ -264,8 +266,10 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_
     while IFS= read -r l; do [ -n "$l" ] && CODEX_ARGS+=(--note "$l"); done <<< "$CAT_LINES"
     exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
   fi
-  read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
+  read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model --codex-home "$CODEX_HOME_DIR" </dev/null)
+  [ "$MODEL" = "$PINNED_MODEL" ] || { echo "FAIL: worker model changed" >&2; exit 1; }
 fi
+[ -n "$CODEX_HOME_DIR" ] || { echo "FAIL: unverified worker harness" >&2; exit 1; }
 unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB AUTOPILOT_CODEX_FIX
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"

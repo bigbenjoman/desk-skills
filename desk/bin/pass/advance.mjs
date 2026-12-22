@@ -112,6 +112,7 @@ import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
 import { workerModel } from '../worker-model.mjs';
 import {
+  fableOnly,
   limitName,
   limitModel,
   resetText,
@@ -956,7 +957,7 @@ export function* decideUsageLimit(s) {
   const nextModel = (model, login) => workerModel(model, modelLimits, login, s.now);
   let holding = null;
   for (const h of [...(pre ? [pre] : []), ...running]) {
-    if (modelOnly(h.limit) && nextModel('opus', h.login)) continue;
+    if (fableOnly(h.limit)) continue;
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
@@ -980,7 +981,7 @@ export function* decideUsageLimit(s) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
     const go = toGo(h.key, h.login);
-    const moving = go || (!blocked && off(h.key, h.login));
+    const moving = !fableOnly(h.limit) && (go || (!blocked && off(h.key, h.login)));
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
@@ -1003,6 +1004,7 @@ export function* decideUsageLimit(s) {
     }
   }
   if (holding) yield { type: 'usage-hold', hold: { type: holding.limit.type, resetsAt: holding.limit.resetsAt, preflight: holding === pre ? pre.key : null, login: holding.login } };
+  else if (pre && fableOnly(pre.limit)) yield say(null, 'advanced', 'The Fable-only refusal does not hold other models. Fable stays prohibited.');
   else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as this repo's subscription is another: spawns go ahead`);
   else if (pre && modelOnly(pre.limit) && nextModel('opus', pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} holds only that model: workers use ${nextModel('opus', pre.login)} on the same login`);
   else if (pre) yield say(null, 'advanced', `${limitName(pre.limit.type)} lifted (${liftedHow(pre.limit, s.now)}): spawns and resumes go ahead`);
