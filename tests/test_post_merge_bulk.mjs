@@ -197,6 +197,30 @@ const scanWith = (name, gh, opts = {}) => {
   const of = (s) => { try { return far(s, ask).length; } catch (e) { return e.message; } };
   t('AC5 a merge behind more runs than a scan pages through is unread, while a newer one is read', `${of(sha(900_000 + 5199))} | ${of(sha(5))}`, '1 | push runs not read back to its merge (more than 50 pages of push runs)');
 }
+{
+  // A branch with more push runs in the watch than half a scan's budget pages through at 7 s a call:
+  // the list stops there, and the deployments and the merges it reached are still read.
+  const filler = Array.from({ length: 6000 }, (_, k) => run(70_000 + k, sha(800_000 + k), NOW - k * 189_000, 'success'));
+  let at = NOW, pages = 0;
+  const r = scanWith('busy', ghOf({ all: [...runs, ...filler], onCall: (kind) => { at += 7_000; if (kind === 'runs') pages++; } }), { clock: () => at });
+  t('a run list longer than half the budget stops there', pages * 7_000 <= SCAN_BUDGET_MS / 2 + 7_000 && pages > 1, true);
+  t('and the scan still ends inside its budget with no merge left', `${at - NOW <= SCAN_BUDGET_MS} ${r.scan.left}`, 'true undefined');
+  t('and every merge has its production and staging time', r.written.filter((w) => w.kind === 'shipped').length, 2 * N);
+  t('and the merges the list reached have their runs read', r.scan.runs_done.includes(`T-12#12@${sha(12)}`), true);
+  t('AC5 and the ones it did not are unread, not closed', `${/#105 at [0-9a-f]{12}: push runs not read back to its merge \(the scan reached its time budget\)/.test(r.scan.why)} ${r.scan.runs_done.some((k) => k.startsWith('T-105#'))}`, 'true false');
+}
+{
+  // GitHub counts more runs than a short page lists: the list is not taken as read whole.
+  const gh = ghOf();
+  const short = (args) => {
+    const a = JSON.parse(gh(args));
+    return JSON.stringify(/[?&]page=2&/.test(args[1]) ? { ...a, workflow_runs: a.workflow_runs.slice(0, 50) } : a);
+  };
+  const read = ghRunsBulk('o/r', 'main', short);
+  const ask = { wanted: commits.map((c) => ({ sha: c.sha, at: c.at })) };
+  const of = (i) => { try { return read(sha(i), ask).length; } catch (e) { return e.message; } };
+  t('AC5 a short page with more runs counted than listed leaves the merges before it unread', `${of(1)} | ${of(105)}`, '3 | push runs not read back to its merge (315 push runs counted and 150 listed)');
+}
 // A commit the scan did not name is read on its own, as ghRuns reads it.
 {
   const asked = [];
