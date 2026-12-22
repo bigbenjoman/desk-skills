@@ -26,6 +26,7 @@ import {
   UPLOAD_STEP,
   registryView,
 } from '../desk/bin/pass/shared.mjs';
+import { resetText } from '../desk/bin/usage-limit.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -844,6 +845,23 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   // With paused-login-move off (moves: false) a worker paused on another login waits there.
   const stay = us({ tickets, holds: [{ ...holds[0], login: other }], moves: false }, { 'move-login': () => 'placed' });
   t('with paused-login-move off the worker waits on its own login', j([types(stay).includes('move-login'), lines(stay, 'paused').length]), '[false,1]');
+  // The default is login-6 now, and workers are paused on login-5 at its limit, with a stored
+  // hold left on login-5. None holds the batch, whatever paused-login-move says; with it off none moves
+  // either, each staying paused on login-5.
+  {
+    const login5 = { dir: '/home/.claude-logins/login-5', name: 'login-5' };
+    const login6 = { dir: '/home/.claude-logins/login-6', name: 'login-6' };
+    const at = { ...limit, resetsAt: NOW / 1000 + 3600 };
+    const paused = { tickets: { A: { key: 'A', state: 'running' }, C: { key: 'C', state: 'running' }, W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' } },
+      holds: [{ key: 'A', limit: at, was: null, login: login5 }, { key: 'C', limit: at, was: null, login: login5 }], waiting: [{ key: 'W', login: login5 }],
+      stored: { type: 'five_hour', resets_at: at.resetsAt, preflight: null, login_dir: login5.dir }, repoLogin: login6 };
+    const off = us({ ...paused, moves: false }, { 'move-login': () => 'placed' });
+    t('DS-1848 AC4 workers paused on login-5 stay paused there: no move to login-6, and no hold on the batch',
+      j([types(off).filter((x) => ['move-login', 'usage-hold', 'lifted'].includes(x)), off.find((a) => a.type === 'keep-holds')?.keys, lines(off, 'paused')]),
+      j([[], ['A', 'C'], [`A on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`, `C on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`]]));
+    t('DS-1848 AC4 with paused-login-move at its default they hold nothing either, moved or refused',
+      j([{ 'move-login': () => 'placed' }, {}].map((answers) => types(us(paused, answers)).includes('usage-hold'))), '[false,false]');
+  }
   // DS-1724: a worker paused on a Claude login an older desk used as the fallback moves to a fresh session
   // on the repo's subscription whatever paused-login-move says: desk never resumes work on a second Claude
   // login. The login is retired by its stored `fallback` row, or by the ticket's row (login.fallback).

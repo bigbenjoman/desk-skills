@@ -2952,7 +2952,7 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
-const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, lifted, checkLogin, stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
+const CHAIN_IN = await LC.chainBefore({ subs: SUBS, repoSub: REPO_SUB, repoLogin: REPO_LOGIN, holdLogin: storedHoldLogin, lifted, checkLogin, stored: queue().usage_hold, pausedHere: usageHolds.some((h) => onRepoLogin(h.login)) });
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -8685,7 +8685,7 @@ runSteps({
       prStatusReads[a.pr] = s;
       return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
-    'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
+    'pr-status': (a) => { const t = qNow.tickets[a.key]; q('set', a.key, `pr_status=${JSON.stringify(a.status)}`, ...(a.seen ? [`fix.seen=${JSON.stringify(a.seen)}`] : [])); if (a.seen && t?.fix) t.fix.seen = a.seen; },
     'free-previews': (a) => releasePreviews(PREVIEW_TEAM, a.done.map((d) => ({ ...d, label: E.previewLabel(GH_REPO, { pr: d.pr }) })), { env: LEASE_ENV }),
     // A PR merged by hand has no merger's record (a.merge), but its PR is still the ticket's own (a.pr).
     merged: (a) => q('merged', a.key, ...(a.at ? [a.at] : []), '--pr', String(a.pr),
@@ -8991,7 +8991,7 @@ const UNDRAFT_HANDLERS = {
   fetch: (a) => git(['fetch', '-q', 'origin', DEFAULT_BRANCH, a.branch]).ok,
   'child-renames': (a) => childRenames({ head: a.head, base: `origin/${DEFAULT_BRANCH}`, git }),
   events: (a) => draftHold(a.t, a.pr),
-  'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix),
+  'apply-fix': (a) => applyFix(CTX, a.t, a.pr, a.head, a.fix, { status: [...drafts, ...undrafted].find((e) => e.t.key === a.key)?.s ?? null }),
   judge: judgeDispute,
   take: (a) => { const list = a.list === 'drafts' ? drafts : undrafted; list.splice(list.indexOf(a.entry), 1); },
   'pr-view': (a) => (a.fresh ? FACTS.liveReviews(a.pr) : FACTS.draft(a.pr, PR_TICK)),
@@ -9258,13 +9258,13 @@ const cleanNow = new Set();
         return a.call.call === 'build' ? startCheckBuild(CTX, t, a.pr, a.head, a.call, null, true) : rerunBuilt(CTX, t, a.pr, a.head, a.call, null, true);
       },
       apply: (a) => {
-        const { t } = fixTicket(a.key);
+        const { t, s } = fixTicket(a.key);
         // A stuck call from the feedback route (feedbackFix: `feedback`) holds the merge for the head's review
         // only where feedbackCall read that review still owed and not clean (`review_owed`): ciReviewOwed reads
         // the try history alone, so a clean verdict already at the head leaves it to the feedback's own line.
         // Any other stuck call on an owed head is the review's.
         const owed = a.call.call === 'stuck' && (a.call.feedback === true ? a.call.review_owed === true : ciReviewOwed(t, a.head));
-        const r = applyFix(CTX, t, a.pr, a.head, a.call);
+        const r = applyFix(CTX, t, a.pr, a.head, a.call, { status: s });
         if (r === 'requeued') sentNow.set(a.key, a.call.fix?.kind === 'rereview' ? 'review' : 'fix');
         else if (owed) sentNow.set(a.key, 'stuck');
         return r;

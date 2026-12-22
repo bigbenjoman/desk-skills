@@ -1,6 +1,6 @@
 // suite: CI scope (the suites a pull request's change reaches; anything unplaced runs every suite)
 // layer: L2
-// budget: 80 DS-1418 (63 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 115 DS-1858 (92 CPU s at p90 over 49 CI runs, 2026-12-20 to 12-22)
 // claims: imports (repo file names below are test data, not what this suite runs)
 // budget: 60 DS-943 (this repo's map built in process and by four CLI runs, scratch git repos and run.sh; 37-46 s on CI)
 // tests/scope_sections.mjs on a made-up tree, then on this repo, then tests/run.sh's suite filter.

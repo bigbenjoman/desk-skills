@@ -195,6 +195,110 @@ describe('the Workers grid', () => {
   });
 });
 
+describe('a worker paused at a usage limit (DS-1850)', () => {
+  const FIVE = { type: 'five_hour', resets_at: at(16, 10) };
+  // A log's end at a limit, as the stream marks it: the limit's message, then the result of each session that ended at it.
+  const AT_LIMIT = [
+    tool('a', 'Bash', 'npm test -- desk/ui/src/workers.test.jsx', 56 * 60e3), { kind: 'output', id: 'a', lines: 214, error: false, offset: 1, round: 1, at: iso(55 * 60e3) },
+    { kind: 'text', text: "You've hit your 5-hour limit · resets 4:10pm (Europe/London)", limit: true, at: iso(55 * 60e3) },
+    { kind: 'result', ok: false, limit: true, at: iso(55 * 60e3) }, { kind: 'result', ok: false, limit: true, at: iso(54 * 60e3) },
+  ];
+  // A worker the passes have seen idle since its session ended at the limit.
+  const paused = (key, usage_paused = FIVE) => worker(key, { usage_paused, idle_passes: 5, log_at: iso(55 * 60e3) });
+  const tileOf = (key) => document.querySelector(`[data-worker="${key}"]`);
+  const stateLine = (key) => tileOf(key).querySelector('[data-state-line]')?.textContent;
+
+  it('AC2: its card reads Paused, the limit and when it resumes, with a pause glyph for the live dot and none of the limit\'s error rows', async () => {
+    const s = grid({ workers: [paused('DS-676'), worker('DS-677')], ready: [], next_pass_at: null });
+    await screen.findByText('DS-677');
+    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
+    const tile = tileOf('DS-676');
+    expect(stateLine('DS-676')).toBe('Paused · 5-hour limit · resumes 16:10');
+    expect([tile.hasAttribute('data-paused'), tile.hasAttribute('data-stuck'), tile.className.includes('border-needs-bd')]).toEqual([true, false, false]);
+    expect(within(tile).getByLabelText('paused').querySelector('svg')).toBeTruthy();
+    expect([within(tile).queryByLabelText('running'), tile.querySelector('.bg-done'), within(tile).queryByText(/last activity|No activity/)]).toEqual([null, null, null]);
+    const rows = [...tile.querySelector('[data-tlog]').children];
+    expect(rows.map((d) => d.textContent)).toEqual(['▸ Bash  npm test -- desk/ui/src/workers.test.jsx', '  ✓ 214 lines of output',
+      'Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off.']);
+    expect(rows.some((d) => /text-(done|fail|foreground)/.test(d.className))).toBe(false);
+    expect(tile.textContent).not.toMatch(/ended with an error|hit your/);
+    expect(within(tile).getByText('· opus · high · ben@studia.example')).toBeTruthy();
+    expect(tileOf('DS-677').hasAttribute('data-paused')).toBe(false);
+  });
+
+  it('AC2: a reset on another day shows its weekday, and a limit with no reset time or a window Desk can\'t name says so', async () => {
+    grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 10, 29, 21, 0).toISOString() }), paused('DS-677', { type: 'unknown', resets_at: null })], ready: [], next_pass_at: null });
+    await screen.findByText('DS-677');
+    expect(stateLine('DS-676')).toBe('Paused · 7-day limit · resumes Sun 21:00');
+    expect(tileOf('DS-676').querySelector('[data-pause-note]').textContent).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on Sun 21:00 and picks up where it left off.');
+    expect(stateLine('DS-677')).toBe('Paused · usage limit · resumes when the limit lifts');
+    expect(tileOf('DS-677').querySelector('[data-pause-note]').textContent).toBe('Paused on the usage limit of ben@studia.example. It resumes by itself when the limit lifts and picks up where it left off.');
+  });
+
+  it('AC2: a reset a week or more away shows its date and still its time', async () => {
+    grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 11, 5, 21, 0).toISOString() })], ready: [], next_pass_at: null });
+    await screen.findByText('DS-676');
+    expect(stateLine('DS-676')).toBe('Paused · 7-day limit · resumes 05 Dec 21:00');
+    expect(tileOf('DS-676').querySelector('[data-pause-note]').textContent).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on 05 Dec 21:00 and picks up where it left off.');
+  });
+
+  it('AC3: the header counts paused workers apart from running ones, from the snapshot or, without its figure, from the list', async () => {
+    const s = server({ workers: [paused('DS-676'), paused('DS-677'), worker('DS-678')], ready: [], next_pass_at: null });
+    const draw = (machine) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(draw({ running: 27, paused: 12, cap: 30, room: 3, avail_gib: 22.2 }));
+    await screen.findByText('DS-678');
+    const header = () => document.querySelector('[data-header-line]').textContent;
+    expect(header()).toBe('15 running · 12 paused · machine cap 30 · 22.2 GiB free');
+    await act(async () => { rerender(draw({ running: 3, cap: 30, room: 3, avail_gib: 22.2 })); });
+    expect(header()).toBe('1 running · 2 paused · machine cap 30 · 22.2 GiB free');
+    await act(async () => { rerender(draw({ running: 27, paused: 0, cap: 30, room: 3, avail_gib: 22.2 })); });
+    expect(header()).toBe('27 running · machine cap 30 · 22.2 GiB free');
+  });
+
+  it('AC4: Stop… and Open work on a paused card as they do on a live one', async () => {
+    const { go } = grid({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
+    const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));
+    fireEvent.click(within(tile).getByRole('button', { name: 'Stop…' }));
+    expect(within(tile).getByRole('group', { name: 'Stop DS-676' })).toBeTruthy();
+    expect(within(tile).getByRole('button', { name: 'Stop and hold' })).toBeTruthy();
+    fireEvent.click(within(tile).getByRole('button', { name: 'Open' }));
+    expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
+  });
+
+  it('AC5: once the pass resumes it, the next read draws the card live again with no reload, and the limit\'s rows stay out', async () => {
+    const s = server();
+    let list = [paused('DS-676')];
+    s.get.mockImplementation(async (url) => (url === '/api/workers' ? json({ workers: list, ready: [], next_pass_at: null }) : json({}, 404)));
+    const draw = (pausedN) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running: 1, paused: pausedN } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(draw(1));
+    await screen.findByText('DS-676');
+    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
+    expect(stateLine('DS-676')).toBe('Paused · 5-hour limit · resumes 16:10');
+    // The limit lifts: the pass clears the pause, the snapshot's paused count moves, and the worker writes again.
+    list = [worker('DS-676', { log_at: iso(3000) })];
+    await act(async () => { rerender(draw(0)); });
+    await vi.waitFor(() => expect(tileOf('DS-676').hasAttribute('data-paused')).toBe(false));
+    s.send('worker', { key: ID, ...said('Picking up at Verify: running the workers tests again.', 3000) });
+    const tile = tileOf('DS-676');
+    expect(within(tile).getByLabelText('running')).toBeTruthy();
+    expect(within(tile).getByText('last activity 3 s ago')).toBeTruthy();
+    expect(document.querySelector('[data-header-line]').textContent).toBe('1 running · machine cap 30 · 27.5 GiB free');
+    expect([...tile.querySelector('[data-tlog]').children].map((d) => d.textContent)).toEqual(['▸ Bash  npm test -- desk/ui/src/workers.test.jsx', '  ✓ 214 lines of output',
+      'Picking up at Verify: running the workers tests again.']);
+    expect(tile.querySelector('[data-pause-note]')).toBeNull();
+  });
+
+  it('its live view says it is paused and when it resumes, not that it is running or stuck', async () => {
+    const s = focused({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
+    await logPending();
+    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
+    expect(document.querySelector('[data-verdict]').textContent).toBe('Paused · 5-hour limit · resumes 16:10');
+    expect(document.querySelector('[data-hero]').textContent).toBe('Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off.');
+    expect(screen.queryByText('running')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
+  });
+});
+
 describe('stopping a worker', () => {
   const stopped = (res) => {
     const s = focused();

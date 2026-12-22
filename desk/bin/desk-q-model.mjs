@@ -262,7 +262,9 @@ import {
 import {
   draftRerunTail,
   onTestLock,
+  parseHoldNote,
   readyWaits,
+  roundNeed,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
@@ -922,26 +924,7 @@ const tryOf = (t, ctx) => (budgetOn(t, ctx.levers) ? `try ${budgetTries(t.fix_tr
 // `segs` is WHAT IT NEEDS after the PR number: the reason, then the command. With `now` null, an
 // unfinished check's age is left out. A `needs` also carries `why`, the reason as a code with what it
 // names, which needs-you words for the person (prWhy).
-// A merge_blocked note the merge driver wrote for a §4 Merge hold, or null: { text (after the prefix),
-// why, where, handler (the hold check it names, or null), off (why it was not run, or null), failed
-// ({ sha, step }, or null), more (how many other holds with no check the PR touches, which the note
-// counts after the first: ` (and <n> more merge hold(s))`) }.
-export function parseHoldNote(note) {
-  const m = /^merge hold:\s*(.*)$/s.exec(String(note ?? ''));
-  if (!m) return null;
-  const text = m[1];
-  const r = /; check `([^`]+)` (?:not run: (.*)|failed at (\S+): (.*))$/s.exec(text);
-  let head = r ? text.slice(0, r.index) : text;
-  const extra = r ? null : / \(and (\d+) more merge hold\(s\)\)$/.exec(head);
-  if (extra) head = head.slice(0, extra.index);
-  const i = head.indexOf(' — ');
-  return {
-    text, why: (i < 0 ? head : head.slice(0, i)).trim(), where: i < 0 ? '' : head.slice(i + 3).trim(),
-    handler: r?.[1] ?? null, off: r?.[2] ?? null,
-    failed: r && r[3] ? { sha: r[3], step: r[4] } : null,
-    more: extra ? Number(extra[1]) : 0,
-  };
-}
+export { parseHoldNote };
 
 // What a green PR waits on where the grant covers it, passes run and no merge driver does (holdContext
 // batchMerges): its merge driver, or the session relaying the batch's merge lines.
@@ -979,6 +962,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
+  // A review try the pass holds until something changes on the PR (config §3b review-round-change on).
+  if (roundNeed(t, ps)) return roundNeed(t, ps);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names

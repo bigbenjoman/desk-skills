@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: decider (a headless session settles what a pass needs the person for)
 # layer: L2
+# budget: 240 DS-1858 (198 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # supervisor.mjs with a fake pass that exits 11 with set reports, a fake claude that records its
 # arguments and prompt and answers as told, and the real digest's question list as the intake: a lane
 # A park is requeued and noted, a lane C or D park and an ungranted §3 row go to the digest, an item
@@ -288,10 +289,15 @@ check "DS-387 AC2: a session at the limit hands nothing to the digest" '[ -z "$(
 check "DS-387 AC2: the report says it stopped at the limit and kept L" 'grep -q "decider .*: \$0.00; stopped at the usage limit, so it settled nothing and handed nothing on; L kept for the next decider" "$LOG"'
 check "DS-387 AC2: nothing goes to the batch notes" '[ "$(grep -c "" "$T/state/batch-notes.md")" = "$notes" ]'
 check "DS-387 AC2: L kept goes to the next decider" '[ "$(calls)" = 2 ]'
-printf '{"version":1,"batch":"b1","supervised":true,"approved":{},"usage_hold":{"since":"2026-10-29T17:30:00Z","type":"seven_day","resets_at":1793545200,"preflight":"Z","paused":[]},"tickets":{%s}}\n' "$LQ" > "$DESK_QUEUE"
+# A hold stands until its reset, a day from now.
+HOLD_AT=$(( $(date +%s) + 86400 ))
+HOLD_UNTIL=$(node -e 'import(process.argv[1]).then((m) => console.log(m.resetText(Number(process.argv[2]))))' "$B/usage-limit.mjs" "$HOLD_AT")
+# held <tickets> [<more usage_hold fields>]: the queue, its batch held on the weekly limit until HOLD_AT.
+held(){ printf '{"version":1,"batch":"b1","supervised":true,"approved":{},"usage_hold":{"since":"2026-10-29T17:30:00Z","type":"seven_day","resets_at":%s,"preflight":"Z","paused":[]%s},"tickets":{%s}}\n' "$HOLD_AT" "${2:-}" "$1" > "$DESK_QUEUE"; }
+held "$LQ"
 settle; out=$(tick)
 check "DS-387 AC1: no decider starts while the batch is held on the usage limit" '[ "$(calls)" = 2 ]'
-check "DS-387 AC1: the log names the usage hold" 'grep -q "^decider: not started, the batch is held on the weekly usage limit until 2026-11-01 15:00 UTC (usage_hold); L wait for the next decider once it lifts$" "$LOG"'
+check "DS-387 AC1: the log names the usage hold" 'grep -q "^decider: not started, the batch is held on the weekly usage limit until $HOLD_UNTIL (usage_hold); L wait for the next decider once it lifts$" "$LOG"'
 check "DS-387 AC1: nothing is handed on while held" '[ -z "$(handed)" ]'
 echo "requeue L" > "$T/claude.mode"
 queue "{$LQ}"
@@ -623,12 +629,18 @@ check "DS-563 AC3: restated as a form, it waits on it: not handed to the person,
 # lapse to none before a decider has seen it.
 mark; rm -f "$T/state/handed.json"; n=$(calls)
 RQ='"R3":{"key":"R3","state":"parked","lane":"A","park":{"question":"r3: waiting on KAN-1086","since":"2026-11-01T09:00:00Z","clears_when":{"kind":"unreadable","text":"KAN-1086s fix PR is merged to main","why":"x","at":"2026-01-01T00:00:00Z"}}}'
-printf '{"version":1,"batch":"b1","supervised":true,"approved":{},"usage_hold":{"since":"2026-10-29T17:30:00Z","type":"seven_day","resets_at":1793545200,"preflight":"Z","paused":[]},"tickets":{%s}}\n' "$RQ" > "$DESK_QUEUE"
+held "$RQ"
 verdict "$(parked R3 "r3: waiting on KAN-1086")"
 out=$(tick)
 at=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets.R3.park.clears_when.at)' "$DESK_QUEUE")
 check "DS-563 AC3: on a usage hold no decider starts, and the restate's hour starts again" \
   '[ "$(calls)" = "$n" ] && [ "$(cw R3)" = unreadable ] && [ "$at" != 2026-01-01T00:00:00Z ] && node -e "process.exit(Date.now() - Date.parse(process.argv[1]) < 600000 ? 0 : 1)" "$at" && grep -q "^decider: the hour to restate an unreadable clears-when starts again once one runs: R3$" "$LOG"'
+# The same hold naming a login that is not the repo's, left from before its subscription
+# changed, holds no decider.
+held "$RQ" ",\"login_dir\":\"$T/old-login\""
+out=$(tick); settle
+check "DS-1848 AC6: a usage hold on a login that is not the repo's does not hold the decider" \
+  '[ "$(calls)" = "$((n + 1))" ] && grep -q "^decider: started (pid [0-9]*) for R3;" "$LOG" && [ "$(grep -c "(usage_hold); R3 wait" "$LOG")" = 1 ]'
 verdict '{"status":"nothing_yet","code":10,"message":"x","waiting":[],"parked":[],"notify":false,"push":[]}'
 
 # ---- the base sync line is one item whatever its wording; a new base head is one new session --

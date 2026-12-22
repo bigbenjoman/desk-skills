@@ -1,5 +1,6 @@
 // suite: desk-ui writes (the allow-listed commands, their statuses, per-repo order and the audit log)
 // layer: L2
+// budget: 35 DS-1858 (28 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/desk-ui.mjs
 // desk-ui.mjs serve on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a test-only port, with
 // DESK_UI_TEST_BIN pointing at stub commands that record their argv and exit with a chosen code. A
@@ -468,7 +469,7 @@ ctl({ status: { stdout: AGENT('not installed') } });
 const sOn = await sup({ on: true });
 t('DS-740 AC13 turning it on runs supervisor.mjs install, with no typing', [sOn.status, last()?.file, last()?.argv], [200, 'supervisor.mjs', ['install']]);
 ctl({ status: { stdout: AGENT('installed (every 600s), not loaded') } });
-t('DS-740 AC13 an agent installed but not loaded keeps its interval', [(await sup({ on: true })).status, last()?.argv], [200, ['install', '--interval', '600']]);
+t('DS-740 AC13 an agent installed but not loaded is installed naming no interval, so install keeps its own', [(await sup({ on: true })).status, last()?.argv], [200, ['install']]);
 ctl({ status: { stdout: AGENT('not installed') }, install: { exit: 1, stdout: '', stderr: 'supervisor: launchctl bootstrap failed\n' } });
 const sFail = await sup({ on: true });
 t('DS-740 AC13 an install that fails from no agent takes its agent file away again', [sFail.status, sFail.json?.undone, last()?.argv], [500, true, ['uninstall']]);
