@@ -190,7 +190,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   writeFallbackState({ active: 'go', since, claude_back_at: new Date(secs(48) * 1000).toISOString(), hold: null, skipped: [] }, join(dir, 'fallback-state.json'), new Date(NOW));
   const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
   // A recorded folder names its login; a record with none is the pass's own, here the repo's.
-  const holdLogin = (own) => (d) => (d === undefined ? own : { tool: 'claude', name: d.slice(1), dir: d, configDir: d });
+  const holdLogin = (own) => ({ login_dir: d }) => (d === undefined ? own : { tool: 'claude', name: d.slice(1), dir: d, configDir: d });
   const before = (reading) => chainBefore({ subs, repoSub: { source: 'default', login: claudeRow }, repoLogin: claudeRow, holdLogin: holdLogin(claudeRow), lifted: () => false,
     checkLogin: () => ({ state: 'signed in' }), stored: false, pausedHere: false, reading });
   t('a newer reading finding the login free lifts the recorded hold', (await before(() => free)).still, null);
