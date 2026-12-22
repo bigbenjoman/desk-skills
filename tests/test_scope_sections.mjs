@@ -421,7 +421,7 @@ for (const f of ['desk/bin/base-gate.mjs', 'desk/bin/with-lock.sh']) {
   t(`${f} selects test_batch_e2e.sh or runs everything`, d.scope === 'full' || d.suites.includes('test_batch_e2e.sh'), true);
 }
 t('a suite with claims: imports claims nothing it only names, only what it imports', [...real.claims].filter(([, s]) => s.has('test_scope_sections.mjs')).map(([p]) => p).sort(), ['tests/scope_sections.mjs', 'tests/scratch.mjs']);
-// DS-1857: the day part inherits every path the memory parent claims.
+// The day part of desk-q's memory suite inherits every path its parent claims.
 for (const path of ['tests/test_desk_q_memory.mjs', 'desk/bin/desk-q.mjs', 'tests/lib/desk_q_memory_child.mjs']) {
   t(`DS-1857 ${path} runs both memory parts`, ['test_desk_q_memory.mjs', 'test_desk_q_memory_day.mjs'].filter((s) => decide(M(path), real).suites.includes(s)), ['test_desk_q_memory.mjs', 'test_desk_q_memory_day.mjs']);
 }
