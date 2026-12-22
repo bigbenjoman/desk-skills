@@ -331,7 +331,7 @@ export function* decideAdvance(s) {
   // Kept by the usage-limit step only while the ticket is still running once every ticket has had its turn.
   // Waiting for a reset is not a stall either: the progress clock starts again once the hold lifts.
   const unpaused = !pausedOnLimit && !!t.usage_paused;
-  if (pausedOnLimit) yield { type: 'hold', key: t.key, limit, was: t.usage_paused };
+  if (pausedOnLimit && t.resume_limits !== usage.limits.length) yield { type: 'hold', key: t.key, limit, was: t.usage_paused, count: usage.limits.length };
   else if (unpaused) yield set(t.key, 'usage_paused=null', `progress_at=${new Date(s.now).toISOString()}`);
 
   // Log growth is the honest liveness signal: it comes from the harness, not from self-reporting.

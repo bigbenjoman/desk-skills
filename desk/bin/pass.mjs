@@ -2788,7 +2788,7 @@ const ADVANCE_HANDLERS = {
     deskFindings.push(...entries);
     notes.push(...unreadable.map((u) => noteLine(a.key, unreadableNote(u))));
   },
-  hold: (a, s) => { const login = loginOf(loginDirOf(s.t)); WM.rememberModelLimit(CTX, a.limit, login); usageHolds.push({ key: a.key, limit: a.limit, was: a.was, login }); },
+  hold: (a, s) => { const login = loginOf(loginDirOf(s.t)); WM.rememberModelLimit(CTX, a.limit, login); usageHolds.push({ key: a.key, limit: { ...a.limit, count: a.count }, was: a.was, login }); },
   'suite-wait': (a) => suiteWait(a.worktree ?? join(WORKTREES, a.key), { procs: processList(), cwds: processCwds(), holders: lockHolders(E.lockDir(), { locks: 'both' }) }),
   // Two git reads: the worktree's HEAD, and its branch as last pushed (the remote-tracking ref a push updates).
   progress: (a, s) => {
@@ -2984,8 +2984,8 @@ runSteps({
       return requeueMoved(a, { qRun, report, noteLimit });
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
-    lifted: (a) => lifted(a.limit, a.login),
-    'usage-hold': (a) => { USAGE_HOLD = a.hold; },
+    lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
+    'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = a.hold; },
   },
   report,
 });
@@ -6502,8 +6502,8 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       },
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
-      lifted: (a) => lifted(a.limit, a.login),
-      'usage-hold': (a) => { USAGE_HOLD = a.hold; },
+      lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
+      'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = a.hold; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
       // A base push moves its PRs' merge state and the base's refs (a sync that pushed nothing keeps the PR reads), and syncBase runs git without sh or shOut.

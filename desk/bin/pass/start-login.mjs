@@ -17,6 +17,7 @@ import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCo
 import { limitModel, limitName } from '../usage-limit.mjs';
 import { modelFamily, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // The variables a spawn on the login in `dir` takes.
@@ -214,8 +215,9 @@ export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.
 // `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
 // `haikuFallback`: why checks the preflight lever ran on Haiku ran again on the worker's model, or null.
 export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
+  if (workerEnv.AUTOPILOT_CODEX_HOME || workerEnv.AUTOPILOT_GO_KEY) return preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
   workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
-  const login = workerEnv.AUTOPILOT_LOGIN_DIR ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR } : ctx.ownLogin;
+  const login = Object.hasOwn(workerEnv, 'AUTOPILOT_LOGIN_DIR') ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR || join(homedir(), '.claude') } : ctx.ownLogin;
   const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
   if (!model) return { failure: 'all allowed worker models are at their weekly limits', limit: true,
     limitDetails: ctx.modelLimits.find((l) => limitModel(l.type) === modelFamily(workerEnv.AUTOPILOT_MODEL) && (!l.login_dir || l.login_dir === login?.dir) && (l.resetsAt == null || l.resetsAt * 1000 > Date.now())),
@@ -264,7 +266,7 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null) {
   const { report } = ctx;
   ctx.logPreflight(t.key, cost);
   if (!ctx.onRepoLogin(login)) {
-    report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
+    report.paused.push(`${t.key}: its preflight was refused at ${limitName(limit?.type)} on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
     return;
   }
   const l = (limit?.type !== 'unknown' ? limit : null) ?? ctx.probeOnce(login).limit ?? limit ?? { type: 'unknown', resetsAt: null };
@@ -294,7 +296,7 @@ export function limitPreflight(ctx, key, pick, run) {
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   if (!pre.limit) return { pre, pick, wait: null };
   preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
-  return { pre, pick, wait: `its preflight was refused at the usage limit on login ${pick.login.name}` };
+  return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
 }
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });

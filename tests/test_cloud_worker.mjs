@@ -385,9 +385,9 @@ t('AC4 a claude that is not there is an error, not a session', !!startCloud(prom
 // #1976: §3b "Cloud sessions start in Auto" on passes --permission-mode auto to claude --cloud; off, nothing.
 const argvOf = fake('claude-argv', `shift 2\nprintf '%s|' "$@" > "${join(S, 'argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: cloudStartMode(row), timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
-t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
-t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
-t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--model|opus|--permission-mode|auto|');
+t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--model|opus|--permission-mode|auto|');
+t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--model|opus|');
 // DS-1220 AC4: a start the CLI refuses the mode on (tests/fixtures/cloud/mode-refused.txt, an argument it
 // rejects, or Auto not available) is an error naming the flag, marked modeRefused, and is made once:
 // never again without the mode, as that session would open in Accept edits. Each fake below would start
@@ -409,7 +409,7 @@ t('DS-1220 AC4 nor is a start that gives its session', startCloud(prompt, { clau
 t('DS-1220 with the row off no mode is passed, so the start is made as before', startCloud(prompt, { claude: countedNoMode('claude-mode-off', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: cloudStartMode('off'), timeout: 30_000 }).session, 'session_01Vy49H7Z4T3CSgAhSxsuhqj');
 // DS-1480 AC1: the repo's environment id goes as --environment, before the other flags.
 const envArgs = () => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: 'auto', environment: 'env_01W', timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
-t('DS-1480 AC1 a start given the repo\'s environment id carries --environment with it', envArgs(), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--environment|env_01W|--permission-mode|auto|');
+t('DS-1480 AC1 a start given the repo\'s environment id carries --environment with it', envArgs(), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--model|opus|--environment|env_01W|--permission-mode|auto|');
 // A refusal naming the environment is never made again without it, nor is a refused mode (DS-1220).
 const refusesEnv = fake('claude-no-env', `printf x >> "${join(S, 'env-starts.txt')}"\nfor a in "$@"; do [ "$a" = --environment ] && { echo 'Error: environment env_01W not found' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 rmSync(join(S, 'env-starts.txt'), { force: true });
@@ -428,7 +428,7 @@ t('DS-1480 a refused mode whose message says "environment" is the mode\'s refusa
 const flagsNo = fake('claude-flags-no', `shift 2\nprintf x >> "${join(S, 'flags-starts.txt')}"\nfor a in "$@"; do [ "$a" = --effort ] && { echo 'Error: something went wrong' >&2; exit 1; }; done\nprintf '%s|' "$@" > "${join(S, 'flags-argv.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 rmSync(join(S, 'flags-starts.txt'), { force: true });
 const flagsDropped = startCloud(prompt, { claude: flagsNo, name: 'n', mode: 'auto', flags: [['--effort', 'high']], timeout: 30_000 });
-t('DS-1220 an unnamed refusal with flags drops the flags and keeps the mode', `${flagsDropped.session} ${flagsDropped.modeRefused} ${flagsDropped.refused?.map((x) => x.flag).join(',')} ${readFileSync(join(S, 'flags-argv.txt'), 'utf8')} ${readFileSync(join(S, 'flags-starts.txt'), 'utf8')}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj undefined --effort --name|n|--permission-mode|auto| xx');
+t('DS-1220 an unnamed refusal with flags drops the flags and keeps the mode', `${flagsDropped.session} ${flagsDropped.modeRefused} ${flagsDropped.refused?.map((x) => x.flag).join(',')} ${readFileSync(join(S, 'flags-argv.txt'), 'utf8')} ${readFileSync(join(S, 'flags-starts.txt'), 'utf8')}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj undefined --effort --name|n|--model|opus|--permission-mode|auto| xx');
 const modeWithFlags = startCloud(prompt, { claude: countedNoMode('claude-mode-flags', `cat "${join(FIX, 'mode-refused.txt')}"`), mode: 'auto', flags: [['--model', 'opus']], timeout: 30_000 });
 t('DS-1220 a mode refusal with flags left is still the mode\'s, started once', js([modeWithFlags.modeRefused, modeWithFlags.session ?? null, startsOf('claude-mode-flags')]), js([true, null, 1]));
 const unparsed = fake('claude-unparsed', `printf x >> "${join(S, 'starts.txt')}"\necho 'Starting session...'`);
@@ -597,7 +597,7 @@ t('issue-1553 no follow-up is sent with no session id recorded', sendCloud(null,
   writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > "${d}/args"\ncat "${join(FIX, 'send-json.json')}"\n`);
   chmodSync(fake, 0o755);
   const got = sendCloud('session_01Vy49H7Z4T3CSgAhSxsuhqj', CLOUD_RETRY_MSG, { claude: fake });
-  t('issue-1553 the retry follow-up goes as claude -p <msg> --cloud <session> --output-format json', `${JSON.stringify(got)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(2).join(' ').trim()}`, '{"ok":true} --cloud session_01Vy49H7Z4T3CSgAhSxsuhqj --output-format json');
+  t('issue-1553 the retry follow-up goes as claude -p <msg> --cloud <session> --output-format json', `${JSON.stringify(got)} ${readFileSync(join(d, 'args'), 'utf8').split('\n').slice(2).join(' ').trim()}`, '{"ok":true} --cloud session_01Vy49H7Z4T3CSgAhSxsuhqj --model opus --output-format json');
   rmSync(d, { recursive: true, force: true });
 }
 // issue-1743 AC2: only a send saying the session itself is gone counts it ended; a timeout, a CLI that

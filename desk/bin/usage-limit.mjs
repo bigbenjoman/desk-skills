@@ -40,6 +40,12 @@ export function usageLimit(text) {
   for (const line of String(text ?? '').split('\n')) {
     // The worker's own turns: an answer from the model after a limit means it lifted.
     if (line.startsWith('{"type":"assistant"')) {
+      let ev;
+      try { ev = JSON.parse(line); } catch { /* not an event */ }
+      if (ev?.is_api_error_message && ev.api_error_params?.limit_kind === 'model' && ev.api_error_params.limit_model) {
+        if (!(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
+        last.type = `seven_day_${String(ev.api_error_params.limit_model).toLowerCase()}`;
+      }
       if (last?.kind === 'limit' && !last.resumed && modelAnswered(line)) last.resumed = true;
       continue;
     }

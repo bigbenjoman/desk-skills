@@ -553,7 +553,7 @@ function modeRefusal(out) {
 // true`, and is never made again without it.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const pinned = environment ? [{ flag: '--environment', value: String(environment) }] : [];
+  const pinned = [{ flag: '--model', value: 'opus' }, ...(environment ? [{ flag: '--environment', value: String(environment) }] : [])];
   const modeArg = mode ? [{ flag: '--permission-mode', value: mode }] : [];
   let extra = flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) }));
   const refused = [];
@@ -562,7 +562,7 @@ export function startCloud(prompt, { claude = 'claude', name = null, mode = null
   for (;;) {
     const [got, no, modeLine] = startCloudOnce(prompt, { claude, name, extra: [...pinned, ...extra, ...modeArg], platform, timeout, env, cwd });
     if (!no) return withRefused(got);
-    if (pinned.length && [pinned[0].flag, pinned[0].value].some((w) => String(got.error).includes(w))) return { ...withRefused(got), environmentRefused: true };
+    if (pinned.some((p) => [p.flag, p.value].some((w) => String(got.error).includes(w)))) return { ...withRefused(got), environmentRefused: true };
     if (mode && modeLine) return withRefused({ error: `claude --cloud refused --permission-mode ${mode}: ${modeLine}`, modeRefused: true });
     first ??= got;
     if (!extra.length) return first;
@@ -760,7 +760,7 @@ export const cloudSendEnded = (error) => /session id was not recorded/.test(Stri
 // session, so no terminal is needed. -> parseCloudSend's result
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded' };
-  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
+  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message };
   const got = parseCloudSend(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, session);
   return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;

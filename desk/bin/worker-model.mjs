@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 export const modelFamily = (model) => /(?:^|[-/])(fable|opus|sonnet)(?:$|[-[.:])/i.exec(model ?? '')?.[1].toLowerCase() ?? null;
 export const safeWorkerModel = (model) => !model || /^default$/i.test(model) || modelFamily(model) === 'fable' ? 'opus' : model;
 const ORDER = ['fable', 'opus', 'sonnet'];
-const active = (limit, now) => limit.resetsAt == null || limit.resetsAt * 1000 > now;
+const active = (limit, now) => limit.resetsAt != null && limit.resetsAt * 1000 > now;
 
 export function workerModel(model, limits = [], login = null, now = Date.now()) {
   const base = safeWorkerModel(model);
@@ -21,7 +21,7 @@ export function workerModel(model, limits = [], login = null, now = Date.now()) 
 export function rememberModelLimit(ctx, limit, login) {
   if (!limitModel(limit?.type)) return;
   const limits = ctx.modelLimits ??= [];
-  const rec = { type: limit.type, resetsAt: limit.resetsAt, login_dir: login?.dir ?? null };
+  const rec = { type: limit.type, resetsAt: limit.resetsAt ?? Math.floor(Date.now() / 1000) + 300, login_dir: login?.dir ?? null };
   const i = limits.findIndex((l) => l.type === rec.type && l.login_dir === rec.login_dir);
   if (i >= 0 && (limits[i].resetsAt === rec.resetsAt || (rec.resetsAt == null && active(limits[i], Date.now())))) return;
   if (i < 0) limits.push(rec);
@@ -34,7 +34,7 @@ export function resumeOnModel(ctx, t, model, limit, { rows = processRows, end = 
   let ended;
   try { ended = end(workerProcs(t.session_id, rows())); } catch { return false; }
   if (ended.left.length) return false;
-  ctx.q('set', t.key, 'state=triaged', 'resume=usage', `usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`, `model=${model}`, `resume_why=switching model after ${limitName(limit.type)}`);
+  ctx.q('set', t.key, 'state=triaged', 'resume=usage', ...(limit.count != null ? [`resume_limits=${limit.count}`] : []), `usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`, `model=${model}`, `resume_why=switching model after ${limitName(limit.type)}`);
   return true;
 }
 

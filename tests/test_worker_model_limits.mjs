@@ -6,7 +6,7 @@ import { modelFamily, rememberModelLimit, resumeOnModel, safeWorkerModel, worker
 import { preflight, preflightHitLimit } from '../desk/bin/pass/start-login.mjs';
 
 const now = Date.parse('2026-12-22T01:00:00Z');
-const reset = 1798390800;
+const reset = Math.floor(Date.now() / 1000) + 7 * 86400;
 const login = { dir: '/login-6' };
 const rejected = { type: 'rate_limit_event', rate_limit_info: {
   status: 'rejected', rateLimitType: 'seven_day_overage_included', resetsAt: reset,
@@ -14,7 +14,8 @@ const rejected = { type: 'rate_limit_event', rate_limit_info: {
 } };
 const result = { type: 'result', api_error_status: 429, api_error_params: { limit_kind: 'model', limit_model: 'Fable' } };
 const log = (...events) => events.map((e) => JSON.stringify(e)).join('\n');
-const fable = usageLimit(log(rejected, result)).last;
+const assistant = { type: 'assistant', is_api_error_message: true, api_error_params: result.api_error_params };
+const fable = usageLimit(log(rejected, assistant, { type: 'result', api_error_status: 429 })).last;
 assert.equal(fable.type, 'seven_day_fable');
 assert.equal(fable.resetsAt, reset);
 assert.equal(limitModel(fable.type), 'fable');
@@ -78,6 +79,13 @@ const full = preflight(preCtx, 'DS-1856', '/wt', env);
 assert.equal(full.limit, true);
 assert.equal(full.limitDetails.type, 'seven_day_sonnet');
 assert.equal(calls.length, 2);
+const unknownReset = { modelLimits: [] };
+rememberModelLimit(unknownReset, { type: 'seven_day_opus', resetsAt: null }, login);
+assert.equal(workerModel('opus', unknownReset.modelLimits, login), 'sonnet');
+assert.equal(workerModel('opus', unknownReset.modelLimits, login, Date.now() + 301_000), 'opus');
+const codexEnv = { AUTOPILOT_CODEX_HOME: '/codex', AUTOPILOT_MODEL: '' };
+assert.equal(preflight(preCtx, 'DS-1856', '/wt', codexEnv).failure, null);
+assert.equal(codexEnv.AUTOPILOT_MODEL, '');
 // An untyped preflight 429 still takes the login's weekly window from its probe.
 const hitCtx = { logPreflight: () => {}, onRepoLogin: () => true,
   probeOnce: () => ({ limit: { type: 'seven_day', resetsAt: reset } }), report: { stalled: [] } };
