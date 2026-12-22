@@ -459,6 +459,7 @@ import {
   heldSpell,
   hostFull,
   hostSpells,
+  landAtHandoff,
   landingRefusal,
   landingRetries,
   parseOperatorChecks,
@@ -802,10 +803,12 @@ import {
   fixReads,
   humanSeen,
   liveNamed,
+  logRepeat,
   readFeedback,
   scopeOutside,
   settleWorked,
   triageTitle,
+  triesUsd,
 } from './pass/fix-tries-run.mjs';
 import {
   decideBaseRelease,
@@ -1075,6 +1078,7 @@ import {
   unblockModes,
 } from './pass/unblock.mjs';
 import {
+  baseMovesOf,
   cancelStuck,
   formatOnMerge,
   markGateHold,
@@ -1380,12 +1384,9 @@ import {
   doneVerdictLine,
   latestReview,
   mergePark,
-  mergedOnly,
-  movedByBase,
   parkOnlyNames,
   personHold,
   reviewCarries,
-  reviewScope,
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
@@ -2491,12 +2492,11 @@ function refuseUnnamedLease(t, question) {
 
 // A session that handed off (AUTOPILOT_HANDOFF: <stage>) is queued to start that stage in a fresh
 // session, ahead of new tickets, in the same worktree and on the same branch (spawnHandoff below). A
-// stage no session starts at, a worktree or branch that is gone, or a handoff briefing that is missing
-// or names no criteria parks it, naming which, and spawns nothing. One that is not JSON is kept aside
-// and replaced by a briefing that has the session read the criteria from the ticket, and the report
-// names it: parking it would only park again on every requeue.
-// The stage ticket `t` was handed off to, and why no session may start there, or null where one may:
-// -> { stage, refused }. Both handoff starts read it (spawnHandoff, and spawnCloud's cloud-handoff).
+// stage no session starts at, a worktree or branch that is gone (an unfinished rebuild try's branch is
+// landed first, landAtHandoff, `refused` a { wait } while that waits), or a briefing missing or naming no
+// criteria parks it and spawns nothing; one not JSON is kept aside, replaced by one reading the ticket's.
+// -> { stage, refused }: the stage `t` was handed off to, and why no session may start there, or null
+// where one may. Both handoff starts read it (spawnHandoff, and spawnCloud's cloud-handoff).
 function handoffStart(t) {
   // queue.mjs stores a stage of 7 as a number.
   const stage = t.handoff_stage == null ? '' : String(t.handoff_stage);
@@ -2505,8 +2505,8 @@ function handoffStart(t) {
   return { stage, refused: handoffRefusal(t, stage) };
 }
 function handoffRefusal(t, stage) {
-  const missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
-  if (missing) return `handoff to Stage ${stage}: ${missing}, so no session was spawned. ${FROM_ZERO(t)}`;
+  const missing = handoffTarget({ worktree: t.worktree, branch: t.branch, land: (on) => landAtHandoff(t, on, { land: (to) => landRebuild(t, to), set: (f) => q('set', t.key, ...f), say: (l) => report.advanced.push(l), at: PASS_AT }) });
+  if (missing) return missing.wait ? missing : `handoff to Stage ${stage}: ${missing}, so no session was spawned. ${FROM_ZERO(t)}`;
   let r = readHandoff(STATE, t.key);
   if (r.unreadable) {
     const kept = replaceUnreadable(STATE, { key: t.key, stage });
@@ -8655,17 +8655,17 @@ const foldedNow = () => {
   } catch { return null; }
 };
 // A rebuild try's worker leaves the rebuild on its own local branch (fix-tries.mjs rebuildSteps): once it
-// has finished, the pass force-pushes that branch with lease to the PR's head branch, as pushParked
-// pushes, under config §3 git-push and git-force-with-lease, through shOut and holding the branch's
-// preview slot, unless landingRefusal says why not. It then moves the worktree's branch onto the rebuild
-// and deletes the rebuild branch. Anything refused leaves the PR as it was, said in the report, and the
-// next read of the PR judges the try as one that made no progress. A landing left to retry
-// (landingRetries: a busy slot, a 5xx or a push that reached nothing) returns true, and the fix-finished
-// step then leaves the try unfinished, so the next pass lands it.
-function landRebuild(t) {
+// has finished, or handed off (landAtHandoff), the pass force-pushes that branch with lease to the PR's
+// head branch, as pushParked pushes, under config §3 git-push and git-force-with-lease, through shOut and
+// holding the branch's preview slot, unless landingRefusal says why not. It then moves the worktree's
+// branch onto the rebuild and deletes the rebuild branch. Anything refused leaves the PR as it was, said
+// (`to.said`; `to.done` once landed), and the next read of the PR judges the try as one that made no
+// progress. A landing left to retry (landingRetries: a busy slot, a 5xx or a push that reached nothing)
+// returns true, and the fix-finished step then leaves the try unfinished, so the next pass lands it.
+function landRebuild(t, to = { said: sayWait, done: (line) => out.push(line) }) {
   const p = rebuildPush(t);
   if (!p || DRY) return false;
-  const said = (cause, line) => { sayWait(cause, line); return landingRetries(cause); };
+  const said = (cause, line) => { to.said(cause, line); return landingRetries(cause); };
   const f = t.fix, what = `${tryLabel(f)} on PR #${f.pr}`;
   const git = (args) => shOut('git', ['-C', p.cwd, ...args]);
   const tip = existsSync(p.cwd) ? shOut('git', ['-C', p.cwd, 'rev-parse', '--verify', '-q', p.ref], { fresh: true }) : { ok: false };
@@ -8685,7 +8685,7 @@ function landRebuild(t) {
   }
   keepSlot(slot, f.pr);
   const reset = git(p.reset), drop = reset.ok ? git(p.drop) : null;
-  out.push(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
+  to.done(`${t.key}: ${what}: the rebuild was force-pushed with lease to ${t.branch}${reset.ok ? (drop.ok ? '' : `, but its rebuild branch was not deleted (${String(drop.out).split('\n').pop()})`) : `, but its worktree was not moved onto it (${String(reset.out).split('\n').pop()})`}`);
   return false;
 }
 let unknownMergers = 0;
@@ -8977,27 +8977,8 @@ const undraftErrors = [];
 // (restsOnCarries), after a rebase or any base merge; off, across clean base merges and empty commits alone. On, a clean
 // verdict that does not hold is narrowed to what the base moved under it where it can be (scope:
 // reviewScope), so the head's review try reads only that.
-// The lever is read per ticket (leverFor).
-const baseMoves = (t, head) => {
-  const reviewReuse = leverFor('review-reuse', t);
-  // Fetched once for this head, however many of these ask.
-  let got;
-  const fetched = () => (got ??= !!t.branch && shOut('git', ['-C', MAIN, 'fetch', '-q', 'origin', DEFAULT_BRANCH, t.branch]).ok);
-  const git = (args) => shOut('git', ['-C', MAIN, ...args]);
-  return {
-    carry: (sha, body) => fetched() && reviewCarries({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
-    scope: (sha, body) => reviewReuse && fetched() && reviewScope({ reuse: reviewReuse, from: sha, head, base: `origin/${DEFAULT_BRANCH}`, body, git }),
-    baseMerge: (from) => fetched() && movedByBase({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // Whether merges from the base alone moved the head since `from`, with no commit of its own.
-    mergedOnly: (from) => fetched() && mergedOnly({ from, head, base: `origin/${DEFAULT_BRANCH}`, git }),
-    // The base's name when it has commits the head lacks; null when the head has them or git cannot say.
-    behind: () => {
-      if (!fetched()) return null;
-      const r = git(['rev-list', '--count', `${head}..origin/${DEFAULT_BRANCH}`]);
-      return r.ok && Number(r.out) > 0 ? DEFAULT_BRANCH : null;
-    },
-  };
-};
+// The lever is read per ticket (leverFor). Its reads are pass/undraft-run.mjs baseMovesOf.
+const baseMoves = (t, head) => baseMovesOf(CTX, t, head);
 // A failing reviewer check (health.mjs: the account desk posts verdicts from is not one §4 Gate
 // reviewers counts, or cannot be read) holds every PR red only on a §4 State check of kind verdict,
 // with nothing pending: a review or fix try there posts a verdict the gate does not count. The PR
@@ -9319,6 +9300,8 @@ const cleanNow = new Set();
       },
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
+      'tries-usd': (a) => triesUsd(STATE, fixTicket(a.key).t),
+      'repeat-log': (a) => logRepeat(STATE, a.entry),
       judge: judgeDispute,
       'pr-body': (a) => prBody(a.pr, { fresh: true }).body, // live: its sweep marker decides a rebuild and its push
       // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so

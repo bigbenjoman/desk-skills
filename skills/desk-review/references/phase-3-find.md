@@ -12,6 +12,11 @@ directory.
 Send every finder, Bea (Phase 5) and the codex cold finder (below) in one message so they run in
 parallel; cap ~12 in flight on a sweep.
 
+**In an autopilot worker, describe each Claude finder's Agent call `desk-review <run> <role>`**
+(`desk-review a7b84ca-k3q9xz correctness`), `<run>` being Phase 2's id and `<role>` the seat's role. The
+pass reads each seat's tokens from the worker's log by that description (`desk/bin/seat-usage.mjs`),
+and the codex seat's from the `tokens` line its call prints, by its brief's name.
+
 **In an autopilot worker, the finders' model is config §3b Worker models' finder model**, or, on a
 ticket the `finder-model` lever drew a model for, that model's alias. Run
 `desk-env model finder` before dispatching. It prints a model: launch every routed Claude finder
@@ -27,7 +32,10 @@ diff deletes: a finding about removed code cites the head line where it was, or 
 using it, since Phase 4 rejects unrefuted any anchor not at `<TIP>`. Every seat, codex's brief too,
 carries that rule. Every seat, codex included, ends its answer, after its blocks or
 `NO FINDINGS`, with one line `FILES READ: <path>, <path>, …`: every repo-relative file it opened,
-the diff's included. They make the results file's `rests_on` (the core's *The verdict*).
+the diff's included. They make the results file's `rests_on` (the core's *The verdict*). Each finder
+seat that ran also records its own in the results file as `files_read`, beside `routed`: the changed
+files Phase 2 routed it, every changed file for correctness, simplicity and codex. Either unknown,
+leave both out. `verdict.mjs --findings` counts what it read outside its route (`seat-report.mjs`).
 Every Claude finder's prompt, the simplicity finder's included, then carries the paragraph under
 *Tracing a server-set value* (below), word for word; codex's brief carries it too.
 

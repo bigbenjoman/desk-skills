@@ -53,9 +53,12 @@ import {
   copyFixtures,
   worktreeHead,
 } from '../live-read.mjs';
-import { offRetiredFallback, retiredFallbacks } from '../logins.mjs';
-import { parseSetupSteps } from '../pass-metrics.mjs';
+import {
+  offRetiredFallback,
+  retiredFallbacks,
+} from '../logins.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
+import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
   issueChanged,
@@ -467,6 +470,7 @@ export async function spawnHandoff(ctx, t, pick) {
   // Each way out returns how it ended (pass-decisions.mjs launchOutcome), as resumeKilled's do.
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); return 'parked'; };
   const { stage: handedTo, refused } = handoffStart(t);
+  if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return undefined; }
   if (refused) return parkIt(refused);
   // A requeue after the ticket file's Decisions changed builds them from Stage 3, with the handoff kept
   // as what the sessions before it did.

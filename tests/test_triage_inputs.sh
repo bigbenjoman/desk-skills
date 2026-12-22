@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage (what it reads: canvases, settled calls, earlier records, inputs, logins, semantic checker)
 # layer: L2
-# budget: 340 DS-1425 (65 of the unsplit suite's 126 triage.sh runs: 549 CPU s at p90 x 65/126 = 283, plus 20%)
+# budget: 395 DS-1858 (328 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # What triage.sh reads and carries, with the stub claude triage_setup.sh puts on PATH: linked canvases and
 # their snapshots (DS-393), calls taken and answers recorded (DS-394), existing coverage (issue-1771),
 # an earlier record's open unknowns and person steps (DS-823), the inputs hash that keeps a record

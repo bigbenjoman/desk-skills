@@ -2343,7 +2343,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const passSrc1924 = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
   t('issue-1924 AC1 the fix-finished step leaves a try whose landing is left to retry unfinished', /if \(landRebuild\(t\)\) return;\n\s+q\('set', a\.key, `fix\.finished=/.test(passSrc1924), true);
   t('issue-1924 AC1 landRebuild says whether to retry by the cause of every early return',
-    [/if \(why\) return said\(why\.startsWith\('config §3'\) \? 'grant' : 'step'/, /if \(slot\.wait\) return said\('slot'/, /return said\(cause, /, /const said = \(cause, line\) => \{ sayWait\(cause, line\); return landingRetries\(cause\); \};/].every((r) => r.test(passSrc1924)), true);
+    [/if \(why\) return said\(why\.startsWith\('config §3'\) \? 'grant' : 'step'/, /if \(slot\.wait\) return said\('slot'/, /return said\(cause, /, /const said = \(cause, line\) => \{ to\.said\(cause, line\); return landingRetries\(cause\); \};/].every((r) => r.test(passSrc1924)), true);
   // AC1: a Stage 7 resume still in conflict at the head its conflict try left gets the rebuild too.
   const resumed = resumeConflict(tk({ ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' });
   t('issue-1924 AC1 a Stage 7 resume whose conflict try stalled is followed by the rebuild', `${resumed?.call} ${resumed?.fix?.escalate} ${resumed?.fix?.try}/${resumed?.fix?.of} ${/conflicts with main/.test(resumed?.why)}`, 'requeue rebuild 2/6 true');
