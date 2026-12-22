@@ -21,6 +21,7 @@
 import { holdsKept, isHeld, parkKind, ticketFinished } from './batch-state.mjs';
 import { clipText } from './cut-text.mjs';
 import { publicText } from './desk-findings.mjs';
+import { busyReason } from './pass-metrics.mjs';
 import { PACE_HELD } from './pass/eligibility.mjs';
 import { heldHoldOf } from './pass/report.mjs';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -37,7 +38,7 @@ export const REASONS = [
   // the slots
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
-  'priority', 'collision', 'worktree', 'preview-build', 'test-lock', 'upload', 'fix-try-stale', 'archive-wait', 'database', 'origin',
+  'priority', 'collision', 'worktree', 'preview-build', 'test-lock', 'upload', 'fix-try-stale', 'archive', 'database', 'origin',
   'read-repos', 'no-login', 'preflight', 'spawn-refused', 'setup-failed', 'not-recorded', 'shipped', 'handed-away', 'question',
   'unknown',
 ];
@@ -71,8 +72,8 @@ const WHY_CODES = [
   [/upload/, 'upload'],
   [/read-only repo/, 'read-repos'],
   [/no login/, 'no-login'],
-  [/to be archived|archived/, 'archive-wait'],
-  [/head could not be read/, 'archive-wait'],
+  [/to be archived|archived/, 'archive'],
+  [/head could not be read/, 'archive'],
   [/cloud/, 'cloud-slots'],
   [/local slot|slot/, 'slots'],
 ];
@@ -110,9 +111,12 @@ export const notingEnd = (launch, note) => ({
 
 // The row of the spawn loop's verdict for a ticket (pass/spawn-loop.mjs decideSpawn): a skip by its
 // `why`, one with its local slots spent (`full`) by `slots`, the code of what spent them ({ reason[, hold] },
-// else `slots`), a start as started (written again once its outcome is known), the rest as skipped.
-export function verdictRow(verdict, { slots = null } = {}) {
+// else `slots`), a start as started (written again once its outcome is known), the rest as skipped. A
+// worktree in use is coded by `busy`, the cause the pass held it for, as passes.jsonl's held_by is
+// (pass-metrics.mjs busyReason).
+export function verdictRow(verdict, { slots = null, busy = null } = {}) {
   const v = verdict ?? {};
+  const byWhy = () => { const c = whyCode(v.why); return c.reason === 'worktree' ? { reason: busyReason(busy) } : c; };
   switch (v.type) {
     case 'start': return { verdict: 'started', reason: 'started' };
     case 'record-done': return { verdict: 'skipped', reason: 'shipped' };
@@ -122,7 +126,7 @@ export function verdictRow(verdict, { slots = null } = {}) {
     case 'skip':
       if (v.full && v.cloud) return { verdict: 'held', reason: 'cloud-slots' };
       if (v.full) return { verdict: 'held', ...(slots ?? { reason: 'slots' }) };
-      return { verdict: 'held', ...whyCode(v.why) };
+      return { verdict: 'held', ...byWhy() };
     default: return { verdict: 'held', reason: 'unknown', hold: scrub(v.type ?? 'no verdict') };
   }
 }

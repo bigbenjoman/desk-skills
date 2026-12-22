@@ -50,6 +50,10 @@ t('AC1 a ticket shipped outside its worker is skipped', JSON.stringify(verdictRo
 t('AC1 a park with a question is skipped', JSON.stringify(verdictRow({ type: 'park-ask' })), '{"verdict":"skipped","reason":"question"}');
 t('AC1 a failed worktree setup is refused', JSON.stringify(verdictRow({ type: 'park' })), '{"verdict":"refused","reason":"setup-failed"}');
 t('AC1 a busy worktree is held on its worktree', JSON.stringify(verdictRow({ type: 'skip', why: 'its worktree is in use (a session)' })), '{"verdict":"held","reason":"worktree"}');
+t('AC1 a worktree whose push waits on the preview-build slots is held on preview-build, as passes.jsonl codes it',
+  JSON.stringify(verdictRow({ type: 'skip', why: 'its worktree is in use (its push waits)' }, { busy: 'slot' })), '{"verdict":"held","reason":"preview-build"}');
+t('AC1 a fix try waiting on its cloud session is held on archive, as passes.jsonl codes it',
+  JSON.stringify(verdictRow({ type: 'skip', why: 'its cloud session is still to be archived' })), '{"verdict":"held","reason":"archive"}');
 t('AC1 a full cloud is cloud-slots', JSON.stringify(verdictRow({ type: 'skip', full: true, cloud: true })), '{"verdict":"held","reason":"cloud-slots"}');
 t('AC1 a full local slot with no other hold is slots', JSON.stringify(verdictRow({ type: 'skip', full: true })), '{"verdict":"held","reason":"slots"}');
 t('AC1 a memory share refused after the preflight is held on memory', JSON.stringify(launchOutcome('memory_held')), '{"verdict":"held","reason":"memory"}');

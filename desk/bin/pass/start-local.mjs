@@ -144,7 +144,7 @@ export async function resumeKilled(ctx, t) {
     q('set', t.key, 'resume=null');
     q('park', t.key, line);
     report.parked.push(`${t.key}: ${line}`);
-    return 'no_login';
+    return 'parked';
   }
   // The model its session started on, and the drawn model it fell back from, if it did.
   const model = t.model && t.model !== 'default' ? t.model : '';
