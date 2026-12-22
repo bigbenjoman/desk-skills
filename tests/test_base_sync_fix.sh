@@ -171,7 +171,7 @@ printf '{"providers":{"opencode-go":{"base_url":"https://opencode.ai/inference/g
 printf '{"plans":[{"provider":"OpenCode","plan":"Go","price":10,"currency":"USD","read":"2026-11-20","url":"https://opencode.ai/docs/console/go","windows":[{"name":"monthly","hours":720,"size":60,"unit":"usd"}],"serves":[{"model":"%s"}]}]}' "$GOEP" > "$U/plans.json"
 printf '{"at":"%s","report":"/bench/report.md","plans":"%s","arms":[{"arm":"go-kimi","model":"%s"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$U/plans.json" "$GOEP" > "$U/bench-results.jsonl"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `unused` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `%s` |\n' "$U/keys/plus.key" "$GOEP" > "$U/subscriptions.md"
-age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" node "$B/pass.mjs" 2>&1); rc=$?
+age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1274 a Go try resumes on its subscription's key file and model, as the same try" \
   'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window; session $sid port="*" on #1 Go Plus (conflict fix try 1 of 2"* ]] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ]'
 # A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,

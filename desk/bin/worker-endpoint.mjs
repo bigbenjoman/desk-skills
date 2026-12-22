@@ -154,7 +154,7 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
   const checked = keyFile ? await check(a.sub) : null;
-  if (checked && checked.state !== 'accepted') return refuse(`${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
+  if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);

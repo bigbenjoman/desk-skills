@@ -218,13 +218,16 @@ try {
 t('DS-1855 preflight recognises the fresh refusal as a usage limit', /usage_limit_reached/.test(refusal), true);
 console.error = (s) => { refusal = s; };
 try {
-  for (const state of ['error', 'refused']) {
+  for (const state of ['missing', 'refused']) {
     await start({ ...onSub, keyFile: keyFile2, check: async () => ({ state, why: 'check failed' }) });
     t(`DS-1855 a ${state} check is not a ledger usage limit`, refusal.includes('check failed') && !refusal.includes('usage_limit_reached'), true);
   }
   await start({ settings: { cap: 0.4, reserve: 10 } });
   t('DS-1855 a drawn endpoint allowance retains base-model fallback', /usage_limit_reached/.test(refusal), false);
 } finally { console.error = oldError; }
+t('DS-1855 a failed usage check still respects a full ledger', await start({ ...onSub, keyFile: keyFile2, check: async () => ({ state: 'error', why: 'timeout' }) }), 1);
+writeFileSync(ledger2, '');
+t('DS-1855 a failed usage check with ledger room starts the worker', await start({ ...onSub, keyFile: keyFile2, check: async () => ({ state: 'error', why: 'timeout' }) }), 0);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
