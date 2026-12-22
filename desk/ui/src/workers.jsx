@@ -11,7 +11,7 @@ import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
 import { listed, plural, runningSplit, stageName } from './words.js';
-import { rememberAnswer, savedBody, useSaved } from './resources.js';
+import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -178,7 +178,7 @@ function useStop(w, get, done) {
     setPhase('busy');
     let o;
     try {
-      const r = await get(`/api/repos/${encodeURIComponent(w.slug)}/tickets/${encodeURIComponent(w.key)}/stop`, {
+      const r = await get(`${ticketUrl(w.slug, w.key)}/stop`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       });
       let body = null;
@@ -621,7 +621,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   const id = `${slug}/${ticket}`;
   const logs = useWorkerStream(slug ? [id] : [], Events);
   const log = logs[id];
-  const base = `/api/repos/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(ticket)}`;
+  const base = ticketUrl(slug, ticket);
   const label = log?.stage?.label ?? w?.stage?.label ?? null;
   const times = { ...(w?.stage?.label ? { [stageId(w.stage.label)]: w.stage.at } : {}), ...(log?.stages ?? {}) };
   const [thinking, setThinking] = useState(false);
