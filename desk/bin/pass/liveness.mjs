@@ -119,7 +119,10 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   const parkIt = (why) => { q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   if (!stage) return parkIt(`handed off to "${said}", which no session starts at (only Stage ${HANDOFF_ORDER.join(', ')}), so no session was spawned. ${FROM_ZERO(t)}`);
   const refused = handoffRefusal(t, stage);
-  if (refused) return parkIt(refused);
+  // A rebuild try whose landing waits (fix-tries.mjs landAtHandoff) is queued as handed off: its spawn
+  // lands it first, or waits again.
+  if (refused?.wait) sayWait(refused.cause, `${t.key}: ${refused.wait}; its Stage ${stage} session waits until it lands`);
+  else if (refused) return parkIt(refused);
   // A handoff partway through a stage, on context (hooks/desk-handoff.py): one at the stage the last
   // one was also mid-way through counts as a repeat, and the third in a row parks, so a stage whose
   // own start fills the context past the threshold cannot hand off for ever.

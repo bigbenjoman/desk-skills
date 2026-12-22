@@ -294,6 +294,12 @@ export const mergedOnly = ({ from, head, base, git }) => {
   const own = git(['rev-list', '--no-merges', `${chain[chain.length - 1][1]}..${head}`, `^${base}`]);
   return own.ok && !own.out.trim();
 };
+// Whether `head` descends from `from` by one-parent commits alone: no merge, from the base or anywhere,
+// moved it, so what changed since is the PR's own commits. false whenever git cannot say.
+export const ownCommitsOnly = ({ from, head, base, git }) => {
+  const chain = firstParentChain({ from, head, base, git });
+  return !!chain && chain.every((c) => c.length === 2);
+};
 
 // lever-part: review reuse start
 // The files a desk-review rests on, as verdict.mjs records them on a line of their own after the method
