@@ -278,6 +278,7 @@ import {
   draftRerunTail,
   onTestLock,
   readyWaits,
+  roundNeed,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
@@ -974,6 +975,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
+  // A review try the pass holds until something changes on the PR (config §3b review-round-change on).
+  if (roundNeed(t, ps)) return roundNeed(t, ps);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names

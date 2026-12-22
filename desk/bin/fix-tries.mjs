@@ -2620,6 +2620,43 @@ export function reviewTry(t, { pr, head, why, base = null, baseMerge = null, tar
     what: `review its head${moved ? `, moved by a merge from ${base ?? 'its base'}` : ''}${free}: ${why}`, ...(targeted ? { targeted } : {}), ...(target ? { target } : {}), ...(t.adopted ? { adopted: true } : {}) } };
 }
 
+// A review round with nothing new to act on (config §3b review-round-change): the PR's last try is a
+// finished review try at this head, and its head, reviews and check states are as the first read of the
+// PR after that try ended found them (fix.seen). A head moved, a review posted or a check that changed
+// state is a change; so is any try since, a person's included. A verdict for an older head is no hold:
+// the last review try was at that older head, so the head counts as moved. Once one review try at the
+// head has ended, a verdict still for the older head is no new change.
+export const ROUND_LOG = 'review-rounds.jsonl';
+export const ROUND_WATCH = 'a new commit on its head, a new review on the PR, or a check changing state';
+// The row's mode, read as the other off/report/on row's is: unset or unknown is report.
+export const roundMode = repeatStopMode;
+// What a round compares in PR status s: each check's state (its conclusion once completed, else
+// pending) by workflow and name, and the PR's reviews as pr-status.mjs statusOfView marks them.
+export function roundMark(s) {
+  const checks = [...new Set((s?.checks ?? []).map((c) => `${c.workflow ?? ''}/${c.name}=${c.status === 'completed' ? String(c.conclusion ?? '').toLowerCase() : 'pending'}`))].sort();
+  return { head: s?.head ?? null, checks, reviews: s?.review_mark ?? null };
+}
+// The mark ticket t's finished review try is owed from PR status s, read after it ended, or null.
+export function roundSeenOwed(t, s) {
+  const f = t?.fix;
+  if (!f || f.kind !== 'rereview' || !f.finished || f.seen || !s?.head) return null;
+  return roundMark(s);
+}
+// The round t's review try would be at PR status s, unchanged since its last review try ended, or null.
+export function roundUnchanged(t, s) {
+  const f = t?.fix;
+  if (!f || f.kind !== 'rereview' || !f.finished || !f.seen || !s?.head || f.head !== s.head) return null;
+  // A try given back unrun (refunded or withdrawn) reviewed no head, so the one made in its place is no repeat.
+  const last = (t.fix_tries ?? []).at(-1);
+  if (last?.at !== f.at || last.refunded || last.withdrawn) return null;
+  return JSON.stringify(roundMark(s)) === JSON.stringify(f.seen) ? { pr: f.pr, head: s.head, try_at: f.at, since: f.finished } : null;
+}
+// Whether t's held round (round_wait) still stands at PR status s: the same finished try, at its head, and
+// nothing changed since, so a review or check that changed with no new try ends the wait too.
+export const roundWaiting = (t, s) => t?.round_wait?.held === true && !!t.fix && t.round_wait.try_at === t.fix.at
+  && t.round_wait.head === s?.head && roundUnchanged(t, s) !== null;
+export const roundWaitText = (head) => `waits for a change before another review try at ${String(head ?? '').slice(0, 12)}: ${ROUND_WATCH}`;
+
 // The review-only tries made at `head`: none given back unrun (refunded or withdrawn).
 const reviewTriesAt = (done, head) => (done ?? []).filter((x) => x.head === head && x.kind === 'rereview' && !x.refunded && !x.withdrawn);
 

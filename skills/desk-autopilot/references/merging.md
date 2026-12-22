@@ -472,7 +472,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   for an older head still holds at the current one when every commit since is a clean merge of the
   base, and the ticket records it as carried from that commit. Otherwise a draft with no verdict
   readable at its head goes to a review worker, two review tries at each head and never one of the
-  fix tries (`fix-tries.mjs` `reviewTry`), and one with a red required check to a fix worker with
+  fix tries (`fix-tries.mjs` `reviewTry`). At §3b "Review tries: only on a change" `on`, the
+  second of them, on a draft or a ready PR, waits until something changes after the first ended: a
+  commit, a new review or a check changing state (`roundUnchanged`); `report`, the default, sends it
+  and logs `would_skip_round` to `review-rounds.jsonl`. A draft with a red required check goes to a fix worker with
   each check's name and run, within the same two tries as a ready PR's fixes (`draftChecksFix`).
   A red §4 State check is never that worker's: its brief names it as one to leave red, and beside
   only checks a person runs it is stuck, naming each and the step it failed at. A fix worker that

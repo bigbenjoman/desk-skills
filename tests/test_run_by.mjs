@@ -20,8 +20,8 @@ const T = realpathSync(scratch('run-by-'));
 const ROOT = join(T, 'repo');
 mkdirSync(ROOT, { recursive: true });
 
-// The fake: `state` holds none, installed or loaded, and `every` the agent's interval (180 unless an
-// install passed --interval); `<sub>.exit` makes that command fail with that code, and a failed
+// The fake: `state` holds none, installed or loaded, and `every` the agent's interval, which install,
+// given none, leaves as it is; `<sub>.exit` makes that command fail with that code, and a failed
 // install leaves the agent installed but not loaded, as a failed bootstrap does.
 const FAKE = join(T, 'supervisor.mjs');
 writeFileSync(FAKE, `import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
@@ -34,8 +34,6 @@ const every = existsSync(join(dir, 'every')) ? readFileSync(join(dir, 'every'), 
 appendFileSync(join(dir, 'calls'), [sub, ...args].join(' ') + '\\n');
 const fail = join(dir, sub + '.exit');
 if (sub === 'install') {
-  const i = args.indexOf('--interval');
-  writeFileSync(join(dir, 'every'), i < 0 ? '180' : args[i + 1]);
   writeFileSync(join(dir, 'install.path'), process.env.PATH ?? '');
   if (existsSync(fail)) { writeFileSync(file, 'installed'); console.error('supervisor: launchctl bootstrap failed: Bootstrap failed: 5: Input/output error'); process.exit(Number(readFileSync(fail, 'utf8'))); }
   writeFileSync(file, 'loaded');
@@ -127,7 +125,7 @@ mkdirSync(dirname(PLIST), { recursive: true });
 const agentPlist = (path) => writeFileSync(PLIST, plist({ Label: `com.desk-skills.supervisor.${slug}`, WorkingDirectory: ROOT, EnvironmentVariables: { PATH: path, DESK_REPO_DIR: ROOT } }));
 agentPlist(`${DESK}/releases/r1/bin/gh-shim:/usr/bin:/bin`); setState('loaded', '300');
 r = run('ensure');
-t('DS-1525 AC3 ensure rewrites a loaded agent whose PATH names a release folder, keeping its interval', `${r.code} ${r.out.ok} ${r.out.rewritten} ${r.calls}`, '0 true true status install --reload --interval 300');
+t('DS-1525 AC3 ensure rewrites a loaded agent whose PATH names a release folder, naming no interval so install keeps its own', `${r.code} ${r.out.ok} ${r.out.rewritten} ${r.calls}`, '0 true true status install --reload');
 t('DS-1525 AC3 the rewrite\'s PATH names ~/.claude/desk/bin, not the release folder', readFileSync(join(T, 'install.path'), 'utf8'), `${DESK}/bin/gh-shim:/usr/bin:/bin`);
 agentPlist(`${DESK}/bin/gh-shim:/usr/bin:/bin`);
 r = run('ensure');
@@ -143,16 +141,13 @@ t('AC4 handed to the supervisor', `${r.code} ${r.out.by}`, '0 supervisor');
 t('AC4 no install', r.calls, 'status');
 
 // AC5: supervisor row, not installed or not loaded: installed without asking, then handed over.
-for (const [s, want] of [['none', 'status install status'], ['installed', 'status install --interval 180 status']]) {
+// It names no interval: install keeps an installed agent's own (test_supervisor.sh).
+for (const s of ['none', 'installed']) {
   setState(s);
   r = run('stage4');
   t(`AC5 ${s}: handed to the supervisor`, `${r.code} ${r.out.by} ${r.out.installed}`, '0 supervisor true');
-  t(`AC5 ${s}: installed it`, r.calls, want);
+  t(`AC5 ${s}: installed it`, r.calls, 'status install status');
 }
-// An agent installed but not loaded keeps its own interval when it is installed again.
-setState('installed', '600');
-r = run('stage4');
-t('AC5 installed: keeps its interval', `${r.out.by} ${r.calls} ${readFileSync(join(T, 'every'), 'utf8')}`, 'supervisor status install --interval 600 status 600');
 
 // AC6: supervisor row, install fails: the session runs it, with the error and the retry command.
 setState('none'); failing('install', 1);
@@ -165,7 +160,7 @@ t('AC6 a failed fresh install leaves no agent behind', `${r.calls} ${readFileSyn
 // One installed before the failed install stays installed.
 setState('installed');
 r = run('stage4');
-t('AC6 installed before: still installed', `${r.code} ${r.out.by} ${r.calls} ${readFileSync(join(T, 'state'), 'utf8')}`, '11 session status install --interval 180 installed');
+t('AC6 installed before: still installed', `${r.code} ${r.out.by} ${r.calls} ${readFileSync(join(T, 'state'), 'utf8')}`, '11 session status install installed');
 failing('install', null);
 
 // AC7: session row runs in the session, installed or not, without asking the supervisor.

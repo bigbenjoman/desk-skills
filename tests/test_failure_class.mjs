@@ -440,7 +440,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 {
   const up = (o = {}) => ctx({ refreshBase: true, ...o });
   const R = 'acme/widgets', TIP = 'd'.repeat(40), REPAIR = 'e'.repeat(40), BROKE = 'f'.repeat(40);
-  const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
+  const runs = (c) => c ? JSON.stringify({ status: 'completed', conclusion: c }) : '';
   // main, newest first: TIP (green), REPAIR (green, the fix), BROKE (red), then the PR's merge base (green).
   const reads = (states, line = [TIP, REPAIR, BROKE]) => {
     const parents = [...line.slice(1), MB];
@@ -484,7 +484,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 {
   const up = (o = {}) => ctx({ refreshBase: true, ...o });
   const R = 'acme/widgets', BROKE = 'f'.repeat(40), TIP = 'd'.repeat(40), FIX = 'e'.repeat(40);
-  const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
+  const runs = (c) => c ? JSON.stringify({ status: 'completed', conclusion: c }) : '';
   // The base's workflows: base-tests.yml's job `base tests` calls tests.yml, which main runs on its pushes;
   // security.yml's job `security` calls scan.yml, only ever called, whose job is also named `tests`.
   // tests.yml's `shard` is a matrix job named with expressions, reported as `shard 2/4`.
@@ -672,7 +672,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const R = 'acme/widgets', JOB_PR = '140393593637', JOB_BASE = '777';
   const answers = {
     [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: 'c'.repeat(40) }, merge_base_commit: { sha: MB } }),
-    [`repos/${R}/commits/${MB}/check-runs?check_name=${encodeURIComponent(SHARD)}&filter=latest&per_page=100`]: JSON.stringify([{ status: 'completed', conclusion: 'failure', details_url: `https://github.com/${R}/actions/runs/1/job/${JOB_BASE}` }]),
+    [`repos/${R}/commits/${MB}/check-runs?check_name=${encodeURIComponent(SHARD)}&filter=latest&per_page=100`]: JSON.stringify({ status: 'completed', conclusion: 'failure', details_url: `https://github.com/${R}/actions/runs/1/job/${JOB_BASE}` }),
     [`repos/${R}/compare/${MB}...main?per_page=100`]: '',
     [`repos/${R}/actions/runs/45965634008/jobs?per_page=100`]: JOB_PR,
     [`repos/${R}/actions/jobs/${JOB_PR}/logs`]: 'FAIL DS-226 AC1 FileVault on is reported: got x\n',
@@ -809,7 +809,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     [`repos/${R}/commits/${C2}/check-runs?filter=latest&per_page=100`]: all([['plan', 'success'], ['shard 1/2', 'success']]),
     [`repos/${R}/commits/${MB}/check-runs?filter=latest&per_page=100`]: all([['shard 1/2', 'failure']]),
   };
-  const byName = (sha, name, c) => { answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`] = JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []); };
+  const byName = (sha, name, c) => { answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`] = c ? JSON.stringify({ status: 'completed', conclusion: c }) : ''; };
   for (const sha of [...line, MB]) byName(sha, 'tests', null);
   byName(TIP, 'shard 1/2', null); byName(C2, 'shard 1/2', 'success'); byName(MB, 'shard 1/2', 'failure');
   const make = (drop = () => false) => {
@@ -912,6 +912,29 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const six = pass(), sixAnswers = `${six.br.latestOnBase('lint')} ${six.br.latestOnBase('plan')} ${JSON.stringify(six.br.failingTests({ runId: '7', name: 'x' }))}`;
   t('DS-1251 AC6 with the disk deleted a pass gives the same answers', sixAnswers, keptAnswers);
   t('DS-1251 AC6 and reads them again, with no ETag to send', `${six.n(standsAt)} ${six.n(sinceMb)} ${six.n(runsAt(TIP))} ${six.n(`repos/${R}/actions/jobs/3/logs`)} ${six.calls.some((a) => a.some((x) => String(x).startsWith('If-None-Match')))}`, '1 1 1 1 false');
+}
+
+{
+  const rows = Array.from({ length: 124 }, (_, i) => ({ name: `watcher ${i}`, status: 'completed', conclusion: 'success' }));
+  rows.push({ name: 'tests', status: 'completed', conclusion: 'success' });
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    if (args.includes('-i')) return { ok: true, out: `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ total_count: 125, check_runs: rows.slice(0, 100) })}` };
+    return { ok: true, out: rows.map((r) => JSON.stringify(r)).join('\n') };
+  };
+  const reads = makeBaseReads({ gh, repo: 'acme/widgets', branch: 'main', disk: openCache(null) });
+  t('DS-1860 a disk read with more check runs reads all 125, including tests on page two', reads.checkRunsAt(MB, 'tests')?.[0]?.conclusion, 'success');
+  t('DS-1860 more triggers a paginated read', calls[1]?.includes('--paginate'), true);
+  let namedOk = true;
+  const fallback = makeBaseReads({ repo: 'acme/widgets', branch: 'main', gh: (args) => {
+    if (!args[1].includes('check_name=')) return { ok: false, out: '' };
+    t('DS-1860 a read by check name also pages', args.includes('--paginate') && args.includes('--jq') && !args.includes('--slurp'), true);
+    return { ok: namedOk, out: '{"status":"completed","conclusion":"success"}\n{"status":"completed","conclusion":"success"}\n' };
+  } });
+  t('DS-1860 a successful named read collects projected runs across pages', fallback.checkRunsAt(MB, 'tests')?.length, 2);
+  namedOk = false;
+  t('DS-1860 an incomplete named read discards partial output', fallback.checkRunsAt(HEAD, 'tests'), null);
 }
 
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

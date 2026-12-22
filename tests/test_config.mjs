@@ -122,6 +122,16 @@ t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get
   t('DS-1290 a set cloud-design-fetch row reads as set', [fetchRow('yes'), fetchRow('no'), fetchRow('unknown')].join(' '), 'yes no unknown');
   t('DS-1290 a cloud-design-fetch value other than yes or no reads unknown', [fetchRow('TODO'), fetchRow('maybe')].join(' '), 'unknown unknown');
 }
+{
+  const roundRow = (v) => {
+    const c = join(T, 'review-round.md');
+    writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Review tries: only on a change | \`report\` | \`${v}\` |\n`);
+    return execFileSync('node', [BIN, 'get', 'review-round-change'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
+  };
+  t('DS-1834 AC5 a set review-round-change row reads as set', ['off', 'report', 'on'].map(roundRow).join(' '), 'off report on');
+  const tpl = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').find((l) => l.startsWith('| Review tries: only on a change |'));
+  t('DS-1834 AC5 /desk-setup offers report first', tpl?.split('|')[2].trim(), '`report`');
+}
 
 // `none` stands alone: beside another item it is a note in backticks, refused rather than run.
 const tool = join(T, 'tool.md');
@@ -1401,6 +1411,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
+    'review-round-change|3b|Review tries: only on a change',
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
     'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it

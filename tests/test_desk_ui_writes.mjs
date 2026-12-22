@@ -287,18 +287,55 @@ const before737u = calls().length;
 const stale = await undo('DS-1');
 t('DS-737 an entry put off 10 minutes ago is not taken back: 400, nothing runs', [stale.status, calls().length - before737u], [400, 0]);
 putOff(DS_STATE, [{ key: 'a1', question: 'is DS-1 still wanted?', ticket: 'DS-1', at: ago(60_000), inputs: {}, hash: 'x' }]);
-putOff(E1_STATE, [{ key: 'b1', question: 'DS-1 in E-1: start it?', ticket: 'DS-1', at: ago(5_000), inputs: {}, hash: 'y' },
+// b1 and d1 carry a deadline, as every entry written now does: one without is re-keyed when it is read.
+putOff(E1_STATE, [{ key: 'b1', question: 'DS-1 in E-1: start it?', ticket: 'DS-1', at: ago(5_000), deadline: ago(-86_400_000), inputs: {}, hash: 'y' },
   { key: 'c1', question: 'DS-9 something else', ticket: 'DS-9', at: ago(1_000), inputs: {}, hash: 'z' }]);
 const fresh = await undo('DS-1');
-t('DS-737 undo-not-now runs not-now.mjs clear with the newest entry\'s question for that key', [fresh.status, last()?.file, last()?.argv], [200, 'not-now.mjs', ['clear', 'DS-1 in E-1: start it?']]);
+t('DS-737 undo-not-now runs not-now.mjs clear with the newest entry\'s key for that key', [fresh.status, last()?.file, last()?.argv], [200, 'not-now.mjs', ['clear', '--key', 'b1']]);
 t('DS-737 it runs in the state of the batch holding that entry', realpathSync(last()?.state ?? T), realpathSync(E1_STATE));
 t('DS-737 undo-not-now with a body is refused', (await undo('DS-1', { text: 'x' })).status, 400);
 t('DS-737 undo-not-now for a key with nothing put off is refused', (await undo('DS-2')).status, 400);
 // A machine-level item (the screenshot uploader's page) is put off in desk's own register, not a batch's.
-putOff(env.DESK_HOME, [{ key: 'd1', question: 'PAGE-1: the uploader is down', ticket: 'PAGE-1', at: ago(3_000), inputs: {}, hash: 'w' }]);
+putOff(env.DESK_HOME, [{ key: 'd1', question: 'PAGE-1: the uploader is down', ticket: 'PAGE-1', at: ago(3_000), deadline: ago(-86_400_000), inputs: {}, hash: 'w' }]);
 const deskLevel = await undo('PAGE-1');
-t('DS-737 undo-not-now finds an entry put off in desk\'s own register', [deskLevel.status, last()?.argv], [200, ['clear', 'PAGE-1: the uploader is down']]);
+t('DS-737 undo-not-now finds an entry put off in desk\'s own register', [deskLevel.status, last()?.argv], [200, ['clear', '--key', 'd1']]);
 t('DS-737 and clears it in that register', realpathSync(last()?.state ?? T), realpathSync(env.DESK_HOME));
+
+// ---- DS-1842: bring-back clears the entry of the item needs-you lists as put off for the key, however
+// long ago. DS-3 to DS-6 are parked for this section only; each entry is one needs-you's own lookup reads.
+const bringBack = (key, body = {}) => post(`/api/repos/acme__desk-skills/tickets/${key}/bring-back`, body);
+const days = (n) => n * 86_400_000;
+const { putOffEntry } = await import(pathToFileURL(join(dirname(BIN), 'not-now.mjs')).href);
+const DS_QUEUE = join(DS_HOME, 'queue.json');
+const dsQueueWas = readFileSync(DS_QUEUE, 'utf8');
+const asks = (k) => `${k}: start it?`;
+{
+  const q = JSON.parse(dsQueueWas);
+  for (const k of ['DS-3', 'DS-4', 'DS-5', 'DS-6']) q.tickets[k] = { key: k, state: 'parked', lane: 'A', park: { question: asks(k), since: ago(days(10)) } };
+  writeFileSync(DS_QUEUE, JSON.stringify(q));
+}
+const offFor = (k, question, msAgo, more = {}) => ({ ...putOffEntry({ ticket: k, question, inputs: {}, by: 'Ben', at: ago(msAgo), days: 7 }), ...more });
+// DS-3's put-off is three days old, and a newer entry is left under it from a question it no longer asks.
+const e3 = offFor('DS-3', asks('DS-3'), days(3));
+putOff(DS_STATE, [e3, offFor('DS-3', 'DS-3: an earlier question?', days(1)),
+  offFor('DS-4', asks('DS-4'), days(9)),
+  offFor('DS-5', asks('DS-5'), days(1), { dismissed: true }),
+  offFor('DS-6', 'DS-6: an earlier question?', days(1))]);
+const back = await bringBack('DS-3');
+t('DS-1842 AC3 bring-back of an item put off 3 days ago runs not-now.mjs clear --key with the key of the entry that holds it, not a newer one under the same ticket',
+  [back.status, last()?.file, last()?.argv], [200, 'not-now.mjs', ['clear', '--key', e3.key]]);
+t('DS-1842 AC3 it runs in the state of the batch holding that entry', realpathSync(last()?.state ?? T), realpathSync(DS_STATE));
+t('DS-1842 undo-not-now still takes back nothing that old', (await undo('DS-3')).status, 400);
+const before1842 = calls().length;
+const none = await bringBack('DS-2');
+t('DS-1842 AC4 bring-back of a key with nothing put off is 400 with the sentence, running nothing',
+  [none.status, none.json?.error?.code, none.json?.error?.message, calls().length - before1842],
+  [400, 'bring-back', 'Nothing is put off for DS-2 in desk-skills, so there is nothing to bring back.', 0]);
+t('DS-1842 AC4 a put-off past its deadline is not put off: 400, nothing runs', [(await bringBack('DS-4')).status, calls().length - before1842], [400, 0]);
+t('DS-1842 a dropped item is not put off either: 400, nothing runs', [(await bringBack('DS-5')).status, calls().length - before1842], [400, 0]);
+t('DS-1842 AC4 an item asked again, with only an entry it no longer keys to, is not put off: 400, nothing runs', [(await bringBack('DS-6')).status, calls().length - before1842], [400, 0]);
+t('DS-1842 bring-back with a body is refused, running nothing', [(await bringBack('DS-3', { text: 'x' })).status, calls().length - before1842], [400, 0]);
+writeFileSync(DS_QUEUE, dsQueueWas);
 
 // ---- DS-737: a record's batch picks the item of that batch; a batch that lists nothing for it is refused
 const rBatch = await record('desk-skills', 'DS-7', { action: 'resume', text: 'go on', batch: 'desk-skills:E-1' });
@@ -469,7 +506,7 @@ ctl({ status: { stdout: AGENT('not installed') } });
 const sOn = await sup({ on: true });
 t('DS-740 AC13 turning it on runs supervisor.mjs install, with no typing', [sOn.status, last()?.file, last()?.argv], [200, 'supervisor.mjs', ['install']]);
 ctl({ status: { stdout: AGENT('installed (every 600s), not loaded') } });
-t('DS-740 AC13 an agent installed but not loaded keeps its interval', [(await sup({ on: true })).status, last()?.argv], [200, ['install', '--interval', '600']]);
+t('DS-740 AC13 an agent installed but not loaded is installed naming no interval, so install keeps its own', [(await sup({ on: true })).status, last()?.argv], [200, ['install']]);
 ctl({ status: { stdout: AGENT('not installed') }, install: { exit: 1, stdout: '', stderr: 'supervisor: launchctl bootstrap failed\n' } });
 const sFail = await sup({ on: true });
 t('DS-740 AC13 an install that fails from no agent takes its agent file away again', [sFail.status, sFail.json?.undone, last()?.argv], [500, true, ['uninstall']]);

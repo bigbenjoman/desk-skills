@@ -22,6 +22,11 @@ function modelAnswered(line) {
   return !ev?.is_api_error_message && !ev?.parent_tool_use_id;
 }
 
+// One parsed log event: the message Claude Code puts in the model's place at a usage limit, and the
+// result that ends the session there. A reader that shows the log line by line marks both.
+export const limitSaid = (ev) => ev?.type === 'assistant' && ev.is_api_error_message === true && ev.error === 'rate_limit';
+export const limitEnded = (ev) => ev?.type === 'result' && ev.api_error_status === 429;
+
 // -> { limits: [{ kind: 'limit', type, resetsAt, resumed }], unrecognised: [snippet],
 //      last: <the latest limit> | { kind: 'unrecognised' } | null }
 // `type` is the event's rateLimitType (`five_hour`, `seven_day`, …), or `unknown` where it names none.
@@ -49,7 +54,7 @@ export function usageLimit(text) {
     if (line.includes('"api_error_status":429')) {
       let ev = null;
       try { ev = JSON.parse(line); } catch { /* not an event */ }
-      if (ev?.type === 'result' && ev.api_error_status === 429 && !(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
+      if (limitEnded(ev) && !(last?.kind === 'limit' && !last.resumed)) reached('unknown', null);
       continue;
     }
     // Only a top-level event counts, for the same reason.
