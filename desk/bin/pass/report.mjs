@@ -39,6 +39,7 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
+import { limitName } from '../usage-limit.mjs';
 import {
   causeByLine,
   listOf,
@@ -627,7 +628,7 @@ export function whyIdle(s) {
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+    ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
     const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;
