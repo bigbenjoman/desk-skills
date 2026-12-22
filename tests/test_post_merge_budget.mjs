@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { postMergeScan, postMergeDue, readPostMerge, SCAN_EVERY_MS, SCAN_RETRY_MS, SCAN_MIN_MS } from '../desk/bin/post-merge.mjs';
 import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
+import { graphqlDeploys } from './lib/gh_deploys.mjs';
 import { postMergeStep } from '../desk/bin/pass/repo-watches.mjs';
 import { softGate, deferredLine } from '../desk/bin/pass/soft-deadline.mjs';
 import { scratch } from './scratch.mjs';
@@ -218,7 +219,8 @@ t('a scan killed or stopped by an error names no merge left, so the next is stil
 // Listing deployments starts no page once the budget has run out.
 {
   let pagesRead = 0;
-  const gh = () => { pagesRead++; return JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: pagesRead * 1000 + i, created_at: iso(NOW - i * 60_000) }))); };
+  const all = Array.from({ length: 300 }, (_, i) => ({ id: 1000 + i, sha: sha(1), environment: 'production', created_at: iso(NOW - i * 60_000), statuses: [] }));
+  const gh = (args) => { pagesRead++; return graphqlDeploys(args, all); };
   let threw = null;
   try { ghDeploys('o/r', tmp, gh).list('production', iso(NOW - 100 * H), () => pagesRead >= 2); } catch (e) { threw = e; }
   t('AC1 a deployment listing stops between pages at the budget', `${threw instanceof PastBudget} ${pagesRead}`, 'true 2');
