@@ -166,7 +166,8 @@ const ADD = 'add';
 const valueOf = (r) => (r.source === 'default' ? 'default' : r.known ? `pin:${r.email}` : 'here');
 
 // The repo's "Runs on" cell as a menu: the visible cell is the screen's own (`children`), with the menu
-// laid over it, so picking an option is one click and the cell reads as it always has.
+// laid over it, so picking an option is one click and the cell reads as it always has. The ▾ sits at the
+// cell's right edge, where a longer or shorter account leaves it.
 export function RepoMenu({ r, subs, pick, onAdd, children }) {
   const def = defaultSub(subs);
   const pct = (s) => (s.reading?.seven_day ? `${s.reading.seven_day.pct}%` : '—');
@@ -174,9 +175,9 @@ export function RepoMenu({ r, subs, pick, onAdd, children }) {
   const off = (subs.claude ?? []).filter((s) => s.email && s.off);
   const value = valueOf(r);
   return (
-    <span className="relative inline-flex items-center gap-1">
-      {children}
-      <span aria-hidden="true" className="text-muted-fg">▾</span>
+    <span className="relative flex items-center gap-1" data-repo-menu="">
+      <span className="min-w-0">{children}</span>
+      <span aria-hidden="true" className="ml-auto shrink-0 text-muted-fg">▾</span>
       <select aria-label={`Subscription for ${r.name}`} value={value} disabled={r.unread}
         className="absolute inset-0 w-full cursor-pointer opacity-0 disabled:cursor-default"
         onChange={(e) => { const v = e.target.value; if (v === ADD) onAdd(); else if (v !== value) pick(v === 'default' ? 'default' : v.slice(4)); }}>

@@ -98,6 +98,34 @@ describe('Usage & costs', () => {
     expect(before.map((e) => e.isConnected)).toEqual([false, false]);
   });
 
+  it('DS-1851 the cards under the usage are drawn afresh as what is over them changes its height, and stay when it does not', () => {
+    const at = (subs) => <Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />;
+    const spend = () => document.querySelector('[data-spend]');
+    const { rerender } = render(at({ error: 'it is locked' }));
+    const failed = spend();
+    rerender(at(subscriptions()));
+    const read = spend();
+    expect([read === failed, failed.isConnected]).toEqual([false, false]);
+    rerender(at(subscriptions({ d7: 90 })));
+    expect(spend()).toBe(read);
+    rerender(at({ error: 'it is locked' }));
+    expect(read.isConnected).toBe(false);
+    const again = spend();
+    rerender(at(null));
+    expect(again.isConnected).toBe(false);
+  });
+
+  it('DS-1851 a subscription card draws its badge afresh when it says something new', () => {
+    const { rerender } = draw(subscriptions());
+    const rule = () => document.querySelector('[data-sub="work-2"] [data-rule]');
+    const was = rule();
+    const subs = subscriptions();
+    subs.claude[1] = { ...subs.claude[1], badge: 'Unused', pinned: [] };
+    rerender(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
+    expect(rule().textContent).toBe('Unused');
+    expect(was.isConnected).toBe(false);
+  });
+
   it('DS-1851 with no 7-day reading yet, the hero holds the height of the figure and bar to come', () => {
     const subs = subscriptions();
     subs.claude[0].reading = null;
@@ -458,6 +486,23 @@ describe('the Subscriptions tab', () => {
     expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
     expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+  });
+
+  it('DS-1851 each select keeps its text on one line, whole in its title, in a width the text does not set', async () => {
+    const s = serveSubs({ repos: apiRepos().map((r) => ({ ...r, same_reviewer: true })) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const model = rowOf(6).querySelector('[data-model-select]');
+    expect(model.title).toBe('kimi-k3.1-pro');
+    expect(model.className).toContain('w-full');
+    expect(model.firstElementChild.className).toContain('truncate');
+    const pins = [...document.querySelectorAll('[data-pin]')];
+    expect(pins).toHaveLength(6);
+    for (const pin of pins) {
+      expect(pin.title).toBe(text(pin));
+      expect(pin.firstElementChild.className).toContain('truncate');
+      expect(pin.closest('[data-pin-wide]').className).toMatch(/\bw-54\b.*\bshrink-0\b/);
+    }
   });
 
   it('AC2 Use for coding makes the row the default and a toast says who finishes where, with Undo', async () => {

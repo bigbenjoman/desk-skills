@@ -31,6 +31,24 @@ describe('Health', () => {
     expect([...head.children].map((c) => (c === stamp ? 'stamp' : c.hasAttribute('data-sub') ? 'sub' : c.tagName))).toEqual(['H1', 'stamp', 'sub']);
   });
 
+  it('DS-1851 desk\'s own row draws its time afresh as it turns from since to checked, and the list as that row changes ends', async () => {
+    const moving = { ...DESK_OK, state: 'moving', text: 'A merge driver runs old desk code.' };
+    const answers = [{ ...moving, since: at(9, 58) }, { ...moving, since: null }, DESK_OK];
+    const get = vi.fn(async () => json({ at: at(10, 7), rows: [ok('gh', 'desk-skills'), answers.shift()] }));
+    const page = (rev) => <Health snapshot={{ at: at(10, 8), health: { rev } }} get={get} />;
+    const { rerender } = render(page('a'));
+    await screen.findByText('since 09:58');
+    const [when, gh] = [line('desk').querySelector('[data-when]'), line('gh')];
+    rerender(page('b'));
+    await screen.findByText('checked 10:05');
+    expect(when.isConnected).toBe(false);
+    expect(line('gh')).toBe(gh);
+    rerender(page('c'));
+    await screen.findByText(/^Desk c47f43ab/);
+    expect([...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row)).toEqual(['gh', 'desk']);
+    expect(gh.isConnected).toBe(false);
+  });
+
   it('AC1 a failing check is the first row: why, how many passes, what it holds, and its fix to copy', async () => {
     const browser = { id: 'browser', name: 'browser', state: 'failed', why: "Playwright can't start Chrome", runs: 3, since: at(9, 58),
       holds: 'holds every spawn in desk-skills', fix: null, run: 'npx playwright install chromium', repos: ['desk-skills'] };

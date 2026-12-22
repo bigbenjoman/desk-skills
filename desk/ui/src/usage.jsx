@@ -115,7 +115,8 @@ function Hero({ subs, chain, now }) {
           )}
         </>
       )}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
+      {/* Each starts where the one before it ends, so new words in any draw the line afresh. */}
+      <div key={[!!codex, ...others.map((s) => `${s.name} ${badgeText(s)}`)].join()} className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3 text-[13px] whitespace-nowrap">
         <Secondary label="5h window" w={def.reading?.five_hour} tight={def.limit?.type === 'five_hour'} now={now} />
         {codex && <Secondary label="Codex 7d" w={codex.reading?.seven_day} tight={false} now={now} />}
         {others.map((s) => (
@@ -172,7 +173,7 @@ function SubCard({ s, codex = false, subs, now, write }) {
           <span className="truncate font-semibold">{s.email ?? s.label}</span>
           <span className="truncate text-[12.5px] text-muted-fg">{[s.name, s.plan, s.folder].filter(Boolean).join(' · ')}</span>
         </div>
-        <span className="ml-auto"><RuleBadge s={s} /></span>
+        <span key={badgeText(s)} className="ml-auto" data-rule=""><RuleBadge s={s} /></span>
       </div>
       <div className="flex flex-col gap-1.5">
         <Meter label="5h" w={s.reading?.five_hour} off={off} tight={tight('five_hour')} now={now} />
@@ -314,8 +315,10 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read, once the
   // hero over it has its size. Drawn with no snapshot to go by, it is drawn afresh once one brings the hero.
+  // Likewise as what is over it turns from a waiting line or an error to the hero, or back: each has its own height.
+  const over = !subs ? `waiting ${!!snapshot}` : subs.error ?? 'hero';
   const spend = sized && (
-    <div key={snapshot ? 'under' : 'early'} className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
+    <div key={over} data-spend="" className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
       <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView}
         drawn={costsFor.current} callersDays={callersFor.current} retry={refreshCosts} retryCallers={refreshCallers} />
       <div className="flex min-w-0 flex-col gap-4">
@@ -342,8 +345,8 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
       {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} />
         : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
-          {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
-            <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">
+          {!subs ? <p key="waiting" className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
+            <p key="failed" role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">
               {`desk couldn't read this computer's subscriptions: ${subs.error}`}
             </p>
           )}

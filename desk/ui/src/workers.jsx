@@ -304,18 +304,20 @@ function Tile({ w, log, now, open, get, held, stopped }) {
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
           : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
       </div>
+      {/* Each form of the last line opens with its own mark, so each is drawn afresh in the other's place. */}
       {held ? (
-        <div className="flex items-center gap-1.5 text-xs">
+        <div key="held" className="flex items-center gap-1.5 text-xs">
           <span data-state-line="" className="text-needs">{heldLine(held, label)}</span>
           <span className="grow" /><button type="button" className={GHOST} onClick={open}>Open</button>
         </div>
       ) : stuck != null ? (
-        <div className="flex items-center gap-1.5 text-[12.5px] text-needs">
-          <Icon name="hourglass" size={14} /><span>No activity for {Math.floor(stuck / 60000)} min. It may be stuck.</span>
+        <div key="stuck" className="flex items-center gap-1.5 text-[12.5px] text-needs">
+          {/* Two lines of it are no taller than the button beside them, so a longer time that wraps grows no tile. */}
+          <Icon name="hourglass" size={14} /><span key={Math.floor(stuck / 60000)} className="min-w-0 leading-[14px]">{`No activity for ${Math.floor(stuck / 60000)} min. It may be stuck.`}</span>
           <span className="grow" /><button type="button" className={OUTLINE} onClick={open}>Look closer</button>
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 text-xs">
+        <div key="live" className="flex items-center gap-1.5 text-xs">
           <span className="size-[7px] shrink-0 rounded-full bg-done" aria-hidden="true" />
           {/* As wide as "last activity 1440 min ago", so a newer time leaves the model where it is. */}
           <span className="min-w-36 shrink-0 whitespace-nowrap text-done tabular-nums">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>

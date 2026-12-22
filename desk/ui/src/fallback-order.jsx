@@ -256,25 +256,28 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   const skipped = (stateOf(chain).skipped ?? []).filter((s) => VENDORS.includes(s.vendor));
   const next = order.slice(order.indexOf(active) + 1)[0] ?? null;
   const week = row?.reading?.seven_day;
+  const chips = order.map((v, i) => {
+    const here = v === active;
+    const passed = i < order.indexOf(active);
+    const word = here ? `in use${week ? ` · 7 day ${pct(week)}` : ''}`
+      : passed ? (skipped.some((s) => s.vendor === v) ? 'skipped' : 'full') : `next if ${VENDOR_NAME[active]} fills`;
+    return { v, here, passed, text: `${i + 2} ${VENDOR_NAME[v]} · ${word}` };
+  });
   return (
     <section aria-labelledby="verdict-title" className="flex flex-col gap-3 rounded-lg border border-border p-5" data-verdict="active">
       <h2 id="verdict-title" className="text-xl font-semibold tracking-tight">
         {`${nameOf(rows, 'claude', chain)} has used its ${kind ? `${kind} ` : ''}allowance. New coding work is on ${name} ${claudeBack != null ? `until ${at(claudeBack, now)}` : 'until Claude resets'}.`}
       </h2>
-      <ol className="flex flex-wrap items-center gap-2 text-[13px]" aria-label="Fallback order">
+      {/* Each chip starts where the one before it ends, so new words in any draw them all afresh. */}
+      <ol key={chips.map((c) => c.text).join()} className="flex flex-wrap items-center gap-2 text-[13px]" aria-label="Fallback order">
         <li className="inline-flex h-7 items-center rounded-md bg-muted px-2.5 text-muted-fg line-through">1 Claude · full</li>
-        {order.map((v, i) => {
-          const skip = skipped.find((s) => s.vendor === v);
-          const here = v === active;
-          const passed = i < order.indexOf(active);
-          return [
-            <li key={`${v} to`} aria-hidden="true" className="text-faint">→</li>,
-            <li key={v} data-chip={v}
-              className={`inline-flex h-7 items-center rounded-md px-2.5 ${here ? 'border border-run-bd bg-run-bg font-semibold text-run' : passed ? 'bg-muted text-muted-fg line-through' : 'border border-border'}`}>
-              {`${i + 2} ${VENDOR_NAME[v]} · ${here ? `in use${week ? ` · 7 day ${pct(week)}` : ''}` : passed ? (skip ? 'skipped' : 'full') : `next if ${VENDOR_NAME[active]} fills`}`}
-            </li>,
-          ];
-        })}
+        {chips.map(({ v, here, passed, text }) => [
+          <li key={`${v} to`} aria-hidden="true" className="text-faint">→</li>,
+          <li key={v} data-chip={v}
+            className={`inline-flex h-7 items-center rounded-md px-2.5 ${here ? 'border border-run-bd bg-run-bg font-semibold text-run' : passed ? 'bg-muted text-muted-fg line-through' : 'border border-border'}`}>
+            {text}
+          </li>,
+        ])}
       </ol>
       <p className="max-w-[72ch] text-[14px] leading-[21px] text-muted-fg" data-verdict-note="">
         {[workers ? `${plural(workers, 'worker')} running on ${VENDOR_NAME[active]}.` : null,

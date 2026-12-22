@@ -31,13 +31,13 @@ export function healthLine({ rows, at }) {
 }
 
 function FailingCheck({ row }) {
-  const runs = row.runs > 1 ? `failing ${row.runs} passes` : 'failing on the last pass';
+  const said = ` · ${row.runs > 1 ? `failing ${row.runs} passes` : 'failing on the last pass'} · ${row.holds}`;
   return (
     <li className="flex items-start gap-3 rounded-lg border border-fail-bd bg-card px-4 py-3.5" data-row={row.id}>
       <Glyph state="failed" />
       <span className="w-20 shrink-0 font-semibold">{row.name}</span>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <p className="m-0 text-[13.5px] leading-5" data-line=""><b className="font-semibold">{row.why}</b> · {runs} · {row.holds}</p>
+        <p key={row.why} className="m-0 text-[13.5px] leading-5" data-line=""><b className="font-semibold">{row.why}</b>{said}</p>
         {(row.fix || row.run) && <span className="text-xs font-medium">Fix</span>}
         {row.fix && <p className="m-0 text-[13px] text-muted-fg">{row.fix}</p>}
         {row.run && <div className="flex items-center gap-2 text-[13px]" data-run=""><span className="shrink-0">Run:</span><div className="min-w-0 flex-1"><Command text={row.run} /></div></div>}
@@ -48,6 +48,7 @@ function FailingCheck({ row }) {
 }
 
 function DeskRow({ row }) {
+  const when = row.state === 'moving' && row.since ? `since ${clock(row.since)}` : `checked ${clock(row.at)}`;
   return (
     <li className="flex items-baseline gap-3 px-4 py-2.5 text-[13px]" data-row="desk">
       <Glyph state={row.state} />
@@ -58,7 +59,8 @@ function DeskRow({ row }) {
           className="font-medium whitespace-nowrap text-foreground underline decoration-ring underline-offset-3">See the check ↗</a></>}
         {row.run && <div className="mt-2" data-run=""><Command text={row.run} /></div>}
       </span>
-      <span className="shrink-0 text-xs text-muted-fg tabular-nums">{row.state === 'moving' && row.since ? `since ${clock(row.since)}` : `checked ${clock(row.at)}`}</span>
+      {/* Right-aligned, so new words are drawn afresh, never moved. */}
+      <span key={when} className="shrink-0 text-xs text-muted-fg tabular-nums" data-when="">{when}</span>
     </li>
   );
 }
@@ -89,7 +91,8 @@ export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
         {error && <Unanswered error={error} retry={() => readAgain('/api/health')} />}
         {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
         {h && (
-          <ul className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">
+          // desk's own row is first unless it passes, then last, so the list is drawn afresh as it changes ends.
+          <ul key={desk?.state === 'ok' ? 'desk last' : 'desk first'} className="m-0 list-none divide-y divide-border overflow-hidden rounded-lg border border-border bg-card p-0" aria-label="Checks">
             {desk && desk.state !== 'ok' && <DeskRow row={desk} />}
             {rest.map((r) => <PassingCheck key={r.id} row={r} />)}
             {desk && desk.state === 'ok' && <DeskRow row={desk} />}

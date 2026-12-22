@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { BillsTab, Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
@@ -262,6 +262,27 @@ describe('Usage: tokens by day and top tickets', () => {
     rerender(<ByCaller read={{ callers: [b, a, c] }} days={14} />);
     expect(row('triage')).not.toBe(first);
     expect(row('probe')).toBe(last);
+  });
+
+  it('DS-1851: a bill whose place by charge changes is drawn afresh, and one that keeps its place stays', () => {
+    const bills = (rows) => <BillsTab read={{ infra: { ...BILLS, stale: [], rows: rows.map(([name, total]) => ({ name, total })) } }} />;
+    const row = (name) => document.querySelector(`[data-bill="${name}"]`);
+    const { rerender } = render(bills([['default', 441], ['studia-web', 110], ['ai-agents', 100]]));
+    const [first, web] = [row('default'), row('studia-web')];
+    rerender(bills([['default', 441], ['ai-agents', 120], ['studia-web', 110]]));
+    expect(row('default')).toBe(first);
+    expect(web.isConnected).toBe(false);
+    expect([...document.querySelectorAll('[data-bill]')].map((r) => r.dataset.bill)).toEqual(['default', 'ai-agents', 'studia-web', 'total']);
+  });
+
+  it('DS-1851: a budget\'s line is drawn afresh when its share changes', () => {
+    const budgets = (used) => <Budgets read={{ budgets: [{ slug: SLUG, name: 'desk-skills', budget_usd: 400, used }] }} held={1} />;
+    const line = () => document.querySelector('[data-budget-line]');
+    const { rerender } = render(budgets(9));
+    const was = line();
+    rerender(budgets(10));
+    expect(line().textContent).toBe('desk-skills · per batch $400 · used 10%');
+    expect(was.isConnected).toBe(false);
   });
 
   it('DS-1851: on a first load with no snapshot, the cards wait for the usage over them', async () => {

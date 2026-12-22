@@ -124,6 +124,20 @@ describe('the Workers grid', () => {
     expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
   });
 
+  it('DS-1851 AC1: a tile\'s last line is drawn afresh as it turns to may be stuck, since its mark is wider', async () => {
+    const quiet = (idle_passes) => ({ workers: [worker('DS-676', { idle_passes, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
+    const reads = [quiet(1), quiet(2)];
+    const s = server();
+    s.get.mockImplementation(async () => json(reads.length > 1 ? reads.shift() : reads[0]));
+    const page = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(page(1));
+    const line = (await screen.findByText('last activity 14 min ago')).parentElement;
+    rerender(page(2));
+    const stuck = (await screen.findByText('No activity for 14 min. It may be stuck.')).parentElement;
+    expect(stuck).not.toBe(line);
+    expect(line.isConnected).toBe(false);
+  });
+
   it('a quiet worker the passes have not seen idle twice is not called stuck', async () => {
     grid({ workers: [worker('DS-676', { idle_passes: 1, log_at: iso(30 * 60e3) })], ready: [], next_pass_at: null });
     const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));

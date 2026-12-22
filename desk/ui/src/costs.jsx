@@ -332,7 +332,8 @@ export function Budgets({ read, retry, held = 0 }) {
                 const tone = level(b.used, false).tone;
                 return (
                   <div key={b.slug} data-budget={b.name} className="flex flex-col gap-1">
-                    <span className="flex items-baseline whitespace-pre">
+                    {/* Drawn afresh with new figures: where the name is cut, their width says where it ends. */}
+                    <span key={`${b.budget_usd} ${b.used}`} data-budget-line="" className="flex items-baseline whitespace-pre">
                       <span className="min-w-0 truncate" title={b.name}>{b.name}</span><span className="shrink-0">{` · per batch ${dollarsOf(b.budget_usd)} · `}<span className={BUDGET_TEXT[tone]}>{`used ${b.used}%`}</span></span>
                     </span>
                     <span role="meter" aria-label={`${b.name} budget used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, b.used)}
@@ -466,8 +467,9 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             <tr className="h-9"><th className="w-[200px] px-3 font-medium">Repo</th><th className="w-[120px] px-3 text-right font-medium">Charged</th><th className="px-3 font-medium">Notes</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.name} data-bill={r.name} className="h-9 border-t border-border">
+            {/* By charge, highest first: a row whose place changes is drawn afresh there. */}
+            {rows.map((r, i) => (
+              <tr key={`${i} ${r.name}`} data-bill={r.name} className="h-9 border-t border-border">
                 <td className="px-3">{r.name}</td>
                 <td key={`charged ${r.total}`} className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
                 <td className={`px-3 ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>

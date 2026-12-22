@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FallbackOrder } from './fallback-order.jsx';
+import { FallbackOrder, FallbackVerdict } from './fallback-order.jsx';
 import { fallbackChain } from './test-server.js';
 import { Usage } from './usage.jsx';
 
@@ -198,6 +198,19 @@ describe('Claude at its limit (boards 2 and 3)', () => {
     expect([...card.querySelectorAll('li:not([aria-hidden])')].map(text)).toEqual(['1 Claude · full', '2 OpenCode Go · in use · 7 day 40%', '3 Codex · next if OpenCode Go fills']);
     expect(text(card.querySelector('[data-verdict-note]'))).toBe('2 workers running on OpenCode Go. Commits, reviews and resumes wait for Claude.');
     expect(document.querySelector('[data-limit-banner]')).toBe(null);
+  });
+
+  it('DS-1851 a chip that says something new draws every chip afresh, as each starts where the one before it ends', () => {
+    const chain = CHAIN({ state: { active: 'go', claude_back_at: new Date(FRI).toISOString() } });
+    const card = (pct) => <FallbackVerdict chain={chain} now={NOW} onOrder={() => {}} rows={rows({ go: { reading: { five_hour: null, seven_day: WIN(pct, FRI), monthly: null, none: [] } } })} />;
+    const chip = (v) => document.querySelector(`[data-chip="${v}"]`);
+    const { rerender } = render(card(9));
+    const codex = chip('codex');
+    rerender(card(9));
+    expect(chip('codex')).toBe(codex);
+    rerender(card(10));
+    expect(chip('go').textContent).toBe('2 OpenCode Go · in use · 7 day 10%');
+    expect(codex.isConnected).toBe(false);
   });
 
   it('the repos table says a Claude repo codes on the fallback until Claude resets, and a pinned one stays', async () => {

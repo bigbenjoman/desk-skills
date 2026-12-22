@@ -119,7 +119,7 @@ function Banner({ p, rebuild, run }) {
   if (p.banner_kind === 'old') {
     return (
       <div role="alert" className="banner crit" data-banner="old">
-        {CRIT}<span>Built {p.age.words}, so these numbers are out of date. Nothing has rebuilt Levers since {p.built}.</span>
+        {CRIT}<span>{`Built ${p.age.words}, so these numbers are out of date. Nothing has rebuilt Levers since ${p.built}.`}</span>
         <span className="ba"><WriteButton variant="primary" onClick={run}>Rebuild</WriteButton></span>
       </div>
     );
@@ -127,7 +127,7 @@ function Banner({ p, rebuild, run }) {
   if (p.banner_kind === 'stale') {
     return (
       <div role="status" className="banner warn" data-banner="stale">
-        {WARN}<span>Built {p.age.words}. The supervisor may have stopped, so these numbers may be behind.</span>
+        {WARN}<span>{`Built ${p.age.words}. The supervisor may have stopped, so these numbers may be behind.`}</span>
         <span className="ba"><WriteButton variant="outline" onClick={run}>Rebuild</WriteButton></span>
       </div>
     );
@@ -264,7 +264,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         {/* One stamp: the page's build age, or in its place the read's own state (unanswered, Asking). */}
         <div className="end"><ResourceStamp url={`/api/levers/${encodeURIComponent(page)}`} aged={false}>
           {/* As wide as its longest, "Built Tue 29 Dec, 08:07 · 30 hours ago", so a newer age doesn't move it. */}
-          {p ? <span className={`stamp inline-block${p.stamp_class}`} style={{ minWidth: '15rem' }} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
+          {p ? <span className={`stamp inline-block${p.stamp_class}`} style={{ minWidth: '15rem' }} data-stamp="">{`Built ${p.built} · ${p.age.words}`}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
         </ResourceStamp></div>
       </header>
       <nav className="utabs" aria-label="Levers pages">

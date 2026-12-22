@@ -235,7 +235,7 @@ function SubscriptionsSection({ get, go, routes }) {
                   <span className="truncate text-[12.5px] text-muted-fg">{[r.badge === 'Default' ? r.note : r.tool, r.name === 'default' ? null : r.name, r.plan].filter(Boolean).join(' · ')}</span>
                 </span>
                 {r.badge === 'Off' && <span className="text-[12.5px] text-muted-fg">{r.note}</span>}
-                <span className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
+                <span key={r.badge} className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
               </div>
             ))}
           </Group>
@@ -298,7 +298,7 @@ function InstallSection({ get }) {
             </div>
             <div className="flex gap-3 px-4 py-2.5 text-[13px]">
               <span className="w-28 font-medium">GitHub main</span>
-              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{data.main.ahead ? ` · ${plural(data.main.ahead, 'commit')} ahead` : ''}{CHECK_WORD[data.main.check] ? ` · ${CHECK_WORD[data.main.check]}` : ''}</> : 'Not fetched yet.'}</span>
+              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{[data.main.ahead && `${plural(data.main.ahead, 'commit')} ahead`, CHECK_WORD[data.main.check]].filter(Boolean).map((t) => ` · ${t}`).join('')}</> : 'Not fetched yet.'}</span>
             </div>
             <p data-state-line="" className={`px-4 py-2.5 text-[13px] ${STATE_TONE[data.state.glyph] ?? ''}`}>{data.state.text}</p>
           </Group>
@@ -333,7 +333,7 @@ function NavItem({ on, onClick, children, badge = null }) {
       <button type="button" onClick={onClick} aria-current={on ? 'page' : undefined}
         className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] whitespace-nowrap hover:bg-muted ${on ? 'bg-muted font-medium' : ''}`}>
         <span className="min-w-0 truncate">{children}</span>
-        {badge && <span data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
+        {badge && <span key={badge} data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
       </button>
     </li>
   );

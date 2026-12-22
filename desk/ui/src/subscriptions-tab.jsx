@@ -34,10 +34,10 @@ function RoleCell({ s, role }) {
 function LimitCell({ s, k, now }) {
   const r = s.reading;
   const w = r?.[k] ?? null;
-  if (!w) return <td className="px-3 text-muted-fg">{r?.none?.includes(k) ? 'n/a' : 'no data'}</td>;
+  if (!w) return <td className="px-2 text-muted-fg">{r?.none?.includes(k) ? 'n/a' : 'no data'}</td>;
   return (
     // Drawn afresh as its reading changes: the reset follows a share of one to three digits.
-    <td key={`${w.pct} ${w.resets_at}`} className="px-3 whitespace-nowrap tabular-nums" data-window={k}>
+    <td key={`${w.pct} ${w.resets_at}`} className="px-2 whitespace-nowrap tabular-nums" data-window={k}>
       <b className={`font-semibold ${w.pct >= 90 || s.limit?.type === k ? 'text-needs' : ''}`}>{`${w.pct}%`}</b>
       {w.resets_at != null && <>{' '}<span className="ml-1 text-muted-fg">{resetOf(w.resets_at, now)}</span></>}
     </td>
@@ -46,8 +46,8 @@ function LimitCell({ s, k, now }) {
 
 // A menu laid under its button, or over it where there is more room above: fixed to the window, so a
 // table's own scroll box never cuts it off. Escape, a click elsewhere, a scroll or a resize closes it.
-// `onOpen` runs each time it opens.
-function Menu({ label, button, children, align = 'left', onOpen }) {
+// `onOpen` runs each time it opens. A `wide` one's button fills the room it is given.
+function Menu({ label, button, children, align = 'left', wide = false, onOpen }) {
   const [at, setAt] = useState(null);
   const box = useRef(null);
   useEffect(() => {
@@ -74,9 +74,9 @@ function Menu({ label, button, children, align = 'left', onOpen }) {
     });
   };
   return (
-    <div ref={box} className="inline-block" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAt(null); } }}>
+    <div ref={box} className={wide ? 'w-full min-w-0' : 'inline-block'} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setAt(null); } }}>
       <button type="button" aria-haspopup="menu" aria-expanded={!!at} aria-label={label} onClick={toggle}
-        className="inline-flex items-center rounded-md border border-transparent focus-visible:outline-2">{button}</button>
+        className={`${wide ? 'flex w-full min-w-0' : 'inline-flex'} items-center rounded-md border border-transparent focus-visible:outline-2`}>{button}</button>
       {at && (
         <div role="menu" aria-label={label} onClick={() => setAt(null)} style={at}
           className="fixed z-20 flex min-w-[260px] flex-col overflow-y-auto rounded-lg border border-border bg-popover py-1 text-left text-[13px] shadow-lg">
@@ -140,11 +140,11 @@ function ModelMenu({ s, get, choose, bench }) {
     if (id === asked.current) setRead(got);
   };
   return (
-    <Menu label={`${tagOf(s)} model`} onOpen={open}
+    <Menu label={`${tagOf(s)} model`} wide onOpen={open}
       button={(
-        <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2" data-model-select="">
-          <span>{s.model_label}</span>
-          <Icon name="chevron-down" size={12} />
+        <span className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md border border-border px-2" data-model-select="" title={s.model_label}>
+          <span className="min-w-0 grow truncate text-left">{s.model_label}</span>
+          <span className="shrink-0"><Icon name="chevron-down" size={12} /></span>
         </span>
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
@@ -167,20 +167,20 @@ function ModelMenu({ s, get, choose, bench }) {
 function SubRow({ s, rows, now, use, get, choose, bench }) {
   return (
     <tr className="h-11 border-t border-border" data-sub-row={s.n}>
-      <td className="px-3 text-muted-fg tabular-nums">{s.n}</td>
-      <td className="truncate px-3 font-medium" title={nameOf(s)}>{nameOf(s)}</td>
-      <td className="px-3">{s.plan_label}</td>
-      <td className="px-3 wrap-anywhere text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
-      <td className="px-3"><RoleCell s={s} role="coding" /></td>
-      <td className="px-3"><RoleCell s={s} role="reviews" /></td>
+      <td className="px-2 text-muted-fg tabular-nums">{s.n}</td>
+      <td className="px-2 font-medium" title={nameOf(s)}><span className="line-clamp-2 wrap-anywhere">{nameOf(s)}</span></td>
+      <td className="px-2">{s.plan_label}</td>
+      <td className="truncate px-2 text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
+      <td className="px-2"><RoleCell s={s} role="coding" /></td>
+      <td className="px-2"><RoleCell s={s} role="reviews" /></td>
       {s.unusable ? (
-        <td colSpan={4} className="px-3" data-unusable="">
+        <td colSpan={4} className="px-2" data-unusable="">
           <span className="inline-flex items-center gap-3"><Badge tone="fail">{s.unusable.label}</Badge><span className="text-muted-fg">desk won't use it until you sign it back in</span></span>
         </td>
       ) : (
         <>
           {WINDOWS.map(([, k]) => <LimitCell key={k} s={s} k={k} now={now} />)}
-          <td className="px-3 tabular-nums">{running(s.workers) || ''}</td>
+          <td className="px-2 tabular-nums">{running(s.workers) || ''}</td>
         </>
       )}
       <td className="w-10 px-2 text-right"><RowMenu s={s} rows={rows} use={use} /></td>
@@ -190,6 +190,9 @@ function SubRow({ s, rows, now, use, get, choose, bench }) {
 
 // The select of one role in the repo table: its cell reads "Default · #6 Go Plus" or "Pinned · #4 Codex",
 // and its menu pins the repo to any subscription (one desk won't use is listed, off) or back to the default.
+// Every select is PIN_WIDE across, its text on one line and cut where longer, so neither its chevron nor the
+// badge beside it moves as the text changes.
+const PIN_WIDE = 'w-54 shrink-0';
 function PinMenu({ repo, role, rows, pin }) {
   const def = roleLine(rows, role);
   const pinned = repo[`${role}_pinned`];
@@ -197,11 +200,11 @@ function PinMenu({ repo, role, rows, pin }) {
   const heading = `${repo.name} ${role === 'coding' ? 'codes' : 'is reviewed'} on`;
   const text = `${pinned ? 'Pinned' : 'Default'} · ${on ? tagOf(on) : 'none'}`;
   return (
-    <Menu label={`${repo.name} ${role === 'coding' ? 'codes on' : 'reviewed by'}`}
+    <span className={PIN_WIDE} data-pin-wide=""><Menu label={`${repo.name} ${role === 'coding' ? 'codes on' : 'reviewed by'}`} wide
       button={(
-        <span className={`inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 ${pinned ? 'font-medium' : 'text-muted-fg'}`} data-pin={role}>
-          <span>{text}</span>
-          <Icon name="chevron-down" size={13} />
+        <span title={text} className={`flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md border border-border px-2.5 ${pinned ? 'font-medium' : 'text-muted-fg'}`} data-pin={role}>
+          <span className="min-w-0 grow truncate text-left">{text}</span>
+          <span className="shrink-0"><Icon name="chevron-down" size={13} /></span>
         </span>
       )}>
       <div className="px-3 py-1.5 text-xs text-muted-fg">{heading}</div>
@@ -212,7 +215,7 @@ function PinMenu({ repo, role, rows, pin }) {
         const hint = s.unusable ? s.unusable.label.toLowerCase() : w ? `${s.reading?.seven_day ? '7d ' : s.reading?.monthly ? 'month ' : '5h '}${w.pct}%` : 'no data';
         return <Item key={s.n} disabled={!!s.unusable} checked={pinned && s.n === repo[role]} hint={hint} onClick={() => pin(repo, role, s)}>{`Pin to ${tagOf(s)}`}</Item>;
       })}
-    </Menu>
+    </Menu></span>
   );
 }
 
@@ -360,12 +363,13 @@ export function SubscriptionsTab({ get, snapshot, now }) {
             <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            {/* Fixed columns, each as wide as its longest figure ("100% Wed 23:58"), so a newer reading moves none. */}
-            <table className="w-full min-w-[1120px] table-fixed text-[13px]">
-              <colgroup>{['w-10', '', 'w-20', 'w-30', 'w-24', 'w-24', 'w-33', 'w-33', 'w-33', 'w-20', 'w-10'].map((w, i) => <col key={i} className={w} />)}</colgroup>
+            {/* Fixed columns, each as wide as its longest figure ("100% Wed 23:58", "kimi-k3.1-pro" in its select), so a
+                newer reading moves none. Together they fit the app's default window; an account takes two lines. */}
+            <table className="w-full min-w-[1000px] table-fixed text-[13px]">
+              <colgroup>{['w-8', '', 'w-18', 'w-34', 'w-21', 'w-21', 'w-31', 'w-31', 'w-31', 'w-16', 'w-10'].map((w, i) => <col key={i} className={w} />)}</colgroup>
               <thead className="bg-subtle text-left text-xs text-muted-fg">
                 <tr className="h-9">
-                  {['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers'].map((h) => <th key={h} className="px-3 font-medium">{h}</th>)}
+                  {['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers'].map((h) => <th key={h} className="px-2 font-medium">{h}</th>)}
                   <th className="w-10"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
@@ -383,10 +387,13 @@ export function SubscriptionsTab({ get, snapshot, now }) {
             <span className="text-[13px] text-muted-fg">Each repo uses the defaults unless you pin it to a subscription</span>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full min-w-[720px] table-fixed text-[13px]">
+            {/* Each role's column fits its select with the badge beside it ("Waits until Wed 23:58", "Same reviewer");
+                Repo takes the rest. */}
+            <table className="w-full min-w-[1000px] table-fixed text-[13px]">
+              <colgroup>{['', 'w-96', 'w-86', 'w-18', 'w-18'].map((w, i) => <col key={i} className={w} />)}</colgroup>
               <thead className="bg-subtle text-left text-xs text-muted-fg">
-                <tr className="h-9"><th className="w-[20%] px-3 font-medium">Repo</th><th className="px-3 font-medium">Codes on</th><th className="w-[28%] px-3 font-medium">Reviewed by</th>
-                  <th className="w-20 px-3 text-right font-medium">Workers</th><th className="w-20 px-3 text-right font-medium">Ready</th></tr>
+                <tr className="h-9"><th className="px-3 font-medium">Repo</th><th className="px-3 font-medium">Codes on</th><th className="px-3 font-medium">Reviewed by</th>
+                  <th className="px-3 text-right font-medium">Workers</th><th className="px-3 text-right font-medium">Ready</th></tr>
               </thead>
               <tbody>
                 {repos.map((r) => {
@@ -397,14 +404,14 @@ export function SubscriptionsTab({ get, snapshot, now }) {
                   const line = codesOnLine({ chain, rows, repo: r, codesOn, now });
                   return (
                     <tr key={r.slug} className="h-11 border-t border-border" data-repo-row={name}>
-                      <td className="px-3 font-medium">{name}</td>
+                      <td className="truncate px-3 font-medium" title={name}>{name}</td>
                       <td className="px-3">
                         <span className="flex flex-col gap-0.5 py-1.5">
                           <span className="inline-flex items-center gap-2">
                             <PinMenu repo={{ ...r, name }} role="coding" rows={rows} pin={pin} />
                             {waits?.at != null && <Badge tone="needs">{`Waits until ${resetOf(waits.at, now)}`}</Badge>}
                           </span>
-                          {line && <span className="text-xs text-muted-fg" data-codes-on={codesOn ?? ''}>{line}</span>}
+                          {line && <span title={line} className="truncate text-xs text-muted-fg" data-codes-on={codesOn ?? ''}>{line}</span>}
                         </span>
                       </td>
                       <td className="px-3">

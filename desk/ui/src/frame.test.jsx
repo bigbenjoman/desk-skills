@@ -125,6 +125,17 @@ describe('the title bar, sidebar and status bar', () => {
     expect(before.map((e) => e.isConnected)).toEqual([false, false]);
   });
 
+  it('DS-1851 AC3 the repos keep the order the window shows when a new snapshot ranks them another way, a new repo last', async () => {
+    const s = await open();
+    const rows = () => [...document.querySelectorAll('[data-repos] > li > div > :last-child > span:first-child')].map((e) => e.textContent);
+    expect(rows()).toEqual(['desk-skills', 'studia-web', 'studia-zendesk', 'ai-agents']);
+    const [desk, web, zendesk, agents] = fixture().repos;
+    s.send('snapshot', { ...fixture(), repos: [repo('studia-new', { needs_you: 40 }), { ...agents, needs_you: 30 }, zendesk, web, desk] });
+    expect(rows()).toEqual(['desk-skills', 'studia-web', 'studia-zendesk', 'ai-agents', 'studia-new']);
+    // Its new count is drawn, in its old place.
+    expect(within(nav()).getByText('ai-agents').parentElement.textContent).toBe('ai-agents◆ 30● 3');
+  });
+
   it('DS-1851 AC3 in the rail too: a badge, the usage figure and the running count are each drawn afresh', () => {
     const usage = (pct) => ({ claude: [{ name: 'a', email: 'a@studia.example', label: 'a', is_default: true, off: false, pinned: [], reading: { at: Date.now(), five_hour: { pct, resets_at: Date.now() + 1e7 }, seven_day: null }, limit: null }], codex: [],
       default_email: 'a@studia.example', repos: [{ slug: 'x', name: 'x', source: 'default', known: true, email: 'a@studia.example', on: 'a', workers: 1, ready: 0 }], waiting: [] });
