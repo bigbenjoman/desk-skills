@@ -8,7 +8,7 @@ import { keep, kept } from './kept.js';
 import { inboxItemPath, SCREENS, shownScreens, ticketAt, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
 import { defaultSub, paceOf, step, useNow, usageBadge, windowWord } from './usage-figures.js';
-import { listed, plural } from './words.js';
+import { listed, plural, runningSplit } from './words.js';
 
 export const SERVER = '127.0.0.1:4823';
 // Below this width the window is Compact: Standard's sidebar, list and detail pane need 1192 px.
@@ -232,10 +232,11 @@ function Pill({ needs, count, broken, onClick }) {
 }
 
 // "● 7 workers · cap 30 · room for 7 more · 27.5 GiB free"; the menu-bar popover's, with its own dot,
-// "7 workers · cap 30 · 27.5 GiB free" (`dot` and `room` false).
+// "7 workers · cap 30 · 27.5 GiB free" (`dot` and `room` false). With workers paused at a usage limit,
+// "● 3 running · 24 paused · cap 30 · …".
 export function machineLine(m, { dot = true, room = true } = {}) {
   if (!m) return null;
-  return [`${dot ? '● ' : ''}${plural(m.running ?? 0, 'worker')}`, m.cap != null ? `cap ${m.cap}` : null,
+  return [`${dot ? '● ' : ''}${runningSplit(m.running ?? 0, m.paused ?? 0, plural(m.running ?? 0, 'worker'))}`, m.cap != null ? `cap ${m.cap}` : null,
     room && m.room != null ? `room for ${m.room} more` : null, m.avail_gib != null ? `${Number(m.avail_gib).toFixed(1)} GiB free` : null]
     .filter(Boolean).join(' · ');
 }

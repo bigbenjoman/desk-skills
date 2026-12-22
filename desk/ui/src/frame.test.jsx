@@ -449,6 +449,11 @@ describe('the title bar, sidebar and status bar', () => {
     expect(bar.lastElementChild.textContent).toBe('Server 127.0.0.1:4823 ●');
   });
 
+  it('DS-1850 AC3 with workers paused at a usage limit, the status bar counts them apart from the running ones', async () => {
+    await open({ snapshot: { ...fixture(), machine: { running: 27, paused: 12, cap: 30, room: 3, avail_gib: 22.2 } } });
+    expect(document.querySelector('[data-status-bar] [data-segment="machine"]').textContent).toBe('● 15 running · 12 paused · cap 30 · room for 3 more · 22.2 GiB free');
+  });
+
   it('AC5 narrowed to 1024 wide, the sidebar is the icon rail with numeric badges and the status bar goes', async () => {
     await open();
     expect(document.querySelector('[data-rail]')).toBeNull();
