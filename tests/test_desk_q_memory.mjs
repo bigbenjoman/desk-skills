@@ -193,7 +193,8 @@ if (dayPart) {
 // (probesDue).
 const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'));
 const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
-const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 20 };
+// Probe children still run throughout, without starting one every four refresh timers.
+const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 200 };
 const env3 = { ...process.env, ...W3.env };
 delete env3.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
