@@ -19,27 +19,31 @@ const valueOf = (key, value) => {
 // `desk-jira facts` output ("<line>:<text>" per line) -> its line numbers.
 export const factLineNumbers = (out) => String(out ?? '').split('\n').map((l) => /^(\d+):/.exec(l)?.[1]).filter(Boolean).map(Number);
 
-// -> {text, removed: [{name, text}], blocked: [label]}; a blocked repair leaves the text as it was.
+// -> {text, removed: [{name, text}], blocked: [label], pending}; a blocked repair leaves the text as it
+// was, and `pending` counts the lines it would otherwise remove.
 export function repairDuplicateFieldLines(text, facts = []) {
   const lines = String(text ?? '').split('\n');
   const remove = new Set(facts.map((n) => n - 1).filter((i) => i >= 0 && i < lines.length));
+  // Repeats are looked for in what is left once the refused lines are out: one of them can be a heading
+  // (`h3. Priority: P1`) that splits the Design section. kept[n - 1] is line n's index in <lines>.
+  const kept = lines.map((_, i) => i).filter((i) => !remove.has(i));
   const groups = new Map();
   let block = null;
-  for (const { n, text: line } of sections(text).find((s) => /^design\b/i.test(s.name))?.lines ?? []) {
+  for (const { n, text: line } of sections(kept.map((i) => lines[i]).join('\n')).find((s) => /^design\b/i.test(s.name))?.lines ?? []) {
     if (block) { if (line.toLowerCase().includes(`{${block}}`)) block = null; continue; }
     const open = line.match(/^\s*\{(code|noformat)[^}]*\}/i);
     if (open) { if (!line.slice(open[0].length).toLowerCase().includes(`{${open[1].toLowerCase()}}`)) block = open[1].toLowerCase(); continue; }
     const m = LABELLED.exec(line);
-    if (!m || remove.has(n - 1)) continue;
+    if (!m) continue;
     const name = m[1].trim().replace(/\s+/g, ' ');
     const key = name.toLowerCase();
     const id = `${key}\n${valueOf(key, m[2])}`;
     if (!groups.has(id)) groups.set(id, { name, allowed: handoffLine.has(key), at: [] });
-    groups.get(id).at.push(n - 1);
+    groups.get(id).at.push(kept[n - 1]);
   }
   const blocked = [...new Set([...groups.values()].filter((g) => g.at.length > 1 && !g.allowed).map((g) => g.name))];
-  if (blocked.length) return { text: String(text ?? ''), removed: [], blocked };
-  for (const g of groups.values()) for (const i of g.at.slice(0, -1)) remove.add(i);
+  for (const g of groups.values()) if (g.allowed) for (const i of g.at.slice(0, -1)) remove.add(i);
+  if (blocked.length) return { text: String(text ?? ''), removed: [], blocked, pending: remove.size };
   const removed = [...remove].sort((a, b) => a - b).map((i) => ({ name: LABELLED.exec(lines[i])?.[1].trim() ?? '', text: lines[i] }));
-  return { text: lines.filter((_, i) => !remove.has(i)).join('\n'), removed, blocked: [] };
+  return { text: lines.filter((_, i) => !remove.has(i)).join('\n'), removed, blocked: [], pending: remove.size };
 }

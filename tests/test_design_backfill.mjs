@@ -213,9 +213,11 @@ const jr = fakeJira({ 'DS-116': { description: `Size: S\n${RECORDED.description}
 const rr = await run({ designs: [design('BACK', { tickets: [{ key: 'DS-116', boards: [] }] })], jira: { ...jr, read: (k) => (jr.calls.some((c) => c[0] === 'edit') ? null : jr.read(k)) } });
 t('AC2: a read-back failing after the edit names the comment to post by hand', `${rr.failed[0]?.why.startsWith('written, but its Design section reads back without https://claude.ai/design/p/BACK')} ${rr.failed[0]?.why.includes('post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"')} ${jr.calls.filter((c) => c[0] === 'comment').length}`, 'true true 0');
 const jf = fakeJira({ 'DS-117': { description: `Size: S\n${RECORDED.description}` } });
-let factCalls = 0;
-const rf = await run({ designs: [design('FACT', { tickets: [{ key: 'DS-117', boards: [] }] })], jira: { ...jf, facts: (text) => { if (factCalls++) throw new Error('desk-jira facts failed (503)'); return jf.facts(text); } } });
-t('AC2: a facts check failing after the edit names the comment to post by hand', `${rf.failed[0]?.why.includes('desk-jira facts failed (503)')} ${rf.failed[0]?.why.includes('post it by hand: design hand-off: removed')}`, 'true true');
+const rf = await run({ designs: [design('FACT', { tickets: [{ key: 'DS-117', boards: [] }] })], jira: { ...jf, read: (k) => { if (jf.calls.some((c) => c[0] === 'edit')) throw new Error('desk-jira get failed (503)'); return jf.read(k); } } });
+t('AC2: a read-back that throws after the edit names the comment to post by hand', `${rf.failed[0]?.why.includes('desk-jira get failed (503)')} ${rf.failed[0]?.why.includes('post it by hand: design hand-off: removed')}`, 'true true');
+const jh = fakeJira({ 'DS-124': { description: `Size: S\n${RECORDED.description}` } });
+const rh = await run({ designs: [design('HELD', { tickets: [{ key: 'DS-124', boards: [] }] })], jira: { ...jh, edit: (k) => { jh.calls.push(['edit', k]); } } });
+t('an edit that reads back unwritten asks for no comment', `${rh.failed[0]?.why} | ${jh.calls.map((c) => c[0]).join(' ')}`, 'written, but its description reads back with the lines removed still in it | edit');
 
 // An edit that throws: desk-jira edit reads back after its write, so it can fail with the lines already gone.
 const BYHAND = 'post it by hand: design hand-off: removed a description line that copies a Jira field or repeats a Design line: "Size: S"';
@@ -251,6 +253,43 @@ t('AC1: the last copy of each repeated design line is kept', `${jo.store.get('DS
 const onlyCalls = jo.calls.length;
 const ro2 = await run({ designs: [ONLY], jira: jo });
 t('AC1: the run after that repair writes nothing', `${jo.calls.length - onlyCalls} ${ro2.skipped.map((s) => s.why).join(', ')}`, '0 already handed off, already handed off');
+
+// A refused line that is itself a heading splits the Design section: taking it out exposes a repeated link,
+// so the one edit removes both and the one comment names both, whether the edit succeeds or lands and throws.
+const splitFacts = (text) => text.split('\n').flatMap((l, i) => (/^h3\. Priority:/.test(l) ? [i + 1] : []));
+const split = (name, key, description, edit) => {
+  const j = fakeJira({ [key]: { description } });
+  return { j, go: () => run({ designs: [design(name, { tickets: [{ key, boards: ['Home'] }] })], jira: { ...j, facts: splitFacts, ...(edit ? { edit: edit(j) } : {}) } }) };
+};
+const HEADING = 'h3. Priority: P1';
+const splitLink = linkLine('https://claude.ai/design/p/SPLIT');
+const sp = split('SPLIT', 'DS-125', withDesign([splitLink, HEADING, splitLink]));
+const rsp = await sp.go();
+t('AC1, AC2: a link repeated across a refused heading goes with it, in one edit and one comment', `${rsp.written.length} ${sp.j.store.get('DS-125').description === withDesign([splitLink])} ${sp.j.calls.map((c) => c[0]).join(' ')} ${[splitLink, HEADING].every((l) => sp.j.calls[1]?.[2].includes(JSON.stringify(l)))}`, '1 true edit comment attach true');
+const throwLink = linkLine('https://claude.ai/design/p/SPLITTHROW');
+const st = split('SPLITTHROW', 'DS-126', withDesign([throwLink, HEADING, throwLink]), (j) => (k, text) => { j.edit(k, text); throw new Error('desk-jira edit failed (503)'); });
+const rst = await st.go();
+t('AC2: the same edit landing and then throwing names both lines in the comment to post by hand', `${rst.failed[0]?.why.startsWith('desk-jira edit failed (503), though its description was written')} ${[throwLink, HEADING].every((l) => rst.failed[0]?.why.includes(JSON.stringify(l)))}`, 'true true');
+const underLink = linkLine('https://claude.ai/design/p/UNDER');
+const un = split('UNDER', 'DS-127', withDesign([HEADING, underLink]));
+await un.go();
+t('a link under a refused heading is not added again, and the comment names only the heading', `${un.j.store.get('DS-127').description === withDesign([underLink])} ${un.j.calls[1]?.[2].includes('Claude Design:')}`, 'true false');
+
+// AC3: with no line to add, a repeated design line beside a repeated line off the allow-list parks, with
+// and without screens to send. One whose only repeat is off the list is already handed off.
+ask.length = 0;
+const mixLink = linkLine('https://claude.ai/design/p/MIX');
+const mixRef = refLine('refs/desk/designs/MIX', 'MIX');
+const figma = 'Figma: https://figma.com/f/1';
+const jx = fakeJira({
+  'DS-128': { description: withDesign([mixLink, mixLink, mixRef, figma, figma]) },
+  'DS-129': { description: withDesign([mixLink, mixLink, figma, figma]) },
+  'DS-130': { description: withDesign([mixLink, mixRef, figma, figma]) },
+});
+const rx = await run({ designs: [design('MIX', { tickets: [{ key: 'DS-128', boards: [] }, { key: 'DS-129', boards: ['Home'] }, { key: 'DS-130', boards: [] }] })], jira: jx });
+t('AC3: a repeated design line beside a repeated off-list line parks, naming it, with and without screens to send', `${jx.calls.length} ${rx.failed.map((f) => `${f.key} ${f.why.startsWith('its Design section repeats Figma, which is not on the repair allow-list')}`).join(' ')} ${ask.length}`, '0 DS-128 true DS-129 true 1');
+t('a handed-off ticket repeating only an off-list line is left as it is', rx.skipped.map((s) => `${s.key} ${s.why}`).join(', '), 'DS-130 already handed off');
+ask.length = 0;
 
 // A repair on a ticket already carrying some screens: the screens render only after the edit.
 const SOME = design('SOME', { tickets: [{ key: 'DS-118', boards: ['Home', 'Cart'] }], screens: false });
