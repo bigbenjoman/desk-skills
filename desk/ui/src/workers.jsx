@@ -9,7 +9,8 @@ import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
-import { listed, plural, stageName } from './words.js';
+import { resetOf, windowWord } from './usage-figures.js';
+import { listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, useSaved } from './resources.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
@@ -105,7 +106,7 @@ function useWorkerStream(ids, Events) {
   return logs;
 }
 
-// GET /api/workers, read again every REFRESH_MS, when the running count moves and on `reload()`:
+// GET /api/workers, read again every REFRESH_MS, when `running` (the snapshot's worker counts) moves and on `reload()`:
 // { read, reload }. With `given`, the caller's read is used and nothing is fetched. The answer is held
 // with the window's other reads (resources.js), so the screen opened again, or a new window, draws the
 // last one until the server's next.
@@ -235,8 +236,28 @@ const heldLine = (o, label) => [`held by you${o.at ? ` at ${clock(o.at)}` : ''}`
 
 // When a worker last did anything: the newest of its log's mtime and the events read from it.
 const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.lastAt ?? 0) || null;
-// Whether it may be stuck (§7.1): no activity for STUCK_MS and a log that has not grown for STUCK_PASSES passes.
+// A worker paused at a usage limit (its `usage_paused`), as its card words it: { limit, resumes, by }.
+// "5-hour limit", "resumes 16:10", "at 16:10"; a reset on another day "resumes Sun 21:00", "on Sun 21:00",
+// and a week or more away "resumes 05 Dec 21:00"; with no reset time "resumes when the limit lifts", and
+// a window Desk can't name is the "usage limit".
+function pauseWords(p, now) {
+  const at = ms(p.resets_at);
+  // resetOf says a bare time for a reset today, a weekday with it within the week, and then the date alone.
+  const day = at == null ? null : resetOf(at, now);
+  const text = day == null || day.includes(':') ? day : `${day} ${clock(at)}`;
+  const when = text == null ? null : [text.includes(' ') ? 'on' : 'at', text];
+  return { limit: `${windowWord(p.type) ?? 'usage'} limit`, resumes: `resumes ${when ? when[1] : 'when the limit lifts'}`, by: when ? when.join(' ') : 'when the limit lifts' };
+}
+// "Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off."
+const pauseNote = (w, now) => {
+  const s = pauseWords(w.usage_paused, now);
+  return `Paused on the ${s.limit}${w.subscription ? ` of ${w.subscription}` : ''}. It resumes by itself ${s.by} and picks up where it left off.`;
+};
+
+// Whether it may be stuck (§7.1): no activity for STUCK_MS and a log that has not grown for STUCK_PASSES
+// passes. A worker paused at a usage limit is waiting, not stuck.
 const stuckFor = (w, log, now) => {
+  if (w?.usage_paused) return null;
   const last = lastOf(w, log);
   return (w?.idle_passes ?? 0) >= STUCK_PASSES && last != null && now - last > STUCK_MS ? now - last : null;
 };
@@ -254,10 +275,12 @@ function Mini({ label }) {
   );
 }
 
-// The last few lines of activity, as the tile's mono log draws them: [class, text].
-function tlog(log) {
+// The last few lines of activity, as the tile's mono log draws them: [class, text]. The usage limit's
+// own message and the results that end a session at it are left out: the card says a pause in its own words.
+function tlog(log, n = TLOG_LINES) {
   const out = [];
   for (const e of log?.events ?? []) {
+    if (e.limit) continue;
     if (e.kind === 'tool') out.push(['tool', `▸ ${e.name}  ${e.summary}`]);
     else if (e.kind === 'tools') out.push(['tool', `▸ +${plural(e.n, 'tool call')}`]);
     else if (e.kind === 'output') out.push([e.error ? 'err' : 'ok', `  ${e.error ? '✕' : '✓'} ${plural(e.lines, 'line')} of output`]);
@@ -266,9 +289,12 @@ function tlog(log) {
     else if (e.kind === 'spawn') out.push(['', `desk_spawn  stage ${e.stage ?? '?'}${modelWord(e.model) ? ` · ${modelWord(e.model)}` : ''}`]);
     else if (e.kind === 'result') out.push([e.ok ? 'ok' : 'err', e.ok ? '✓ finished' : '✕ ended with an error']);
   }
-  return out.slice(-TLOG_LINES);
+  return out.slice(-n);
 }
 const TLOG = { tool: 'text-foreground', ok: 'text-done', err: 'text-fail', say: 'font-sans text-[12.5px] text-foreground', '': '' };
+// A paused tile keeps this many lines from before the limit, in the box's own muted colour, above its pause note.
+const PAUSED_LINES = 2;
+const TLOG_PAUSED = { say: 'font-sans text-[12.5px]' };
 const GHOST = 'inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-muted';
 const OUTLINE = 'inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted';
 
@@ -280,16 +306,20 @@ function Tile({ w, log, now, open, get, held, stopped }) {
   const start = ms(w.spawned_at);
   const stuck = held ? null : stuckFor(w, log, now);
   const last = lastOf(w, log);
-  const lines = tlog(log);
+  // Paused at a usage limit: the same tile, with a pause glyph and its limit and resume time for the live marks.
+  const paused = !held && w.usage_paused ? w.usage_paused : null;
+  const lines = tlog(log, paused ? PAUSED_LINES : TLOG_LINES);
   const s = useStop(w, get, stopped);
   const trigger = useRef(null);
   // A stuck tile has no Stop of its own: Look closer opens the live view, whose Stop is the place to stop it (§7.1).
   const canStop = !held && !w.base_fix && stuck == null;
   return (
-    <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined}
+    <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={paused ? '' : undefined}
       className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
       <div className="flex items-center gap-2">
-        {held ? <span className="text-needs" aria-label="held">◆ held</span> : <span className="text-run" aria-label="running">●</span>}
+        {held ? <span className="text-needs" aria-label="held">◆ held</span>
+          : paused ? <span className="flex text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
+            : <span className="text-run" aria-label="running">●</span>}
         <span className="font-mono font-semibold">{w.key}</span>
         <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
         <span className="grow" />
@@ -300,8 +330,9 @@ function Tile({ w, log, now, open, get, held, stopped }) {
         {[since != null && `${took(now - since)} in stage`, start != null && `${took(now - start)} total`].filter(Boolean).join(' · ')}
       </div>
       <div data-tlog="" className="flex min-h-[86px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
-        {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${TLOG[cls]}`}>{text}</div>)
-          : <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
+        {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${(paused ? TLOG_PAUSED : TLOG)[cls] ?? ''}`}>{text}</div>)
+          : !paused && <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
+        {paused && <div data-pause-note="" className="font-sans text-[12.5px]">{pauseNote(w, now)}</div>}
       </div>
       {held ? (
         <div className="flex items-center gap-1.5 text-xs">
@@ -315,8 +346,17 @@ function Tile({ w, log, now, open, get, held, stopped }) {
         </div>
       ) : (
         <div className="flex items-center gap-1.5 text-xs">
-          <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
-          <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
+          {paused ? (
+            <>
+              <span className="flex text-muted-fg" aria-hidden="true"><Icon name="pause" size={12} /></span>
+              <span data-state-line="" className="shrink-0 text-muted-fg"><span className="font-medium text-foreground">Paused</span>{` · ${pauseWords(paused, now).limit} · ${pauseWords(paused, now).resumes}`}</span>
+            </>
+          ) : (
+            <>
+              <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
+              <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
+            </>
+          )}
           {modelLine(w, log) && <span className="truncate text-muted-fg">· {modelLine(w, log)}</span>}
           <span className="grow" />
           {canStop && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
@@ -337,10 +377,12 @@ export function idleLine(read) {
   return `No worker is running. ${listed(where)}${read.next_pass_at ? `, and the next pass is at ${clock(read.next_pass_at)}` : ''}.`;
 }
 
-// "7 running · machine cap 30 · 27.5 GiB free"
-function headerLine(m, n) {
-  const running = m?.running ?? n;
-  return [`${running} running`, m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
+// "7 running · machine cap 30 · 27.5 GiB free"; with workers paused at a usage limit, "3 running · 24 paused · …".
+// `workers` is the list read, counted where the snapshot has no figure yet.
+function headerLine(m, workers) {
+  const running = m?.running ?? workers.length;
+  const paused = Math.min(running, m?.paused ?? workers.filter((w) => w.usage_paused).length);
+  return [runningSplit(running, paused, `${running} running`), m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
 
 const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
@@ -384,7 +426,7 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
         <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
-        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed.length)}</span>
+        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed)}</span>
       </header>
       <div className="flex grow flex-col gap-4 p-5">
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
@@ -519,7 +561,7 @@ function Cards({ events, w, base, get, thinking, shownRounds, showRound }) {
 function nowLine(log, label, now) {
   const st = STAGES[stageAt(label)];
   const lead = st ? st[2] : 'Working';
-  const evs = log?.events ?? [];
+  const evs = (log?.events ?? []).filter((e) => !e.limit);
   const lastTool = evs.findLast?.((e) => e.kind === 'tool');
   const done = lastTool && evs.some((e) => e.kind === 'output' && e.id === lastTool.id);
   const last = evs.findLast?.((e) => e.kind === 'text' || e.kind === 'tool');
@@ -535,6 +577,10 @@ function nowLine(log, label, now) {
 
 // Is it stuck? (§7.2): { verdict, tone }.
 function stuckVerdict(w, log, now) {
+  if (w?.usage_paused) {
+    const s = pauseWords(w.usage_paused, now);
+    return { text: `Paused · ${s.limit} · ${s.resumes}`, tone: 'text-muted-fg', icon: 'pause' };
+  }
   const stuck = stuckFor(w, log, now);
   if (stuck != null) return { text: `May be stuck: no activity for ${Math.floor(stuck / 60000)} min, ${plural(w.idle_passes, 'idle pass')}.`, tone: 'text-needs', icon: 'hourglass' };
   const last = lastOf(w, log);
@@ -638,16 +684,18 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
             <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-mono text-xl font-semibold">{ticket}</span>
               {held ? <span data-state-line="" className="text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></span>
-                : w ? <span className="text-[13px] font-medium text-run"><span aria-hidden="true">●</span> running</span> : read && <span className="text-[13px] text-muted-fg">not running</span>}
+                : w?.usage_paused ? <span className="flex items-center gap-1 text-[13px] font-medium text-muted-fg"><Icon name="pause" size={12} />paused</span>
+                  : w ? <span className="text-[13px] font-medium text-run"><span aria-hidden="true">●</span> running</span> : read && <span className="text-[13px] text-muted-fg">not running</span>}
               <span className="text-[13px] text-muted-fg">{[repo, w?.title ?? title].filter(Boolean).join(' · ')}</span>
             </div>
           </>
         )}
         <Stages label={label} times={times} />
         <p className="-mt-1 mb-0 text-xs text-muted-fg">{STAGE_NOTE}</p>
-        {!err && log?.backfilled && !log.waiting && (
-          <p data-hero="" className="m-0 rounded-r-md border-l-3 border-l-run bg-run-bg px-3.5 py-2 text-[15px] leading-6"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
-        )}
+        {w?.usage_paused && !held ? <p data-hero="" data-pause-note="" className="m-0 rounded-r-md border-l-3 border-l-border bg-subtle px-3.5 py-2 text-[15px] leading-6 text-muted-fg">{pauseNote(w, now)}</p>
+          : !err && log?.backfilled && !log.waiting && (
+            <p data-hero="" className="m-0 rounded-r-md border-l-3 border-l-run bg-run-bg px-3.5 py-2 text-[15px] leading-6"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
+          )}
       </header>
       <div className="grid min-h-0 grow grid-cols-[1fr_340px]">
         <section className="relative flex min-h-0 flex-col gap-3 border-r border-border px-5 py-4">
@@ -728,7 +776,8 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 // route exists; forking the worker's own session is the conversation transcript's to add.
 export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name, key] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
-  const { read, reload } = useWorkers(get, snapshot?.machine?.running ?? null);
+  // Read again as a worker starts, ends, pauses at a usage limit or resumes from one.
+  const { read, reload } = useWorkers(get, `${snapshot?.machine?.running ?? ''}/${snapshot?.machine?.paused ?? ''}`);
   const [starting, setStarting] = useState(null);
   if (name && key) {
     const repo = (snapshot?.repos ?? []).find((r) => r.name === name);

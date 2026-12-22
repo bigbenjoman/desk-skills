@@ -1,6 +1,6 @@
 // suite: cached pane routes, repo watcher invalidations and write-through invalidation
 // layer: L1
-// budget: 90 DS-1726 (a 1,000-step verify fuzz through an in-process server's off-thread loads; 32 to 38 CPU s alone, 69 beside three other suites, locally on 2026-12-19)
+// budget: 115 DS-1858 (95 CPU s at p90 over 30 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-cache.mjs desk/bin/desk-ui-events.mjs
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';

@@ -1,6 +1,6 @@
 // suite: desk-checkout collectors (window, repo scopes, Claude, GitHub, Jira and work-log activity)
 // layer: L2
-// budget: 45 DS-1418 (33 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// budget: 85 DS-1858 (69 CPU s at p90 over 47 CI runs, 2026-12-20 to 12-22)
 // Runs the check-out scripts under skills/desk-checkout/scripts/ (window.py, desk_repos.py,
 // claude_activity.py, github_activity.py, jira_activity.py, worklog_activity.py) against a throwaway HOME, a scratch desk
 // config root and fake `gh` and `desk-jira` on PATH: no real GitHub, Jira or ~/.claude.
@@ -9,6 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { graphqlDeploys } from './lib/gh_deploys.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const has = (name, text, part) => t(name, text.includes(part), true);
@@ -1068,14 +1069,14 @@ t('#1666 and a label', themed['9'], 'label: bug');
     `- acme/side#40 Side merged — merged; first release v1.3.0 at 26 Oct ${hhmm(relAt(15, 35))}`);
   t('DS-1507 the later release is never compared once the first is found', tagged.calls.includes('compare/m40...v1.3.1'), false);
   t('DS-1507 nor one from before the merge, or a draft', /compare\/m40\.\.\.(v1\.2\.9|v1\.4\.0)/.test(tagged.calls), false);
-  t('DS-1507 the repo\'s releases win over §4 Production', tagged.calls.includes('/deployments'), false);
+  t('DS-1507 the repo\'s releases win over §4 Production', /deployments|environments/.test(tagged.calls), false);
 
   // The repo publishes releases, but none since the merge holds it yet: its releases still answer.
   put('repos_acme_side_compare_m40_v1_3_0', { status: 'diverged' });
   put('repos_acme_side_compare_m40_v1_3_1', { status: 'behind' });
   const unreleased = runFrom();
   t('DS-1507 no release holding it yet is said, and why', line(unreleased.stdout), '- acme/side#40 Side merged — merged; no release yet (no published GitHub release holds it)');
-  t('DS-1507 and a repo that publishes releases is not read through §4 Production', unreleased.calls.includes('/deployments'), false);
+  t('DS-1507 and a repo that publishes releases is not read through §4 Production', /deployments|environments/.test(unreleased.calls), false);
 
   // A repo that publishes no release falls through to the config's sources.
   put('repos_acme_side_releases_per_page_100_page_1', [{ tag_name: 'v2.0.0-rc', draft: true, published_at: null }]);
@@ -1084,16 +1085,15 @@ t('#1666 and a label', themed['9'], 'label: bug');
   // the merge, and a staging environment are passed over.
   side({ Production: 'https://example.com, deployed by Vercel from main' });
   put('repos_acme_side_environments_per_page_100_page_1', { environments: [{ name: 'Production' }, { name: 'staging' }] });
-  put('repos_acme_side_deployments_environment_Production_per_page_100_page_1', [
-    { id: 3, sha: 'ccc3333aaaa', environment: 'Production', created_at: relAt(16, 50) },
-    { id: 2, sha: 'bbb2222aaaa', environment: 'Production', created_at: relAt(15, 30) },
-    { id: 1, sha: 'aaa1111aaaa', environment: 'Production', created_at: relAt(15, 10) },
-    { id: 0, sha: 'old0000aaaa', environment: 'Production', created_at: relAt(9, 0) },
-  ]);
-  const ok = (h, m) => [{ state: 'success', created_at: relAt(h, m), target_url: 'https://example.com' }];
-  put('repos_acme_side_deployments_1_statuses_per_page_100', [{ state: 'failure', created_at: relAt(15, 12) }]);
-  put('repos_acme_side_deployments_2_statuses_per_page_100', [...ok(15, 35), { state: 'in_progress', created_at: relAt(15, 31) }]);
-  put('repos_acme_side_deployments_3_statuses_per_page_100', ok(16, 53));
+  // The deployments come with their statuses in one GraphQL answer.
+  const ok = (h, m) => ({ state: 'success', created_at: relAt(h, m), target_url: 'https://example.com' });
+  const deployed = (id, sha, created_at, statuses) => ({ id, sha, environment: 'Production', created_at, statuses });
+  put('graphql', JSON.parse(graphqlDeploys(['api', 'graphql', 'env=Production'], [
+    deployed(3, 'ccc3333aaaa', relAt(16, 50), [ok(16, 53)]),
+    deployed(2, 'bbb2222aaaa', relAt(15, 30), [{ state: 'in_progress', created_at: relAt(15, 31) }, ok(15, 35)]),
+    deployed(1, 'aaa1111aaaa', relAt(15, 10), [{ state: 'failure', created_at: relAt(15, 12) }]),
+    deployed(0, 'old0000aaaa', relAt(9, 0), []),
+  ])));
   put('repos_acme_side_compare_m40_bbb2222aaaa', { status: 'ahead' });
   put('repos_acme_side_compare_m40_ccc3333aaaa', { status: 'ahead' });
   const prod = runFrom();
@@ -1101,7 +1101,7 @@ t('#1666 and a label', themed['9'], 'label: bug');
     `- acme/side#40 Side merged — merged; first release Production deployment of bbb2222 at 26 Oct ${hhmm(relAt(15, 35))}`);
   t('DS-1507 it is read through ship-times.mjs, as the post-merge watch reads it', prod.calls.includes('compare/m40...ccc3333aaaa'), true);
   t('DS-1507 the failed deployment is not compared', prod.calls.includes('compare/m40...aaa1111aaaa'), false);
-  t('DS-1507 a staging environment is not read', prod.calls.includes('environment=staging'), false);
+  t('DS-1507 a staging environment is not read', `${prod.calls.includes('env=Production')} ${prod.calls.includes('env=staging')}`, 'true false');
   // A newest production deployment without the merge is a rollback: not live, never the earlier release.
   put('repos_acme_side_compare_m40_ccc3333aaaa', { status: 'behind' });
   t('DS-1507 a rolled-back change is not named as released', line(runFrom().stdout),
