@@ -106,7 +106,9 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
 export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
   const { keyFile, rows, results, plansOf, subs } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
-  return endpointStartWhy(model, { ...options, check: a && !a.why ? await check(a.sub) : null });
+  const checked = a && !a.why ? await check(a.sub) : null;
+  options.onCheck?.(checked);
+  return endpointStartWhy(model, { ...options, check: checked });
 }
 
 // The deny rules that keep the key file and its folder from every tool, under their real paths too.
@@ -151,8 +153,10 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: await check(a.sub) }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
-  if (full) return refuse(`usage_limit_reached: ${full}`);
+  const checked = keyFile ? await check(a.sub) : null;
+  if (checked && checked.state !== 'accepted') return refuse(`${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
   mkdirSync(dir, { recursive: true });

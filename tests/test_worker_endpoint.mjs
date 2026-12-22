@@ -193,7 +193,7 @@ t('DS-1277 AC7 the levers gate refuses a model whose bench result did not pass',
 t('DS-1277 AC7 a worker on the subscription chosen for coding starts on it all the same', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
 t('DS-1277 AC7 but a model with no bench result at all is refused', /^the allowance of #6 Go Plus cannot be read: no bench report has run opencode-go\/other/.test(endpointStartWhy('opencode-go/other', { ...onSub, keyFile: keyFile2 }) ?? ''), true);
 const upBefore = readFileSync(upstreamLog, 'utf8').trim().split('\n').length;
-const code6 = await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6') });
+const code6 = await start({ check: async () => ({ state: 'accepted' }), ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6') });
 const sent = readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 t('DS-1277 AC6 a worker on #6 sends its requests with #6\'s own key', [code6, sent.length - upBefore, sent.at(-1).auth], [0, 1, `Bearer ${KEY2}`]);
 t('DS-1277 AC6 and its spend is #6\'s in the ledger, by its key file', readLedger(ledger2).map((e) => [e.account, e.keyFile, e.limit, !!e.ended]), [[`opencode-go:${EP}`, keyFile2, 60, true]]);
@@ -202,10 +202,13 @@ t('DS-1277 AC6 the key is written nowhere in the ledger', readFileSync(ledger2, 
 writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`, keyFile: keyFile2, worker: true, at: new Date(Date.now() - 2 * H).toISOString(), ended: new Date(Date.now() - H).toISOString(), allowance: 60, responses: 9, limit: 60 })}\n`);
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
-const roomCheck = { state: 'ok', usage: { seven_day: { used: 40, limited: false } } };
+const roomCheck = { state: 'accepted', usage: { seven_day: { used: 40, limited: false } } };
 t('DS-1855 resumes use OpenCode room over a full ledger', await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => roomCheck), null);
-const fullCheck = { state: 'ok', usage: { seven_day: { used: 100, limited: true, resetsAt: 2e9 } } };
+const fullCheck = { state: 'accepted', usage: { seven_day: { used: 100, limited: true, resetsAt: 2e9 } } };
 t('DS-1855 resumes still wait for a real OpenCode limit', /7-day limit/.test(await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => fullCheck)), true);
+let resumeCheck;
+await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2, onCheck: (c) => { resumeCheck = c; } }, async () => fullCheck);
+t('DS-1855 the resume hold receives the same check as its guard', resumeCheck === fullCheck, true);
 let refusal = '';
 const oldError = console.error;
 console.error = (s) => { refusal = s; };
@@ -213,6 +216,15 @@ try {
   t('DS-1855 a fresh worker check refuses a filled subscription', await start({ ...onSub, keyFile: keyFile2, check: async () => fullCheck }), 1);
 } finally { console.error = oldError; }
 t('DS-1855 preflight recognises the fresh refusal as a usage limit', /usage_limit_reached/.test(refusal), true);
+console.error = (s) => { refusal = s; };
+try {
+  for (const state of ['error', 'refused']) {
+    await start({ ...onSub, keyFile: keyFile2, check: async () => ({ state, why: 'check failed' }) });
+    t(`DS-1855 a ${state} check is not a ledger usage limit`, refusal.includes('check failed') && !refusal.includes('usage_limit_reached'), true);
+  }
+  await start({ settings: { cap: 0.4, reserve: 10 } });
+  t('DS-1855 a drawn endpoint allowance retains base-model fallback', /usage_limit_reached/.test(refusal), false);
+} finally { console.error = oldError; }
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');

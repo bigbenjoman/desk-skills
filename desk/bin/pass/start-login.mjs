@@ -238,7 +238,12 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
 // Nothing moves to another Claude login.
-export function preflightHitLimit(ctx, t, cost, login) {
+export function preflightHitLimit(ctx, t, cost, login, go = null, why = null) {
+  if (go) {
+    ctx.logPreflight(t.key, cost);
+    subscriptionWait(ctx, `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`);
+    return;
+  }
   const { report } = ctx;
   ctx.logPreflight(t.key, cost);
   if (!ctx.onRepoLogin(login)) {
@@ -265,7 +270,7 @@ export function limitPreflight(ctx, key, pick, run) {
   // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
   // login's limit is probed, and new work never moves to another subscription.
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.
-  if (pre.limit && pick.chain && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); Claude is at its limit too`) };
+  if (pre.limit && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
   if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }

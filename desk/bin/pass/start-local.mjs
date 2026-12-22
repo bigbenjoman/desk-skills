@@ -151,10 +151,11 @@ export async function resumeKilled(ctx, t) {
   const model = t.model && t.model !== 'default' ? t.model : '';
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
-  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  let goCheck = null;
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
-  const full = endpointWhy && go ? ctx.goFullWhy?.(go) : null;
+  const full = endpointWhy && go ? ctx.goFullWhy?.(go, goCheck) : null;
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
@@ -165,7 +166,7 @@ export async function resumeKilled(ctx, t) {
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login);
+    preflightHitLimit(ctx, t, pre.cost, login, go, pre.limitWhy);
     return undefined;
   }
   if (pre.failure) {

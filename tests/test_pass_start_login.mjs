@@ -317,5 +317,13 @@ const reviewCtx = (limited) => {
   t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
 }
 
+{
+  const { ctx } = fakeCtx({}, { logPreflight: () => {}, sayWait: () => {} });
+  const go = { label: '#4 Go' };
+  preflightHitLimit(ctx, { key: 'DS-1855' }, {}, repo, go, 'seven-day limit');
+  t('DS-1855 a Go resume refusal names Go', ctx.loginHeld.includes('#4 Go'), true);
+  t('DS-1855 a Go refusal does not stop Claude work', !!ctx.usageStop, false);
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

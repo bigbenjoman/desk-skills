@@ -210,7 +210,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const pre = preflight(ctx, key, wt, workerEnv);
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
+  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pick.go, pre.limitWhy); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -306,6 +306,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
   // base sync's moved-off branch requires a repo login too.
   if (pre.limit) {
+    if (go) { preflightHitLimit(ctx, { key }, pre.cost, login, go, pre.limitWhy); return undefined; }
     if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
     ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
