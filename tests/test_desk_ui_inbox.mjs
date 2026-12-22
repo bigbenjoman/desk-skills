@@ -180,6 +180,18 @@ t('AC11 a 401 from gh reads as signed out', githubState('gh: Bad credentials (HT
 t('AC11 no gh login reads as signed out', githubState('To get started with GitHub CLI, please run:  gh auth login').reason, 'signin');
 t('a reply that names no status says what gh said', githubState('error connecting to api.github.com\n').detail, 'gh: error connecting to api.github.com');
 
+// ---- DS-1842 AC3: after bring-back, the next read lists the item as asked, though no feed count moved
+// DS-2 keeps the batch listed: one that is not running and has every item put off is left off the list.
+const { addPutOff, putOffEntry } = await import('../desk/bin/not-now.mjs');
+repo('acme__desk-skills', 3800, { 'DS-1': parked('DS-1', 'Use the cached embeddings or rebuild them?', 7), 'DS-2': parked('DS-2', 'Which index first?', 7) });
+addPutOff(putOffEntry({ ticket: 'DS-1', question: 'Use the cached embeddings or rebuild them?', inputs: {}, by: 'Ben', at: ago(72), days: 7 }), join(HOME, '.desk-autopilot', 'acme__desk-skills'));
+now += 61_000;
+const offList = await inbox('?settle=1');
+const where = (l) => [l.items.some((i) => i.key === 'DS-1'), l.put_off_items.some((i) => i.key === 'DS-1'), l.put_off];
+t('DS-1842 the held list has DS-1 put off 3 days ago', [where(offList), where(await inbox())], [[false, true, 1], [false, true, 1]]);
+const brought = await call('POST', '/api/repos/acme__desk-skills/tickets/DS-1/bring-back', { headers: { ...signed, Origin: ORIGIN, 'Content-Type': 'application/json' }, body: '{}' });
+t('DS-1842 AC3 the read straight after bring-back lists it with the shown items', [brought.status, where(await inbox())], [200, [true, false, 0]]);
+
 server.close();
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
