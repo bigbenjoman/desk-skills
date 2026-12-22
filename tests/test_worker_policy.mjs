@@ -34,6 +34,7 @@ fi
 echo "$0 $*" >> "$HOME/calls"
 echo "provider: openai" >&2
 echo "model: $OBSERVED" >&2
+if [ "$TOOL_TEXT" = yes ]; then echo "model: fable" >&2; echo "provider: other" >&2; fi
 if [ "$OBSERVED" = drift ]; then sleep 2; touch "$HOME/orphan"; fi
 echo ok > "$HOME/last"
 `, { mode: 0o700 });
@@ -100,9 +101,11 @@ echo ok > "$HOME/last"
   assert.match(readFileSync(calls, 'utf8'), /--no-subagents --disable multi_agent_v2 --disable multi_agent --disable plugins/);
   assert.match(readFileSync(calls, 'utf8'), /mcp_servers\.aws-mcp\.enabled=false/);
   assert.match(readFileSync(calls, 'utf8'), /-m gpt-6\.2-sol /);
+  assert.equal((await run(FIXED_MODEL, { TOOL_TEXT: 'yes' })).message.trim(), 'ok');
+  assert.ok(!existsSync(join(dir, '.desk-model-mismatch')));
   assert.equal((await run(FIXED_MODEL, { OBSERVED: 'drift' })).error, HOLD);
   assert.equal((await run(FIXED_MODEL)).error, HOLD);
-  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 2);
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 3);
   assert.ok(existsSync(join(dir, '.desk-model-mismatch')));
   await new Promise((resolve) => setTimeout(resolve, 2100));
   assert.ok(!existsSync(join(dir, 'orphan')));

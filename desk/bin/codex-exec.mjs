@@ -62,7 +62,17 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
   const pinned = fixedExec(args, env, cwd, review);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
+  const since = Date.now();
   const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine });
+  if (!r.error) {
+    const { reviewCallEvidence, codexHome } = await import('./codex-usage.mjs');
+    const wt = args.includes('--cd') ? args[args.indexOf('--cd') + 1] : cwd ?? process.cwd();
+    const { drift } = reviewCallEvidence({ dir: codexHome(env), wt, since, prompt: args.at(-1), wantModel: pinned[pinned.indexOf('-m') + 1] });
+    if (drift) {
+      quarantine('session route mismatch');
+      return { code: 77, timedOut: false, message: '', tail: HOLD, error: null };
+    }
+  }
   let message = '';
   if (!r.error) try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
   return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error };
@@ -81,31 +91,34 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
     let verified = false;
     let mismatch = false;
     let pending = '';
-    const reject = () => {
+    const reject = (reason) => {
       if (mismatch) return;
       mismatch = true;
       group('SIGKILL');
-      quarantine();
+      quarantine(reason);
     };
     child.stderr.on('data', (d) => {
       tail = (tail + d).slice(-4000);
-      if (!quarantine) return;
+      // The CLI writes tool results to stderr too. Only startup metadata can
+      // attest the route here; later turns are checked in the structured session.
+      if (verified && provider) return;
       const lines = (pending + d).split('\n');
       pending = lines.pop();
-      if (pending.length > 65536 && !verified) reject();
+      if (pending.length > 65536 && (!verified || !provider)) reject('missing startup route');
       pending = pending.slice(-65536);
       for (const line of lines) {
         const field = /^\s*(model|provider):\s*(.*?)\s*$/.exec(line);
         if (!field) continue;
-        if (field[2] !== (field[1] === 'model' ? args[args.indexOf('-m') + 1] : 'openai')) reject();
+        if (field[2] !== (field[1] === 'model' ? args[args.indexOf('-m') + 1] : 'openai')) reject(`startup ${field[1]} mismatch`);
         else if (field[1] === 'model') verified = true;
         else provider = true;
+        if (verified && provider) break;
       }
     });
     if (out) child.stdout.on('data', (d) => { stdout += d; });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
-    const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject(); }, 10000);
+    const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject('missing startup route'); }, 10000);
     const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref(); }, timeout * 1000);
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
@@ -122,7 +135,7 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
     child.on('close', (code, signal) => {
       // The command itself has closed, but a descendant that ignored the SIGTERM would outlive the
       // grace timer, which is unref'd: end the group now.
-      if (quarantine && code === 0 && (!verified || !provider || /^\s*(model|provider):/.test(pending))) reject();
+      if (code === 0 && (!verified || !provider)) reject('missing startup route');
       if (mismatch) return settle({ code: 1, timedOut, stdout: '', tail: '', error: HOLD });
       if (timedOut) group('SIGKILL');
       settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
@@ -261,11 +274,11 @@ async function review(rest) {
     const U = await import('./codex-usage.mjs');
     const wt = cd ?? process.cwd();
     const answered = r.code === 0 && !r.timedOut && !!r.message.trim();
-    const { ran, mismatch } = U.recordReviewCall({ dir: U.codexHome(pick.env), wt, since, prompt, answered, say,
+    const { ran, mismatch, drift } = U.recordReviewCall({ dir: U.codexHome(pick.env), wt, since, prompt, answered, say,
       fields: { role: 'review', checkout: wt, login: pick.login?.name ?? null, subscription: pick.label ?? null, want: r.model, want_effort: null } });
     if (mismatch) {
-      routeGuard(pick.env)?.();
-      say(`codex ran ${ran.model}, not ${r.model}: this call failed`);
+      routeGuard(pick.env)?.('session route mismatch');
+      say(drift?.field === 'provider' ? 'codex session reported a different provider: this call failed' : `codex ran ${drift?.actual ?? ran.model}, not ${r.model}: this call failed`);
       process.exitCode = 77;
       return;
     }

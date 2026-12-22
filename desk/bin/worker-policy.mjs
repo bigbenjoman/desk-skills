@@ -116,9 +116,9 @@ export function routeGuard(env) {
   if (!home || !isAbsolute(home) || !existsSync(home)) return null;
   const path = join(home, '.desk-model-mismatch');
   if (quarantined.has(path) || existsSync(path)) return null;
-  return () => {
+  return (reason = 'route mismatch') => {
     quarantined.add(path);
-    try { writeFileSync(path, HOLD + '\n', { flag: 'wx', mode: 0o600 }); }
+    try { writeFileSync(path, HOLD + '\n' + reason + '\n', { flag: 'wx', mode: 0o600 }); }
     catch { /* still quarantined for this process */ }
   };
 }

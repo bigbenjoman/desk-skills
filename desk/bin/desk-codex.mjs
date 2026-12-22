@@ -354,11 +354,13 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
 // recordReviewCall). Where the model it ran is not `want.model`, the one config §3b Codex review names
 // for the role, an answered call has failed: exit 77.   -> whether the call still counts as answered
 function observed(role, want, cd, since, prompt, answered) {
-  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, prompt, answered, say,
+  const { ran, mismatch, drift } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, prompt, answered, say,
     fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
   if (!mismatch) return answered;
-  routeGuard(pick.env)?.();
-  say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
+  routeGuard(pick.env)?.('session route mismatch');
+  const actual = drift?.actual ?? ran.model;
+  if (drift?.field === 'provider') say('codex session reported a different provider: this call failed');
+  else say(`codex ran ${actual}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${actual}, not ${want.model}")`);
   process.exitCode = 77;
   return false;
 }

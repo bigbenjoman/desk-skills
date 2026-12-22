@@ -212,7 +212,8 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 // once, so the call's own log is the one that holds its `prompt`. Where no single log does, the last
 // written stands for the model and `log` is undefined; it is null where there is no log at all.
 //   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
-export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() }) {
+export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, now = Date.now() }) {
+  let drift = null;
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
   let log = null, tokens = null;
   try {
@@ -221,11 +222,23 @@ export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() })
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
+      // Only attribute a route change to a uniquely matched session.
+      const selected = own.length === 1 ? own[0] : logs.length === 1 ? logs[0] : null;
+      if (wantModel && selected) {
+        for (const e of eventsOf(selected.text)) {
+          const p = e?.payload;
+          const settings = p?.type === 'thread_settings_applied' ? p.thread_settings : null;
+          const model = e?.type === 'turn_context' ? p?.model : settings?.model;
+          const provider = e?.type === 'session_meta' ? p?.model_provider : settings?.model_provider_id;
+          if (model && model !== wantModel) { drift = { field: 'model', actual: model }; break; }
+          if (provider && provider !== 'openai') { drift = { field: 'provider', actual: provider }; break; }
+        }
+      }
       const t = own.length === 1 ? codexTokens(own[0].text) : null;
       if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, tokens, drift, allowance: weeklyAllowance(dir, now) };
 }
 
 // The session's tokens by kind from its last token_count event's running total, in the shape the
@@ -255,8 +268,8 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
-  const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
-  const mismatch = !!(fields.want && ran.model != null && ran.model !== fields.want);
+  const { ran, log, tokens, drift, allowance } = reviewCallEvidence({ dir, wt, since, prompt, wantModel: fields.want });
+  const mismatch = !!drift;
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
   // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
   if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
@@ -266,8 +279,8 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered: answered && !mismatch, mismatch, allowance });
-  return { ran, mismatch };
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered: answered && !mismatch, mismatch, ...(drift ? { drift } : {}), allowance });
+  return { ran, mismatch, drift };
 }
 
 // Every Codex login with its reading.  -> [{ login, reading }]
