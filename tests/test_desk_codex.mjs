@@ -445,9 +445,9 @@ rmSync(join(T, 'codex', '.desk-model-mismatch'));
 // DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
 // claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p
 // --output-format json does.
-const recorder = (name) => {
+const recorder = (name, ran = 'claude-opus-9-1') => {
   const p = join(T, 'bin', name);
-  writeFileSync(p, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${T}/${name}-argv"\nprintf '%s' "$PWD" > "${T}/${name}-cwd"\necho '{"type":"result","is_error":false,"result":"FINDINGS"}'\n`);
+  writeFileSync(p, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${T}/${name}-argv"\nprintf '%s' "$PWD" > "${T}/${name}-cwd"\necho '{"type":"result","is_error":false,"result":"FINDINGS","modelUsage":{"${ran}":{}}}'\n`);
   chmodSync(p, 0o755);
   return p;
 };
@@ -461,6 +461,8 @@ t('DS-1279 the legacy Claude review arguments still restrict tools and settings'
 const fixedArgs = readFileSync(join(T, 'fake-claude-argv'), 'utf8').trim().split('\n');
 t('DS-1856 a Claude reviewer asks for the newest Opus', [c.code, c.message, fixedArgs[fixedArgs.indexOf('--model') + 1]], [0, 'FINDINGS', 'opus']);
 t('DS-1856 the reviewer keeps only approved model families', JSON.parse(fixedArgs[fixedArgs.indexOf('--settings') + 1]).availableModels, ['opus', 'sonnet', 'haiku']);
+c = await claudeReviewCall({ prompt: 'x', cd: repo, model: 'opus', timeout: 5, bin: recorder('fake-fable', 'claude-fable-9') });
+t('DS-1907 a review Claude says ran on Fable is refused; the one above ran on an Opus desk has never seen', [c.code, c.message, /non-Fable/.test(c.refused)], [1, '', true]);
 const fakeNode = recorder('fake-node');
 const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
 c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });

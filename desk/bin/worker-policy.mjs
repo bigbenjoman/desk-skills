@@ -148,5 +148,7 @@ if (import.meta.main) {
     console.error('FAIL: ' + why + (model ? `; Worker models names ${model[0]}=${JSON.stringify(model[1])}` : ''));
     process.exitCode = 1;
   }
-  else console.log(process.env.AUTOPILOT_CODEX_HOME ? nativeModel(process.env.AUTOPILOT_CODEX_HOME) : process.env.AUTOPILOT_MODEL);
+  // On a Claude login, the family: the CLI runs its newest model whatever version the row names.
+  else if (process.env.AUTOPILOT_CODEX_HOME) console.log(nativeModel(process.env.AUTOPILOT_CODEX_HOME));
+  else console.log(process.env.AUTOPILOT_GO_KEY ? process.env.AUTOPILOT_MODEL : claudeModel(process.env.AUTOPILOT_MODEL));
 }
