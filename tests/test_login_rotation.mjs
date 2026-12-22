@@ -431,7 +431,7 @@ atLimit(DEF);
 out = pass(env);
 t('AC14 one login at its limit: the batch holds on the preflight', JSON.stringify([batchOf().usage_hold?.preflight, batchOf().usage_hold?.resets_at, calls('Y-2').length]), JSON.stringify(['Y-1', RESET, 0]));
 
-// ---- the pass's own model calls: the decider, triage and epic planning ----------------------------
+// ---- the pass's own Claude model calls: the decider and epic planning ----------------------------
 // Each runs on the repo's subscription, never on a login with more room; at its limit the decider waits
 // and the others still run on it; with one login and no subscriptions file, nothing changes.
 const preset = (fields) => writeFileSync(QF, JSON.stringify({ ...batchOf(), ...fields }));
@@ -443,7 +443,7 @@ const DECIDER_CLAUDE = join(W, 'stub', 'decider-claude');
 // Written aside and renamed into place, so the caller polling for the file never reads it empty.
 writeFileSync(DECIDER_CLAUDE, `#!/bin/sh\nprintf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${SEEN}.tmp.$$" && mv "${SEEN}.tmp.$$" "${SEEN}"\n`, { mode: 0o755 });
 // In a child with the world's environment, from the repo: the decider's spawn environment (or `none`
-// when it started nothing), epic planning's headless environment, and call-login.mjs's answer for triage.
+// when it started nothing), epic planning's headless environment, and call-login.mjs's answer for shell callers.
 const calling = (env) => {
   rmSync(SEEN, { force: true });
   const js = `
@@ -457,14 +457,14 @@ const calling = (env) => {
     console.log(JSON.stringify({ decider, line: rec.login ?? null, wait: rec.wait ?? null, epic: he === null ? 'none' : he.CLAUDE_CONFIG_DIR ?? 'unset' }));`;
   const r = spawnSync('node', ['--input-type=module', '-e', js], { env, cwd: join(W, 'repo'), encoding: 'utf8' });
   const d = spawnSync('node', [join(BIN, 'call-login.mjs'), 'dir'], { env, cwd: join(W, 'repo'), encoding: 'utf8' });
-  try { return { ...JSON.parse(r.stdout.trim().split('\n').pop()), triage: d.stdout.trim() }; } catch { return { error: `${r.stdout}${r.stderr}` }; }
+  try { return { ...JSON.parse(r.stdout.trim().split('\n').pop()), cli: d.stdout.trim() }; } catch { return { error: `${r.stdout}${r.stderr}` }; }
 };
 
 // AC1 to AC3: the repo's row names c; b, the default, has more room.
 const ROOMY_DEFAULT = [['b', 'default', 10, 10], ['c', 'unused', 90, 90]];
 env = world(ROOMY_DEFAULT, {}, { sub: 'c@example.com' });
 let got = calling(env);
-t('DS-621 AC1 triage and its lane challenge run on the repo\'s subscription c', got.triage, dirOf('c'));
+t('DS-621 AC1 the Claude login CLI selects the repo\'s subscription c', got.cli, dirOf('c'));
 t('DS-621 AC2 the decider runs on c', got.decider, dirOf('c'));
 t('DS-621 AC2 its record names the login', got.line, 'c');
 t('DS-621 AC3 epic planning\'s headless call runs on c', got.epic, dirOf('c'));
@@ -475,7 +475,7 @@ preset({ usage_hold: holdRow() });
 got = calling(env);
 t('DS-621 AC4 no decider starts', got.decider, 'none');
 t('DS-621 AC4 and it says why', got.wait, `the repo's subscription, b, is held on the 5-hour usage limit until ${resetText(RESET)}`);
-t('DS-621 AC5 triage runs on the default, not on c', got.triage, dirOf('b'));
+t('DS-621 AC5 the Claude login CLI selects the default', got.cli, dirOf('b'));
 t('DS-621 AC5 and so does epic planning', got.epic, dirOf('b'));
 // A hold in another of the repo's batches holds the decider too: the subscription is at its limit everywhere.
 env = world(ROOMY_OTHER, {});
@@ -483,7 +483,7 @@ const OTHER = join(dirname(QF), 'batches', 'EPIC-1', 'queue.json');
 mkdirSync(dirname(OTHER), { recursive: true });
 writeFileSync(OTHER, JSON.stringify({ version: 1, batch: 'EPIC-1', tickets: {}, usage_hold: holdRow() }));
 got = calling({ ...env, DESK_REPO_OVERRIDE: 'acme/widgets' });
-t('DS-621 a hold in another batch of the repo holds the decider too', `${got.decider} ${got.triage}`, `none ${dirOf('b')}`);
+t('DS-621 a hold in another batch of the repo holds the decider too', `${got.decider} ${got.cli}`, `none ${dirOf('b')}`);
 rmSync(dirname(OTHER), { recursive: true, force: true });
 // A hold whose reset has passed holds nothing.
 env = world(ROOMY_OTHER, {});
@@ -513,21 +513,21 @@ for (const [own, want] of [['b@example.com', `triaged 0 Y-1 ${dirOf('b')}`], ['o
 env = world(ROOMY_DEFAULT, {});
 preset({ benched: { b: benchRow('b', null) } });
 got = calling(env);
-t('DS-621 a bench left from before moves no call off the subscription', `${got.decider} ${got.triage} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
+t('DS-621 a bench left from before moves no call off the subscription', `${got.decider} ${got.cli} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
 out = pass(env);
 t('a pass clears a bench left from before the upgrade', batchOf().benched ?? null, null);
 // AC6: DESK_SUBSCRIPTION wins over the row.
 env = world(ROOMY_DEFAULT, {});
 got = calling({ ...env, DESK_SUBSCRIPTION: 'c@example.com' });
-t('DS-621 AC6 with DESK_SUBSCRIPTION=c, triage runs on c', got.triage, dirOf('c'));
+t('DS-621 AC6 with DESK_SUBSCRIPTION=c, the Claude login CLI selects c', got.cli, dirOf('c'));
 // The caller already on the subscription: its environment is kept.
 env = world(ROOMY_DEFAULT, {}, { sub: 'c@example.com' });
 got = calling({ ...env, CLAUDE_CONFIG_DIR: dirOf('c') });
-t('DS-621 a caller already on the subscription keeps its environment', `${got.decider} ${got.triage} ${got.epic} ${got.line}`, `${dirOf('c')} keep ${dirOf('c')} null`);
+t('DS-621 a caller already on the subscription keeps its environment', `${got.decider} ${got.cli} ${got.epic} ${got.line}`, `${dirOf('c')} keep ${dirOf('c')} null`);
 // A row naming an account no login here is signed in to: no call runs, and none falls back to the caller's.
 env = world(ROOMY_DEFAULT, {}, { sub: 'nobody@example.com' });
 got = calling(env);
-t('DS-621 an unknown subscription: no decider, no triage, no epic planning', `${got.decider} ${got.triage} ${got.epic}`,
+t('DS-621 an unknown subscription: the decider, Claude login CLI and epic planning refuse', `${got.decider} ${got.cli} ${got.epic}`,
   'none none: the repo\'s subscription, nobody@example.com, is not signed in to any login here none');
 t('DS-621 and the decider says why', got.wait, 'the repo\'s subscription, nobody@example.com, is not signed in to any login here');
 // DS-630 AC2: a ticket a pass from before left waiting to move off login b resumes its own session on b,
@@ -539,40 +539,34 @@ out = pass(env);
 t('DS-630 AC2 the login_move is gone from the queue', `${row('K-1').login_move ?? null} ${row('D-1').login_move ?? null} ${row('D-1').state}`, 'null null done');
 t('DS-630 AC2 it resumes its own session on the login it started on', calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
 t('DS-630 AC2 the report says so', out.includes('K-1: no longer moved off login b: it resumes its own session there'), true);
-// DS-1724: the pass's own model calls (triage and its challenge, the decider, epic planning) never use a
+// DS-1724: the pass's own Claude model calls (the decider, epic planning) never use a
 // non-default Claude login: with a row an older desk stored as `fallback`, the default full, a switch an
 // older pass recorded, or the default held at its limit, they stay on the default and the decider waits.
 const FB = [['b', 'default', 98, 100], ['c', 'fallback', 10, 14]];
-// triage.sh's own call: limitNote, imported (DS-1209 AC3: call-login.mjs has no limit-note subcommand).
-const limitNote = (env2) => spawnSync('node', ['--input-type=module', '-e',
-  `console.log((await import(${JSON.stringify(join(BIN, 'call-login.mjs'))})).limitNote())`],
-{ env: env2, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout.trim();
 env = world(FB, {});
 writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'c@example.com' }, projects: { [join(W, 'repo')]: { hasTrustDialogAccepted: true } } }));
 got = calling(env);
-t('DS-1724 with the default full, triage, the decider and epic planning stay on the default', `${got.triage} ${got.decider} ${got.line} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} b ${dirOf('b')}`);
+t('DS-1724 with the default full, the Claude login CLI, decider and epic planning stay on the default', `${got.cli} ${got.decider} ${got.line} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} b ${dirOf('b')}`);
 preset({ login_fallback: { since: new Date().toISOString(), login: 'c', why: 'at the weekly usage limit', type: 'seven_day', resets_at: RESET, share: false } });
 got = calling(env);
-t('DS-1724 a switch an older pass recorded moves no call', `${got.triage} ${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
+t('DS-1724 a switch an older pass recorded moves no call', `${got.cli} ${got.decider} ${got.epic}`, `${dirOf('b')} ${dirOf('b')} ${dirOf('b')}`);
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 14]], {});
 preset({ usage_hold: holdRow(RESET, 'b') });
 got = calling(env);
-t('DS-1724 with the default held at its limit the calls stay on it, and the decider waits', `${got.triage} ${got.epic} ${got.decider} ${got.wait}`,
+t('DS-1724 with the default held at its limit the calls stay on it, and the decider waits', `${got.cli} ${got.epic} ${got.decider} ${got.wait}`,
   `${dirOf('b')} ${dirOf('b')} none the repo's subscription, b, is held on the 5-hour usage limit until ${resetText(RESET)}`);
-// A call stopped at a limit names the login it ran on, and no other.
-t('DS-1724 a limit on the default names only the login it ran on', limitNote({ ...env, CLAUDE_CONFIG_DIR: dirOf('b') }), 'on login b');
 // AC7 to AC9: one login and no subscriptions file, from a caller on ~/.claude and on a folder of its own.
 env = world(null, {});
 got = calling(env);
-t('DS-621 AC7 triage runs on the caller\'s own login', got.triage, 'keep');
+t('DS-621 AC7 the Claude login CLI keeps the caller\'s own login', got.cli, 'keep');
 t('DS-621 AC8 the decider runs on the caller\'s own login', `${got.decider} ${got.line}`, 'unset null');
 t('DS-621 AC9 epic planning runs on the caller\'s own login', got.epic, 'unset');
 mkdirSync(join(T, 'own'), { recursive: true });
 got = calling({ ...env, CLAUDE_CONFIG_DIR: join(T, 'own') });
-t('DS-621 AC7 to AC9 a caller under its own config folder stays on it', `${got.decider} ${got.triage} ${got.epic}`, `${join(T, 'own')} keep ${join(T, 'own')}`);
+t('DS-621 AC7 to AC9 a caller under its own config folder stays on it', `${got.decider} ${got.cli} ${got.epic}`, `${join(T, 'own')} keep ${join(T, 'own')}`);
 env = world([['default', 'default', 50, 50]], {});
 got = calling(env);
-t('DS-621 one login in a subscriptions file: every call runs as today', `${got.decider} ${got.triage} ${got.epic}`, 'unset keep unset');
+t('DS-621 one login in a subscriptions file: every call runs as today', `${got.decider} ${got.cli} ${got.epic}`, 'unset keep unset');
 
 // DS-783 AC5: a blind audit whose preflight the repo's subscription refuses at its limit holds the batch,
 // and the hold the pass saves names it: no ticket spawns, so the audit's is the pass's only preflight.
