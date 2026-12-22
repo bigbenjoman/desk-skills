@@ -136,6 +136,19 @@ describe('the title bar, sidebar and status bar', () => {
     expect(within(nav()).getByText('ai-agents').parentElement.textContent).toBe('ai-agents◆ 30● 3');
   });
 
+  it('DS-1851 AC3 a repo\'s batches keep their order too when a changed count ranks them another way, a new batch last', async () => {
+    const s = await open();
+    const under = () => [...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"] button, [data-under="bigbenjoman__desk-skills"] > div')].map((e) => e.textContent);
+    const batch = (key, needs_you = 0) => ({ id: `bigbenjoman__desk-skills:${key}`, name: `desk-skills:${key}`, running: 0, needs_you });
+    const send = (batches) => s.send('snapshot', { ...fixture(), repos: fixture().repos.map((r) => (r.name === 'desk-skills' ? { ...r, batches } : r)) });
+    send([batch('DS-631'), batch('DS-700', 2), batch('DS-701', 1)]);
+    expect(under()).toEqual(['DS-631', 'DS-700◆ 2', 'DS-701◆ 1']);
+    const rows = [...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"]')];
+    send([batch('DS-702', 9), batch('DS-701', 5), batch('DS-700', 2), batch('DS-631')]);
+    expect(under()).toEqual(['DS-631', 'DS-700◆ 2', 'DS-701◆ 5', 'DS-702◆ 9']);
+    expect([...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"]')].slice(0, 3)).toEqual(rows);
+  });
+
   it('DS-1851 AC3 in the rail too: a badge, the usage figure and the running count are each drawn afresh', () => {
     const usage = (pct) => ({ claude: [{ name: 'a', email: 'a@studia.example', label: 'a', is_default: true, off: false, pinned: [], reading: { at: Date.now(), five_hour: { pct, resets_at: Date.now() + 1e7 }, seven_day: null }, limit: null }], codex: [],
       default_email: 'a@studia.example', repos: [{ slug: 'x', name: 'x', source: 'default', known: true, email: 'a@studia.example', on: 'a', workers: 1, ready: 0 }], waiting: [] });

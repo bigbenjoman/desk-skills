@@ -45,8 +45,10 @@ function LimitCell({ s, k, now }) {
 }
 
 // A menu laid under its button, or over it where there is more room above: fixed to the window, so a
-// table's own scroll box never cuts it off. Escape, a click elsewhere, a scroll or a resize closes it.
-// `onOpen` runs each time it opens. A `wide` one's button fills the room it is given.
+// table's own scroll box never cuts it off, and never past the window's edge: its text wraps, whatever the
+// cell it sits in does. Escape, a click elsewhere, a scroll or a resize closes it. `onOpen` runs each time
+// it opens. A `wide` one's button fills the room it is given.
+const MENU_MAX = 420;
 function Menu({ label, button, children, align = 'left', wide = false, onOpen }) {
   const [at, setAt] = useState(null);
   const box = useRef(null);
@@ -69,7 +71,8 @@ function Menu({ label, button, children, align = 'left', wide = false, onOpen })
     const up = r.top > window.innerHeight - r.bottom;
     onOpen?.();
     setAt({
-      ...(align === 'right' ? { right: window.innerWidth - r.right } : { left: r.left }),
+      ...(align === 'right' ? { right: window.innerWidth - r.right, maxWidth: Math.min(MENU_MAX, r.right - 12) }
+        : { left: r.left, maxWidth: Math.min(MENU_MAX, window.innerWidth - r.left - 12) }),
       ...(up ? { bottom: window.innerHeight - r.top + 4, maxHeight: r.top - 12 } : { top: r.bottom + 4, maxHeight: window.innerHeight - r.bottom - 12 }),
     });
   };
@@ -79,7 +82,7 @@ function Menu({ label, button, children, align = 'left', wide = false, onOpen })
         className={`${wide ? 'flex w-full min-w-0' : 'inline-flex'} items-center rounded-md border border-transparent focus-visible:outline-2`}>{button}</button>
       {at && (
         <div role="menu" aria-label={label} onClick={() => setAt(null)} style={at}
-          className="fixed z-20 flex min-w-[260px] flex-col overflow-y-auto rounded-lg border border-border bg-popover py-1 text-left text-[13px] shadow-lg">
+          className="fixed z-20 flex min-w-[260px] flex-col overflow-y-auto rounded-lg border border-border bg-popover py-1 text-left text-[13px] wrap-anywhere whitespace-normal shadow-lg">
           {children}
         </div>
       )}

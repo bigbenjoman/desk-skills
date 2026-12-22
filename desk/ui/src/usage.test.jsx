@@ -693,6 +693,16 @@ describe("a Go subscription's model", () => {
     const menu = await openModels();
     expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read Try again");
     expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
+    // However long the reason, it wraps inside the window, though the cell the menu sits in cuts its own text.
+    expect(menu.className).toMatch(/\bwhitespace-normal\b/);
+    expect(menu.style.maxWidth).toBe('420px');
+  });
+
+  it("DS-1851 a menu near the window's edge is no wider than the room beside it", async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    vi.spyOn(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus model' }), 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 128, left: window.innerWidth - 312, right: window.innerWidth - 200 });
+    expect((await openModels()).style.maxWidth).toBe('300px');
   });
 });
 

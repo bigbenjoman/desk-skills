@@ -293,8 +293,8 @@ function Counts({ running, needs }) {
 }
 
 // `rows` in the order the window already shows them (`was`, the ids drawn last), new ones after them. The
-// server lists repos by newest pass, then by what needs you, so a changed count would otherwise move the
-// rows; each window starts from the server's own order.
+// server lists repos, and each repo's batches, by newest pass, then by what needs you, so a changed count
+// would otherwise move the rows; each window starts from the server's own order.
 function keptOrder(rows, was) {
   const at = new Map(was.map((id, i) => [id, i]));
   const place = (r) => at.get(r.id) ?? was.length;
@@ -306,6 +306,8 @@ function useKeptOrder(rows) {
   useEffect(() => { was.current = out.map((r) => r.id); });
   return out;
 }
+// The same for a list drawn once per repo: `children` draws the rows it is given.
+const KeptOrder = ({ rows, children }) => children(useKeptOrder(rows));
 
 // The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.
 const FOLDED_KEY = 'desk.sidebar-folded';
@@ -463,9 +465,9 @@ function Sidebar({ snapshot, sized, path, routes, go, reach, folds, nav: { scree
             <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={on} fold={fold}>
               {fold && (
                 <ul id={fold.controls} hidden={shut} className={shut ? undefined : 'relative flex flex-col gap-px before:absolute before:top-0.5 before:bottom-0.5 before:left-3 before:w-px before:bg-border'}>
-                  {batches.map((b) => (
+                  <KeptOrder rows={batches}>{(shown) => shown.map((b) => (
                     <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={atBatch(path, r, b)} />
-                  ))}
+                  ))}</KeptOrder>
                 </ul>
               )}
             </RepoRow>

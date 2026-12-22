@@ -318,10 +318,11 @@ function Tile({ w, log, now, open, get, held, stopped }) {
     <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={paused ? '' : undefined}
       className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
       <div className="flex items-center gap-2">
-        {/* The running and paused marks take the same width, so a pause leaves the key where it is. */}
-        {held ? <span className="text-needs" aria-label="held">◆ held</span>
-          : paused ? <span className="flex w-3 shrink-0 justify-center text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
-            : <span className="flex w-3 shrink-0 justify-center text-run" aria-label="running">●</span>}
+        {/* The running and paused marks take the same width, so a pause leaves the key where it is, and each is drawn
+            afresh, as they differ in height. */}
+        {held ? <span key="held" className="text-needs" aria-label="held">◆ held</span>
+          : paused ? <span key="paused" className="flex w-3 shrink-0 justify-center text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
+            : <span key="running" className="flex w-3 shrink-0 justify-center text-run" aria-label="running">●</span>}
         <span className="shrink-0 font-mono font-semibold">{w.key}</span>
         <span className="max-w-[40%] shrink-0 truncate text-[12.5px] text-muted-fg" title={w.repo}>{w.repo}</span>
         {/* The stage ends the line and is cut where there is no room, so a longer or shorter one moves nothing. */}

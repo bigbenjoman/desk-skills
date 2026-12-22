@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
 import { Settings, sectionOf } from './settings.jsx';
+import { readAgain } from './resources.js';
 import { ROUTES } from './routes.js';
 import { useKept } from './kept.js';
 
@@ -47,13 +48,29 @@ describe('the repo list while it is read', () => {
     const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
     render(<Harness path="/settings/install" get={get} snapshot={SNAP} />);
     const nav = screen.getByRole('navigation', { name: 'Settings' });
-    const install = within(nav).getByRole('button', { name: /Desk install/ });
     expect(held()).toHaveLength(3);
+    // The list can name a repo the snapshot does not, so what sits under it waits for the list itself.
+    expect(within(nav).queryByRole('button', { name: /Desk install/ })).toBeNull();
     expect([...held()].every((li) => li.parentElement === within(nav).getByRole('list', { name: 'Repos' }))).toBe(true);
     await act(async () => { answer(); });
     await within(nav).findByRole('button', { name: 'studia-web' });
     expect(held()).toHaveLength(0);
-    expect(within(nav).getByRole('button', { name: /Desk install/ })).toBe(install);
+    expect(within(nav).getByRole('button', { name: /Desk install/ })).toBeTruthy();
+  });
+
+  it('DS-1851 AC2: what sits under the repos is drawn afresh, never moved, when a failed read is tried again and finds some', async () => {
+    let ok = false;
+    const { '/api/settings/repos': list, ...rest } = TABLE;
+    const get = vi.fn((url) => (url !== '/api/settings/repos' ? serve(rest)(url) : ok ? json(list) : json({ error: { message: 'no' } }, 500)));
+    render(<Harness path="/settings/notifications" get={get} snapshot={SNAP} />);
+    const install = await screen.findByRole('button', { name: /Desk install/ });
+    const sender = screen.getByRole('region', { name: 'Who sends notifications' });
+    ok = true;
+    await act(async () => { await readAgain('/api/settings/repos'); });
+    await screen.findByRole('switch', { name: 'Mute studia-web' });
+    expect([install.isConnected, sender.isConnected]).toEqual([false, false]);
+    expect(screen.getByRole('button', { name: /Desk install/ })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Who sends notifications' })).toBeTruthy();
   });
 
   it('Mute a repo holds a row for each of them too, and never says no repo is set up before the list is read', async () => {
@@ -64,6 +81,7 @@ describe('the repo list while it is read', () => {
     const mute = within(screen.getByRole('region', { name: 'Mute a repo' }));
     expect(document.querySelectorAll('[data-mute-held]')).toHaveLength(3);
     expect(mute.queryByText(/No repo is set up/)).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Who sends notifications' })).toBeNull();
     await act(async () => { answer(); });
     await mute.findByRole('switch', { name: 'Mute studia-web' });
     expect(document.querySelectorAll('[data-mute-held]')).toHaveLength(0);
