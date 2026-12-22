@@ -1,9 +1,9 @@
 // suite: post-merge watch bulk reads (deployments with their statuses, and push runs, a page a gh call)
 // layer: L2
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { postMergeScan, readPostMerge, ghRunsBulk, ghLatest, SCAN_BUDGET_MS, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
+import { postMergeScan, readPostMerge, ghRunsBulk, ghLatest, FILE, SCAN_BUDGET_MS, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
 import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
 import { graphqlDeploys } from './lib/gh_deploys.mjs';
 import { scratch } from './scratch.mjs';
@@ -208,6 +208,19 @@ const scanWith = (name, gh, opts = {}) => {
   t('and every merge has its production and staging time', r.written.filter((w) => w.kind === 'shipped').length, 2 * N);
   t('and the merges the list reached have their runs read', r.scan.runs_done.includes(`T-12#12@${sha(12)}`), true);
   t('AC5 and the ones it did not are unread, not closed', `${/#105 at [0-9a-f]{12}: push runs not read back to its merge \(the scan reached its time budget\)/.test(r.scan.why)} ${r.scan.runs_done.some((k) => k.startsWith('T-105#'))}`, 'true false');
+}
+{
+  // The merges an earlier scan closed come first, and their deployments take over half the budget to
+  // list: the run list, started after them, still has half of what is left.
+  const state = join(tmp, 'late-list');
+  mkdirSync(state, { recursive: true });
+  const done = Array.from({ length: N - 11 }, (_, k) => `T-${k + 12}#${k + 12}@${sha(k + 12)}`);
+  writeFileSync(join(state, FILE), `${JSON.stringify({ kind: 'scan', at: iso(NOW - 2 * SCAN_EVERY_MS), complete: true, runs_done: done })}\n`);
+  const oldestFirst = { tickets: Object.fromEntries(Object.entries(queue.tickets).reverse()) };
+  const filler = Array.from({ length: 6000 }, (_, k) => run(70_000 + k, sha(800_000 + k), NOW - k * 189_000, 'success'));
+  let at = NOW, pages = 0;
+  const r = scanWith('late-list', ghOf({ all: [...runs, ...filler], onCall: (kind) => { at += kind === 'runs' ? 7_000 : 40_000; if (kind === 'runs') pages++; } }), { clock: () => at, queue: oldestFirst });
+  t('a run list started after half the budget went on deployments is still read back to its merges', `${r.scan.complete} ${pages > 1} ${at - NOW <= SCAN_BUDGET_MS}`, 'true true true');
 }
 {
   // GitHub counts more runs than a short page lists: the list is not taken as read whole.

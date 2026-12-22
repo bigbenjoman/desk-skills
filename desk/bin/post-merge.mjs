@@ -296,12 +296,13 @@ function scan({ state, queue, have, at, now, append, log, runs, latest = () => n
     // A reworked ticket's first merge can be months back: its runs are read on their own, so the list of
     // the rest never reaches back past the watch.
     const listFrom = now - (WATCH_DAYS + 1) * DAY_MS;
-    // The run list is one read inside the first merge's: it takes no more than half the time left, so a
-    // long one still leaves the deployments, and the merges it did reach, their share of the scan.
-    const listStop = (clock() + stopAt) / 2;
+    // The run list is one read, inside the first merge's that needs its runs: it takes no more than half
+    // the time left once it is under way, so a long one still leaves the deployments, and the merges it
+    // did reach, their share of the scan.
+    let listStop = null;
     const ask = { wanted: merges.flatMap((m, i) => (lands[i]?.sha && Date.parse(lands[i].at) >= listFrom && !runsDone.has(runsKey({ ...m, sha: lands[i].sha }))
       ? [{ sha: lands[i].sha, at: lands[i].at }] : [])),
-      over: () => clock() >= listStop };
+      over: () => clock() >= (listStop ??= (clock() + stopAt) / 2) };
     merges.forEach((m, i) => {
       if (clock() >= stopAt) { left.push(m); return; }
       if (lands[i] !== undefined) {
