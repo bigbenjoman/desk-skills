@@ -31,7 +31,7 @@ export const PASS_HOLDS = [
   [/^memory: \S+ available, under the \S+ spawn gate|^a local start was refused its memory share/, 'the memory budget'],
 ];
 
-const holdIn = (words) => PASS_HOLDS.find(([re]) => re.test(words))?.[1] ?? null;
+const holdIn = (words) => /^(the [A-Z][a-z]+ (?:weekly|5-hour) limit)(?:.*holds every spawn and resume| was met this pass)/.exec(words)?.[1] ?? PASS_HOLDS.find(([re]) => re.test(words))?.[1] ?? null;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The hold one line of a pass's report puts on ticket `key`, by name, else null.

@@ -184,6 +184,9 @@ say('reply', result("You've hit your weekly limit", { api_error_status: 429 }));
 rmSync(record);
 r = preflight();
 t('AC3 a preflight at the usage limit says so and records nothing', [/^\[preflight\] usage-limit/m.test(r.out), existsSync(record)], [true, false]);
+say('reply', JSON.stringify({ type: 'assistant', is_api_error_message: true, api_error_params: { limit_kind: 'model', limit_model: 'Opus' } }) + '\n' + result('You have hit your weekly limit', { api_error_status: 429 }));
+r = preflight();
+t('DS-1856 a streamed preflight retains the model cap absent from its result', [/limit-json: .*seven_day_opus/.test(r.out), r.calls[0].includes('--verbose --output-format stream-json')], [true, true]);
 say('reply', result(GOOD));
 t('AC3 the spawn after the limit runs', ran(preflight()), RAN);
 

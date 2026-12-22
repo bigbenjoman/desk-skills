@@ -327,7 +327,7 @@ export function* decideAdvance(s) {
   for (const l of usage.limits.filter((x) => x.resumed)) {
     yield { type: 'note', line: `- [${t.key}] resumed after ${limitName(l.type)}${l.resetsAt != null ? ` (reset at ${resetText(l.resetsAt)})` : ''}` };
   }
-  const pausedOnLimit = pausedOn(limit, s.now);
+  const pausedOnLimit = t.resume_limits !== usage.limits.length && pausedOn(limit, s.now);
   // Kept by the usage-limit step only while the ticket is still running once every ticket has had its turn.
   // Waiting for a reset is not a stall either: the progress clock starts again once the hold lifts.
   const unpaused = !pausedOnLimit && !!t.usage_paused;

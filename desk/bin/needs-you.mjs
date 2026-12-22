@@ -621,6 +621,7 @@ import {
   readUploadQueue,
   waitingPrs,
 } from './upload-queue.mjs';
+import { limitName } from './usage-limit.mjs';
 import {
   DEAD_ROOTS_ROW,
   breakOf,
@@ -4233,7 +4234,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (item.kind === 'usage') {
       const k = putOffKey(r, x.t, item);
       dismissPutOff({ r, t: x.t, putOffKey: k, putOffDir: r.stateDir }, now);
-      return say(true, 'noted: the batch carries on by itself once the usage limit lifts, and this hold is not shown again; a new hold is.');
+      return say(true, `noted: the batch carries on by itself once ${limitName(r.q?.usage_hold?.type)} lifts, and this hold is not shown again; a new hold is.`);
     }
     if (item.kind === 'base-sync') return say(true, 'noted: the next pass reads the base again, and spawns once it is current.');
     if (item.kind === 'base-fix-start') return say(true, 'noted: the next pass syncs the base again, and drops this item once it is current.');

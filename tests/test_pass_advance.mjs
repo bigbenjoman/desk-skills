@@ -786,6 +786,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   log.raw = Buffer.from(log.text);
   const as = advance(snap(ticket('U-1', { log_bytes: log.raw.length, idle_passes: 4 }), log, { sessions: [{ sessionId: 'sid-U-1', pid: 3 }] }));
   t('a worker at the limit is held, and its quiet passes are not a stall', j([as.find((a) => a.type === 'hold')?.limit, sets(as)]), j([{ kind: 'limit', type: 'five_hour', resetsAt: reset, resumed: false }, ['idle_passes=0']]));
+  const switched = advance(snap(ticket('U-1', { log_bytes: log.raw.length, idle_passes: 4, resume_limits: 1 }), log, { sessions: [{ sessionId: 'sid-U-1', pid: 3 }] }));
+  t('DS-1856 a resumed worker with only the old cap in its log keeps its stall clock', switched.some((a) => a.type === 'hold') || sets(switched).includes('idle_passes=0'), false);
   const exited = advance(snap(ticket('U-2', { log_bytes: log.raw.length }), { ...log, path: '/state/logs/U-2.log' }), { lifted: true });
   t('one that exited at the limit, once it lifts, is queued to resume in its own session', sets(exited).includes('resume=usage'), true);
   t('and until it lifts nothing moves it', j(finishes(advance(snap(ticket('U-3', { log_bytes: log.raw.length }), log))).map((a) => a.type)), '["worker-head"]');

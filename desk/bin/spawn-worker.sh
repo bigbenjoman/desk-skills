@@ -457,7 +457,7 @@ $CHECKS" ;;
       "${ADD_DIRS[@]}" \
       ${CHECK_MODEL_ARGS[@]+"${CHECK_MODEL_ARGS[@]}"} \
       ${CALL_EFFORT_ARGS[@]+"${CALL_EFFORT_ARGS[@]}"} \
-      --max-budget-usd 2 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
+      --max-budget-usd 2 --verbose --output-format stream-json 2>&1 < /dev/null | tr -d '\r') || true
     # The call as the bench replays it (preflight-record.mjs), taken before any check tidies its files.
     # A record that cannot be written never stops the spawn.
     REC_ARGS=()

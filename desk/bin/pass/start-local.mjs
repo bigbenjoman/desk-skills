@@ -9,7 +9,6 @@ import {
   ticketDbs,
 } from '../batch-state.mjs';
 import { isEndpointModel } from '../bench-gate.mjs';
-import { safeWorkerModel } from '../worker-model.mjs';
 import {
   ANSWER_HEAD,
   BRIEF_CUT,
@@ -67,7 +66,9 @@ import {
   refreshTicket,
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
+import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { safeWorkerModel } from '../worker-model.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -110,7 +111,7 @@ export async function resumeKilled(ctx, t) {
   const boot = t.resume === 'reboot' ? rebootReady(t).why : null;
   if (boot) t = { ...t, resume_why: boot };
   const n = (t.resumes ?? 0) + (usage || maint || boot || budget ? 0 : 1);
-  const ended = usage ? 'exited at the usage limit' : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
+  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
     : budget ? 'stopped at the per-worker budget' : 'killed before it finished';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   const fail = (why) => {
@@ -202,7 +203,7 @@ export async function resumeKilled(ctx, t) {
   // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
   // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
   const logBytes = existsSync(log) ? statSync(log).size : 0;
-  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
+  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', 'usage_paused=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
   'no worker was resumed; it waits to resume on the next pass')) !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
@@ -218,7 +219,7 @@ export async function resumeKilled(ctx, t) {
   // Its prompt told it of the refresh's Decisions entry, so a handoff before the next review does not
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
-  report.spawned.push(`${t.key} resumed ${usage ? 'after the usage limit lifted' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
+  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
     : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);

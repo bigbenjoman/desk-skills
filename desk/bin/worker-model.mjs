@@ -1,7 +1,10 @@
 // Workers stay on their login. A model cap walks the fixed family order, with Fable excluded.
 import { limitModel, limitName, usageLimit } from './usage-limit.mjs';
 import { endProcs, processRows, workerProcs } from './worker-stop.mjs';
-import { readFileSync } from 'node:fs';
+import {
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const modelFamily = (model) => /(?:^|[-/])(fable|opus|sonnet)(?:$|[-[.:])/i.exec(model ?? '')?.[1].toLowerCase() ?? null;
@@ -38,7 +41,7 @@ export function resumeOnModel(ctx, t, model, limit, { rows = processRows, end = 
   return true;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const limit = usageLimit(readFileSync(0, 'utf8')).last;
   console.log(JSON.stringify(limit?.kind === 'limit' ? limit : null));
 }

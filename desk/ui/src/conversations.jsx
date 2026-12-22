@@ -33,7 +33,11 @@ export function repoSubscription(snapshot, slug) {
 // A subscription's 7-day use as the sheet writes it, 100 while a limit holds it, or null unread.
 const weekPct = (s) => (s?.limit ? 100 : s?.reading?.seven_day?.pct ?? null);
 // A limit whose window desk could not tell (type `unknown`) names no window and no share.
-const usedText = (s) => (s?.limit ? (WINDOW_SHORT[s.limit.type] ? `${WINDOW_SHORT[s.limit.type]} 100%` : 'window not known')
+const modelLimitText = (type) => {
+  const m = /^(five_hour|seven_day)_([a-z]+)$/.exec(type ?? '');
+  return m ? `${m[2][0].toUpperCase()}${m[2].slice(1)} ${m[1] === 'seven_day' ? 'weekly' : '5-hour'} limit` : null;
+};
+const usedText = (s) => (s?.limit ? (WINDOW_SHORT[s.limit.type] ? `${WINDOW_SHORT[s.limit.type]} 100%` : modelLimitText(s.limit.type) ?? 'window not known')
   : weekPct(s) == null ? '7d not read' : `7d ${weekPct(s)}%`);
 
 // The subscriptions the at-limit sheet offers, recommended first: each not off, not at a limit of its
