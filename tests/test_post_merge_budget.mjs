@@ -4,9 +4,11 @@ import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { postMergeScan, readPostMerge, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
+import { postMergeScan, postMergeDue, readPostMerge, SCAN_EVERY_MS, SCAN_RETRY_MS, SCAN_MIN_MS } from '../desk/bin/post-merge.mjs';
 import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
 import { graphqlDeploys } from './lib/gh_deploys.mjs';
+import { postMergeStep } from '../desk/bin/pass/repo-watches.mjs';
+import { softGate, deferredLine } from '../desk/bin/pass/soft-deadline.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -64,12 +66,59 @@ const s1 = join(tmp, 'resume');
 const a = readsOf(s1, fake());
 t('AC1 a scan stops at its budget', a.asked.length, 5);
 t('AC4 the scan record names the merges left', a.scan.left?.length, N - 5);
-t('AC2 the next scan is due a day later, not sooner', readsOf(s1, fake(), { now: NOW + SCAN_EVERY_MS - 1 }).ran, false);
-const b = readsOf(s1, fake(), { now: NOW + SCAN_EVERY_MS });
-t('AC4 the next scan starts from the merges the last one did not read', b.asked.some((s) => a.asked.includes(s)), false);
-let state = s1, at = NOW + SCAN_EVERY_MS, seen = new Set([...a.asked, ...b.asked]), scansRun = 2;
-while (seen.size < N && scansRun < 20) { at += SCAN_EVERY_MS; scansRun++; for (const s of readsOf(state, fake(), { now: at }).asked) seen.add(s); }
-t('AC4 every merge is read within a few scans', `${seen.size} ${scansRun}`, `${N} 12`);
+t('DS-1849 AC2 a scan cut short is not due again within the hour', `${postMergeDue({ state: s1, queue, now: NOW + SCAN_RETRY_MS - 1 })} ${readsOf(s1, fake(), { now: NOW + SCAN_RETRY_MS - 1 }).ran}`, 'false false');
+t('DS-1849 AC1 and is due an hour after it', postMergeDue({ state: s1, queue, now: NOW + SCAN_RETRY_MS }), true);
+const b = readsOf(s1, fake(), { now: NOW + SCAN_RETRY_MS });
+t('DS-1849 AC1 the scan an hour later runs, from the merges the last one did not read', `${b.ran} ${b.asked.length} ${b.asked.some((s) => a.asked.includes(s))}`, 'true 5 false');
+let state = s1, at = NOW + SCAN_RETRY_MS, seen = new Set([...a.asked, ...b.asked]), scansRun = 2;
+while (seen.size < N && scansRun < 20) { at += SCAN_RETRY_MS; scansRun++; for (const s of readsOf(state, fake(), { now: at }).asked) seen.add(s); }
+t('AC4 every merge is read within a few scans, an hour apart', `${seen.size} ${scansRun}`, `${N} 12`);
+
+// A scan that completes puts the next a day off, whether or not the one before it was cut short.
+{
+  const one = { tickets: { 'T-C': { merged_at: iso(NOW - 2 * H), pr_status: { pr: 30, merge_commit: sha(30) } } } };
+  const st = join(tmp, 'complete');
+  const scanAt = (now) => postMergeScan({ state: st, queue: one, log: () => [{ sha: sha(30), at: iso(NOW - 2 * H), subject: 'c (#30)', first: true }], runs: () => [], now }).ran;
+  t('DS-1849 AC4 a scan that completes is not run again within a day',
+    [scanAt(NOW), scanAt(NOW + SCAN_RETRY_MS), postMergeDue({ state: st, queue: one, now: NOW + SCAN_RETRY_MS }), scanAt(NOW + SCAN_EVERY_MS - 1)].join(), 'true,false,false,false');
+  t('DS-1849 AC4 and is run a day after it', scanAt(NOW + SCAN_EVERY_MS), true);
+  // Two merges and a budget of one read: the first scan leaves one, and the scan an hour later reads it.
+  const two = { tickets: { ...one.tickets, 'T-D': { merged_at: iso(NOW - 3 * H), pr_status: { pr: 31, merge_commit: sha(31) } } } };
+  const log = () => [{ sha: sha(30), at: iso(NOW - 2 * H), subject: 'c (#30)', first: true }, { sha: sha(31), at: iso(NOW - 3 * H), subject: 'd (#31)', first: true }];
+  const s2 = join(tmp, 'retried');
+  const scan2 = (now, readMs = 0) => { const c = fake(); return postMergeScan({ state: s2, queue: two, log, runs: () => { c.tick(readMs); return []; }, clock: c.clock, budgetMs: 60_000, now }).ran; };
+  const last = () => readPostMerge(s2).filter((x) => x.kind === 'scan').at(-1);
+  scan2(NOW, 60_000);
+  t('DS-1849 AC1 a scan cut short names the merge it left', last().left?.length, 1);
+  scan2(NOW + SCAN_RETRY_MS);
+  t('DS-1849 AC1 the scan an hour later reads it and completes', `${last().complete} ${last().left?.length ?? 0}`, 'true 0');
+  t('DS-1849 AC4 and the next is a day after that one', [scan2(NOW + 2 * SCAN_RETRY_MS), scan2(NOW + SCAN_RETRY_MS + SCAN_EVERY_MS - 1), scan2(NOW + SCAN_RETRY_MS + SCAN_EVERY_MS)].join(), 'false,false,true');
+}
+
+// AC3: a scan due with less than two minutes before the pass's soft deadline is not started.
+{
+  const deadline = NOW + 10 * 60_000;
+  const step = (st, at) => {
+    const said = [];
+    let started = 0;
+    const soft = softGate({ deadline, now: () => at, say: (l) => said.push(l) });
+    postMergeStep({ state: st, queue, soft, now: at,
+      watch: (o) => { started++; return postMergeScan({ state: o.state, queue: o.queue, log: () => commits, runs: () => [], deadline: o.deadline, clock: () => at, now: at }).line; } });
+    return { said, started, deferred: soft.deferred.length, scans: readPostMerge(st).filter((x) => x.kind === 'scan').length, due: postMergeDue({ state: st, queue, now: at }) };
+  };
+  const st = join(tmp, 'margin');
+  const near = step(st, deadline - SCAN_MIN_MS + 1);
+  t('DS-1849 AC3 a scan due with under two minutes before the soft deadline is not started', `${near.started} ${near.scans}`, '0 0');
+  t('DS-1849 AC3 the pass says its deferred line, and records the deferral', `${near.said.join('|')} ${near.deferred}`,
+    `${deferredLine('the post-merge watch: its scan needs two minutes before the soft deadline and stays due')} 1`);
+  t('DS-1849 AC3 and the scan stays due', near.due, true);
+  const past = step(st, deadline);
+  t('a scan due past the soft deadline is deferred as before', `${past.started} ${past.said.join('|')} ${past.due}`, `0 ${deferredLine('the post-merge watch: its scan stays due')} true`);
+  const room = step(st, deadline - SCAN_MIN_MS);
+  t('DS-1849 AC3 with two minutes left the scan starts, and nothing is deferred', `${room.started} ${room.scans > 0} ${room.said.length} ${room.due}`, '1 true 0 false');
+  const notDue = step(st, deadline - 1);
+  t('a scan not due defers nothing', `${notDue.said.length} ${notDue.deferred}`, '0 0');
+}
 
 // A scan whose pass ends past its soft deadline: the deadline is the budget's end.
 const d = readsOf(join(tmp, 'deadline'), fake(), { deadline: NOW + 2 * 60_000 });
@@ -88,6 +137,8 @@ import { postMergeScan } from ${JSON.stringify(fileURLToPath(new URL('../desk/bi
 postMergeScan({ state: ${JSON.stringify(killed)}, queue: ${JSON.stringify(queue)}, log: () => ${JSON.stringify(commits)}, runs: () => { process.kill(process.pid, 'SIGKILL'); }, now: ${NOW} });
 `], { encoding: 'utf8' });
 t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} ${readPostMerge(killed).filter((r) => r.kind === 'scan').map((r) => r.complete).join()}`, 'SIGKILL false');
+t('a scan killed or stopped by an error names no merge left, so the next is still a day off',
+  [killed, thrown].map((st) => `${postMergeDue({ state: st, queue, now: NOW + SCAN_EVERY_MS - 1 })} ${postMergeDue({ state: st, queue, now: NOW + SCAN_EVERY_MS })}`).join(), 'false true,false true');
 
 // AC3: a merge already recorded as shipped is not walked back through its deployments again; only the
 // newest successful one is checked, which every merge shares.

@@ -15,7 +15,8 @@
 //       A scan writes one, incomplete, as it starts, so a pass killed mid-scan still puts the next a day
 //       off, and another when it ends. A scan stops at SCAN_BUDGET_MS, or the pass's deadline if sooner;
 //       `left` names the merges it did not reach (ticket#pr), which the next scan reads first, and
-//       `partial` those of them it stopped part-way through, which the next scan reads last.
+//       `partial` those of them it stopped part-way through, which the next scan reads last. After a
+//       line naming merges `left`, the next scan is due SCAN_RETRY_MS on, not a day.
 //       `runs_done` names the merges whose runs it read once their RED_HOURS had passed (ticket#pr@sha):
 //       no later scan reads them again
 // A scan that could not read a source says so on its scan line and records nothing from that source.
@@ -41,6 +42,12 @@ export const FILE = 'post-merge.jsonl';
 export const WATCH_DAYS = 14;
 export const RED_HOURS = 24;
 export const SCAN_EVERY_MS = 86_400_000;
+// A scan that stopped at its budget with merges left is due again this long after, so the merges it
+// did not reach are read within hours while a slow scan still runs in at most one pass an hour.
+export const SCAN_RETRY_MS = 3_600_000;
+// A scan is not started with less than this before the pass's soft deadline (pass/repo-watches.mjs):
+// one cut short at once would read next to nothing and still count as the hour's scan.
+export const SCAN_MIN_MS = 2 * 60_000;
 // A scan's reads stop after this, well inside the pass's own limit (supervisor.mjs PASS_TIMEOUT_MS).
 export const SCAN_BUDGET_MS = 5 * 60_000;
 // A run created inside a merge's RED_HOURS can still be going this much later.
@@ -198,7 +205,13 @@ export function findRecords({ merges, commits, runs, at }) {
   return found;
 }
 
-const lastScan = (have) => Math.max(-Infinity, ...have.filter((r) => r.kind === 'scan').map((r) => Date.parse(r.at)).filter(Number.isFinite));
+// When the next scan is due (epoch ms; -Infinity with no scan yet): SCAN_EVERY_MS after the newest scan
+// line, or SCAN_RETRY_MS after it where that line names merges `left`. A scan's started line and one
+// stopped by an error name none, so a pass killed mid-scan, or a scan that throws, still waits the day.
+const nextScan = (have) => {
+  const last = have.filter((r) => r.kind === 'scan' && Number.isFinite(Date.parse(r.at))).reduce((a, r) => (a && Date.parse(a.at) > Date.parse(r.at) ? a : r), null);
+  return last ? Date.parse(last.at) + (Array.isArray(last.left) && last.left.length ? SCAN_RETRY_MS : SCAN_EVERY_MS) : -Infinity;
+};
 // A merge a day older than the watch is still read, so a scan a day late misses nothing in it.
 // A batch child's code reaches the default branch with its promotion, so its watch runs from that merge:
 // the one that carried its current PR, once reworked. Any other runs from its current PR's own merge, as
@@ -216,7 +229,7 @@ const watched = (queue, now) => mergedTickets(queue).filter((m) => now - Date.pa
 // which would otherwise run none, so the watch lasts its WATCH_DAYS after the batch's last merge. A
 // Done move the merge driver held (pass/done-when.mjs) counts too: only a pass makes it.
 export function postMergeDue({ state, queue, now = Date.now() }) {
-  return now - lastScan(readPostMerge(state)) >= SCAN_EVERY_MS
+  return now >= nextScan(readPostMerge(state))
     && (watched(queue, now).length > 0 || Object.values(queue?.tickets ?? {}).some((t) => t?.done_when === 'due'));
 }
 
@@ -234,7 +247,7 @@ export function postMergeDue({ state, queue, now = Date.now() }) {
 // -> {ran, written: [records], line}
 export function postMergeScan({ state, queue, now = Date.now(), ...rest }) {
   const have = readPostMerge(state);
-  if (now - lastScan(have) < SCAN_EVERY_MS) return { ran: false, written: [], line: null };
+  if (now < nextScan(have)) return { ran: false, written: [], line: null };
   const at = new Date(now).toISOString();
   const append = (lines) => { mkdirSync(state, { recursive: true }); appendFileSync(postMergePath(state), lines.map((l) => `${JSON.stringify(l)}\n`).join('')); };
   append([{ kind: 'scan', at, complete: false, why: 'started: the scan line after this one is its result, and with none the pass ended mid-scan' }]);
@@ -439,7 +452,7 @@ export function ghLatest(repo, branch, id, gh = ghRead) {
   return r ? { id: r.id, url: r.html_url, conclusion: r.conclusion, created_at: r.created_at } : null;
 }
 
-// The scan as a pass runs it, once a day: the default branch fetched in `cwd`, then read from origin.
+// The scan as a pass runs it, once a day, or an hour after one that left merges unread: the default branch fetched in `cwd`, then read from origin.
 // `deadline` (epoch ms) is the pass's soft deadline, which the scan stops at if it comes first.
 // -> the line for the pass's report, or null when there is nothing to say.
 export function postMergeWatch({ state, queue, repo, branch, cwd, deadline = null }) {

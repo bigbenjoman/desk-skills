@@ -1,5 +1,6 @@
 // suite: pass liveness: a running worker's exit, its handoff to a fresh session, and its done record
 // layer: L1
+import { addFindings } from '../desk/bin/findings-log.mjs';
 import {
   HANDOFF_STAGES,
   handoffPath,
@@ -14,9 +15,8 @@ import {
   settleUploadFaults,
   uploadShots,
 } from '../desk/bin/pass/liveness.mjs';
-import { readUploadFault } from '../desk/bin/upload-queue.mjs';
-import { addFindings } from '../desk/bin/findings-log.mjs';
 import { RESUME_OR_ZERO } from '../desk/bin/pass/shared.mjs';
+import { readUploadFault } from '../desk/bin/upload-queue.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -94,6 +94,17 @@ const H = 'tokens in=10 out=20 notional=$1.25';
     j([['set', 'K-1', 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null'], ['park', 'K-1', why]]));
   t('AC3 and is reported parked', j(ctx.report.parked), j([`K-1: ${why}`]));
   t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
+}
+
+// A rebuild try's hand-off whose landing waits (a busy preview slot) is queued, not parked, and says so.
+{
+  const state = stateDir();
+  brief(state);
+  const { ctx, rec } = liveCtx(state, { git: () => 'abc123' });
+  ctx.handoffRefusal = () => ({ wait: 'its worktree is on rebuild-2872-4, …, which was not landed on task/K-1-x (its preview slot is busy)', cause: 'slot' });
+  handedOff(ctx, { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x' }, '4b', { log: LOG, h: H, imgs: null, stopped: '' });
+  t('DS-1853 a landing that waits does not park the hand-off', `${ctx.report.parked.length} ${rec.q[0]?.[0]} ${rec.q[0]?.includes('handoff=pending')}`, '0 set true');
+  t('DS-1853 and says the wait', j(rec.waits), j([['slot', 'K-1: its worktree is on rebuild-2872-4, …, which was not landed on task/K-1-x (its preview slot is busy); its Stage 4b session waits until it lands']]));
 }
 
 // AC3: a handoff to a stage no session starts at parks, naming it.

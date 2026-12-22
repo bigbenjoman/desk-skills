@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { addRequestTokens, isSubagentFile, keepRequest, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
 import { addDays, weekStart } from './day-keys.mjs';
+import { lineAccount } from './logins.mjs';
 import { usageDir } from './usage-files.mjs';
 import { TOKEN_KINDS } from './worker-cost.mjs';
 
@@ -51,15 +52,9 @@ const round = (v, dp = 2) => (v == null || !Number.isFinite(v) ? null : Math.rou
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 // ---- accounts and weights -----------------------------------------------------------------------------
-// The account a ledger line's login spends (logins.mjs loginAccount's key): the line's own, else its
-// login's (`accountOfLogin(name)`), else the login standing as its own account.  -> { key, label }
-export function lineAccount(l, accountOfLogin = () => null) {
-  const e = typeof l?.account === 'string' && l.account.trim() ? l.account.trim().toLowerCase() : null;
-  if (e) return { key: e, label: e };
-  const name = l?.login ?? 'default';
-  const k = l?.login ? accountOfLogin(l.login) : null;
-  return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (account unknown)` };
-}
+// The account a ledger line's login spends is logins.mjs lineAccount, which the allowance report reads
+// too: re-exported here for this module's readers.
+export { lineAccount };
 
 // The weights an account takes from the weights file's `logins`: its own logins' newest fit, else the
 // newest fit on record.  `accountOfLogin(name)` gives a login's account key.  -> { models, login } | null

@@ -542,6 +542,65 @@ const nextTry = (done, pr, head, fix) => ({ call: 'requeue', fix: { try: triesMa
 // without moving it. Base conflict fix tries (base-fix.mjs) count the same way.
 export const triesSpent = (done, head) => spent(done, fixedAt(done, head));
 
+// ---- a repeated fix try ----------------------------------------------------------
+// A red-checks try records the failing lines it was sent at, normalised (`seen`), and the base's tip
+// (`base_sha`). The next one meets a repeat where every check a worker fixes fails with exactly the lines
+// the last try was sent at, its head reached from that try's by commits of its own alone (no merge), the
+// base's tip unmoved, and no check red on the base. Under config §3b "Stop a repeated fix try"
+// (REPEAT_STOP): `report` sends the try as before, marked `repeat` for the pass to log; `on` sends none
+// and puts the PR to the person, whose instruction (desk-needs-you resume) sends one more try; `off`
+// reads nothing.
+export const REPEAT_STOP = 'fix-repeat-stop';
+export const REPEAT_LABEL = 'Stop a repeated fix try';
+const REPEAT_MODES = ['off', 'report', 'on'];
+export const repeatStopMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return REPEAT_MODES.includes(v) ? v : 'report'; };
+const seenOf = (mine, checks) => withLines(mine, checks).map((f) => ({ name: f.name, lines: f.lines.map(normaliseLine) }));
+const sameSeen = (a, b) => !!b && a.lines.length > 0 && a.lines.length === b.lines.length && a.lines.every((l, i) => l === b.lines[i]);
+// The repeat a red-checks try at `head` would be, or null. `mine` the checks it would be sent for, `base`
+// againstBase's read (or null), `held` a base red hold at the head, `baseSha` the base's tip now (null
+// unread), `ownOnly(from)` whether the head descends from `from` by commits of its own alone.
+// -> { prev, checks, lines } | null
+export function repeatOf(done, { mine, checks, base = null, held = false, baseSha, ownOnly }) {
+  const prev = (done ?? []).filter((x) => !x.withdrawn && !x.refunded).at(-1);
+  if (prev?.kind !== 'checks' || prev.extra || !prev.head || !prev.base_sha || !Array.isArray(prev.seen) || held) return null;
+  if (base && (base.red?.length || base.unknown?.length || mine.some((f) => f.own?.length || f.own_steps?.length))) return null;
+  const now = seenOf(mine, checks);
+  if (!now.length || now.length !== prev.seen.length || !now.every((x) => sameSeen(x, prev.seen.find((y) => y.name === x.name)))) return null;
+  if (!baseSha || baseSha !== prev.base_sha) return null;
+  if (!ownOnly?.(prev.head)) return null;
+  return { prev, checks: now.map((x) => x.name), lines: now.flatMap((x) => x.lines.map((line) => ({ name: x.name, line }))) };
+}
+export const quoteLines = (lines) => lines.map((x) => `"${x.name}": "${x.line}"`).join('; ');
+// What a stopped repeat's stuck reason adds after its checks: every failing line, and how to send one more try.
+export const repeatTail = (r) => `; failing lines: ${quoteLines(r.lines)}. Answer with an instruction (desk-needs-you resume) to send one more try with it, or fix it on the PR's branch (config §3b "${REPEAT_LABEL}" is on)`;
+// What needs-you says of a stopped repeat in place of each check's first line: every failing line and the tries spent.
+export const repeatSaid = (r) => ` Desk made ${r.spent} ${r.spent === 1 ? 'repair' : 'repairs'}, and the last was sent at these same failing lines, so another would repeat it and none was sent: ${quoteLines(r.lines)}. A resume with an instruction sends one more repair carrying it.`;
+// A stuck record `s` naming checks, read against the checks red now (`red`, a Set of names) for desk-q-model.mjs
+// stuckOf: { why, checks, outside } of the recorded checks still red, or null with none left. A stopped
+// repeat is kept, as `repeat` with its tail on `why` and needs-you's words as `said`, while every check it stopped on is still red.
+export function stuckLeft(s, red) {
+  const left = s.checks.filter((c) => red.has(c.name));
+  if (!left.length) return null;
+  const repeat = s.repeat && s.repeat.checks?.every((n) => red.has(n)) ? s.repeat : null;
+  return { why: `${stuckWhy({ lead: s.lead, checks: left })}${repeat ? repeatTail(repeat) : ''}`, checks: left, outside: left.filter((c) => c.command), ...(repeat ? { repeat, said: repeatSaid(repeat) } : {}) };
+}
+// A numbered red-checks try `next`, under ctx.repeatStop (the pass's repeatStopMode; absent, off): given its
+// failing lines and the base's tip to record, and read for a repeat.
+function repeatCall(next, done, { t, s, mine, notMine, base, ctx }) {
+  const mode = ctx.repeatStop ?? 'off';
+  if (mode === 'off' || next.fix.kind !== 'checks') return next;
+  const baseSha = ctx.baseAt?.()?.base_sha ?? null;
+  const sent = { ...next, fix: { ...next.fix, seen: seenOf(mine, s.checks), ...(baseSha ? { base_sha: baseSha } : {}) } };
+  const r = repeatOf(done, { mine, checks: s.checks, base, held: baseHeldAt(t, s.head).size > 0, baseSha, ownOnly: ctx.ownOnly });
+  if (!r) return sent;
+  const repeat = { checks: r.checks, lines: r.lines, try: next.fix.try, prev: r.prev.try ?? null, spent: triesMade(done) };
+  if (mode === 'report') return { ...sent, repeat };
+  const lead = `a fix try would repeat: fix try ${r.prev.try ?? triesMade(done)} was sent for this same failure, and the head since holds only its own commits, on an unmoved base, so no ${ordinal(next.fix.try)} try is sent after ${tries(triesMade(done))}`;
+  const stuck = checksStuck(lead, withLines(mine, s.checks), notMine, ctx);
+  return { ...stuck, repeat, why: `${stuck.why}${repeatTail(repeat)}` };
+}
+const ordinal = (n) => (n === 2 ? 'second' : n === 3 ? 'third' : `${n}th`);
+
 // ---- the progress budget (issue-1922) ----------------------------------------
 // With the `progress-budget` lever on for a ticket (its pin, else the §3b Phase 0 levers row), its red
 // checks (fixCall, draftChecksFix) and review findings (reviewFix) get fix tries while each makes
@@ -751,6 +810,29 @@ export function landingRefusal(f, { perm, tip, behind }) {
   if (!tip) return `its worker left no ${REBUILD_REF(f)} branch in its worktree`;
   if (tip === f.head || behind) return `${REBUILD_REF(f)} holds nothing past the head the try was made at (${String(f.head).slice(0, 12)}), so pushing it would only rewind the PR`;
   return null;
+}
+// The ticket's fix_tries with its running conflict try marked finished at `at`, as the merge driver times
+// the hold behind a repair from it; null for a try of another kind (pass/pr-status.mjs fix-finished).
+export const finishedTries = (t, at) => (t.fix.kind === 'conflict'
+  ? (t.fix_tries ?? []).map((x) => (x.kind === 'conflict' && x.at === t.fix.at && !x.finished ? { ...x, finished: at } : x))
+  : null);
+// Lands a rebuild try handed off from REBUILD_REF, as a finished one: undefined (not ours), null (landed), { wait } or why not.
+export function landAtHandoff(t, on, { land, set, say, at }) {
+  const f = t?.fix;
+  if (!f || f.finished || on !== REBUILD_REF(f) || !rebuildPush(t)) return undefined;
+  let landed = null, refused = null;
+  const retry = land({ said: (cause, line) => { refused = { cause, line }; }, done: (line) => { landed = line; } });
+  if (landed) {
+    const tries = finishedTries(t, at);
+    set([`fix.finished=${at}`, ...(tries ? [`fix_tries=${JSON.stringify(tries)}`] : [])]);
+    f.finished = at;
+    if (tries) t.fix_tries = tries;
+    say(`${landed}, as its worker handed off from ${on}: the try is finished, and the hand-off goes on from ${t.branch}`);
+    return null;
+  }
+  if (!refused) return undefined;
+  const why = `its worktree is on ${on}, the rebuild branch of its unfinished fix try on PR #${f.pr}, which was not landed on ${t.branch} (${refused.line.replace(`${t.key}: `, '')})`;
+  return retry ? { wait: why, cause: refused.cause } : why;
 }
 // A PR still red once the budget is spent: stuck as stillRed has it, the budget's reason and report in
 // its lead too, so desk-q and needs-you, which rebuild the text from the lead and checks, keep them.
@@ -1201,7 +1283,8 @@ export function fixCall(t, s, ctx) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
-  return withBuilds(withRecord(budget ? withFailLines(budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }), split.mine, s.checks) : nextTry(done, s.pr, s.head, fix), split.record));
+  if (budget) return withBuilds(withRecord(withFailLines(budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }), split.mine, s.checks), split.record));
+  return withBuilds(withRecord(repeatCall(nextTry(done, s.pr, s.head, fix), done, { t, s, mine: split.mine, notMine: split.notMine, base, ctx }), split.record));
 }
 // A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
 // after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
