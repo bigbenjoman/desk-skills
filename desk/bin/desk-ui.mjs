@@ -947,7 +947,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
       .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
     if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
-    return clearEntry(best.row.entry_key, best.stateDir);
+    return { ...clearEntry(best.row.entry_key, best.stateDir), relist: true };
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {
@@ -975,10 +975,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
-  // extra?, readBack?, changed? } to run `file` with, { refuse }, or { already } for a write already
-  // made, answered as one that took with nothing run. The command's exit is the status; every run is
-  // audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the change
-  // stream at once.
+  // extra?, readBack?, changed?, relist? } to run `file` with, { refuse }, or { already } for a write
+  // already made, answered as one that took with nothing run. The command's exit is the status; every
+  // run is audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the
+  // change stream at once; with `relist`, the next Inbox read answers from a list read after it.
   async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
@@ -996,6 +996,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
+        if (p.relist && ran.exit === 0) relistInbox();
         return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran, statuses: p.statuses };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
@@ -1670,7 +1671,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
   // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
   // `before` is the list held before this one: a window may still show it until it reads the new one.
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, count: null, failedAt: -Infinity, retry: null };
+  // `relist` is set from a write the held list predates until a refresh has read the list after it.
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, relist: false, count: null, failedAt: -Infinity, retry: null };
+  const behind = (h) => inboxState.relist || (inboxState.count != null && h.count !== inboxState.count);
   function heldInbox() {
     if (inboxState.held === undefined) {
       inboxState.held = null;
@@ -1705,6 +1708,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           const count = inboxState.count;
           holdInbox(await needsYouList(false), count);
         } while (inboxState.again);
+        inboxState.relist = false;
         return inboxState.held.list;
       } catch (e) { inboxState.failedAt = clock(); throw e; }
     })().finally(() => { inboxState.refreshing = null; });
@@ -1712,7 +1716,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged.
   // Within INBOX_RETRY_MS of a failed one it waits that out on one timer, then reads again only if the
-  // held list is still behind the feed's count (or none is held).
+  // held list is still behind the feed's count or a write (or none is held).
   function refreshBehind() {
     if (inboxState.refreshing) return;
     const wait = inboxState.failedAt + INBOX_RETRY_MS - clock();
@@ -1720,7 +1724,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       inboxState.retry ??= setTimeout(() => {
         inboxState.retry = null;
         const h = heldInbox();
-        if (!h || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+        if (!h || behind(h)) refreshBehind();
       }, wait);
       inboxState.retry.unref?.();
       return;
@@ -1733,6 +1737,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     inboxState.count = count;
     const h = heldInbox();
     if (!h || h.count === count) return;
+    if (inboxState.refreshing) inboxState.again = true;
+    else refreshBehind();
+  }
+  // A write changed what the list says without having to move the feed's count: read it again now.
+  function relistInbox() {
+    inboxState.relist = true;
     if (inboxState.refreshing) inboxState.again = true;
     else refreshBehind();
   }
@@ -1757,12 +1767,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       let list;
       if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
       else {
+        // A list a write left behind is waited for; one that cannot be read leaves the held one answering.
+        if (inboxState.relist && inboxState.refreshing) await inboxState.refreshing.catch(() => {});
         const h = heldInbox();
         if (!h) list = await refreshInbox();
         else {
           list = { ...h.list, settled: false, settled_lines: [] };
           const old = !(clock() - Date.parse(h.list.generated_at) < INBOX_STALE_MS);
-          if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+          if (old || behind(h)) refreshBehind();
         }
       }
       const { all } = await loadAll();
