@@ -24,12 +24,19 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
   const entries = new Map();
   const pending = new Map();
   let bytes = 0, ver = 0, mismatches = 0;
+  // How many invalidations each repo has had (`all` for those of every repo, `any` for every one): a
+  // preload's answer (offer) is kept only where none that covers it landed while it computed.
+  const stamps = new Map();
+  let all = 0, any = 0;
   function drop(key, announce = false) {
     const e = entries.get(key);
     if (e) { bytes -= e.size; entries.delete(key); }
     if (announce) inv({ key, ver: ++ver });
   }
   function invalidate(repo = null) {
+    any += 1;
+    if (repo == null) all += 1;
+    else stamps.set(repo, (stamps.get(repo) ?? 0) + 1);
     for (const [key, e] of entries) if (repo == null || e.repo == null || e.repo === repo) drop(key, true);
     for (const [key, e] of pending) if (repo == null || e.repo == null || e.repo === repo) {
       pending.delete(key);
@@ -64,23 +71,40 @@ export function makePaneCache({ cap = 50 * 1024 * 1024, ttl = PANE_TTL_MS, now =
       // Invalidated while it computed: this answer may predate the write, so it is never kept, and is
       // computed again only PANE_RETRIES times; the window hears the inv and reads again regardless.
       if (pending.get(key) !== token) return token.tries < PANE_RETRIES ? read(key, repo, compute, { keep }, token.tries + 1) : answer;
-      if (answer.status === 200) {
-        answer.etag = `"${createHash('sha256').update(answer.body).digest('hex')}"`;
-        const size = answer.body.length + Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(answer.headers)) + 128;
-        if (size <= cap) {
-          while (bytes + size > cap && entries.size) drop(entries.keys().next().value, true);
-          const midnight = new Date(at);
-          midnight.setHours(24, 0, 0, 0);
-          entries.set(key, { repo, answer, size, at, expires: Math.min(at + Math.min(keep, ttl), +midnight) });
-          bytes += size;
-        }
-      }
+      keepAnswer(key, repo, answer, at, keep);
       return answer;
     }).finally(() => { if (pending.get(key) === token) pending.delete(key); });
     pending.set(key, token);
     return token.promise;
   }
-  return { read, invalidate, get bytes() { return bytes; }, get size() { return entries.size; }, get mismatches() { return mismatches; } };
+  function keepAnswer(key, repo, answer, at, keep) {
+    if (answer.status !== 200) return;
+    answer.etag = `"${createHash('sha256').update(answer.body).digest('hex')}"`;
+    const size = answer.body.length + Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(answer.headers)) + 128;
+    if (size > cap) return;
+    drop(key);
+    while (bytes + size > cap && entries.size) drop(entries.keys().next().value, true);
+    const midnight = new Date(at);
+    midnight.setHours(24, 0, 0, 0);
+    entries.set(key, { repo, answer, size, at, expires: Math.min(at + Math.min(keep, ttl), +midnight) });
+    bytes += size;
+  }
+  // A preload's read of `key` (desk-ui-preload.mjs): the answer held or already being computed, else
+  // `compute`'s, which no other read joins, so a window's own read of the key never waits on a preload's
+  // low-priority compute. It is kept as read's is, only where no invalidation covering `repo` landed
+  // while it computed and no read has kept a newer answer since.
+  async function offer(key, repo, compute, { keep = ttl } = {}) {
+    const e = entries.get(key);
+    if (e && e.expires > now()) { cached(true); return e.answer; }
+    if (pending.has(key)) return pending.get(key).promise;
+    cached(false);
+    const at = now(), was = { all, any, own: repo == null ? null : stamps.get(repo) ?? 0 };
+    const answer = await compute();
+    const moved = all !== was.all || (repo == null ? any !== was.any : (stamps.get(repo) ?? 0) !== was.own);
+    if (!moved && !(entries.get(key)?.at > at)) keepAnswer(key, repo, answer, at, keep);
+    return answer;
+  }
+  return { read, offer, invalidate, get bytes() { return bytes; }, get size() { return entries.size; }, get mismatches() { return mismatches; } };
 }
 
 // Capture the existing route's serialized response so a hit avoids both the route and JSON work.
