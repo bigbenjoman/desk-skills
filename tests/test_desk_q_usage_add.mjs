@@ -107,7 +107,7 @@ const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in�
 // The selection moved down onto a Claude row: a on a Codex row adds a Codex login. The rows follow the
 // file's numbers, and codexmain is #1.
 const onClaude = async (u) => { for (let i = 0; i < 6 && !/^› [ \d]{3}\S+@example\.test /.test(u.frame().find((l) => l.startsWith('›')) ?? ''); i++) await u.press(DOWN); };
-const KEYS = '↑↓ select · ←→ or 1–7 view · y copy command · esc stop adding · : command · q quit';
+const KEYS = '1 2 3 choose a kind · y copy command · esc stop adding';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
 
@@ -143,6 +143,14 @@ t('AC6 its second step is the new account', stepText(f, 2), '2 Then desk asks fo
 t('AC6 the waiting row is that account, selected', waitingRow(f), row(1, '', 'me@example.test', '—', 'waiting for you to sign in…'));
 t('AC6 the keys', f.at(-1), KEYS);
 t('AC6 desk makes no folder for a Claude login: its sign-in does', existsSync(L('login-1')), false);
+t('while Claude is waiting, every provider is still offered', squash([f.find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? [1 Claude] 2 Codex 3 OpenCode Go');
+await A.press('3');
+t('switching from Claude to Go returns to naming a Go subscription', hasWrapped(A.frame(), 'Which kind? 1 Claude 2 Codex [3 OpenCode Go]'), true);
+t('switching made no new Claude login', existsSync(L('login-1')), false);
+await A.press(ESC);
+await A.until((x) => !has(x, 'Which kind?'));
+await A.press('a', '1');
+f = A.frame();
 await A.press('y');
 t('AC6 y copies the first folder\'s command', A.copied.at(-1), 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-1 claude');
 

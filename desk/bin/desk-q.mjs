@@ -713,7 +713,7 @@ export function interactive({
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
-      if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
+      if (adding) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy command · esc stop adding' };
       if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
@@ -1152,15 +1152,22 @@ export function interactive({
   // label. A folder the sign-in began is removed from the rules instead, so it is not found again.
   // An OpenCode Go subscription being added is written only once its key is accepted, so esc writes
   // nothing; a key file saved meanwhile stays on disk, and the line says so.
-  function stopWaiting() {
+  function stopWaiting(after = null) {
     if (saving) { msg = 'Still saving the last change.'; return; }
     const a = adding;
     stopAdding();
     selId = null;
     const name = addingName(a);
-    if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; return; }
-    if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; return; }
-    saveLogin(['remove', a.tool, a.login.name], `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`, null);
+    if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; after?.(); return; }
+    if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; after?.(); return; }
+    const said = `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`;
+    saveWith(['remove', a.tool, a.login.name], (r) => {
+      if (r.code !== 0) return notSaved(r);
+      undo = null;
+      refused = null;
+      if (after) setImmediate(() => { if (!done) { after(); draw(); } });
+      return said;
+    }, loginsWith);
   }
   // a: a new row, its kind and name chosen under the table (pickKey).
   function addKey() {
@@ -1172,12 +1179,11 @@ export function interactive({
     msg = '';
   }
   // A kind picked: Claude starts at once, as it names itself by its email; Codex and OpenCode Go take a
-  // name first. While an OpenCode Go key is awaited, 1 or 2 drops it for that kind, but not while it saves.
+  // name first. A pending add can be cancelled and switched to another kind.
   function chooseKind(kind, name = '') {
-    if (adding?.tool === GO) {
-      if (kind === GO) return;
-      if (saving) { msg = 'Still saving the last change.'; return; }
-      stopAdding();
+    if (adding) {
+      if (kind === adding.tool) return;
+      return stopWaiting(() => chooseKind(kind, name));
     }
     if (kind === 'claude') { picking = null; return startAdding('claude'); }
     if (name) { picking = null; return kind === GO ? startGo(name) : startAdding('codex', name); }
@@ -1912,7 +1918,7 @@ export function interactive({
       return draw(false, true);
     }
     if (picking && usageTab()) return pickKey(str, key);
-    if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
+    if (adding && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label ?? ''); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (actOpen()) { actInput(str, key); return frame(); }
     if (ask) {
