@@ -128,11 +128,8 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
 }
 // New coding work while the repo's Claude subscription is at its usage limit and the fallback order
-// (pass/limit-chain.mjs) names a vendor usable now: that vendor's one subscription, picked as a repo
-// that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
-// with its stall or wait said, where that subscription refuses the start after all.
-// Held for now (DS-1856, worker-policy.mjs): an exhausted quota may never supply an alternate route,
-// whichever vendor (Codex or an endpoint provider) the order names.
+// (pass/limit-chain.mjs) names a vendor usable now: always null, as an exhausted quota never supplies an
+// alternate route (worker-policy.mjs), whichever vendor, Codex or an endpoint provider, the order names.
 export function chainPick() {
   return null;
 }

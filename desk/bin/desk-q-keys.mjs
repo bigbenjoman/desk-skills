@@ -3,7 +3,7 @@ import { BOLD, DIM, SUPPLIER_BILL, segLine } from './desk-q-model.mjs';
 // A keys line, each key bold: "↑↓ select · enter open · q quit". One wider than the terminal goes on
 // two, "move" (select, open, view, back, scroll) then "act" (the rest), each breaking between keys
 // rather than losing the last ones.
-const KEY = /^(←→ or 1–7|\+ −|1 2 3 4|1 2 3|\S+) (.+)$/;
+const KEY = /^(←→ or 1–7|\+ −|1 2 3 4|\S+) (.+)$/;
 const MOVES_ON = new RegExp(`^(select|choose|open(?! the bill|${Object.values(SUPPLIER_BILL).map((t) => ` ${t}`).join('|')})|view|back|scroll)\\b`);
 export function keyLines(s, w) {
   const items = s.split(' · ').map((k) => { const m = KEY.exec(k); return m ? [m[1], m[2]] : [k, '']; });
