@@ -65,9 +65,12 @@
 //                                 running now), room (how many more this machine could start) and next_pass_at
 //   POST /api/repos/<slug>/supervisor {on, confirm?}  supervisor.mjs install (on) or uninstall, in the repo's
 //                                 checkout; turning it off needs confirm, the repo's name as typed
-//   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
+//   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear --key <entry>, in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            not-now.mjs clear --key <entry> for the item the
+//                                 Inbox lists as put off under <KEY> (put_off_items), however long ago: asked
+//                                 again from now on; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -106,9 +109,9 @@
 //                                 'refused', message } } as the command words a refusal; refused (403) in a worker
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
-// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
-// and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
-// must list for the repo; for answer it is a ticket key.
+// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record,
+// undo-not-now and bring-back <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which
+// needs-you must list for the repo (bring-back: among its put_off_items); for answer it is a ticket key.
 // DESK_UI_TEST_BIN names the folder those commands run from, read only under a test HOME.
 //
 // The ticket page: GET /api/repos/<slug>/tickets/<KEY> is desk-q-model.mjs ticketPageJson, from the batch
@@ -145,7 +148,7 @@
 // `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
 // levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
-// does not list.
+// does not list. The items put off are apart from them, in `put_off_items` (bring-back takes one back).
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
 // A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
@@ -214,10 +217,12 @@
 // is stopped through the stop write above.
 //   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
 //        (a ticket in a cloud session is not one), and each batch's running base conflict fix
-//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
-//        log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix true and
-//        is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that never
-//        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
+//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, usage_paused,
+//        fix_try, log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix
+//        true and is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that
+//        never reads the log. `usage_paused` is { type, resets_at } for a worker paused at a usage limit
+//        (resets_at an ISO time, null where the limit gives none), else null. `ready` is each repo's
+//        ready tickets ({ slug, repo, count }).
 //   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
 //        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
 //   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
@@ -351,7 +356,7 @@ const SIGNIN_EVERY_MS = 60 * 1000;
 // How long queue.mjs stop waits for a running pass (its DESK_STOP_PASS_WAIT_MS) before refusing: well
 // inside WRITE_TIMEOUT_MS, so a stop behind a long pass answers with its own refusal, not a timeout.
 const STOP_PASS_WAIT_MS = 2 * 60 * 1000;
-const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
+const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs', 'bring-back': 'not-now.mjs' };
 // The batch-wide approvals the batch route sets (queue.mjs set-batch approved.<grant>=true). Only merge,
 // which mergeGrantState checks first; a base push's grant is needs-you's record, below.
 const GRANTS = new Set(['merge']);
@@ -913,25 +918,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       at: { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } } };
   }
 
-  // The newest not-now entry for the key across the registers needs-you puts items off into (the repo's
-  // batches', and desk's own for machine-level items such as the screenshot uploader's page), put off in
-  // the last UNDO_MS: cleared in the register that holds it, by its question as the register keeps it.
+  // The registers needs-you puts a repo's items off into: its batches', and desk's own for machine-level
+  // items such as the screenshot uploader's page.
+  const registerDirs = (batches) => [...new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])];
+  // A not-now entry is cleared in the register that holds it, by the key the register keeps it under.
+  const clearEntry = (entryKey, stateDir) => ({ args: ['clear', '--key', entryKey], shown: ['clear', '--key', entryKey],
+    at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: stateDir } } });
+
+  // The newest not-now entry for the key across those registers, put off in the last UNDO_MS.
   async function planUndo(batches, repo, key) {
-    const { readRegister } = await import('./not-now.mjs');
+    const { readRegister, expired } = await import('./not-now.mjs');
     const now = clock();
     let best = null;
-    for (const dir of new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])) {
+    for (const dir of registerDirs(batches)) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
         const at = Date.parse(e.at);
-        if (e.ticket !== key || e.dismissed || !(now - at <= UNDO_MS) || !e.question) continue;
+        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= UNDO_MS)) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
     }
     if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
-    return { args: ['clear', best.e.question], shown: ['clear', '<redacted>'],
-      at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: best.stateDir } } };
+    return clearEntry(best.e.key, best.stateDir);
+  }
+
+  // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
+  // item), the one put off last where two batches list it: its entry is cleared, however old. An entry
+  // the list no longer counts as put off (ended, dropped, or asked again since its inputs changed) is
+  // not one, so a key with no such item is refused.
+  async function planBringBack(batches, repo, key) {
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let off;
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key); } catch { off = null; }
+    if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const { readRegister } = await import('./not-now.mjs');
+    const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
+    const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
+      .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
+    if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
+    return { ...clearEntry(best.row.entry_key, best.stateDir), relist: true };
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {
@@ -941,7 +967,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); }
     catch { return refuse(res, 400, 'body', 'Send the request as JSON.'); }
     if (!(kind === 'answer' ? KEY : ITEM_KEY).test(key)) return refuse(res, 400, 'ticket', kind === 'answer' ? 'That is not a ticket key.' : 'That is not a needs-you item key.');
-    if (kind === 'undo-not-now' && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if ((kind === 'undo-not-now' || kind === 'bring-back') && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
     const { text } = body;
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
@@ -955,14 +981,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
-      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
-  // extra?, readBack?, changed? } to run `file` with, { refuse }, or { already } for a write already
-  // made, answered as one that took with nothing run. The command's exit is the status; every run is
-  // audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the change
-  // stream at once.
+  // extra?, readBack?, changed?, relist? } to run `file` with, { refuse }, or { already } for a write
+  // already made, answered as one that took with nothing run. The command's exit is the status; every
+  // run is audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the
+  // change stream at once; with `relist`, the next Inbox read answers from a list read after it.
   async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
@@ -980,6 +1006,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
+        if (p.relist && ran.exit === 0) relistInbox();
         return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran, statuses: p.statuses };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
@@ -1656,7 +1683,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
   // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
   // `before` is the list held before this one: a window may still show it until it reads the new one.
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, count: null, failedAt: -Infinity, retry: null };
+  // `relist` is set from a write the held list predates until a refresh has read the list after it.
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, relist: false, count: null, failedAt: -Infinity, retry: null };
+  const behind = (h) => inboxState.relist || (inboxState.count != null && h.count !== inboxState.count);
   function heldInbox() {
     if (inboxState.held === undefined) {
       inboxState.held = null;
@@ -1691,6 +1720,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           const count = inboxState.count;
           holdInbox(await needsYouList(false), count);
         } while (inboxState.again);
+        inboxState.relist = false;
         return inboxState.held.list;
       } catch (e) { inboxState.failedAt = clock(); throw e; }
     })().finally(() => { inboxState.refreshing = null; });
@@ -1698,7 +1728,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged.
   // Within INBOX_RETRY_MS of a failed one it waits that out on one timer, then reads again only if the
-  // held list is still behind the feed's count (or none is held).
+  // held list is still behind the feed's count or a write (or none is held).
   function refreshBehind() {
     if (inboxState.refreshing) return;
     const wait = inboxState.failedAt + INBOX_RETRY_MS - clock();
@@ -1706,7 +1736,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       inboxState.retry ??= setTimeout(() => {
         inboxState.retry = null;
         const h = heldInbox();
-        if (!h || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+        if (!h || behind(h)) refreshBehind();
       }, wait);
       inboxState.retry.unref?.();
       return;
@@ -1719,6 +1749,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     inboxState.count = count;
     const h = heldInbox();
     if (!h || h.count === count) return;
+    if (inboxState.refreshing) inboxState.again = true;
+    else refreshBehind();
+  }
+  // A write changed what the list says without having to move the feed's count: read it again now.
+  function relistInbox() {
+    inboxState.relist = true;
     if (inboxState.refreshing) inboxState.again = true;
     else refreshBehind();
   }
@@ -1738,23 +1774,25 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return inboxState.settling;
   }
   // `preload`: only the list already held, starting no needs-you list, its model read in the low-priority
-  // child (desk-ui-preload.mjs); with no list held, not_held.
+  // child (desk-ui-preload.mjs); with no list held, or one a write left behind (`relist`), not_held.
   async function inbox(res, query, { preload = false } = {}) {
     try {
       const want = query.get('settle') === '1';
       let list;
       if (preload) {
         const h = heldInbox();
-        if (!h) return refuse(res, 404, 'not_held', 'Nothing is held to preload this from.');
-        list = { ...h.list, settled: false, settled_lines: [] };
+        if (!h || inboxState.relist) return refuse(res, 404, 'not_held', 'Nothing is held to preload this from.');
+        list ={ ...h.list, settled: false, settled_lines: [] };
       } else if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
       else {
+        // A list a write left behind is waited for; one that cannot be read leaves the held one answering.
+        if (inboxState.relist && inboxState.refreshing) await inboxState.refreshing.catch(() => {});
         const h = heldInbox();
         if (!h) list = await refreshInbox();
         else {
           list = { ...h.list, settled: false, settled_lines: [] };
           const old = !(clock() - Date.parse(h.list.generated_at) < INBOX_STALE_MS);
-          if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+          if (old || behind(h)) refreshBehind();
         }
       }
       const { all } = await (preload ? preloader.load(clock()) : loadAll());
@@ -2404,8 +2442,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
-      const { runsInCloud } = await import('./pass/shared.mjs');
+      const { pausedOnLimit, runsInCloud } = await import('./pass/shared.mjs');
       const now = clock();
+      // A worker paused at a usage limit: which limit, and when it lifts where the limit says (epoch seconds).
+      const pauseOf = (t) => {
+        if (!pausedOnLimit(t)) return null;
+        const s = Number(t.usage_paused.resets_at);
+        return { type: t.usage_paused.type ?? null, resets_at: t.usage_paused.resets_at != null && Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : null };
+      };
       const list = [];
       const ready = new Map();
       const logAtOf = (r, key) => { try { return statSync(logOf(r, key)).mtime.toISOString(); } catch { return null; } };
@@ -2421,7 +2465,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
             stage: x.st?.label ? { label: x.st.label, at: Q.isoOrNull(x.st.at) } : null, spawned_at: Q.isoOrNull(t.spawned_at),
             model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
-            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0, usage_paused: pauseOf(t),
             fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
             log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null, base_fix: false });
         }
@@ -2542,7 +2586,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
       // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
       const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
-      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
+      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now|bring-back)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
       if (st) return method === 'POST' ? stopWorker(req, res, path, st[1], st[2], query) : refuse(res, 405, 'method', 'POST only.');

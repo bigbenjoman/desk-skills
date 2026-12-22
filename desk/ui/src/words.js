@@ -1,5 +1,7 @@
 // "1 commit", "3 updates".
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// The workers holding a slot, split where some are paused at a usage limit: "3 running · 24 paused", else `whole`.
+export const runningSplit = (running, paused, whole) => (paused > 0 ? `${Math.max(0, running - paused)} running · ${paused} paused` : whole);
 // "a, b and c".
 export const listed = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 // A desk-ticket stage marker as the screen says it: "4/9 verify" -> "4/9 Verify".
