@@ -1,4 +1,4 @@
-// DS-1856. No preference, quota reset or fallback can qualify a harness. Claude
+// No preference, quota reset or fallback can qualify a harness. Claude
 // (including redirected endpoints and cloud sessions) cannot currently pin
 // every delegated call. Never run a probe to decide whether it is safe.
 import { readCatalog } from './codex-catalog.mjs';
@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { isAbsolute, join } from 'node:path';
 
 export const FIXED_MODEL = 'gpt-6.1-sol';
-export const isFixedNativeModel = (model) => /^gpt-\d+\.\d+-(sol|astra|terra|luna)$/.test(model ?? '');
+const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
+export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
@@ -36,7 +37,7 @@ export function nativeConfig(home, cwd = process.cwd(), reviewModel = null) {
   if (!isAbsolute(home || '')) return null;
   try {
     const script = fileURLToPath(new URL('./native-worker-config.py', import.meta.url));
-    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
+    const cfg = JSON.parse(execFileSync('python3', [script, home, cwd, nativeModelPattern.source, ...(reviewModel ? [reviewModel] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }));
     if (!Array.isArray(cfg.servers) || cfg.servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name))) return null;
     if (!isFixedNativeModel(cfg.model) || !readCatalog({ CODEX_HOME: home }).models?.includes(cfg.model)) return null;
     return cfg;

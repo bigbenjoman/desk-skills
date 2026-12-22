@@ -208,9 +208,9 @@ function claimProbeStart({ dir, lockDir, login, now }) {
 // probe, already read by the caller (null: not held), so it is not read again here.
 //   -> { ran: true } | { ran: false, why }
 export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {}, held: given } = {}) {
-  if (claudeHold()) return { ran: false, why: claudeHold() };
   const held = given === undefined ? probeHeld({ dir, login, claude, env, now }) : given;
   if (held) return { ran: false, why: held.why };
+  if (claudeHold()) return { ran: false, why: claudeHold() };
   const claim = claimProbeStart({ dir, lockDir, login, now });
   if (!claim.mine) return { ran: false, why: claim.started != null ? 'one started under a minute ago' : 'another desk-q is starting one' };
   // Written beside the last output and moved over it at exit, so the last reading stays while it runs.
@@ -308,12 +308,15 @@ function answerSince(dir, login, since) {
 // A login probeHeld holds is not probed: its answer is `held: true`, with the limit that holds it.
 //   -> probeNow's answer, with `shared: true` when it is another probe's
 export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, timeoutMs = 120_000, pollMs = 1000 } = {}) {
-  if (claudeHold()) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
   const held = probeHeld({ dir, login, claude, env });
   if (held) return { ok: false, limit: held.limit, refused: held.refused, held: true, why: held.why };
   const until = Date.now() + timeoutMs;
   let started;
-  for (;;) {
+  // A policy hold prevents new inference; recorded or already-started probes remain readable.
+  if (claudeHold()) {
+    started = lastProbeAt(dir, login);
+    if (started == null || Date.now() - started >= PROBE_GAP_MS) return { ok: false, limit: null, refused: null, policyRefused: true, why: claudeHold() };
+  } else for (;;) {
     let claim;
     try { claim = claimProbeStart({ dir, lockDir, login, now: Date.now() }); } catch { claim = { mine: true }; }
     if (claim.why) return probeNow({ dir, claude, env, login, timeoutMs });

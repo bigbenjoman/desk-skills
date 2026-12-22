@@ -503,9 +503,10 @@ export function runBench(opts, log = () => {}) {
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
-      const refused = arm.refuse?.(env) ?? null;
+      const vendor = Q.armVendor(arm);
+      const refused = (vendor === 'codex' ? null : claudeHold()) ?? arm.refuse?.(env) ?? null;
       if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
-      const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
+      const paid = guard.begin({ vendor, env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
       log(`run ${task.id} (${arm.name})`);
       const r = runOne(repo, task, arm, order, opts, out, dir, secrets, (res) => guard.end(paid, res.cost, res));

@@ -5440,9 +5440,11 @@ let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
 const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && !PACE.bad && !/pacing off/.test(PACE.line)
   && noReadingProbeDue({ dir: usageDir(), login: PACE_LOGIN });
-// A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
-// subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
-if ((REPO_GO || CHAIN) && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (${REPO_GO ? `this repo codes on ${subTitle(REPO_GO.sub)}` : `Claude is at its limit, so new coding work goes to ${CHAIN.label}`}, held to its own limits)` };
+// A repo coding on Codex or Go spends no Claude account on new starts.
+if ((REPO_SUB.codex || REPO_GO || CHAIN) && !PACE.bad) {
+  const on = REPO_SUB.codex ? `Codex ${REPO_SUB.codex.name}` : REPO_GO ? subTitle(REPO_GO.sub) : CHAIN.label;
+  PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${on}, held to its own limits)` };
+}
 else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {

@@ -51,9 +51,9 @@ const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 // ---- AC1: two passes on one login reaching the probe together make one call, and both judge on it
 reset();
 const both = await Promise.all([pass(B), pass(B)]);
-t('AC1 one probe call is made for the login', calls().length, 1);
-t('AC1 both passes judge the limit lifted on its reading', both.map((r) => r.ok).join(), 'true,true');
-t('AC1 one of them on the other\'s probe', both.filter((r) => r.shared).length, 1);
+t('DS-1856 two passes cannot start an unqualified probe', calls().length, 0);
+t('DS-1856 both passes preserve the hold', both.map((r) => r.policyRefused).join(), 'true,true');
+t('DS-1856 neither claims a probe start', existsSync(join(USAGE, 'probe.b.at')), false);
 
 // ---- AC2: desk-q started a probe of the login 20 s ago: the pass waits for its answer and judges on it
 reset();
@@ -80,17 +80,17 @@ t('AC3 its report says the shared probe gave no answer', /^the shared probe of l
 // ---- AC4: passes on two logins probe their own, neither waiting on the other
 reset();
 const two = await Promise.all([pass(B), pass(C)]);
-t('AC4 each login gets its own probe call', calls().sort().join(), [B.configDir, C.configDir].sort().join());
-t('AC4 neither judges on the other\'s', two.map((r) => `${r.ok} ${r.shared ?? false}`).join(), 'true false,true false');
+t('DS-1856 neither of two unqualified logins gets a probe call', calls().length, 0);
+t('DS-1856 neither judges on the other\'s', two.map((r) => `${r.ok} ${r.shared ?? false}`).join(), 'false false,false false');
 
 // ---- AC5: the last probe started over a minute ago: the pass probes as before and stamps the start
 reset();
 stamp(B, Date.now() - 61000);
 const before = Date.now();
 const r5 = await pass(B);
-t('AC5 the pass probes the login', `${calls().join()} ${r5.ok} ${r5.shared ?? false}`, `${B.configDir} true false`);
+t('DS-1856 a stale stamp cannot start an unqualified probe', `${calls().length} ${r5.ok} ${r5.policyRefused}`, '0 false true');
 const at = Number(readFileSync(join(USAGE, 'probe.b.at'), 'utf8'));
-t('AC5 and writes its start stamp, before the answer', at >= before && at < Date.now() - 900, true);
+t('DS-1856 the hold does not overwrite the existing start stamp', at < before - 60000, true);
 
 // ---- A pass with no reading joins a probe of its login still running (started under a minute ago, no
 // log since), and otherwise probes at most once per PROBE_EVERY_MS from the last start
@@ -128,7 +128,7 @@ await pass(B);
 t('DS-1127 AC1 a reading with a window at its limit until a reset ahead is not probed', calls().length, 0);
 writeFileSync(log(B), limitedLog(secs(Date.now() - 60000)));
 await pass(B);
-t('DS-1127 AC1 once the reset has passed it is probed', calls().length, 1);
+t('DS-1856 a reset does not qualify the underlying model adapter', calls().length, 0);
 // A limit the pass noted for the login (its workers moved to the fallback, so none holds its probe)
 // names the reset too, though no probe log or reading of the login does.
 const { noteLimit } = await import(MOD);
@@ -150,7 +150,7 @@ t('DS-1127 AC1 a later reset replaces it', noteOf(), ahead + 86400);
 writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: ahead })}\n`);
 writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: secs(Date.now() - 60000) })}\n`);
 await pass(B);
-t('DS-1127 AC1 once the noted reset has passed it is probed', calls().length, 1);
+t('DS-1856 a reset from a recorded limit still does not qualify the adapter', calls().length, 0);
 
 // ---- DS-1127 AC2: a login whose probe the API refused is marked signed out, and not probed again
 // until a sign-in check finds it signed in, which clears the mark.
@@ -175,14 +175,15 @@ const mark = join(USAGE, 'probe.d.out');
 reset();
 writeFileSync(AUTH, 'false');
 const refused = await pass2(D);
-t('DS-1127 AC2 a probe the API refuses marks the login signed out', `${calls().length} ${refused.refused?.status} ${existsSync(mark)}`, '1 401 true');
+t('DS-1856 a held probe does not invent an API sign-in refusal', `${calls().length} ${refused.policyRefused} ${existsSync(mark)}`, '0 true false');
+const { noteSignIn } = await import(MOD);
+noteSignIn(D, { state: 'signed out', why: 'Invalid API key' }, USAGE);
 stamp(D, Date.now() - 61000);
 const out2 = await pass2(D);
-t('DS-1127 AC2 a login marked signed out is not probed while a sign-in check finds it signed out', `${calls().length} ${out2.held} ${existsSync(mark)}`, '1 true true');
+t('DS-1127 AC2 a login marked signed out is not probed while a sign-in check finds it signed out', `${calls().length} ${out2.held} ${existsSync(mark)}`, '0 true true');
 writeFileSync(AUTH, 'true');
 await pass2(D);
-t('DS-1127 AC2 once a sign-in check finds it signed in, the mark is cleared and it is probed', `${calls().length}`, '2');
-const { noteSignIn } = await import(MOD);
+t('DS-1127 AC2 a valid sign-in clears the mark; policy still prevents a new inference', `${calls().length} ${existsSync(mark)}`, '0 false');
 const markWhy = () => (existsSync(mark) ? JSON.parse(readFileSync(mark, 'utf8')).why : null);
 noteSignIn(D, { state: 'signed in' }, USAGE);
 t('DS-1127 AC2 a sign-in check finding it signed in clears the mark', existsSync(mark), false);
@@ -230,9 +231,9 @@ t('DS-1127 AC2 a check that could not run changes nothing', markWhy(), 'signed o
     return path;
   };
   const multi = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-multi', [EIO, '    at loadSettings (/opt/claude/cli.js:1:2)', '    at main (/opt/claude/cli.js:3:4)']), env: { PATH: process.env.PATH } });
-  t('DS-1483 AC1 a probe start printing a multi-line error names its first line', multi.why.endsWith(`with no answer: ${EIO}`), true);
+  t('DS-1856 a policy-refused probe returns the policy reason without executing the CLI', multi.policyRefused, true);
   const one = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-one', [EIO]), env: { PATH: process.env.PATH } });
-  t('DS-1483 AC2 a probe start printing one line names it as before', one.why.endsWith(`with no answer: ${EIO}`), true);
+  t('DS-1856 the shape of a hypothetical CLI answer cannot bypass the guard', one.why === multi.why, true);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all usage probe shared checks passed');

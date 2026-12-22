@@ -36,7 +36,7 @@ import { jsonEvents } from './jsonl-rows.mjs';
 import { usageDir } from './usage-probe.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
 import { codexRanAt, codexTokens, sessionLog } from './codex-usage.mjs';
-import { notListed, readCatalog } from './codex-catalog.mjs';
+import { notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
@@ -147,7 +147,7 @@ export function sandboxRefusals(text) {
 // would run on. Null where the catalog lists it or cannot be read.
 export function codexRefusal(arm, env) {
   const cat = readCatalog({ CODEX_HOME: accountFor('codex', env).login.dir });
-  return cat.unreadable ? null : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
+  return cat.unreadable ? unreadableLine(cat) : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
 }
 
 export const ARMS = Object.freeze([
@@ -190,8 +190,8 @@ const isMain = (() => {
 if (isMain) {
   try {
     const opts = parseArgs(process.argv.slice(2));
-    const refused = opts.fable ? fableRefusal({ env: armEnv() }) : null;
-    if (refused) throw new Error(`${refused}. Nothing ran. Without --fable the other four sides run.`);
+    const refused = opts.fable ? claudeHold() : null;
+    if (refused) throw new Error(`${refused}. Nothing ran. Without --fable qualified sides can run.`);
     printBench(runBench(opts, (m) => console.error(m)));
   } catch (e) {
     console.error(e.message);

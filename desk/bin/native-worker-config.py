@@ -27,7 +27,8 @@ project_dirs = [p for p in [cwd, *cwd.parents] if p.is_relative_to(root)]
 paths += [directory / '.codex/config.toml' for directory in project_dirs]
 servers = set()
 model = None
-review_model = sys.argv[3] if len(sys.argv) > 3 else None
+model_pattern = re.compile(sys.argv[3])
+review_model = sys.argv[4] if len(sys.argv) > 4 else None
 for path in dict.fromkeys(paths):
     if not path.exists():
         continue
@@ -46,7 +47,7 @@ for path in dict.fromkeys(paths):
         model = config.get('model')
     elif 'model' in config and config['model'] != model and not review_model:
         raise ValueError('conflicting model configuration')
-    if 'model' in config and (not isinstance(config['model'], str) or not re.fullmatch(r'gpt-\d+\.\d+-(sol|astra|terra|luna)', config['model'])):
+    if 'model' in config and (not isinstance(config['model'], str) or not model_pattern.fullmatch(config['model'])):
         raise ValueError('unqualified model configuration')
     if any(not isinstance(key, str) for key in config.get('mcp_servers', {})):
         raise ValueError('invalid server name')

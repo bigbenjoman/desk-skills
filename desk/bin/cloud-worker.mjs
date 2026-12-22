@@ -765,8 +765,8 @@ export const cloudSendEnded = (error) => /session id was not recorded/.test(Stri
 // Sends `msg` to cloud session `session` as a follow-up. Print mode takes a follow-up to an existing
 // session, so no terminal is needed. -> parseCloudSend's result
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
-  if (claudeHold()) return { error: claudeHold() };
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded' };
+  if (claudeHold()) return { error: claudeHold() };
   const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message };
   const got = parseCloudSend(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, session);
