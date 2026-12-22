@@ -128,6 +128,7 @@ const broken = run(['install', '--src', SRC]);
 t('a failed build exits 1 and names its log', [broken.code, broken.out.includes('~/.desk-autopilot/ui/desk-app-build.log'), /previous Desk\.app is still in place/.test(broken.out)], [1, true, true]);
 t('the log holds the build\'s own error', readFileSync(LOG, 'utf8').includes('electron-builder: build failed'), true);
 t('the previous Desk.app stays, as it was', [builtFrom()?.endsWith('// changed\n'), requirement()], [true, req1]);
+t('DS-1878 a refused replacement leaves the parked ticket and queue state intact', state(), stateBefore);
 t('a failed build is tried again on the next install', /failed/.test(run(['install', '--src', SRC]).out), true);
 // DS-735 AC5: a build whose Info.plist lacks a scheme the shell package names is a failed build (the
 // stand-in builder writes the desk scheme only for a package naming desk alone).

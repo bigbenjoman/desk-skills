@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AsOf, Field } from './loading.jsx';
 import { activeVendor, chainOf, fallbackBanner, holdOf } from './fallback-order.jsx';
 import { Icon } from './icons.jsx';
+import dispatch from './dispatch.svg';
 import { keep, kept } from './kept.js';
 import { inboxItemPath, SCREENS, shownScreens, ticketAt, ticketPath } from './routes.js';
 import { dayTime } from './system.jsx';
@@ -261,10 +262,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
   return (
     <header style={WINDOW_DRAG}className="grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border bg-sidebar pr-3 pl-[86px]">
       <div className="flex min-w-0 items-center gap-2.5">
-        <span className="flex items-center gap-[7px] text-sm font-semibold tracking-tight">
-          <span aria-hidden="true" className="relative size-4 shrink-0 rounded bg-primary after:absolute after:top-[5px] after:left-[5px] after:size-1.5 after:rotate-45 after:bg-needs-solid" />
-          Desk
-        </span>
+        <span className="text-sm font-semibold tracking-tight">Desk</span>
         {title && <span className="truncate border-l border-border pl-2.5 text-[13px] text-muted-fg" data-page-title="">{title}</span>}
       </div>
       {search ? <Search compact={compact} open={search} /> : <div />}
@@ -399,6 +397,15 @@ function UsageFigure({ u, rail = false }) {
 const INERT = 'Opens once the server is back';
 const inert = (reach, to) => reach != null && !reach(to);
 
+function Brand({ compact = false }) {
+  return (
+    <div className={`desk-brand flex shrink-0 items-center gap-[9px] pb-[21px] pt-[7px] ${compact ? 'justify-center' : 'px-2.5'}`} aria-hidden="true">
+      <img src={dispatch} alt="" width={28} height={28} />
+      {!compact && <span>Desk</span>}
+    </div>
+  );
+}
+
 function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
   const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
   // A repo set up with no batch yet: home lists it by name in no_batch, with nothing to count.
@@ -426,6 +433,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
   return (
     <nav aria-label="Desk" data-kept={reach ? '' : undefined}
       className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
+      <Brand />
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
         <button type="button" id="repos-label" onClick={() => go('/repos')} title="Repos ⌘2" aria-label="Repos" aria-keyshortcuts="Meta+2" aria-current={path === '/repos' ? 'page' : undefined}
@@ -481,6 +489,7 @@ function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
   return (
     <nav aria-label="Desk" data-rail="" data-kept={reach ? '' : undefined}
       className="flex w-14 shrink-0 flex-col items-center gap-px border-r border-border bg-sidebar px-1.5 pt-2.5 pb-2">
+      <Brand compact />
       <ul className="flex flex-col items-center gap-px">{screens.map(item)}</ul>
       {settings && <ul className="mt-auto">{item(settings)}</ul>}
     </nav>

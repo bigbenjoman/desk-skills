@@ -22,6 +22,29 @@ const BIN = join(ROOT, 'desk', 'bin', 'desk-ui.mjs');
 const SHELL = join(ROOT, 'desk', 'shell');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The approved vectors and all raster sizes are local, including the 1x and 2x native templates.
+const brand = (name) => readFileSync(join(SHELL, 'brand', name));
+const pngSize = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
+t('DS-1878 the renderer and Dock use the same vector',
+  brand('dispatch.svg').equals(readFileSync(join(ROOT, 'desk', 'ui', 'src', 'dispatch.svg'))), true);
+for (const size of [16, 18, 24, 32, 36, 64, 128, 256, 512, 1024]) {
+  t(`DS-1878 Dispatch PNG at ${size}px`, pngSize(brand(`dispatch-${size}.png`)), [size, size]);
+}
+for (const [name, size] of [['template-16', 16], ['DeskTemplate', 18], ['template-32', 32], ['DeskTemplate@2x', 36]]) {
+  t(`DS-1878 ${name} PNG`, pngSize(brand(`${name}.png`)), [size, size]);
+}
+const icns = brand('Desk.icns');
+t('DS-1878 the Dock asset is an ICNS file', [icns.toString('ascii', 0, 4), icns.readUInt32BE(4)], ['icns', icns.length]);
+const iconSizes = {};
+for (let offset = 8; offset < icns.length; ) {
+  const length = icns.readUInt32BE(offset + 4);
+  if (length < 32 || offset + length > icns.length) throw new Error('Invalid ICNS chunk');
+  iconSizes[icns.toString('ascii', offset, offset + 4)] = pngSize(icns.subarray(offset + 8, offset + length))[0];
+  offset += length;
+}
+t('DS-1878 the Dock ICNS has the standard 1x and 2x icon sizes', iconSizes,
+  { icp4: 16, ic11: 32, icp5: 32, ic12: 64, ic07: 128, ic13: 256, ic08: 256, ic14: 512, ic09: 512, ic10: 1024 });
+
 const T = scratch('desk-shell-');
 const PORT = await freePort();
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -99,7 +122,7 @@ function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
   }
   const electron = {
     BrowserWindow, Notification, Tray,
-    nativeImage: { createEmpty: () => ({ empty: true }) },
+    nativeImage: { createFromPath: (path) => ({ path, template: false, setTemplateImage(value) { this.template = value; } }) },
     globalShortcut: { register: (k, fn) => { if (taken) return false; shortcuts[k] = fn; return true; }, unregisterAll: () => { for (const k of Object.keys(shortcuts)) delete shortcuts[k]; } },
     shell: { openExternal: async (u) => { opened.push(u); } },
     session: { fromPartition: (p) => { ses.partition = p; return ses; } },
@@ -451,8 +474,9 @@ const g = fakeElectron();
 const gShell = createShell(g.electron, opts());
 const gWin = gShell.open();
 await settle();
-t('the menu-bar icon shows, as the needs-you glyph, and ⌃⌥D is registered',
-  [g.trays.length, g.trays[0]?.title, g.trays[0]?.tip, Object.keys(g.shortcuts), gShell.hotkey], [1, '◆', 'Desk', ['Control+Alt+D'], true]);
+t('DS-1878 the menu-bar icon uses the native Dispatch template, and ⌃⌥D is registered',
+  [g.trays.length, g.trays[0]?.image.path, g.trays[0]?.image.template, g.trays[0]?.tip, Object.keys(g.shortcuts), gShell.hotkey],
+  [1, join(SHELL, 'brand', 'DeskTemplate.png'), true, 'Desk', ['Control+Alt+D'], true]);
 t('no popover exists until it is asked for', [gShell.popover, g.windows.length], [null, 1]);
 const opened0 = Date.now();
 g.trays[0].events.click();
@@ -780,6 +804,8 @@ t('DS-735 a second launch with no link sends no route', [argvRun.windows.length,
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
 t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
+t('DS-1878 the package includes the templates and specifies the Dock icon',
+  [pkg.build.files.includes('brand/*.png'), pkg.build.mac.icon], [true, 'brand/Desk.icns']);
 t('the Electron major is pinned', /^\^\d+\.\d+\.\d+$/.test(pkg.devDependencies.electron), true);
 t('DS-735 AC5 the package declares the desk scheme, which electron-builder writes into Info.plist', pkg.build.protocols?.flatMap((p) => p.schemes), ['desk']);
 

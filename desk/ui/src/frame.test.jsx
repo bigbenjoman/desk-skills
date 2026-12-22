@@ -103,6 +103,31 @@ describe('DS-735 a desk:// link opens its screen', () => {
 });
 
 describe('the title bar, sidebar and status bar', () => {
+  it.each([900, 1280, 1440].flatMap((width) => [false, true].map((dark) => [width, dark])))(
+    'DS-1878 shows the approved Dispatch identity at %i px (dark: %s) without adding a tab stop', async (width, dark) => {
+      window.matchMedia = vi.fn(() => ({ matches: dark, addEventListener() {}, removeEventListener() {} }));
+      const snapshot = { ...fixture(), repos: [repo('example')], no_batch: [] };
+      await open({ width, snapshot });
+      expect(document.documentElement.dataset.theme).toBe(dark ? 'dark' : 'light');
+      const brand = nav().querySelector('.desk-brand');
+      const mark = brand.querySelector('img');
+      expect(mark.getAttribute('src')).toMatch(/dispatch\.svg$/);
+      expect([mark.width, mark.height, mark.alt]).toEqual([28, 28, '']);
+      expect(brand.textContent).toBe(width < 1200 ? '' : 'Desk');
+      expect(brand.getAttribute('aria-hidden')).toBe('true');
+      expect(brand.querySelector('a, button, [tabindex]')).toBeNull();
+      const items = within(nav()).getAllByRole('button');
+      expect(items).toEqual([
+        within(nav()).getByRole('button', { name: /Inbox/ }),
+        within(nav()).getByRole('button', { name: /Workers/ }),
+      ]);
+      const search = screen.getByRole('button', { name: 'Search tickets, PRs, commands' });
+      expect(search.compareDocumentPosition(items[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      items[0].focus();
+      expect(document.activeElement).toBe(items[0]);
+    }
+  );
+
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();
     const pill = screen.getByRole('button', { name: /^25 need you · oldest 12d 14h$/ });
@@ -458,6 +483,10 @@ describe('the title bar, sidebar and status bar', () => {
     };
     const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     for (const t of [light, dark]) for (const surface of ['sidebar', 'sidebar-accent']) expect(contrast(t.focus, t[surface])).toBeGreaterThanOrEqual(3);
+    const brandColors = [...css.matchAll(/\.desk-brand \{ color:(#[0-9A-F]{6})/g)].map((m) => m[1]);
+    expect(brandColors).toEqual(['#220A0F', '#FFFDD3', '#FFFDD3']);
+    expect(contrast(brandColors[0], light.sidebar)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(brandColors[2], dark.sidebar)).toBeGreaterThanOrEqual(4.5);
   });
 });
 
