@@ -189,7 +189,8 @@ server.close();
 const failing = P.makePreloader({ loader: async () => { throw Object.assign(new Error('no read'), { cpu_ms: 7 }); }, budget });
 const spentBefore = budget.spent();
 const failed = await failing.load(Date.now(), {}).then(() => null, (e) => e.message);
-t('AC7 a model read that fails is charged what it cost', [failed, budget.spent() - spentBefore], ['no read', 7]);
+// Rounded: the budget's running total holds measured fractional milliseconds, so the difference can carry float noise.
+t('AC7 a model read that fails is charged what it cost', [failed, Math.round((budget.spent() - spentBefore) * 1e6) / 1e6], ['no read', 7]);
 
 // ---- AC7: a read waiting its turn when the budget runs out is refused, not made
 {
