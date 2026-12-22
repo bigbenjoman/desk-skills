@@ -275,7 +275,7 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
   has('DS-1859 AC3: accepted average excludes spend without queue rows', lines,
     /per accepted ticket: 100 input tokens · 10 output tokens · \$1.00/);
   t('DS-1859 AC3: excluded amount is named in batch and total', lines.filter((l) =>
-    /left out of per accepted ticket figures \(no queue row\): 500 input tokens · 50 output tokens · \$5.00/.test(l)).length, 2);
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 500 input tokens · 50 output tokens · \$5.00/.test(l)).length, 2);
   has('DS-1859 AC4: token log agrees with window spend', lines,
     /token log, rounds recorded in the window: 660 tokens .* · \$6.00 notional/);
 }
@@ -300,9 +300,9 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
   const spend = lines.filter((l) => /spent in the window:/.test(l));
   t('reused names: each round belongs to one batch, including dropped spend by creation time',
     spend.map((l) => l.match(/\$[\d.]+/)[0]).join(','), '$1.00,$6.00,$3.00,$10.00');
-  t('moved and reused-name tickets keep their queue attribution', lines.filter((l) => /no queue row/.test(l)).length, 2);
+  t('moved and reused-name tickets keep their queue attribution', lines.filter((l) => /no queue row or before current admission/.test(l)).length, 2);
   has('only the dropped round is excluded from the total average', lines,
-    /left out of per accepted ticket figures \(no queue row\): 400 input tokens · 10 output tokens · \$4.00/);
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 400 input tokens · 10 output tokens · \$4.00/);
 }
 
 // Recorded sessions retain their log's batch after a move or a ticket's readmission.
@@ -336,12 +336,39 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     lines.filter((l) => /spent in the window:/.test(l)).map((l) => l.match(/\$[\d.]+/)[0]).join(','),
     '$3.00,$8.00,$4.00,$15.00');
   has('dropped spend remains excluded even with a row in another batch', lines,
-    /left out of per accepted ticket figures \(no queue row\): 800 input tokens · 30 output tokens · \$8.00/);
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 800 input tokens · 30 output tokens · \$8.00/);
   // Without surviving logs, the recorded batch still beats rows in other batches.
   const withoutLogs = batches.map((b) => ({ ...b, state: join(T, 'missing', 'batches', b.name) }));
   const recorded = report({ ...base, tokenLog, batches: withoutLogs, ci: false });
   has('recorded batch excludes dropped spend despite readmission elsewhere', recorded,
-    /left out of per accepted ticket figures \(no queue row\): 800 input tokens · 30 output tokens · \$8.00/);
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 800 input tokens · 30 output tokens · \$8.00/);
+}
+
+// Readmission leaves earlier spend out; a resumed session's usage is cumulative across a move.
+{
+  const state = join(T, 'batches', 'readmitted');
+  mkdirSync(state, { recursive: true });
+  const queue = join(state, 'queue.json');
+  writeFileSync(queue, JSON.stringify({ tickets: {
+    SAME: { key: 'SAME', added_at: iso(DAY_MS), merged_at: iso(0) },
+  } }));
+  const ledger = [
+    ['readmitted', 'earlier', 2, NOW - 2 * DAY_MS],
+    ['old-name', 'resumed', 3, NOW - DAY_MS / 2],
+    ['readmitted', 'resumed', 5, NOW],
+  ].map(([batch, session, cost, at]) => roundLine({
+    text: result(cost, cost * 100, cost * 10), repo: 'o__r', batch,
+    ticket: 'SAME', session, at: new Date(at),
+  }));
+  const tokenLog = join(state, 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches: [{ name: 'readmitted', state, queue }], ci: false });
+  t('readmission names earlier excluded spend in batch and total', lines.filter((l) =>
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
+  t('resumed moved session counts cumulative spend once in batch and total', lines.filter((l) =>
+    /spent in the window: 700 input tokens · 70 output tokens · \$7.00/.test(l)).length, 2);
+  has('deduplicated token log agrees with spend', lines,
+    /token log, rounds recorded in the window: 770 tokens .* · \$7.00 notional, over 2 round/);
 }
 
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.
