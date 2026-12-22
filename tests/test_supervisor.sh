@@ -1628,6 +1628,8 @@ check "status says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< 
 # DS-1843: Desk's Turn off then Turn on is uninstall then an install naming no interval.
 out=$(sup install --interval 600); out=$(sup uninstall); out=$(sup uninstall); out=$(sup install); rc=$?
 check "DS-1843 AC1: turned off and on, the agent runs at the interval it ran at before, not the default" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>600</integer>"'
+rm -f "$T/state/supervisor.interval"; out=$(sup install); rc=$?
+check "DS-1843: an install naming no interval keeps the installed agent's, with none recorded" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>600</integer>"'
 out=$(sup uninstall); rm -f "$T/state/supervisor.interval"; out=$(sup install); rc=$?
 check "DS-1843 AC2: with no interval recorded, turning it on uses the default" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>180</integer>"'
 out=$(sup uninstall); rm -f "$T/state/supervisor.interval"

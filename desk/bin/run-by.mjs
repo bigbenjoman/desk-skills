@@ -153,8 +153,8 @@ export function supervisorState(run = supervisorRun) {
   return { state: !m ? 'none' : m[2] === 'loaded' ? 'loaded' : 'installed', every: m?.[1] ?? null, last: at < 0 || at === s.out.length - 1 ? null : s.out.at(-1).trim() };
 }
 
-// Install's arguments for an agent in state `was`: one already installed keeps its interval, as install
-// writes the default otherwise.
+// Install's arguments for an agent in state `was`: one already installed keeps its interval, and with none
+// installed supervisor.mjs install picks it (the one last removed, else the default).
 export const installArgs = (was) => (/^\d+$/.test(was.every ?? '') ? ['--interval', was.every] : []);
 // Whether an install that exited `code` leaves an agent file to take away: a failed load can leave a new
 // one behind, and with none before, it goes again.
