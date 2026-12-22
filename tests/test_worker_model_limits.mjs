@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
 import { modelFamily, rememberModelLimit, resumeOnModel, safeWorkerModel, workerModel } from '../desk/bin/worker-model.mjs';
-import { preflight } from '../desk/bin/pass/start-login.mjs';
+import { preflight, preflightHitLimit } from '../desk/bin/pass/start-login.mjs';
 
 const now = Date.parse('2026-12-22T01:00:00Z');
 const reset = 1798390800;
@@ -78,4 +78,16 @@ const full = preflight(preCtx, 'DS-1856', '/wt', env);
 assert.equal(full.limit, true);
 assert.equal(full.limitDetails.type, 'seven_day_sonnet');
 assert.equal(calls.length, 2);
+// An untyped preflight 429 still takes the login's weekly window from its probe.
+const hitCtx = { logPreflight: () => {}, onRepoLogin: () => true,
+  probeOnce: () => ({ limit: { type: 'seven_day', resetsAt: reset } }), report: { stalled: [] } };
+preflightHitLimit(hitCtx, { key: 'DS-1856' }, {}, login, { type: 'unknown', resetsAt: null });
+assert.equal(hitCtx.usageHold.type, 'seven_day');
+assert.equal(hitCtx.usageHold.resetsAt, reset);
+assert.match(hitCtx.report.stalled[0], /the weekly usage limit/);
+hitCtx.probeOnce = () => { throw new Error('a named model limit needs no login probe'); };
+hitCtx.usageHold = null;
+preflightHitLimit(hitCtx, { key: 'DS-1856' }, {}, login, fable);
+assert.equal(hitCtx.usageHold.type, 'seven_day_fable');
+assert.match(hitCtx.report.stalled[1], /the Fable weekly limit/);
 console.log('ok DS-1856 model limits, naming, default resolution and same-login fallback');

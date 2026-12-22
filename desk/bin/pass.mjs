@@ -7789,7 +7789,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
       `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
       'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
       // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-      `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+      `model_tier=${models.standard === models.high ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
       // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
       'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
       // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose

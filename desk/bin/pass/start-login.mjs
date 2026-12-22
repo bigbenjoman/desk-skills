@@ -267,7 +267,7 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null) {
     report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
     return;
   }
-  const l = limit ?? ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
+  const l = (limit?.type !== 'unknown' ? limit : null) ?? ctx.probeOnce(login).limit ?? limit ?? { type: 'unknown', resetsAt: null };
   rememberModelLimit(ctx, l, login);
   ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
   ctx.usageHold.preflight ??= t.key;
