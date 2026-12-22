@@ -1,0 +1,160 @@
+// The host a worker starts on: the worker policy installed there and its native CLI's eligibility for
+// unattended work, recorded with each start (phase0-report.mjs spawn-line) and rechecked from that record
+// and the rights ledger alone. A check runs no model, probes no allowance and names no other route: a
+// route that does not pass stays held.
+//
+//   node host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]
+//       appends one line to the rights ledger (<DESK_HOME>/unattended-rights.jsonl); no line is rewritten
+//   node host-eligibility.mjs recheck [--runner <claude|codex>] [--model <m>]
+//       reads this host's evidence now, judges it against the ledger, appends the result to this host's
+//       eligibility history (<DESK_HOME>/hosts/<host>.eligibility.jsonl) and prints it; exit 1 when held
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { modelSelection } from './launched-model.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+// The files that are the worker policy: what every launch is checked against.
+export const POLICY_FILES = ['worker-policy.mjs', 'claude-policy.mjs', 'native-worker-config.py'];
+// The flags each CLI's policy launches with: a CLI whose help lacks one cannot run its route as qualified.
+export const POLICY_FLAGS = {
+  claude: ['--print', '--model', '--settings', '--setting-sources', '--strict-mcp-config', '--session-id'],
+  codex: ['--sandbox', '--model', '--config', '--disable', '--no-subagents'],
+};
+const HELP = { claude: ['--help'], codex: ['exec', '--help'] };
+
+// What `<cli> <args>` prints, or null when it fails or cannot run. A local read only: no model or account call.
+function runCli(cli, args) {
+  try {
+    const r = spawnSync(cli, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return r.status === 0 ? String(r.stdout ?? '') : null;
+  } catch { return null; }
+}
+const firstLine = (s) => (s == null ? null : s.trim().split('\n')[0].trim() || null);
+const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+
+// The installed worker policy's revision: one hash over every policy file, or null with any missing, so a
+// release that lacks one (a rollback past it) is never read as the policy.  -> { revision, missing }
+export function policyRevision(dir = HERE) {
+  const h = createHash('sha256');
+  const missing = [];
+  for (const f of POLICY_FILES) {
+    try { h.update(`${f}\0`).update(readFileSync(join(dir, f))).update('\0'); } catch { missing.push(f); }
+  }
+  return { revision: missing.length ? null : h.digest('hex').slice(0, 16), missing };
+}
+
+// How the CLI's login signs in, read from its own files and never its credentials: `subscription` (a Claude
+// login holding a sign-in, a Codex login on ChatGPT), `api_key` (a Codex login on a key, billed per call),
+// or null where nothing says.
+export function signInMode(cli, env = process.env) {
+  if (cli === 'codex') {
+    const mode = readJson(join(env.AUTOPILOT_CODEX_HOME || env.CODEX_HOME || join(E.HOME, '.codex'), 'auth.json'))?.auth_mode;
+    return mode === 'chatgpt' ? 'subscription' : mode === 'apikey' ? 'api_key' : null;
+  }
+  const dir = env.AUTOPILOT_LOGIN_DIR || env.CLAUDE_CONFIG_DIR || null;
+  const account = readJson(dir ? join(dir, '.claude.json') : join(E.HOME, '.claude.json'))?.oauthAccount;
+  return account || existsSync(join(dir ?? join(E.HOME, '.claude'), '.credentials.json')) ? 'subscription' : null;
+}
+
+// ---- the rights ledger ------------------------------------------------------------------------------------
+// One line per grant or revocation of the right to run a CLI's sign-in unattended, each naming the document
+// it rests on: { at, kind: 'grant' | 'revoke', runner, sign_in, source, expires_at? }. Lines are only appended.
+export const rightsFile = (home = E.deskHome()) => join(home, 'unattended-rights.jsonl');
+export function readRights(file = rightsFile()) {
+  let text = '';
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').flatMap((l) => {
+    try { const r = JSON.parse(l); return r && ['grant', 'revoke'].includes(r.kind) && Number.isFinite(Date.parse(r.at)) ? [r] : []; } catch { return []; }
+  });
+}
+
+// The rights `runner` on `signIn` stood on at `at`: the last ledger line for them recorded by then decides.
+//   -> { status: 'granted' | 'expired' | 'revoked' | 'absent', since?, expires_at?, source? }
+export function rightsAt(lines, runner, signIn, at) {
+  let last = null;
+  for (const l of lines) if (l.runner === runner && l.sign_in === signIn && Date.parse(l.at) <= at) last = l;
+  if (!last) return { status: 'absent' };
+  const dated = { since: last.at, source: last.source ?? null };
+  if (last.kind === 'revoke') return { status: 'revoked', ...dated };
+  const expires = last.expires_at ?? null;
+  return { status: expires && Date.parse(expires) <= at ? 'expired' : 'granted', ...dated, expires_at: expires };
+}
+
+// ---- one host's evidence --------------------------------------------------------------------------------
+// The fields of a host record nothing could read.
+const unverifiedOf = (h) => [['policy_revision', h.policy_revision], ['cli_version', h.cli_version], ['flags', h.flags_missing], ['sign_in', h.sign_in]]
+  .filter(([, v]) => v == null).map(([k]) => k).concat(h.rights?.status === 'absent' ? ['rights'] : []);
+
+// This host's evidence for a start of `runner` on `model`, as its spawn line records it: the host, the
+// policy revision, the CLI's version and the policy flags its help lacks (null where it could not be read),
+// the sign-in mode, whether the model is fixed, the rights standing then, and what went unverified.
+//   opts: env, run (`(cli, args) -> stdout | null`), version (the CLI's, where already read), dir (the policy's),
+//   rights (the ledger's lines), now, name
+export function hostEvidence({ runner = 'claude', model = null, env = process.env, run = runCli, version, dir = HERE, rights = readRights(), now = Date.now(), name = hostname() } = {}) {
+  const cli = runner === 'codex' ? 'codex' : 'claude';
+  const help = run(cli, HELP[cli]);
+  const policy = policyRevision(dir);
+  const signIn = signInMode(cli, env);
+  const h = {
+    name, policy_revision: policy.revision, ...(policy.missing.length ? { policy_missing: policy.missing } : {}),
+    cli, cli_version: version !== undefined ? version : firstLine(run(cli, ['--version'])),
+    flags_missing: help == null ? null : POLICY_FLAGS[cli].filter((f) => !new RegExp(`(^|[\\s,])${f}(?![\\w-])`, 'm').test(help)),
+    sign_in: signIn, model_selection: modelSelection(cli, model),
+    rights: signIn ? rightsAt(rights, cli, signIn, now) : { status: 'absent' },
+  };
+  return { ...h, unverified: unverifiedOf(h) };
+}
+
+// Whether host record `host` lets its route run unattended at `now`, its rights read from the ledger's
+// `rights` then, so a revocation recorded since the start withdraws it. Nothing but the record and the
+// ledger is read, and a held route is never given another to run on.
+//   -> { eligible, held: [reason], rights, unverified }
+export function checkEligibility(host, { rights = readRights(), now = Date.now() } = {}) {
+  const held = [];
+  if (!host?.policy_revision) held.push('policy_unverified');
+  const r = host?.sign_in ? rightsAt(rights, host.cli, host.sign_in, now) : { status: 'absent' };
+  if (r.status !== 'granted') held.push(r.status === 'absent' ? 'terms_missing' : `terms_${r.status}`);
+  if (host?.sign_in !== 'subscription') held.push('auth_invalid');
+  if (!Array.isArray(host?.flags_missing) || host.flags_missing.length) held.push('flags_unsupported');
+  if (host?.model_selection !== 'fixed') held.push('model_mutable');
+  return { eligible: !held.length, held, rights: r, unverified: host?.unverified ?? unverifiedOf(host ?? {}) };
+}
+
+// A host's eligibility history, beside its rights ledger: one line per recheck, never rewritten.
+export const historyFile = (name, home = E.deskHome()) => join(home, 'hosts', `${String(name).replace(/[^A-Za-z0-9._-]/g, '_')}.eligibility.jsonl`);
+
+// Rechecks `host` and appends the result to its history.  -> checkEligibility's answer
+export function recheck(host, { rights = readRights(), now = Date.now(), file = historyFile(host.name) } = {}) {
+  const got = checkEligibility(host, { rights, now });
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${JSON.stringify({ at: new Date(now).toISOString(), host: host.name, cli: host.cli, policy_revision: host.policy_revision, ...got })}\n`);
+  return got;
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const args = process.argv.slice(2);
+  const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] ?? null : null; };
+  const runner = opt('--runner') ?? 'claude';
+  const usage = 'usage: host-eligibility.mjs rights <grant|revoke> --runner <claude|codex> --sign-in <mode> --source <document> [--expires <iso>]\n'
+    + '       host-eligibility.mjs recheck [--runner <claude|codex>] [--model <m>]';
+  if (!['claude', 'codex'].includes(runner)) { console.error(usage); process.exit(2); }
+  if (args[0] === 'rights' && ['grant', 'revoke'].includes(args[1]) && opt('--sign-in') && opt('--source')
+    && (opt('--expires') == null || (args[1] === 'grant' && Number.isFinite(Date.parse(opt('--expires')))))) {
+    const line = { at: new Date().toISOString(), kind: args[1], runner, sign_in: opt('--sign-in'), source: opt('--source'), ...(opt('--expires') ? { expires_at: new Date(opt('--expires')).toISOString() } : {}) };
+    mkdirSync(dirname(rightsFile()), { recursive: true });
+    appendFileSync(rightsFile(), `${JSON.stringify(line)}\n`);
+    console.log(JSON.stringify(line));
+  } else if (args[0] === 'recheck') {
+    const got = recheck(hostEvidence({ runner, model: opt('--model') }));
+    console.log(JSON.stringify(got));
+    process.exitCode = got.eligible ? 0 : 1;
+  } else { console.error(usage); process.exit(2); }
+}
