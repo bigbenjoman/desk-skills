@@ -48,7 +48,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
 {
   const behind = () => 'main';
   const ctx = {
-    E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null },
+    E: { classPerm: () => 'yes', mergeGrant: () => ({ by: 'desk' }), mergeDriverHolder: () => null, configValue: () => null },
     GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_BY: 'pass', state: T,
     queue: () => ({ supervised: false }),
     baseMoves: () => ({ baseMerge: () => false, behind }),
