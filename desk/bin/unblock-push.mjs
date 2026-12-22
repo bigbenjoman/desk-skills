@@ -9,7 +9,8 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
-import { collect, forInfo, itemTicket } from './needs-you.mjs';
+import { collect, forInfo } from './needs-you.mjs';
+import { itemTicket } from './needs-you-shared.mjs';
 
 export const UNBLOCK_AFTER_MS = 2 * 60 * 60 * 1000;
 const NEED_CHARS = 200;
