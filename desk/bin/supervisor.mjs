@@ -6,9 +6,10 @@
 // Run it from inside the repo (or with DESK_REPO_DIR set): the repo decides which config applies.
 //   node supervisor.mjs install [--interval <s>] [--reload]
 //                                                  install or update this repo's launchd agent, or its
-//                                                  systemd service, timer and path unit (default 180s); --reload
-//                                                  reloads it even when unchanged
-//   node supervisor.mjs uninstall                  remove it: no further passes run for this repo
+//                                                  systemd service, timer and path unit (default: the interval it
+//                                                  last ran at, else 180s); --reload reloads it even when unchanged
+//   node supervisor.mjs uninstall                  remove it: no further passes run for this repo; its interval is
+//                                                  kept for the next install
 //   node supervisor.mjs status                     the agent, then each batch: whether it is handed over, its log's tail
 //   node supervisor.mjs tick [--foreground]        one interval; launchd or systemd runs this at login and every interval.
 //                                                  It starts the work detached and returns; --foreground does it here
@@ -239,6 +240,20 @@ const WAKE_GAP_MS = Number(process.env.DESK_WAKE_GAP_MS) >= 0 && process.env.DES
 const exitsDir = E.exitsDir;
 const repoFile = (name) => join(E.repoStateOf(E.stateDir()), name);
 const wakeFile = () => repoFile('supervisor.wake');
+// The interval of the agent uninstall last removed, for an install that names none.
+const intervalFile = () => repoFile('supervisor.interval');
+const validInterval = (n) => Number.isInteger(n) && n >= MIN_INTERVAL;
+// The installed agent's interval, else the one recorded when it was removed, else the default.
+function lastInterval() {
+  const installed = Number(installedInterval(E.repoSlug()));
+  if (validInterval(installed)) return installed;
+  try { const n = Number(readFileSync(intervalFile(), 'utf8').trim()); return validInterval(n) ? n : DEFAULT_INTERVAL; } catch { return DEFAULT_INTERVAL; }
+}
+function recordInterval() {
+  const n = Number(installedInterval(E.repoSlug()));
+  if (!validInterval(n)) return;
+  try { mkdirSync(dirname(intervalFile()), { recursive: true }); writeFileSync(intervalFile(), `${n}\n`); } catch { /* the next install uses an older record, else the default */ }
+}
 const sleep = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
 const die = (msg, code = 1) => { console.error(`supervisor: ${msg}`); process.exit(code); };
@@ -2210,10 +2225,10 @@ const [cmd, ...rest] = process.argv.slice(2);
 try {
   if (cmd === 'install') {
     const i = rest.indexOf('--interval');
-    const n = i < 0 ? DEFAULT_INTERVAL : Number(rest[i + 1]);
-    if (!Number.isInteger(n) || n < MIN_INTERVAL) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
+    const n = i < 0 ? lastInterval() : Number(rest[i + 1]);
+    if (!validInterval(n)) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
     install(n, rest.includes('--reload'));
-  } else if (cmd === 'uninstall') uninstall();
+  } else if (cmd === 'uninstall') { recordInterval(); uninstall(); }
   else if (cmd === 'status') status();
   else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);
