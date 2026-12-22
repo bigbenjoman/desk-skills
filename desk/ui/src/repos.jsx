@@ -8,6 +8,7 @@ import { ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { inboxRepoPath, ticketPath } from './routes.js';
+import { useHoverPreload } from './preload.js';
 import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
 
@@ -80,7 +81,7 @@ function RepoRow({ r, go, routes }) {
     );
   }
   return (
-    <tr data-repo={r.id} onClick={open} className={`cursor-pointer border-b border-faint hover:bg-muted ${r.supervisor_off ? 'text-muted-fg' : ''}`} data-muted={r.supervisor_off ? '' : undefined}>
+    <tr data-repo={r.id} data-preload={`/repos/${r.id}`} onClick={open} className={`cursor-pointer border-b border-faint hover:bg-muted ${r.supervisor_off ? 'text-muted-fg' : ''}`} data-muted={r.supervisor_off ? '' : undefined}>
       <td className="px-3 py-2"><button type="button" onClick={(e) => { e.stopPropagation(); open(); }} className={`rounded-sm text-left hover:underline ${r.supervisor_off ? '' : 'font-medium'}`}>{fullName(r.slug)}</button></td>
       <td className="px-3 py-2" data-cell="last-pass"><LastPass r={r} /></td>
       <td className="px-3 py-2 text-right tabular-nums">{r.running}</td>
@@ -103,7 +104,7 @@ function RepoRow({ r, go, routes }) {
 function BatchRow({ b, go }) {
   const open = () => go(`/repos/${b.id}`);
   return (
-    <tr data-repo={b.id} data-under="" onClick={open} className="cursor-pointer border-b border-faint text-muted-fg hover:bg-muted">
+    <tr data-repo={b.id} data-under="" data-preload={`/repos/${b.id}`} onClick={open} className="cursor-pointer border-b border-faint text-muted-fg hover:bg-muted">
       <td className="py-2 pr-3 pl-8"><button type="button" onClick={(e) => { e.stopPropagation(); open(); }} className="rounded-sm text-left hover:underline">{b.name}</button></td>
       <td className="px-3 py-2">batch</td>
       <td className="px-3 py-2 text-right tabular-nums">{b.running}</td>
@@ -206,6 +207,8 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
   const noSlot = repos.reduce((a, r) => a + (r.workers?.ready_no_place ?? 0), 0);
   const m = snapshot?.machine;
   const n = repos.length + idle.length + notSetUp.length;
+  // The row the pointer rests on, or focus lands on, has its Queue preloaded (preload.js).
+  const hover = useHoverPreload(get, snapshot);
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex items-baseline gap-3 border-b border-border px-5 pt-4 pb-3">
@@ -221,7 +224,7 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
         </div>
         {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error} The table shows the last snapshot.</p>}
         <div className="rounded-lg border border-border bg-card">
-          <table className="w-full border-collapse text-[12.5px]">
+          <table className="w-full border-collapse text-[12.5px]" {...hover}>
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-fg">
                 {COLS.map(([c, r]) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${r ? 'text-right' : ''}`}>{c}{c === 'Needs you' ? ' ↓' : ''}</th>)}
