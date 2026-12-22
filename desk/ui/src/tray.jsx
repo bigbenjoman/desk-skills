@@ -62,7 +62,7 @@ function Meter({ label, pct, title }) {
   const tone = pct >= 100 ? 'text-fail' : pct >= 80 ? 'text-needs' : 'text-foreground';
   const fill = pct >= 100 ? 'bg-fail' : pct >= 80 ? 'bg-needs-solid' : 'bg-foreground';
   return (
-    <div className="grid grid-cols-[62px_1fr_34px] items-center gap-2 text-[12.5px] text-muted-fg" title={title}>
+    <div className="grid grid-cols-[62px_1fr_34px] items-center gap-2 text-[12.5px] leading-4 text-muted-fg" title={title}>
       <span className="truncate">{label}</span>
       <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${fill}`} style={{ width: `${Math.min(100, pct)}%` }} /></span>
       <b className={`text-right font-semibold tabular-nums ${tone}`}>{pct}%</b>
@@ -71,6 +71,20 @@ function Meter({ label, pct, title }) {
 }
 // Each window's use as the server worked it out (desk-q's home view, usage.pct).
 function Usage({ usage }) {
+  if (usage?.defaults?.length) return (
+    <div data-usage="" className="flex shrink-0 flex-col gap-1.5">
+      {usage.defaults.map((s) => <section key={`${s.provider}-${s.n}`} className="flex flex-col gap-0.5">
+        <div className="flex items-center gap-1 text-xs" title={`${s.role} · ${s.provider} · ${s.account}${s.also_reviewer ? ' · also reviewer' : ''}`}>
+          <b className="shrink-0">{s.role}</b><span className="shrink-0 text-muted-fg">{s.provider}</span><span className="truncate text-muted-fg">{s.account}</span>
+          {s.also_reviewer && <span className="shrink-0 text-muted-fg">· also reviewer</span>}
+        </div>
+        {Object.entries(s.windows).filter(([, w]) => w).map(([k, w]) => <Meter key={k}
+          label={`${{ five_hour: '5h', seven_day: '7d', monthly: 'Month' }[k]}${w.resets_at ? ` ${dayTime(w.resets_at).split(' ')[0]}` : ''}`}
+          pct={w.pct} title={`${s.account} ${k} ${w.pct}%${w.resets_at ? `, resets ${dayTime(w.resets_at)}` : ''}`} />)}
+        {!Object.values(s.windows).some(Boolean) && <span className="text-xs text-muted-fg">No reading yet</span>}
+      </section>)}
+    </div>
+  );
   const pct = usage?.pct;
   if (!pct) return null;
   const five = pct.five_hour, seven = pct.seven_day;
@@ -179,7 +193,7 @@ export function Tray({ desk = globalThis.window?.desk, get, online = () => navig
   }
   const figures = g?.state === 'ok';
   return (
-    <main aria-label="Desk" className="flex h-screen flex-col gap-2 overflow-hidden bg-popover px-4 py-3.5 text-foreground">
+    <main aria-label="Desk" className="flex h-screen flex-col gap-1.5 overflow-hidden bg-popover px-4 py-3 text-foreground">
       <h1 data-head="" className="flex min-h-[22px] items-center gap-1.5 text-[15px] font-semibold">{head}</h1>
       {figures && s?.machine && <p data-workers="" className="flex items-center gap-1.5 text-[12.5px] text-muted-fg tabular-nums"><span aria-hidden="true" className="size-[7px] rounded-full bg-run" />{machineLine(s.machine, { dot: false, room: false })}</p>}
       {figures && <Usage usage={s?.usage} />}

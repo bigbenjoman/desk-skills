@@ -97,7 +97,7 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 // Home in plain output, every configured repo listed; its usage lines; its table head.
 const home = (opts = {}) => Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30, all: true, ...opts }).split('\n');
 // A usage line: a tool's, or under the Claude line another Claude login's, its tool column blank.
-const usageRow = (l) => /^(Claude|Codex) /.test(l) || /^ {8}\S.*│ /.test(l);
+const usageRow = (l) => /^(Default coder|Reviewer|Claude usage) /.test(l) || /^ {8}\S.*│ /.test(l);
 const lines = () => home().filter(usageRow);
 const head = (opts) => home(opts).find((l) => /^ {2}REPO /.test(l));
 // solo's tab in plain output, and its usage lines.
@@ -113,69 +113,25 @@ async function drawn(columns = 120) {
   ui.finish(0);
   delete process.env.NO_COLOR;
   const f = output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[K$/, '')));
-  return f.slice(f.findIndex((l) => /^Claude/.test(l)));
+  return f.slice(f.findIndex((l) => /^(Default coder|Reviewer|Claude usage)/.test(l)));
 }
 
 const BARS = '5h ███······· 31% 14:05 · 7d ██████···· 61% Tue 06:00';
 // The Claude and Codex lines say nothing of other logins in rotation, on standby or at their limit,
 // and Home has no note to add a login.
-const quiet = (h) => !h.some((l) => /^(Claude|Codex) /.test(l) && /in rotation|standby|at limit|at their limit/.test(l)) && !h.some((l) => l.includes('Add a login on view 6'));
+const quiet = (h) => !h.some((l) => /^(Default coder|Reviewer|Claude usage) /.test(l) && /in rotation|standby|at limit|at their limit/.test(l)) && !h.some((l) => l.includes('Add a login on view 6'));
 
-// ---- AC1: the default and two repos pinned to other subscriptions
+// Role summaries show only the selected defaults, reviewer first.
 subscriptions(CLAUDE);
-repos('ben@voicepa.ai', 'ben@studia.io');
-const AC1 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`;
-t('AC1 the Claude line names the default, its bars, then │ default · 2 repos pinned', lines()[0], AC1);
-// #1929: a login a repo is pinned to has no line of its own; the default's line counts the repos.
-const W = 'ben.lavender@me.com'.length;
-const WORK_BARS = '5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00', SPARE_BARS = '5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00';
-t('#1929 AC2 two repos pinned to two other logins, no fallback configured: the default\'s line alone', lines().join('\n'), AC1);
-// With the machine profile's home-pinned-login-lines on, each login a repo is pinned to has a line
-// under the default's, the names padded alike (issue-1842). The profile is read once a process, so
-// these run desk-q in a child reading a profile with the row on: { home, tab } usage lines.
-const MACHINE_ON = join(T, 'machine-pinned-on.md');
-writeFileSync(MACHINE_ON, `${readFileSync(env.DESK_MACHINE, 'utf8')}| home-pinned-login-lines | \`on\` | x |\n`);
-const pinnedOn = () => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const Q = await import(${JSON.stringify(join(BIN, 'desk-q.mjs'))});
-  const row = ${usageRow.toString()}, rs = Q.loadRepos(${FIXED});
-  console.log(JSON.stringify({ home: Q.overview(rs, { now: ${FIXED}, avail: 30, all: true }).split('\\n').filter(row),
-    tab: Q.repoScreen(rs.find((r) => r.slug === 'acme__solo'), { now: ${FIXED} }).split('\\n').filter(row) }));`],
-  { env: { ...process.env, DESK_MACHINE: MACHINE_ON }, encoding: 'utf8' }));
-t('issue-1842 with home-pinned-login-lines on, two repos pinned to two other logins: a line for each, under the default\'s', pinnedOn().home.join('\n'), [AC1,
-  `        ${'ben@studia.io'.padEnd(W)}  ${SPARE_BARS}  │ new work runs here · 1 repo pinned`,
-  `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 1 repo pinned`].join('\n'));
-t('AC1 drawn at 120 columns under NO_COLOR, uncut', (await drawn())[0], AC1);
-const segs1 = Q.usageLines(Q.usageOf(Q.loadRepos(FIXED), FIXED), { now: FIXED, solid: true })[0].segs;
-t('AC1 the label and the default segment are grey, the name in the text colour',
-  JSON.stringify([segs1[0], segs1[1], segs1.at(-1)]), JSON.stringify([['Claude  ', '38;5;247'], ['ben.lavender@me.com  ', null], ['  │ default · 2 repos pinned', '38;5;247']]));
-t('AC9 with repos pinned: no rotation, standby or limit count, and no note to add a login', quiet(home()), true);
-
-// ---- AC2: one repo pinned
-repos('ben@voicepa.ai', null);
-t('AC2 one repo pinned: │ default · 1 repo pinned', lines()[0], `Claude  ben.lavender@me.com  ${BARS}  │ default · 1 repo pinned`);
-// A row naming the default's own email runs on the default, so it is not pinned elsewhere.
-repos('ben@voicepa.ai', 'ben.lavender@me.com');
-t('AC2 a row naming the default\'s email is not counted', lines()[0], `Claude  ben.lavender@me.com  ${BARS}  │ default · 1 repo pinned`);
-
-// ---- AC3 and AC4: no repo pinned; ben@studia.io unused with more room than the default
 repos();
-const AC3 = `Claude  ben.lavender@me.com  ${BARS}  │ default`;
-t('AC3 no repo pinned: │ default', lines()[0], AC3);
-t('AC4 a login with more room is not named: the line names the default', lines()[0].startsWith('Claude  ben.lavender@me.com  '), true);
-t('AC9 with none pinned', quiet(home()), true);
-
-// ---- AC5: the Codex default codex-2, codex-3 unused with more room
+const AC3 = `Default coder  Claude ben.lavender@me.com  ${BARS}`;
+t("the coder has its own account and readings", lines().at(-1), AC3);
+t("the coder fits at 120 columns", (await drawn()).filter(usageRow).at(-1), AC3);
 subscriptions([...CLAUDE, ...CODEX]);
-const AC5 = `Codex   ${'codex-2'.padEnd('ben.lavender@me.com'.length)}  5h ██········ 16% 16:40 · 7d ███······· 27% Mon 09:00  │ default`;
-t('AC5 the Codex line names codex-2 with its bars, and no count of other logins', lines()[1], AC5);
-// Home names the Claude default alone: the other Claude logins, each with a reading, have no line
-// (the Usage tab lists them), so the Codex line follows the Claude line directly.
-const foot = await drawn();
-t('AC5 drawn at 120 columns, straight under the Claude line', foot.slice(0, 2).join('\n'), [AC3, AC5].join('\n'));
-t('AC5 and no line names another Claude login', foot.some((l) => l.includes('ben@voicepa.ai') || l.includes('ben@studia.io')), false);
-codexReading(join(H, '.codex'), [100, at(24, 16, 40)], [27, at(26, 9, 0)]);
-t('AC5 the Codex default at its limit is still the one named', lines()[1].startsWith('Codex   codex-2 '), true);
-t('AC9 with the Codex default at its limit', quiet(home()), true);
-codexReading(join(H, '.codex'), [16, at(24, 16, 40)], [27, at(26, 9, 0)]);
+t("reviewer is above coder", lines().map((l) => l.split(/ +/)[0]).join(" "), "Reviewer Default");
+t("reviewer has its own readings", lines()[0].includes("16% 16:40"), true);
+t("coder keeps its own readings", lines()[1], AC3);
+subscriptions(CLAUDE);
 
 // ---- AC6: more than one Claude subscription: RUNS ON after REPO
 repos('ben@voicepa.ai', 'ben@studia.io');
@@ -188,7 +144,7 @@ t('AC6 RUNS ON lines up under its head', h6.find((l) => l.startsWith('  solo '))
 // ---- DS-533 AC23: with accounts pinned, the default is named by its pin, whatever its folder is signed in to now
 writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n'
   + '| `claude` | `work` | `~/.claude-logins/work` | `pinned@example.test` | `default` |\n| `claude` | `spare` | `~/.claude-logins/spare` | `ben@studia.io` | `unused` |\n');
-t('DS-533 AC23 the Claude line names the default by its pin', lines()[0].startsWith('Claude  pinned@example.test  '), true);
+t('DS-533 AC23 the Claude line names the default by its pin', lines().at(-1).startsWith('Default coder  Claude pinned@example.test  '), true);
 subscriptions(CLAUDE);
 
 // ---- AC7: too narrow for every column: DONE and MERGING go before RUNS ON
@@ -208,43 +164,10 @@ const h8 = home();
 t('AC8 / DS-1049 AC2 Home\'s ▲ usage note names the default, its limit, when its workers start again and the key that switches subscription',
   h8.find((l) => l.includes('▲ usage'))?.replace(/^note {2}▲ usage +/, ''),
   'ben.lavender@me.com, the default, is at its 5-hour limit until 14:05. Its workers start again then. Press 6 to switch subscription and lift it sooner.');
-t('AC8 the Claude line still names the default, its 5h bar full', lines()[0].startsWith('Claude  ben.lavender@me.com  5h ██████████ 100% 14:05'), true);
+t('AC8 the Claude line still names the default, its 5h bar full', lines().at(-1).startsWith('Default coder  Claude ben.lavender@me.com  5h ██████████ 100% 14:05'), true);
 t('AC9 with the default at its limit', quiet(h8), true);
 claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 t('AC8 no note once the default has room', home().some((l) => l.includes('▲ usage')), false);
-
-// ---- issue-1842: the logins new work runs on, snapshot at 175 columns, plain on home and on a repo tab
-const at175 = async () => (await drawn(175)).filter(usageRow).join('\n');
-// AC1: nothing pinned, no fallback in use: the default's line alone.
-repos();
-t('issue-1842 AC1/AC4 nothing pinned: one line, at 175 columns', await at175(), AC3);
-t('issue-1842 AC1/AC3 nothing pinned: one line, plain, on home and on the repo tab', [lines(), tabLines()].map((x) => x.join('\n')).join('\n'), [AC3, AC3].join('\n'));
-// AC2: two repos pinned to one other login.
-repos('ben@voicepa.ai', 'ben@voicepa.ai');
-const PINNED2 = `Claude  ben.lavender@me.com  ${BARS}  │ default · 2 repos pinned`;
-t('#1929 AC3 two repos pinned to another login, no fallback configured: one line, at 175 columns', await at175(), PINNED2);
-t('#1929 AC3 the same one line in plain output on home', lines().join('\n'), PINNED2);
-t('#1929 AC3 and on the tab of a repo following the default', tabLines().join('\n'), PINNED2);
-const PINNED2_ON = [PINNED2, `        ${'ben@voicepa.ai'.padEnd(W)}  ${WORK_BARS}  │ new work runs here · 2 repos pinned`].join('\n');
-const on2 = pinnedOn();
-t('issue-1842 AC2/AC3 with home-pinned-login-lines on, two repos pinned to another login: two lines on home', on2.home.join('\n'), PINNED2_ON);
-t('issue-1842 AC3 with it on, the same two lines on the tab of a repo following the default', on2.tab.join('\n'), PINNED2_ON);
-// A configured fallback new work has not been switched to has no line either.
-subscriptions([CLAUDE[0], CLAUDE[1], ['claude', 'spare', '~/.claude-logins/spare', 'fallback']]);
-repos();
-t('#1929 AC3 a fallback configured but not taking new work: one line', lines().length, 1);
-// DS-1724: a row an older desk stored as `fallback` never gets a line, nor "fallback at N%" on the
-// default's, even with the default at its limit and a switch an older pass recorded on the queue.
-claudeReading(null, [1, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
-const FULL = `Claude  ben.lavender@me.com  5h ██████████ 100% 14:05 · 7d ██████···· 61% Tue 06:00  │ default`;
-repos(null, null, { login: 'spare', type: 'five_hour', resets_at: at(24, 14, 5) });
-t('DS-1724 the default at its limit with an older switch recorded: one line, no fallback wording', lines().join('\n'), FULL);
-t('DS-1724 and the same on the repo tab', tabLines().join('\n'), FULL);
-claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
-repos(null, null, { login: 'spare', type: 'unknown', resets_at: null });
-t('DS-1724 the default with room: one line, no fallback share', lines().join('\n'), AC3);
-subscriptions(CLAUDE);
-repos();
 
 // ---- AC10: one login and no subscriptions file
 rmSync(env.DESK_SUBSCRIPTIONS);

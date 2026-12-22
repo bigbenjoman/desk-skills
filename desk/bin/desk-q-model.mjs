@@ -3332,7 +3332,7 @@ export function usageOf(repos, now, shown = repos) {
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
   const pace = (r) => Full.paceRepo(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), logins?.claude, r.slug);
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
-  return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins };
+  return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins, defaults: homeSubscriptions(repos, now) };
 }
 
 // Each tool's default, once a subscriptions file exists; null with none, or one that cannot be read,
@@ -3450,6 +3450,14 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
 // Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
 const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
 export function usageLines(u, opts) {
+  if (u.defaults?.length) return u.defaults.map((s) => segLine([
+    [pad(s.role, 15), GREY], [`${s.provider} ${s.account}  `, null],
+    ...Object.entries(s.windows).filter(([, w]) => w).flatMap(([k, w], i) => [
+      ...(i ? [[' · ', GREY]] : []), [`${WINDOW_LABELS[k]} `, GREY],
+      ...barRun(w.pct, usageSgr(w.pct, false), opts.solid),
+      ...(w.resets_at != null ? [[` ${resetText(w.resets_at, opts.now)}`, null]] : [])]),
+    ...(Object.values(s.windows).some(Boolean) ? [] : [['no reading yet', GREY]]),
+    ...(s.also_reviewer ? [['  │ also reviewer', GREY]] : [])]));
   const l = u.logins;
   const others = l?.claude?.others ?? [];
   const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex, ...others].map((s) => s?.name.length ?? 0)) };
@@ -3803,6 +3811,23 @@ function otherLines(x, now) {
 // its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
 //   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
+// Home uses the same role resolution and account-keyed readings as the Usage table.
+export function homeSubscriptions(repos, now) {
+  let table;
+  try {
+    if (!readSubscriptions(subscriptionsPath()).exists) return [];
+    table = usageTable(repos, now);
+  } catch { return []; }
+  return table.all.filter((x) => x.codes || x.reviews)
+    .sort((a, b) => Number(a.codes) - Number(b.codes))
+    .map((x) => ({ n: x.n, provider: KIND_LABEL[x.tool] ?? 'OpenCode Go', account: loginLabel(x.login),
+      role: x.codes ? 'Default coder' : 'Reviewer', also_reviewer: !!(x.codes && x.reviews),
+      windows: Object.fromEntries(['five_hour', 'seven_day', 'monthly'].map((k) => {
+        const w = x.reading?.[k] && hasWindow(x, k) ? windowRead(x, k, now) : null;
+        return [k, w ? { pct: w.pct, resets_at: w.at } : null];
+      })) }));
+}
+
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
   return usageTable(repos, now, checked).all.filter((x) => x.n != null).map((x) => {
     const reading = { none: [], why: x.reading?.why ?? null };

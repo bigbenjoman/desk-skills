@@ -34,6 +34,24 @@ const text = () => screen.getByRole('main').textContent;
 afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 describe('the menu-bar popover', () => {
+  it.each([false, true])('shows role accounts and their own available windows (shared: %s)', async (shared) => {
+    const coder = { n: 1, role: 'Default coder', provider: 'Claude', account: 'coder@example.com', also_reviewer: shared,
+      windows: { five_hour: { pct: 32, resets_at: null }, seven_day: null, monthly: null } };
+    const reviewer = { ...coder, n: 2, role: 'Reviewer', account: 'review@example.com', also_reviewer: false,
+      windows: { five_hour: null, seven_day: { pct: 88, resets_at: null }, monthly: null } };
+    const snapshot = { ...SNAPSHOT, usage: { defaults: shared ? [coder] : [reviewer, coder] } };
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': snapshot, '/api/inbox': INBOX })} />);
+    await screen.findByText('Default coder');
+    const groups = [...document.querySelectorAll('[data-usage] section')];
+    expect(groups).toHaveLength(shared ? 1 : 2);
+    expect(groups.at(-1).textContent).toContain('coder@example.com');
+    expect(groups.at(-1).textContent).toContain('5h32%');
+    expect(groups.at(-1).textContent).not.toContain('7d');
+    if (shared) expect(groups[0].textContent).toContain('also reviewer');
+    else expect(groups[0].textContent).toBe('ReviewerClaudereview@example.com7d88%');
+    expect(screen.getAllByRole('button', { name: /Open Desk|Answer next/ })).toHaveLength(2);
+  });
+
   it('AC1 reads the count and the oldest, health, workers and usage, and the top 3 items, production broken first', async () => {
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': SNAPSHOT, '/api/inbox': INBOX })} online={() => true} />);
     const head = await screen.findByText(/need you/);

@@ -334,7 +334,7 @@ const usageJson = (u, now) => {
   const r = u.reading;
   const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
   for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
-  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+  return { defaults: u.defaults, reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
 
 // Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
