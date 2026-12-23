@@ -93,7 +93,7 @@ export function readJsonOrRefuse(path, action) {
 // one goes through statePath, which refuses a name not declared here.
 export const STATE_PATHS = Object.freeze({
   triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
-  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls', triageAside: 'triage/<KEY>.earlier.json',
 });
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
@@ -1122,7 +1122,7 @@ export const personStepPark = (t) => t?.state === 'parked' && parkKind(t) === 'p
 // A ticket whose last triage did not finish: triage.sh set its record aside as <KEY>.earlier.json, and
 // only a triage that finishes removes it. What that record says is unverified, so no worker starts on
 // it: plan-batch parks the ticket on this, and queue.mjs requeue refuses it.
-export const triageAsidePath = (stateDir, key) => join(stateDir, 'triage', `${key}.earlier.json`);
+export const triageAsidePath = (stateDir, key) => statePath(stateDir, 'triageAside', key);
 const UNFINISHED_PREFIX = 'its last triage did not finish';
 export const unfinishedParkText = (key) => `${UNFINISHED_PREFIX}, so its record is unverified: run triage.sh ${key}, then plan again`;
 export const unfinishedPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(UNFINISHED_PREFIX);
