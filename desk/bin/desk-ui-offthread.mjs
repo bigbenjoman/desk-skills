@@ -5,55 +5,98 @@
 // the first call and again after one dies; its calls run one at a time, in the order made. The worker
 // holds the process open only while a call is out. Each call carries this thread's environment, so the
 // export reads with what the caller's would in-process.
+//
+// offProcess(module, name) runs it the same way in a child process at the lowest OS priority (nice 19),
+// which a thread cannot have. Its call resolves { value, cpu_ms }, and a call that throws rejects with
+// an error carrying cpu_ms: what the call cost, the larger of the child's own CPU and the time the call
+// took, as the git and ps the export starts are in no figure of the child's own. call.pid() is the
+// child's pid while one runs, and call.stop() ends it.
+import { fork } from 'node:child_process';
+import { constants, setPriority } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
-export function offThread(module, name) {
-  let worker = null, next = 0;
+const CHILD_ARG = '--desk-off-process';
+
+// One runner: `open()` starts the thread or process, `post(host, message)` sends it a call, and
+// `settle(p, reply)` resolves or rejects the call's promise from its reply.
+function runner(name, what, open, post, settle) {
+  let host = null, next = 0;
   const pending = new Map(); // id -> { resolve, reject }
-  const fail = (w, e) => {
-    if (worker !== w) return;
-    worker = null;
+  const fail = (h, e) => {
+    if (host !== h) return;
+    host = null;
     for (const p of pending.values()) p.reject(e);
     pending.clear();
   };
   function start() {
-    const w = new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name } } });
-    w.unref();
-    w.on('message', ({ id, value, error }) => {
-      const p = pending.get(id);
+    const h = open();
+    h.unref();
+    h.on('message', (reply) => {
+      const p = pending.get(reply.id);
       if (!p) return;
-      pending.delete(id);
-      if (!pending.size) w.unref();
-      if (error) p.reject(Object.assign(new Error(error.message), { stack: error.stack }));
-      else p.resolve(value);
+      pending.delete(reply.id);
+      if (!pending.size) h.unref();
+      settle(p, reply);
     });
-    w.on('error', (e) => fail(w, e));
-    w.on('exit', (code) => fail(w, new Error(`${name}: its worker thread exited ${code}`)));
-    return w;
+    h.on('error', (e) => fail(h, e));
+    h.on('exit', (code) => fail(h, new Error(`${name}: its ${what} exited ${code}`)));
+    return h;
   }
   const call = (...args) => new Promise((resolve, reject) => {
-    worker ??= start();
+    host ??= start();
     const id = ++next;
     pending.set(id, { resolve, reject });
-    worker.ref();
-    worker.postMessage({ id, args, env: { ...process.env } });
+    host.ref();
+    post(host, { id, args, env: { ...process.env } });
   });
+  call.host = () => host;
   return call;
 }
 
-// The worker: each call in turn, with the caller's environment in place first.
-if (!isMainThread && workerData?.deskOffThread) {
-  const { module, name } = workerData.deskOffThread;
+const errorOf = ({ error, cpu_ms }) => Object.assign(new Error(error.message), { stack: error.stack, cpu_ms });
+
+export function offThread(module, name) {
+  return runner(name, 'worker thread',
+    () => new Worker(new URL(import.meta.url), { workerData: { deskOffThread: { module: String(module), name } } }),
+    (w, m) => w.postMessage(m),
+    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve(reply.value)));
+}
+
+export function offProcess(module, name) {
+  const call = runner(name, 'child process',
+    () => {
+      const c = fork(fileURLToPath(import.meta.url), [CHILD_ARG, String(module), name], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced' });
+      try { setPriority(c.pid, constants.priority.PRIORITY_LOW); } catch (e) { console.error(`${name}: could not lower its child process's priority: ${e.message}`); }
+      return c;
+    },
+    (c, m) => c.send(m),
+    (p, reply) => (reply.error ? p.reject(errorOf(reply)) : p.resolve({ value: reply.value, cpu_ms: reply.cpu_ms })));
+  call.pid = () => call.host()?.pid ?? null;
+  call.stop = () => call.host()?.kill();
+  return call;
+}
+
+// The worker or the child: each call in turn, with the caller's environment in place first.
+function serve(module, name, listen, post) {
   let fn = null, turn = Promise.resolve();
   const one = async ({ id, args, env }) => {
     for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
     Object.assign(process.env, env);
+    const began = Date.now(), from = process.cpuUsage();
+    const cost = () => { const d = process.cpuUsage(from); return Math.max((d.user + d.system) / 1000, Date.now() - began); };
     try {
       fn ??= (await import(module))[name];
       if (typeof fn !== 'function') throw new Error(`${module} exports no function ${name}`);
       const value = await fn(...args);
-      parentPort.postMessage({ id, value });
-    } catch (e) { parentPort.postMessage({ id, error: { message: e?.message ?? String(e), stack: e?.stack } }); }
+      post({ id, value, cpu_ms: cost() });
+    } catch (e) { post({ id, error: { message: e?.message ?? String(e), stack: e?.stack }, cpu_ms: cost() }); }
   };
-  parentPort.on('message', (m) => { turn = turn.then(() => one(m)); });
+  listen((m) => { turn = turn.then(() => one(m)); });
+}
+if (!isMainThread && workerData?.deskOffThread) {
+  serve(workerData.deskOffThread.module, workerData.deskOffThread.name, (fn) => parentPort.on('message', fn), (m) => parentPort.postMessage(m));
+} else if (isMainThread && process.send && process.argv[2] === CHILD_ARG) {
+  serve(process.argv[3], process.argv[4], (fn) => process.on('message', fn), (m) => process.send(m));
+  process.on('disconnect', () => process.exit(0));
 }
