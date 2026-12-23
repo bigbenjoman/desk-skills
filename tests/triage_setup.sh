@@ -98,8 +98,8 @@ flags_ok(){ local n="$1" budget="$2"
   has "$n" -p && has "$n" --setting-sources "" && has "$n" --strict-mcp-config \
     && has "$n" --tools "Bash,Read,Write" \
     && has "$n" --settings \
-    && has "$n" --model claude-opus-5-5 \
-    && jq -e '.model == "claude-opus-5-5" and (.availableModels | index("claude-opus-5-5"))' "$T/called-settings-$n.json" >/dev/null \
+    && has "$n" --model opus \
+    && jq -e '.model == "opus" and (.availableModels | index("opus"))' "$T/called-settings-$n.json" >/dev/null \
     && [ "$(jq -c .permissions "$T/called-settings-$n.json")" = "$(jq -c .permissions "$T/state/workers/fix-thing.triage.settings.json")" ] \
     && has "$n" --permission-mode dontAsk \
     && has "$n" --add-dir "$T/state" && has "$n" --add-dir "$T/skills" \
