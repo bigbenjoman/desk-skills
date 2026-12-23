@@ -144,6 +144,17 @@ t('AC2 Usage shows one line saying the pooling ended', shown.filter((l) => /Pool
 deskEnv('subscription', 'owner', '3', '-');
 shown = lines(at(2027, 1, 5));
 t('AC3 Usage marks the subscription with no owner', cells().includes('me@example.t… · no owner'), true);
+// A row pinned to an account its folder is no longer signed in to: the label and the owner are both
+// the pinned account's.
+const beforePin = subsText();
+writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n'
+  + '| `claude` | `home` | `~/.claude-logins/home` | `me@example.test` | `default` |\n\n'
+  + '| Account | Owner |\n|---|---|\n| `me@example.test` | `personal` |\n| `work@example.test` | `work` |\n');
+account(HOMEL, 'work@example.test');
+shown = lines(at(2027, 1, 5));
+t('AC1 a pinned row shows its own account\'s owner, not the one its folder is signed in to', cells().filter((c) => /^me@/.test(c)).join(), 'me@example.t… · personal');
+account(HOMEL, 'me@example.test');
+writeFileSync(env.DESK_SUBSCRIPTIONS, beforePin);
 
 // ---- AC5: the login a start picks is the one it picks with no owners or rule ------------------------
 const pick = (s) => { const d = L.roleDefault(s, 'coding'); const c = L.repoSubscription(s, { value: 'default', source: 'default' }); return `${d?.name} ${c.login?.name}`; };
