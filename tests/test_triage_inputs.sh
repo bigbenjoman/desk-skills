@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage (what it reads: canvases, settled calls, earlier records, inputs, logins, semantic checker)
 # layer: L2
-# budget: 395 DS-1858 (328 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+# budget: 560 DS-1864 (466 CPU s in a local run, plus 20%: each Codex call is checked and probed first)
 # What triage.sh reads and carries, with the stub claude triage_setup.sh puts on PATH: linked canvases and
 # their snapshots (DS-393), calls taken and answers recorded (DS-394), existing coverage (issue-1771),
 # an earlier record's open unknowns and person steps (DS-823), the inputs hash that keeps a record
@@ -507,7 +507,8 @@ chmod +x "$T/stub/foreign-checker"
 sem_row(){ printf '\n## 4. Triage\n| Field | Value |\n|---|---|\n| Triage semantic checker | `%s` |\n' "${1:-foreign-checker}"; }
 { cat "$T/config.md"; sem_row; } > "$T/config-sem.md"
 FT="$T/state/triage/fix-thing.json"
-sem(){ rm -f "$STUB_LOG".* "$FT" "$T/checker".*; out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER="$1" DESK_TRIAGE_CHECKER_TIMEOUT_S=2 LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?; }
+# Only the reply that never comes meets a short timeout: at 2s a loaded machine fails the others too.
+sem(){ local secs=60; [ "$1" != slow ] || secs=2; rm -f "$STUB_LOG".* "$FT" "$T/checker".*; out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER="$1" DESK_TRIAGE_CHECKER_TIMEOUT_S=$secs LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?; }
 req(){ jq -r "$2" "$T/checker.$1"; }
 
 rm -f "$STUB_LOG".* "$FT"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage (Codex receives every flag; records, lanes and rules)
 # layer: L2
-# budget: 319 DS-1425 (61 of the unsplit suite's 126 triage.sh runs: 549 CPU s at p90 x 61/126 = 266, plus 20%)
+# budget: 455 DS-1864 (379 CPU s in a local run, plus 20%: each Codex call is checked and probed first)
 # The fake Codex adapter records argv and returns JSON through its last-message file. The first
 # pass and lane challenge are checked for their fixed read-only flags, records, usage refusals,
 # lane rules (DS-242, DS-374), blocker calls, deterministic rules (DS-1136) and merge holds.
