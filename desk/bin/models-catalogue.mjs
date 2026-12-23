@@ -189,8 +189,8 @@ function retryAfterMs(value, now) {
 }
 const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) || (e.reason === 'http_refused' && (e.http >= 500 || [408, 425, 429].includes(e.http)));
 
-// The feed's text, or null where it says its last answer, tagged `etag`, still stands. A passing failure is
-// tried again twice, no sooner than the provider asks.  Throws FetchRefused, `retry_at` when to try next.
+// The feed's answer (boundedFetch), a 304 where its last one, tagged `etag`, still stands. A passing failure
+// is tried again twice, no sooner than the provider asks.  Throws FetchRefused, `retry_at` when to try next.
 async function readFeed(url, etag, { fetch, sleep, random, clock }) {
   const headers = { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}) };
   for (let n = 1; ; n++) {
