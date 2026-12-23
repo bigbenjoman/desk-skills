@@ -10,7 +10,8 @@
 //                                        { v: 1, sources: [{ id, url, licence, attribution, rights_until }] },
 //                                        `url` the feed's own, `rights_until` null where the licence has no end
 //   catalogue/<source>/<rev>-<hash>.json a revision, never rewritten
-//   catalogue/<source>.json              the revision in force, when it was last confirmed and how long that stands
+//   catalogue/<source>.json              the revision in force, when it was last confirmed, how long that stands, and
+//                                        every path (`gone`) that another revision has listed and it does not
 //   catalogue/<source>.attempt.json      the last refresh: why it failed, and the time before which none is made
 //
 //   node models-catalogue.mjs refresh <feed> --owner <owner>       reads the feed once more; exit 1 unless it is confirmed
@@ -23,7 +24,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { readCatalog } from './codex-catalog.mjs';
-import { GATEWAY_URL, catalogueRows } from './gateway-broker.mjs';
+import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
 import { PROVIDER_OF } from './logins.mjs';
 import { listModels } from './model-list.mjs';
 import {
@@ -59,13 +60,13 @@ const OUTAGE_MS = 15 * MINUTE, MAX_DELAY_MS = 30 * 24 * HOUR;
 const FRESH_MS = 36 * HOUR;
 
 // ---- the feeds ------------------------------------------------------------------------------------------
-const listed = (paths) => paths.map((path) => ({ path, currency: null, input: null, output: null, cache_read: null, cache_write: null,
-  missing: Object.fromEntries(['currency', ...PRICES].map((f) => [f, 'not_published'])) }));
-// The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool.
+const listed = (paths) => catalogueRows({ data: paths.map((id) => ({ id })) });
+// The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool:
+// { list, at }, `at` when its provider gave it, in ms, which for a list the tool keeps is before it was read.
 export const FEEDS = Object.freeze({
   gateway: { provider: 'vercel-ai-gateway', url: `${GATEWAY_URL}/models`, rows: catalogueRows },
-  codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: async (env) => readCatalog(env).models ?? null },
-  claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: (env) => listModels(env) },
+  codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: async (env) => { const { models, fetched_at } = readCatalog(env); return { list: models, at: Date.parse(fetched_at) }; } },
+  claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: async (env, clock) => ({ list: await listModels(env), at: clock() }) },
 });
 
 // ---- what may be kept -------------------------------------------------------------------------------------
@@ -96,7 +97,7 @@ function feedSource(dir, id, now) {
 
 // A row: the exact path its source lists, and its base prices in whole millionths of `currency` per million
 // tokens. A null has its reason in `missing`.
-const PRICES = ['input', 'output', 'cache_read', 'cache_write'];
+const PRICES = Object.keys(PRICE_FIELDS);
 const ROW = ['path', 'currency', ...PRICES, 'missing'];
 const goodPath = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,200}$/.test(v);
 function rowFault(r) {
@@ -129,6 +130,17 @@ const locked = (owner, usage, id, fn) => writing(owner, usage, [SUB, kindOf(id).
 function attemptNow(dir, id) {
   try { const a = JSON.parse(readFileSync(attemptPath(dir, id), 'utf8')); return a?.v === 1 ? a : null; } catch { return null; }
 }
+// The delay last asked for, while it is not up, else null.
+const waitNow = (dir, id, now) => { const t = attemptNow(dir, id)?.retry_at ?? null; return over(t, now) ? null : t; };
+// Keeps what a refresh begun at `started` came to. Another may have ended since: a failure is not kept over
+// its success, nor the end of a delay over a later one it was asked for.  -> the retry_at kept
+function attempted(dir, id, started, now, { code = null, http = null, retry_at = null } = {}) {
+  const a = attemptNow(dir, id);
+  const until = [waitNow(dir, id, now), over(retry_at, now) ? null : retry_at].filter(Boolean).sort().at(-1) ?? null;
+  const beaten = !!code && !!a && !a.code && Date.parse(a.at) > started;
+  writePrivate(attemptPath(dir, id), beaten ? { ...a, retry_at: until } : { v: 1, at: iso(now), code, http, retry_at: until });
+  return until;
+}
 // The revision in force of a source that has one it can be read from, else null.
 function inForce(dir, id, owner) {
   const got = pinnedNow(dir, kindOf(id), owner);
@@ -137,10 +149,16 @@ function inForce(dir, id, owner) {
 }
 // A write made since `started` is newer than what this one read.
 const overtaken = (was, started) => !!was && Date.parse(was.pin.changed_at) > started;
+// Every path listed by `was`, or by a revision before or after it, that `rows` do not list. It is kept in the
+// pointer, since a revision is never rewritten and cannot know what a later one listed.
+function goneFrom(was, rows) {
+  const paths = new Set(rows.map((r) => r.path));
+  return [...new Set([...(was?.body.rows.map((r) => r.path) ?? []), ...(was?.pin.gone ?? [])])].filter((p) => !paths.has(p));
+}
 
 // Puts an input that passed every check in force: as the next revision, or, where it says what the one in
 // force says, as that one confirmed again.  -> { status: 'published' | 'unchanged' | 'superseded', rev }
-function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, effective_to, fresh_until, etag = null, started }, now) {
+function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, effective_to, fresh_until, checked_at, etag = null, started }, now) {
   const { rows, quarantined, coverage } = checkRows(raw);
   const { id } = source;
   return locked(owner, usage, id, (dir) => {
@@ -156,14 +174,11 @@ function accept(owner, usage, { kind, source, sha, raw, as_of, effective_from, e
     let pin = again ? { rev: was.pin.rev, file: was.pin.file, sha256: was.pin.sha256 } : null;
     if (!pin) {
       const rev = (was?.pin.last ?? 0) + 1;
-      const paths = new Set(rows.map((r) => r.path));
-      // Every path an earlier revision listed and this one does not.
-      const gone = [...new Set([...(was?.body.rows.map((r) => r.path) ?? []), ...(was?.body.gone ?? [])])].filter((p) => !paths.has(p));
       const prev = was ? { rev: was.pin.rev, file: was.pin.file, sha256: was.pin.sha256 } : null;
-      pin = { rev, ...writePinned(dir, kindOf(id), rev, { v: 1, owner, kind, sha256: sha, ...next, gone, prev }) };
+      pin = { rev, ...writePinned(dir, kindOf(id), rev, { v: 1, owner, kind, sha256: sha, ...next, prev }) };
     }
-    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), etag, checked_at: at, fresh_until, changed_at: at, rolled_back_at: null });
-    writePrivate(attemptPath(dir, id), { v: 1, at, code: null, http: null, retry_at: null });
+    writePointer(dir, kindOf(id), { v: 1, owner, ...pin, last: Math.max(pin.rev, was?.pin.last ?? 0), gone: goneFrom(was, rows), etag, checked_at, fresh_until, changed_at: at, rolled_back_at: null });
+    attempted(dir, id, started, now);
     return { status: again ? 'unchanged' : 'published', rev: pin.rev, coverage };
   });
 }
@@ -174,7 +189,7 @@ function confirm(owner, usage, id, was, started, now) {
     if (!cur || overtaken(cur, started) || cur.pin.sha256 !== was.pin.sha256) return { status: 'superseded', rev: cur?.pin.rev ?? null };
     const at = iso(now);
     writePointer(dir, kindOf(id), { ...cur.pin, checked_at: at, fresh_until: iso(now + FRESH_MS), changed_at: at });
-    writePrivate(attemptPath(dir, id), { v: 1, at, code: null, http: null, retry_at: null });
+    attempted(dir, id, started, now);
     return { status: 'unchanged', rev: cur.pin.rev, coverage: cur.body.coverage };
   });
 }
@@ -190,8 +205,9 @@ function retryAfterMs(value, now) {
 const passing = (e) => ['timeout', 'transport_error'].includes(e.reason) || (e.reason === 'http_refused' && (e.http >= 500 || [408, 425, 429].includes(e.http)));
 
 // The feed's answer (boundedFetch), a 304 where its last one, tagged `etag`, still stands. A passing failure
-// is tried again twice, no sooner than the provider asks.  Throws FetchRefused, `retry_at` when to try next.
-async function readFeed(url, etag, { fetch, sleep, random, clock }) {
+// is tried again twice, no sooner than the provider asks this refresh or, by `waiting`, another one meanwhile.
+// Throws FetchRefused, `retry_at` when to try next.
+async function readFeed(url, etag, waiting, { fetch, sleep, random, clock }) {
   const headers = { accept: 'application/json', ...(etag ? { 'if-none-match': etag } : {}) };
   for (let n = 1; ; n++) {
     try { return await boundedFetch(url, { method: 'GET', headers }, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, conditional: !!etag, fetch }); } catch (e) {
@@ -199,6 +215,8 @@ async function readFeed(url, etag, { fetch, sleep, random, clock }) {
       const asked = retryAfterMs(e.headers?.get('retry-after'), clock());
       if (n === TRIES || asked > MAX_WAIT_MS) { e.retry_at = iso(clock() + (asked ?? OUTAGE_MS)); throw e; }
       await sleep(Math.max(asked ?? 0, BACKOFF_MS * 2 ** (n - 1)) + random() * BACKOFF_MS);
+      const until = waiting();
+      if (until) { e.retry_at = until; throw e; }
     }
   }
 }
@@ -210,32 +228,35 @@ async function readFeed(url, etag, { fetch, sleep, random, clock }) {
 export async function refresh(owner, id, { usage, env = process.env, fetch = globalThis.fetch, clock = Date.now, random = Math.random, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = {}) {
   if (!Object.hasOwn(FEEDS, id)) throw new Error(`no feed ${id}: ${Object.keys(FEEDS).join(', ')}`);
   const dir = checkedDir(owner, usage), feed = FEEDS[id], started = clock();
-  const waits = attemptNow(dir, id)?.retry_at ?? null;
-  const failed = (status, code, http = null, retry_at = null) => locked(owner, usage, id, () => {
-    writePrivate(attemptPath(dir, id), { v: 1, at: iso(clock()), code, http, retry_at });
-    return { status, code, http, retry_at };
-  });
+  const waiting = () => waitNow(dir, id, clock());
+  const failed = (status, code, http = null, retry_at = null) => locked(owner, usage, id, () => (
+    { status, code, http, retry_at: attempted(dir, id, started, clock(), { code, http, retry_at }) }));
   try {
     const source = feedSource(dir, id, started);
-    if (waits && !over(waits, started)) return { status: 'waiting', retry_at: waits };
+    const wait = waiting();
+    if (wait) return { status: 'waiting', retry_at: wait };
     const was = inForce(dir, id, owner);
-    let body, sha, etag = null;
+    let body, sha, etag = null, answered = null;
     if (feed.read) {
-      body = await feed.read(env);
-      if (!body?.length) return failed('unavailable', 'list_unreadable');
+      const { list, at } = await feed.read(env, clock);
+      if (!list?.length) return failed('unavailable', 'list_unreadable');
+      if (!Number.isFinite(at)) return failed('unavailable', 'list_undated');
+      if (at + FRESH_MS <= clock()) return failed('unavailable', 'list_stale');
+      body = list;
+      answered = at;
       sha = sha256(JSON.stringify(body));
     } else {
       // An answer kept under other rights is read whole again.
-      const got = await readFeed(feed.url, was && same(was.body.source, source) ? was.pin.etag : null, { fetch, sleep, random, clock });
+      const got = await readFeed(feed.url, was && same(was.body.source, source) ? was.pin.etag : null, waiting, { fetch, sleep, random, clock });
       if (got.status === 304) return confirm(owner, usage, id, was, started, clock());
       try { body = JSON.parse(got.text); } catch { refuse('invalid_schema'); }
       sha = sha256(got.text);
       etag = got.headers.get('etag');
     }
-    const now = clock();
-    return accept(owner, usage, { kind: 'feed', source, sha, raw: feed.rows(body), as_of: iso(now), effective_from: iso(now), effective_to: null, fresh_until: iso(now + FRESH_MS), etag, started }, now);
+    const now = clock(), from = Math.min(answered ?? now, now), as_of = iso(from);
+    return accept(owner, usage, { kind: 'feed', source, sha, raw: feed.rows(body), as_of, effective_from: as_of, effective_to: null, fresh_until: iso(from + FRESH_MS), checked_at: as_of, etag, started }, now);
   } catch (e) {
-    if (e instanceof Refused) return failed('rejected', e.code, null, waits && !over(waits, started) ? waits : null);
+    if (e instanceof Refused) return failed('rejected', e.code);
     if (e instanceof FetchRefused) return failed(passing(e) ? 'unavailable' : 'rejected', e.reason, e.http ?? null, e.retry_at ?? null);
     throw e;
   }
@@ -264,7 +285,7 @@ export function importDocument(owner, data, { usage, now = Date.now() } = {}) {
     if (!time(as_of) || !time(effective_from) || (effective_to !== null && !time(effective_to)) || !over(as_of, now)) refuse('invalid_schema');
     if (!over(effective_from, now)) refuse('not_yet_effective');
     if (over(effective_to, now)) refuse('no_longer_effective');
-    return accept(owner, usage, { kind: 'import', source, sha: sha256(data), raw: rows, as_of, effective_from, effective_to, fresh_until: effective_to, started: now }, now);
+    return accept(owner, usage, { kind: 'import', source, sha: sha256(data), raw: rows, as_of, effective_from, effective_to, fresh_until: effective_to, checked_at: iso(now), started: now }, now);
   } catch (e) {
     if (e instanceof Refused) return { status: 'rejected', code: e.code };
     throw e;
@@ -281,9 +302,9 @@ export function rollback(owner, id, { usage, now = Date.now() } = {}) {
     if (was.state !== 'current') throw new Error(`the revision in force cannot be read: ${was.why}`);
     const { prev } = was.body;
     if (!prev) throw new Error(`revision ${was.pin.rev} of ${id} is its first`);
-    readPinned(dir, kindOf(id), prev);
+    const { rows } = readPinned(dir, kindOf(id), prev);
     const at = iso(now);
-    writePointer(dir, kindOf(id), { ...was.pin, ...prev, etag: null, fresh_until: null, changed_at: at, rolled_back_at: at });
+    writePointer(dir, kindOf(id), { ...was.pin, ...prev, gone: goneFrom(was, rows), etag: null, fresh_until: null, changed_at: at, rolled_back_at: at });
     return { rev: prev.rev };
   });
 }
@@ -319,7 +340,7 @@ export function readCatalogue(owner, { usage, now = Date.now() } = {}) {
     return { id, state: 'current', provider: body.source.provider, rev: pin.rev, source: body.source, sha256: body.sha256, as_of: body.as_of,
       effective_from: body.effective_from, effective_to: body.effective_to, checked_at: pin.checked_at, fresh_until: pin.fresh_until,
       coverage: body.coverage, quarantined: body.quarantined, held, failed,
-      rows: body.rows.map((r) => ({ ...r, held: [...held, ...(isFable(r.path) ? ['prohibited_model'] : [])] })), gone: body.gone };
+      rows: body.rows.map((r) => ({ ...r, held: [...held, ...(isFable(r.path) ? ['prohibited_model'] : [])] })), gone: pin.gone };
   });
 }
 

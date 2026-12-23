@@ -169,6 +169,37 @@ t('AC3 until it answers again', [(await b.refresh()).status, b.read().held, b.re
   release(ok({ data: [model('glint/old')] })());
   t('an answer overtaken by a later one changes nothing', [(await slow).status, paths(d.read())], ['superseded', ['glint/glint-3', 'glint/glint-3-mini']]);
 }
+// The same with failures: `first` is answered only once `second` has ended.
+const crossed = async (first, second) => {
+  const d = desk();
+  let release;
+  const sent = [];
+  const slow = d.refresh('gateway', { fetch: () => { sent.push(1); return new Promise((r) => { release = r; }); } });
+  d.now += 1000;
+  d.answers = [second];
+  await d.refresh();
+  const until = d.now + 2 * HOUR;
+  release(first());
+  const got = await slow;
+  return { d, got, sent: sent.length, until: isoAt(until) };
+};
+const limited = status(429, { 'retry-after': '7200' });
+{
+  const { d, got, until } = await crossed(status(302), limited);
+  t('AC3 a refusal that ends last does not cut short the delay another refresh was asked for', [got.code, got.retry_at, (await d.refresh()).status], ['redirect', until, 'waiting']);
+}
+{
+  const { d, got, sent, until } = await crossed(status(503), limited);
+  t('AC3 nor is a passing failure tried again inside it', [got.status, got.retry_at, sent, (await d.refresh()).status], ['unavailable', until, 1, 'waiting']);
+}
+{
+  const { d, until } = await crossed(ok(), limited);
+  t('AC3 nor does an answer end it', await d.refresh(), { status: 'waiting', retry_at: until });
+}
+{
+  const { d, got } = await crossed(status(403), ok());
+  t('a failure that ends after a later success is not shown over it', [got.code, d.read().failed], ['http_refused', null]);
+}
 
 // ---- the stale row and the route it lists
 const SUBS = parseSubscriptions(['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| codex | default | ~/.codex | default |', ''].join('\n'));
@@ -184,7 +215,9 @@ t('a snapshot with one live route is published', publish(c.owner, { v: 1, owner:
   windows: [rec(5, { pool_id: uid(3), window: 'weekly', model_ids: null, used: 1, limit: 100, unit: 'percent', resets_at: FAR, observed_at: isoAt(T0), expires_at: FAR, missing: { model_ids: 'not_applicable' } })],
 }, { subs: SUBS, now: T0 }), { rev: 1, problems: [] });
 const routeHeld = () => readModels(c.owner, { subs: SUBS, now: c.now }).routes[0].held;
-const codexList = (...slugs) => writeFileSync(join(HOME, '.codex', 'models_cache.json'), JSON.stringify({ models: slugs.map((slug, priority) => ({ slug, priority })) }));
+// Codex's own list, fetched now unless `fetched` says when.
+const codexFile = (slugs, fetched) => writeFileSync(join(HOME, '.codex', 'models_cache.json'), JSON.stringify({ fetched_at: fetched, models: slugs.map((slug, priority) => ({ slug, priority })) }));
+const codexList = (...slugs) => codexFile(slugs, isoAt(c.now));
 t('a route no source has listed is not a catalogue\'s to hold', routeHeld(), []);
 codexList('gpt-x', 'gpt-y');
 t('the Codex login\'s own list is a feed', [(await c.refresh('codex')).status, paths(c.read('codex')), routeHeld()], ['published', ['gpt-x', 'gpt-y'], []]);
@@ -208,6 +241,39 @@ c.now += 1000;
 t('a refresh confirms it, under the same number', [await c.refresh('codex').then((r) => [r.status, r.rev]), routeHeld()], [['unchanged', 1], []]);
 codexList('gpt-x', 'gpt-z');
 t('and a new revision never takes a number already used', (await c.refresh('codex')).rev, 4);
+{
+  const said = () => catalogueHolds(readCatalogue(c.owner, { now: c.now }), { provider: 'openai', path: 'gpt-z' });
+  t('a path the revision in force lists is not held', said(), []);
+  rollback(c.owner, 'codex', { now: c.now });
+  t('one that only the revision rolled away listed is held', said(), ['not_listed', 'rolled_back']);
+  c.now += 1000;
+  codexList('gpt-x', 'gpt-y');
+  t('and still is once the source confirms the one before without it', [(await c.refresh('codex')).status, said()], ['unchanged', ['not_listed']]);
+  codexList('gpt-x');
+  t('and after a revision after that', [(await c.refresh('codex')).status, said()], ['published', ['not_listed']]);
+  codexList('gpt-x', 'gpt-z');
+  await c.refresh('codex');
+}
+
+// ---- a list its tool fetched some time ago
+{
+  const o = desk();
+  codexFile(['gpt-x'], '2026-12-23T02:00:00.047173874Z');
+  await o.refresh('codex');
+  const fetched = Date.parse('2026-12-23T02:00:00.047Z');
+  t('AC3 a list Codex keeps is as old as Codex fetched it, not as it was read', [o.read('codex').checked_at, o.read('codex').fresh_until], [isoAt(fetched), isoAt(fetched + 36 * HOUR)]);
+  o.now += 24 * HOUR;
+  t('AC3 reading the same file again makes it no fresher', [(await o.refresh('codex')).status, o.read('codex').fresh_until], ['unchanged', isoAt(fetched + 36 * HOUR)]);
+  o.now += 24 * HOUR;
+  t('AC3 one past its time is no answer, and its rows are held, still shown', [(await o.refresh('codex')).code, paths(o.read('codex')), o.read('codex').held], ['list_stale', ['gpt-x'], ['catalogue_stale']]);
+  codexFile(['gpt-x']);
+  t('nor is one that does not say when it was fetched', (await o.refresh('codex')).code, 'list_undated');
+  codexFile(['gpt-x'], isoAt(o.now + 90 * 24 * HOUR));
+  t('one dated ahead stands no longer than one fetched now', [(await o.refresh('codex')).status, o.read('codex').fresh_until], ['unchanged', isoAt(o.now + 36 * HOUR)]);
+  c.now = Math.max(c.now, o.now);
+  codexList('gpt-x', 'gpt-z');
+  await c.refresh('codex');
+}
 
 // ---- the Claude CLI's list
 const cli = (models) => { writeFileSync(join(FAKES, 'claude'), `#!/bin/sh\nread -r line\necho '{"type":"control_response","response":{"subtype":"success","request_id":"desk-model-list","response":{"models":${JSON.stringify(models)}}}}'\n`); chmodSync(join(FAKES, 'claude'), 0o755); };

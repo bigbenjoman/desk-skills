@@ -68,7 +68,7 @@ export function modelPrice(body, model) {
 // A GET /models body as a source's catalogue rows (models-catalogue.mjs): each model's id as listed and its
 // base prices, whole millionths of a dollar per million tokens. A price the list leaves out is null, and one
 // it writes in a form that cannot be read is NaN, which the catalogue sets aside.  -> [row], or null
-const PRICE_FIELDS = { input: 'input', output: 'output', cache_read: 'input_cache_read', cache_write: 'input_cache_write' };
+export const PRICE_FIELDS = { input: 'input', output: 'output', cache_read: 'input_cache_read', cache_write: 'input_cache_write' };
 export function catalogueRows(body) {
   if (!Array.isArray(body?.data)) return null;
   const micros = (v) => {
