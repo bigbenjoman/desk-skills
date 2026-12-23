@@ -224,7 +224,7 @@ function noOwnEnvironment(ctx, env) {
   if (!env?.id) return NO_OWN_ENV;
   if (ctx.cloudEnvRefused) return ctx.cloudEnvRefused;
   if (!ctx.cloudEnvShared) { try { ctx.cloudEnvShared = ctx.E.cloudEnvSharers(env.ids ?? env.id, { self: ctx.GH_REPO }); } catch { ctx.cloudEnvShared = []; } }
-  if (ctx.cloudEnvShared.length) return `cloud environment ${(env.ids ?? [env.id]).join(' or ')} is${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
+  if (ctx.cloudEnvShared.length) return `cloud environment ${(env.ids ?? [env.id]).join(' or ')} is ${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
   ctx.cliNamesEnv ??= cliNamesEnvironment();
   return ctx.cliNamesEnv ? null : CLOUD_NO_ENV_FLAG;
 }
