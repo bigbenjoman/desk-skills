@@ -54,6 +54,7 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  goResumeHeld,
   goWaitWhy,
   loginVars,
   preflight,
@@ -210,7 +211,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const pre = preflight(ctx, key, wt, workerEnv);
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails); return; }
+  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails, pick.go); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -291,6 +292,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy && go) goResumeHeld(ctx, go);
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
@@ -306,7 +308,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
   // base sync's moved-off branch requires a repo login too.
   if (pre.limit) {
-    if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
+    if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails, go); return undefined; }
     ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
     if (limit) ctx.noteLimit(login, limit);

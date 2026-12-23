@@ -77,6 +77,7 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
+  goResumeHeld,
   limitPreflight,
   loginVars,
   onSubscription,
@@ -158,7 +159,7 @@ export async function resumeKilled(ctx, t) {
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
-  const full = endpointWhy && go ? ctx.goFullWhy?.(go) : null;
+  const full = endpointWhy && go ? goResumeHeld(ctx, go) : null;
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return 'usage_limit'; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
@@ -170,7 +171,7 @@ export async function resumeKilled(ctx, t) {
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails);
+    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, go);
     return 'usage_limit';
   }
   if (pre.failure) {

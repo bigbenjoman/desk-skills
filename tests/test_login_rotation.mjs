@@ -149,6 +149,9 @@ const fresh = { 'Y-1': NEW('Y-1') };
 const on = (k) => row(k).login?.name ?? null;
 const loginArg = (l) => l.split('|')[2];
 const signOut = (dir) => writeFileSync(SIGNED_OUT, `${dir}\n`);
+// The pass's decision record (pass-decisions.mjs), and one ticket's row in it.
+const decided = () => JSON.parse(readFileSync(join(state, 'pass-decisions.jsonl'), 'utf8').trim().split('\n').at(-1));
+const candidate = (key) => decided().candidates.find((c) => c.key === key);
 const addTicket = (key) => { const qd = JSON.parse(readFileSync(QF, 'utf8')); qd.tickets[key] = NEW(key); writeFileSync(QF, JSON.stringify(qd)); };
 const { resetText } = await import(join(BIN, 'usage-limit.mjs'));
 const { HOLD } = await import(join(BIN, 'worker-policy.mjs'));
@@ -168,6 +171,9 @@ t('AC1 the worker starts on the default subscription, not the roomier one', on('
 t('AC1 its queue record names the subscription and its folder', `${row('Y-1').login.email} ${row('Y-1').login.config_dir}`, `login-2@example.com ${dirOf('login-2')}`);
 t('AC1 spawn-worker.sh is given that folder', loginArg(calls('Y-1').at(-1)), dirOf('login-2'));
 t('AC1 the report names the login', /Y-1 port=.* login=login-2 on #\d+ Claude[^;]*;/.test(out), true);
+t('DS-1829 AC3 its decision row names the login and vendor it started on', candidate('Y-1'), { key: 'Y-1', kind: 'new', verdict: 'started', reason: 'started', login: 'login-2', vendor: 'claude' });
+t('DS-1829 a pass no limit held records no usage hold, and no fallback decision', ['usage' in decided(), 'fallback' in decided()], [false, false]);
+t('DS-1829 AC4 and holds no email', readFileSync(join(state, 'pass-decisions.jsonl'), 'utf8').includes('@'), false);
 
 // AC2, AC3: the repo's row pins login-3.
 env = world(THREE, fresh, { sub: 'login-3@example.com' });
@@ -199,6 +205,7 @@ for (const [why, how] of [['killed', 'pending'], ['maintenance', 'maintenance'],
   t(`AC5 ${why}: it resumes its own session on b, not the new default`, calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
   t(`AC5 ${why}: the preflight runs there too`, calls('K-1')[0], `K-1|preflight|${dirOf('b')}|`);
   t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b on #\d+ Claude[^;]*;/.test(out), true);
+  t(`DS-1829 AC3 ${why}: its decision row names the login it resumed on`, [candidate('K-1').verdict, candidate('K-1').login, candidate('K-1').vendor], ['started', 'b', 'claude']);
 }
 // A row from before rows named a login resumes on what spawn-worker.sh recorded.
 env = world(MOVED, RESUMING('pending', { login: undefined }));
@@ -238,12 +245,24 @@ atLimit(dirOf('b'));
 out = pass(env);
 t('AC7 the refused ticket keeps its place, and nothing else spawns or preflights', `${row('Y-1').state} ${row('Y-2').state} ${calls('Y-1').length} ${calls('Y-2').length}`, 'triaged triaged 1 0');
 t('AC7 the hold is recorded with the reset time', JSON.stringify([batchOf().usage_hold?.preflight, batchOf().usage_hold?.resets_at]), JSON.stringify(['Y-1', RESET]));
+// The hold met at the preflight, against a reading of 10% used: the record shows the two apart.
+const heldUsage = () => { const { reading_age_s: age, ...rest } = decided().usage; return [rest, age >= 0 && age < 600]; };
+const USED_10 = [{ login: 'b', vendor: 'claude', window: 'five_hour', pct: 10, resets_at: new Date(RESET * 1000).toISOString() }, true];
+t('DS-1829 AC1 the decision record names the login, window, percent used, reset and the reading\'s age', heldUsage(), USED_10);
 t('AC7 nothing went to the other subscription', readFileSync(CALLS, 'utf8').includes(dirOf('c')), false);
 t('AC7 the report says the batch holds', out.includes('Y-1: its preflight was refused at the 5-hour usage limit — not failed, and nothing else spawns until the limit lifts'), true);
 t('issue-1490 AC4 with no fallback the refused preflight is reported once', out.split('Y-1: its preflight was refused at the 5-hour usage limit').length - 1, 1);
 out = pass(env);
 t('AC7 a pass later it starts and preflights nothing', `${calls('Y-1').length} ${calls('Y-2').length} ${row('Y-1').state} ${row('Y-2').state}`, '1 0 triaged triaged');
 t('AC7 and the hold reads with its reset', out.includes(`the 5-hour usage limit until ${resetText(RESET)} holds every spawn and resume`), true);
+t('DS-1829 AC1 a later pass held by the stored hold records it too', heldUsage(), USED_10);
+t('DS-1829 AC2 and what the fallback order decided: none, as it is off', decided().fallback, { decision: 'none', skipped: [] });
+t('DS-1829 AC4 a held pass\'s record holds no email', readFileSync(join(state, 'pass-decisions.jsonl'), 'utf8').includes('@'), false);
+// The login's reading gone, as after a hold of days: the one the hold was set on stands, with its age.
+rmSync(join(process.env.DESK_USAGE_DIR, 'probe.b.log'));
+{ const qd = batchOf(); qd.usage_hold.reading.at -= 86_400_000; writeFileSync(QF, JSON.stringify(qd)); }
+pass(env);
+t('DS-1829 AC1 with no reading since, the record gives the one the hold was set on, a day old', [decided().usage.pct, Math.floor(decided().usage.reading_age_s / 3600)], [10, 24]);
 t('AC7 nothing is benched or moved', `${batchOf().benched ?? null} ${row('Y-1').login_move ?? null}`, 'null null');
 
 // DS-1724: a Claude login an older desk stored as `fallback` is never used. The default at its limit

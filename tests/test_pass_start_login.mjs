@@ -14,6 +14,7 @@ import {
   subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
+import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
 import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
@@ -92,6 +93,15 @@ const signedOutState = { state: 'signed out' };
   t('AC3 and no worker started: the preflight was the only call', calls.length, 1);
   preflightHitLimit(ctx, { key: 'ABC-2' }, pre.cost, repo);
   t('AC3 a second refusal keeps the first hold', ctx.usageHold.preflight, 'ABC-1');
+  // With a reader of the login's usage, the hold carries the reading as it was then.
+  const at = Date.now() - 40_000;
+  const read = [];
+  Object.assign(ctx, { usageHold: null, loginReading: (login) => { read.push(login.name); return { five_hour: null, seven_day: { utilization: 0.04, resetsAt: 1900000000 }, at, none: ['five_hour'] }; } });
+  preflightHitLimit(ctx, { key: 'ABC-3' }, pre.cost, repo);
+  preflightHitLimit(ctx, { key: 'ABC-4' }, pre.cost, repo);
+  const { reading_age_s: age, ...usage } = holdUsage(ctx.usageHold);
+  t('DS-1829 AC1 a refused preflight\'s hold carries its login\'s reading and age, read once', j([usage, age >= 40 && age < 50, read]),
+    j([{ login: 'work', vendor: 'claude', window: 'seven_day', pct: 4, resets_at: new Date(1900000000 * 1000).toISOString() }, true, ['work']]));
 }
 
 // AC3: one refused on another login waits for that login alone.
@@ -103,6 +113,11 @@ const signedOutState = { state: 'signed out' };
   });
   preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other);
   t('AC3 and the batch goes on', `${ctx.usageHold} ${ctx.usageStop} ${ctx.report.paused.length}`, 'null false 1');
+  ctx.subscriptionHold = null;
+  ctx.loginReading = () => ({ five_hour: null, seven_day: { utilization: 0.97, resetsAt: 1900000000 }, at: Date.now() - 40_000, none: ['five_hour'] });
+  preflightHitLimit(ctx, { key: 'ABC-3' }, {}, other, { type: 'seven_day', resetsAt: 1900000000 });
+  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHold);
+  t('DS-1829 AC1 the record names that login and its reading, and the batch still goes on', j([login, vendor, window, pct, ctx.usageHold, ctx.usageStop]), j(['spare', 'claude', 'seven_day', 97, null, false]));
 }
 
 // DS-1448 AC5: a limit naming a model-scoped type keeps that type on the hold, and limitModel names its
@@ -184,6 +199,12 @@ const reviewCtx = (limited) => {
   repoLogin(full.ctx);
   t('DS-1277 AC8 a second ask says nothing again', full.waits.length, 1);
 
+  const monthReset = Math.floor(Date.now() / 1000) + 86400;
+  const month = goCtx({ why: 'at its monthly limit until x', kind: 'limit', window: 'monthly', resetsAt: monthReset, claude: { five_hour: null, seven_day: null, at: Date.now() - 5000, none: [], others: { monthly: { utilization: 1.02, resetsAt: monthReset } } } });
+  repoLogin(month.ctx);
+  t('DS-1829 AC1 AC4 a Go subscription at its limit is the hold the record names, by name', j([holdUsage(month.ctx.subscriptionHold)].map(({ reading_age_s: age, ...rest }) => [rest, age])),
+    j([[{ login: 'plus', vendor: 'go', window: 'monthly', pct: 102, resets_at: new Date(monthReset * 1000).toISOString() }, 5]]));
+
   const refused = goCtx({ why: 'key refused (OpenCode answered 401: the key is not valid)', kind: 'key' });
   t('DS-1277 AC9 a refused key starts no worker', repoLogin(refused.ctx), null);
   t('DS-1277 AC9 the repo shows why, to the person, and it does not move', /codes on #6 Go Plus, which has key refused \(OpenCode answered 401: the key is not valid\), so nothing new starts .*; it never moves to another subscription/.test(refused.stalls[0] ?? ''), true);
@@ -198,21 +219,34 @@ const reviewCtx = (limited) => {
   // Filled since the pass read its gate: the start waits for the reset, its preflight never run.
   const late = goCtx({});
   const latePick = repoLogin(late.ctx);
-  late.ctx.goFullWhy = () => '#6 Go Plus is at its 5-hour limit until 14:00';
+  // The gate read the week fuller, before the 5-hour window filled.
+  const goRead = (five, week, at) => ({ five_hour: { utilization: five, resetsAt: monthReset }, seven_day: { utilization: week, resetsAt: monthReset + 9 }, at, none: [] });
+  const fiveFull = () => ({ why: '#6 Go Plus is at its 5-hour limit until 14:00', window: 'five_hour', resetsAt: monthReset, claude: goRead(1, 0.8, Date.now() - 2000) });
+  late.ctx.repoGo.claude = goRead(0.6, 0.8, Date.now() - 600_000);
+  late.ctx.goStanding = fiveFull;
   const runs = [];
   const r = limitPreflight(late.ctx, 'DS-9', latePick, (vars) => { runs.push(vars); return { failure: null, limit: false, cost: {} }; });
   t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
     `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
   t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
+  const goHeld = (c) => { const { reading_age_s: age, ...rest } = holdUsage(c.subscriptionHold); return j([rest, age < 60]); };
+  t('DS-1829 AC1 the record names the window filled mid-pass, from the check that found it full, not the start gate\'s',
+    goHeld(late.ctx), j([{ login: 'plus', vendor: 'go', window: 'five_hour', pct: 100, resets_at: new Date(monthReset * 1000).toISOString() }, true]));
   const room = goCtx({});
-  room.ctx.goFullWhy = () => null;
+  room.ctx.goStanding = () => ({ why: null, window: null, resetsAt: null, claude: goRead(0.98, 0.4, Date.now() - 2000) });
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
+  t('DS-1829 with room there is no hold to record', room.ctx.subscriptionHold ?? null, null);
+  // Refused all the same: OpenCode names no window, so the record gives the fullest of the check just made.
+  Object.assign(room.ctx, { onRepoLogin: () => false, logPreflight: () => {} });
+  limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), () => ({ failure: 'x', limit: true, limitWhy: 'x', limitDetails: null, cost: {} }));
+  t('DS-1829 AC1 a refused Go preflight is recorded on its subscription, not the pass\'s Claude login',
+    goHeld(room.ctx), j([{ login: 'plus', vendor: 'go', window: 'five_hour', pct: 98, resets_at: new Date(monthReset * 1000).toISOString() }, true]));
 
   // A blind audit or shadow review keeps its own fixed model: on a Go-coding repo it runs on the pass's
   // own login, never on the subscription's model and key, and the subscription's limit does not hold it.
   const audit = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
-  audit.ctx.goFullWhy = () => '#6 Go Plus is at its 5-hour limit until 14:00';
+  audit.ctx.goStanding = fiveFull;
   const auditPick = reviewPick(audit.ctx);
   t('DS-1277 a review on a Go-coding repo starts on the pass\'s own login with no Go variables', `${auditPick?.login === own} ${j(auditPick?.vars)} ${auditPick?.line === ''}`, 'true {} true');
   const auditRuns = [];
@@ -232,9 +266,11 @@ const reviewCtx = (limited) => {
   const codexCtx = (states, extra = {}) => {
     const waits = [];
     const made = fakeCtx(states, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, subs: { logins: [pro], go: [] },
-      nativeModel: () => 'gpt-6.2-sol', codexUntil: () => null, sayWait: (cause, line) => waits.push([cause, line]), ...extra });
+      nativeModel: () => 'gpt-6.2-sol', codexReading: () => ({ until: null }), sayWait: (cause, line) => waits.push([cause, line]), ...extra });
     return { ...made, waits };
   };
+  const resets = Math.floor(Date.now() / 1000) + 3600;
+  const codexFull = { until: resets, claude: { five_hour: { utilization: 1, resetsAt: resets }, seven_day: { utilization: 0.4, resetsAt: resets + 86400 }, at: Date.now() - 90_000, none: [] } };
   const { ctx, stalls } = codexCtx({ pro: { state: 'signed in' } });
   const pick = repoLogin(ctx);
   t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
@@ -249,9 +285,14 @@ const reviewCtx = (limited) => {
   const off = codexCtx({}, { repoSub: { login: null, codex: { ...pro, rule: 'off' }, source: 'row' }, subs: { logins: [{ ...pro, rule: 'off' }], go: [] } });
   t('DS-1303 set off starts nothing, naming the fix', repoLogin(off.ctx) === null && /desk-env logins set codex pro unused/.test(off.stalls[0] ?? ''), true);
 
-  const full = codexCtx({ pro: { state: 'signed in' } }, { codexUntil: () => Date.now() / 1000 + 3600 });
+  const full = codexCtx({ pro: { state: 'signed in' } }, { codexReading: () => codexFull });
   t('DS-1303 AC7 at its limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1303 AC7 it waits for that subscription\'s reset, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length} ${/new work waits for #1 Codex, which is at its usage limit until .*; it never moves to another subscription/.test(full.waits[0]?.[1] ?? '')}`, '1 usage-reset 0 true');
+
+  const seen = (h) => { const { reading_age_s: age, ...rest } = holdUsage(h); return j([rest, age >= 90 && age < 100]); };
+  const proFull = j([{ login: 'pro', vendor: 'codex', window: 'five_hour', pct: 100, resets_at: new Date(resets * 1000).toISOString() }, true]);
+  t('DS-1829 AC1 a Codex subscription at its limit is the hold the record names, with its reading', seen(full.ctx.subscriptionHold), proFull);
+  t('DS-1829 one signed out is no usage hold', out.ctx.subscriptionHold ?? null, null);
 
   // DS-1751: a login set off, or a subscription waiting at its usage limit, is a hold set on purpose
   // (ctx.loginHeld, which the pass records for the promised-flow checks); one signed out is not.
@@ -263,6 +304,12 @@ const reviewCtx = (limited) => {
   const late = codexCtx({ pro: { state: 'signed in' } }, { onRepoLogin: () => { throw new Error('probed a Claude login'); } });
   const r = limitPreflight(late.ctx, 'DS-9', repoLogin(late.ctx), () => ({ failure: 'x', limit: true, limitWhy: '#1 Codex is at its usage limit', cost: {} }));
   t('DS-1303 AC7 a Codex preflight at its limit waits, naming it, on no other subscription', /new work waits for #1 Codex, whose preflight was refused at its usage limit \(#1 Codex is at its usage limit\); it never moves/.test(r.wait ?? ''), true);
+
+  const lateFull = codexCtx({ pro: { state: 'signed in' } });
+  const latePro = repoLogin(lateFull.ctx);
+  lateFull.ctx.codexReading = () => codexFull;
+  limitPreflight(lateFull.ctx, 'DS-9', latePro, () => ({ failure: 'x', limit: true, limitWhy: 'x', cost: {} }));
+  t('DS-1829 AC1 and one its preflight found at its limit', seen(lateFull.ctx.subscriptionHold), proFull);
 
   t('DS-1303 a review on a Codex-coding repo starts on the pass\'s own login', `${reviewPick(ctx)?.login === own} ${j(reviewPick(ctx)?.vars)}`, 'true {}');
   t('DS-1303 a pick on the Codex login reads as the pass\'s own for work that pushes', `${j(reviewOf(ctx, pick)?.vars)} ${j(reviewVars(pick.vars))}`, '{} {}');

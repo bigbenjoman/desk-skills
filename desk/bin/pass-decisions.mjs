@@ -4,11 +4,17 @@
 //
 // A line:
 //   at, repo, batch          the pass's start, slug and batch (null: the standing batch)
-//   candidates [{ key, kind, verdict, reason[, hold] }]
+//   candidates [{ key, kind, verdict, reason[, hold][, login, vendor] }]
 //            kind     how it would start: new, fix, resume or handoff (launchKind)
 //            verdict  started, refused (the pass tried and the start failed), held (it waits for a later
 //                     pass) or skipped (no start was due: shipped, handed away, parked with a question)
 //            reason   one of REASONS; `unknown` carries the hold's own text as `hold`, cut to HOLD_CHARS
+//            login    on a started one, the name of the subscription it started on, and `vendor` whose:
+//                     claude, go or codex
+//   usage    only on a pass a usage limit held starts on, the limit and the reading the hold stood on:
+//            { login, vendor, window, limit?, pct, resets_at, reading_age_s } (pass/hold-reading.mjs holdUsage)
+//   fallback only on a pass that consulted the fallback order: { decision: none, hold or a vendor,
+//            skipped: [{ vendor, reason }] }, the reason one of limit-chain.mjs SKIP_REASONS
 //   rooms { machine, repo, memory }   the free worker slots each limit left as the pass counted them, as
 //            numbers (null where the limit sets none); only on a pass with eligible tickets and no start
 //   binding  the reason code of the limit that bound that pass, else null; an unmatched hold is `unknown`,
@@ -16,13 +22,16 @@
 //   counts { blocked, parked, open_pr }   tickets behind a dependency, parked for a person, and done
 //            with their PR still open
 //
-// A line holds keys, codes and numbers only: no ticket prose, prompt text, email address or key. The
-// one free text, an unmatched hold's, goes through desk-findings.mjs publicText first.
+// A line holds keys, codes, login names and numbers only: no ticket prose, prompt text, email address or
+// key. A login's name (a folder's, so it can be an email) and the one free text, an unmatched hold's, go
+// through desk-findings.mjs publicText first.
 import { holdsKept, isHeld, parkKind, ticketFinished } from './batch-state.mjs';
 import { clipText } from './cut-text.mjs';
 import { publicText } from './desk-findings.mjs';
 import { busyReason } from './pass-metrics.mjs';
 import { PACE_HELD } from './pass/eligibility.mjs';
+import { holdUsage } from './pass/hold-reading.mjs';
+import { SKIP_REASONS } from './pass/limit-chain.mjs';
 import { heldHoldOf } from './pass/report.mjs';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -132,12 +141,32 @@ export function verdictRow(verdict, { slots = null, busy = null } = {}) {
   }
 }
 
+const VENDORS = ['claude', 'go', 'codex'];
+// A login by name, never by email.
+const loginLabel = (name) => (name == null ? null : scrub(name));
+// The subscription a started ticket `t` runs on, from what its start wrote to the queue: a cloud start's
+// (`cloud`) in `cloud.login`, a local one's in `login`, whose `go` or `codex` is the subscription it codes
+// on. `loginName(t)` names the Claude login of a row that records none, the pass's own.
+function startedOn(t, cloud, loginName) {
+  const l = (cloud ? t?.cloud?.login : t?.login) ?? null;
+  const vendor = l?.go ? 'go' : l?.codex ? 'codex' : 'claude';
+  return { login: (vendor === 'claude' ? l : l[vendor])?.name ?? (t ? loginName(t) : null), vendor };
+}
+// A pass-wide usage hold and the fallback order's decision, with only the fields a record may hold.
+function usageOf(hold) {
+  const u = holdUsage(hold);
+  return u && { ...u, login: loginLabel(u.login), ...(u.limit ? { limit: scrub(u.limit) } : {}) };
+}
+const fallbackOf = (f) => ({ decision: [...VENDORS, 'hold'].includes(f.decision) ? f.decision : 'none',
+  skipped: f.skipped.filter((s) => SKIP_REASONS.includes(s.reason)).map(({ vendor, reason }) => ({ vendor, reason })) });
+
 // One candidate row, with only the fields a record may hold.
 export function row(key, kind, r) {
   const verdict = VERDICTS.includes(r?.verdict) ? r.verdict : 'held';
   const reason = REASONS.includes(r?.reason) ? r.reason : 'unknown';
   const hold = reason === 'unknown' ? scrub(r?.hold ?? (REASONS.includes(r?.reason) ? '' : r?.reason)) : null;
-  return { key: String(key), kind, verdict, reason, ...(reason === 'unknown' ? { hold } : {}) };
+  return { key: String(key), kind, verdict, reason, ...(reason === 'unknown' ? { hold } : {}),
+    ...(verdict === 'started' && VENDORS.includes(r.vendor) ? { login: loginLabel(r.login), vendor: r.vendor } : {}) };
 }
 
 const room = (n) => (Number.isFinite(n) ? Math.max(0, n) : null);
@@ -156,8 +185,10 @@ const onBlocker = (t) => (isHeld(t) ? parkKind(t) === 'hold' : holdsKept(t));
 // The pass's line. `candidates` [{ key, kind, verdict, reason, hold? }] in the order considered;
 // `rooms` { machine, repo, memory } and `binding` written only where it had candidates and started
 // none; `tickets` the queue's tickets as the pass ends, counted for `counts`: on a blocker, parked for
-// the person, and done with a PR not yet finished (batch-state.mjs ticketFinished).
-export function passRecord({ at, repo, batch = null, candidates = [], rooms = {}, binding = null, tickets = [] }) {
+// the person, and done with a PR not yet finished (batch-state.mjs ticketFinished). `usageHold` the limit
+// that held starts with its reading (pass/hold-reading.mjs withReading), `fallback` limit-chain.mjs
+// chainRecord's; each null where the pass had none.
+export function passRecord({ at, repo, batch = null, candidates = [], rooms = {}, binding = null, tickets = [], usageHold = null, fallback = null }) {
   const rows = candidates.map((c) => row(c.key, c.kind, c));
   const idle = rows.length > 0 && !rows.some((r) => r.verdict === 'started');
   const counts = { blocked: 0, parked: 0, open_pr: 0 };
@@ -169,6 +200,7 @@ export function passRecord({ at, repo, batch = null, candidates = [], rooms = {}
   return {
     at, repo, batch, candidates: rows,
     ...(idle ? { rooms: { machine: room(rooms.machine), repo: room(rooms.repo), memory: room(rooms.memory) }, ...bindingOf(binding) } : {}),
+    ...(usageHold ? { usage: usageOf(usageHold) } : {}), ...(fallback ? { fallback: fallbackOf(fallback) } : {}),
     counts,
   };
 }
@@ -191,7 +223,8 @@ export function appendPassDecisions(state, build, { append = appendFileSync } = 
 //   holds()                { spawnHeld, memory, maintenance, lock }: what holds every spawn this pass
 //   rooms()                { machine, repo, memory }: the free worker slots each limit left, as counted
 //   spawned()              the local starts so far, which the machine's and the repo's room are less
-export function decisionLog({ resume, handoff, started, holds, rooms, spawned }) {
+//   loginName(t)           the name of the Claude login a ticket whose row names none runs on
+export function decisionLog({ resume, handoff, started, holds, rooms, spawned, loginName = () => null }) {
   const rows = new Map();
   const kindOf = (t) => launchKind({ resume: !!resume(t), handoff: !!handoff(t), fix: !!(t.fix && !t.fix.finished) });
   const decided = (t, r) => { rows.set(t.key, { kind: kindOf(t), ...r }); };
@@ -218,21 +251,23 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned })
     // How a start ended (launchOutcome): a resume's or a handoff's return, or a local start's launch outcome.
     launched(t, outcome) { decided(t, launchOutcome(outcome)); },
     // A cloud start returns nothing: it started where it was recorded running this pass.
-    cloud(t) { decided(t, started(t.key) ? launchOutcome('spawned') : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' }); },
+    cloud(t) { decided(t, started(t.key) ? { ...launchOutcome('spawned'), cloud: true } : { verdict: 'held', reason: 'unknown', hold: 'its cloud start ended with no session started' }); },
     // A launch attempt whose end also records the start's outcome (notingEnd).
     noting(launch, t) { return notingEnd(launch, (o) => decided(t, launchOutcome(o))); },
     // Appends the pass's line: [] once written, else the one line saying it was not. `eligible` the
     // tickets it considered, `heldBack` those a collision held back, `spawnable` those the loop was given,
     // `loopStop` the code of what stopped the loop early, `outside` the code of what kept a ticket from the
     // loop (else the pass-wide hold, else `held`, its text), `full` whether the batch's own slots were spent.
-    write(state, { at, repo, batch, eligible, heldBack, spawnable, loopStop = null, outside = null, held = null, full = false, tickets }) {
+    // `tickets` is the queue as the pass ends, whose rows name the login each start took.
+    write(state, { at, repo, batch, eligible, heldBack, spawnable, loopStop = null, outside = null, held = null, full = false, tickets, usageHold = null, fallback = null }) {
       const wrote = appendPassDecisions(state, () => {
         const stopped = loopStop ? { reason: loopStop } : null;
         // One the loop never reached is held by what kept it from the loop, or what stopped the loop before it.
         const unreached = (t) => (!spawnable.includes(t) ? (outside ? { reason: outside } : passWide() ?? { reason: 'unknown', hold: held ?? 'not a spawn candidate this pass' })
           : stopped ?? passWide() ?? { reason: 'unknown', hold: 'the spawn loop did not reach it' });
+        const on = (key, r) => (r.verdict === 'started' ? startedOn(tickets.find((t) => t.key === key), !!r.cloud, loginName) : {});
         const candidates = [
-          ...eligible.map((t) => ({ key: t.key, ...(rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }) })),
+          ...eligible.map((t) => { const r = rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }; return { key: t.key, ...r, ...on(t.key, r) }; }),
           ...heldBack.filter((r) => !rows.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, kind: kindOf(r), verdict: 'held', reason: 'collision' })),
         ];
         const r = rooms();
@@ -240,7 +275,7 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned })
         // loop, the machine's worker room, the repo's or memory's room, the batch's own slots, else the
         // first candidate's reason.
         const binding = passWide() ?? stopped ?? (r.machine <= 0 ? 'machine-cap' : r.repo <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : full ? 'slots' : candidates[0] ?? null);
-        return passRecord({ at, repo, batch, candidates, rooms: r, binding, tickets });
+        return passRecord({ at, repo, batch, candidates, rooms: r, binding, tickets, usageHold, fallback });
       });
       return wrote.ok ? [] : [`pass decisions: this pass's record was not written to ${decisionsPath(state)} (${wrote.why})`];
     },
