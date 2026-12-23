@@ -68,9 +68,10 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear --key <entry>, in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
-//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            not-now.mjs clear --key <entry> for the item the
-//                                 Inbox lists as put off under <KEY> (put_off_items), however long ago: asked
-//                                 again from now on; none is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {batch?, entry_key?}  not-now.mjs clear --key <entry> for the
+//                                 item the Inbox lists as put off under <KEY> (put_off_items), however long ago:
+//                                 asked again from now on. `batch` and `entry_key`, the item's own, pick it where
+//                                 batches share a key; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -944,13 +945,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
-  // item), the one put off last where two batches list it: its entry is cleared, however old. An entry
-  // the list no longer counts as put off (ended, dropped, or asked again since its inputs changed) is
-  // not one, so a key with no such item is refused.
-  async function planBringBack(batches, repo, key) {
+  // item): its entry is cleared, however old. `batch` and `entry_key`, where sent, are the item's own as
+  // the list names them, since two batches can put off one key (base-push) and each is its own item;
+  // without them, the one put off last. An entry the list no longer counts as put off (ended, dropped, or
+  // asked again since its inputs changed) is not one, so a key with no such item is refused.
+  async function planBringBack(batches, repo, key, { batch, entry_key: entry }) {
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
     let off;
-    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key); } catch { off = null; }
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key && (batch === undefined || i.batch === batch) && (entry === undefined || i.entry_key === entry)); } catch { off = null; }
     if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     const { readRegister } = await import('./not-now.mjs');
     const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
@@ -967,7 +969,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); }
     catch { return refuse(res, 400, 'body', 'Send the request as JSON.'); }
     if (!(kind === 'answer' ? KEY : ITEM_KEY).test(key)) return refuse(res, 400, 'ticket', kind === 'answer' ? 'That is not a ticket key.' : 'That is not a needs-you item key.');
-    if ((kind === 'undo-not-now' || kind === 'bring-back') && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if (kind === 'undo-not-now' && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if (kind === 'bring-back' && !Object.entries(body).every(([k, v]) => ['batch', 'entry_key'].includes(k) && typeof v === 'string' && v.length <= 200)) return refuse(res, 400, 'body', 'Send the item\'s batch and entry_key as the list names them, and nothing else.');
     const { text } = body;
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
@@ -981,7 +984,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
-      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key, body) : planAnswer(Q, batches, slug, repo, key, body)));
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,

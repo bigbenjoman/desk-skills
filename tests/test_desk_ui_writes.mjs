@@ -335,6 +335,27 @@ t('DS-1842 AC4 a put-off past its deadline is not put off: 400, nothing runs', [
 t('DS-1842 a dropped item is not put off either: 400, nothing runs', [(await bringBack('DS-5')).status, calls().length - before1842], [400, 0]);
 t('DS-1842 AC4 an item asked again, with only an entry it no longer keys to, is not put off: 400, nothing runs', [(await bringBack('DS-6')).status, calls().length - before1842], [400, 0]);
 t('DS-1842 bring-back with a body is refused, running nothing', [(await bringBack('DS-3', { text: 'x' })).status, calls().length - before1842], [400, 0]);
+// DS-1847: both batches' base pushes are put off, under one item key and one entry key, E-1's the longer ago.
+writeFileSync(DS_QUEUE, JSON.stringify({ ...JSON.parse(readFileSync(DS_QUEUE, 'utf8')), base_push_ask: { base: 'epic/w', source: 'main' } }));
+const listed1847 = () => JSON.parse(spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), 'list', '--json', '--no-settle', '--item', 'base-push', 'desk-skills'], { env, encoding: 'utf8' }).stdout);
+const pushOff = (batch, msAgo) => ({ ...putOffEntry({ ticket: 'base-push', cause: 'base-push', subject: '', question: 'base-push base-push', by: 'Ben', at: ago(msAgo),
+  inputs: { ticket: 'base-push', need: asked1847.find((i) => i.batch === batch)?.question } }) });
+const asked1847 = listed1847().items;
+const newer = pushOff('desk-skills', days(1)), older = pushOff('desk-skills:E-1', days(2));
+putOff(DS_STATE, [newer]);
+putOff(E1_STATE, [older]);
+t('DS-1847 two batches list a put-off base push under one key and one entry key', listed1847().put_off_items.map((i) => [i.batch, i.key, i.entry_key]).sort(),
+  [['desk-skills', 'base-push', newer.key], ['desk-skills:E-1', 'base-push', newer.key]]);
+for (const [batch, dir] of [['desk-skills:E-1', E1_STATE], ['desk-skills', DS_STATE]]) {
+  const r = await bringBack('base-push', { batch, entry_key: newer.key });
+  t(`DS-1847 bring-back naming ${batch} clears the entry in that batch's state`, [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', newer.key], realpathSync(dir)]);
+}
+const before1847 = calls().length;
+t('DS-1847 a batch or an entry with nothing put off is 400, and so is one that is not text; nothing runs',
+  [(await bringBack('base-push', { batch: 'desk-skills:nope', entry_key: newer.key })).json?.error?.code, (await bringBack('base-push', { batch: 'desk-skills', entry_key: 'nope' })).json?.error?.code,
+    (await bringBack('base-push', { batch: ['desk-skills'] })).json?.error?.code, calls().length - before1847], ['bring-back', 'bring-back', 'body', 0]);
+putOff(DS_STATE, []);
+putOff(E1_STATE, []);
 writeFileSync(DS_QUEUE, dsQueueWas);
 
 // ---- DS-737: a record's batch picks the item of that batch; a batch that lists nothing for it is refused

@@ -151,6 +151,89 @@ describe('viewing put-off items (DS-1847)', () => {
     expect(screen.getByRole('button', { name: 'Put off · 3' })).toBeTruthy();
   });
 
+  it('AC5 of two batches\' items put off under one key, brings back the one selected', async () => {
+    const push = (batch, n) => item('base-push', 'desk-skills', 1, { id: `${batch}:base-push:base-push`, ticket: null, kind: 'base-push', batch,
+      question: `${batch} is behind main`, put_off_at: `2026-12-2${n}T10:00:00Z`, until: '2026-12-28T17:00:00Z', entry_key: 'same' });
+    const older = push('desk-skills:E-1', 0), newer = push('desk-skills', 1);
+    const s = await open({ list: listOf([], { put_off: 2, put_off_items: [newer, older] }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 2' }));
+    fireEvent.click(rows().find((r) => r.dataset.item === older.id));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__desk-skills/tickets/base-push/bring-back', body: { batch: 'desk-skills:E-1', entry_key: 'same' } }]));
+    await act(async () => {});
+  });
+
+  it('AC4, AC6 with the keyboard alone, j and k walk from the list into the open put-off items, and E brings one back', async () => {
+    const live = item('DS-700', 'desk-skills', 1);
+    const s = await open({ list: listOf([live], { put_off: 3, put_off_items: off }) });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    key('j');
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-700 detail' })).toBeTruthy(); // folded: nothing past the list
+    fireEvent.click(toggle);
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-800')));
+    key('j');
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-801')));
+    key('k');
+    key('k');
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-700')));
+    key('j');
+    key('e');
+    await waitFor(() => expect(s.posts.map((p) => p.url)).toEqual(['/api/repos/acme__desk-skills/tickets/DS-800/bring-back']));
+    await act(async () => {});
+  });
+
+  it('AC4 with nothing else listed, j opens the first put-off item, and Tab reaches it from the line', async () => {
+    await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    expect(rows().map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    fireEvent.keyDown(row('DS-800'), { key: 'Enter' });
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('an item put off with E while the line is open is stepped past from its new place once opened again', async () => {
+    const [a, b] = [item('DS-700', 'desk-skills', 2), item('DS-701', 'desk-skills', 1)];
+    const s = await open({ list: listOf([a, b], { put_off: 3, put_off_items: off }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([b], { put_off: 4, put_off_items: [{ ...a, put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-28T17:00:00Z', entry_key: 'a' }, ...off] });
+    key('e');
+    await waitFor(() => expect(s.posts).toHaveLength(1));
+    await act(async () => {});
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 4' });
+    key('j'); // on through the list, from where it was put off
+    expect(screen.getByRole('article', { name: 'DS-701 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-700 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+  });
+
+  it('AC2 a put-off row keeps the Inbox row\'s columns, and in a compact window still shows its kind and repo', async () => {
+    const live = item('DS-700', 'desk-skills', 1);
+    const both = () => listOf([live], { put_off: 3, put_off_items: off });
+    const shape = (r) => [...r.children].map((c) => c.className.match(/\bw-\S+|flex-1|shrink-0/)?.[0]);
+    await open({ list: both() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    expect(shape(row('DS-800'))).toEqual(shape(row('DS-700')));
+    expect(row('DS-800').querySelector('[data-waited]').textContent).toBe('23 Dec');
+    cleanup();
+    await open({ list: both(), width: 1024 });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    const r = row('DS-800');
+    expect(shape(r)).toEqual(shape(row('DS-700')));
+    expect(r.className).toContain('h-9');
+    expect(r.querySelector('[data-kind-repo]').textContent).toBe('parked · desk-skills');
+    expect(r.textContent).toContain('DS-800 needs an answer');
+    expect(r.querySelector('[data-waited]').textContent).toBe('23 Dec');
+  });
+
   it('AC8 omits the line when none are put off', async () => {
     await open({ list: listOf([]) });
     expect(screen.queryByRole('button', { name: /Put off ·/ })).toBeNull();

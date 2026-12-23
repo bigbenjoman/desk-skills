@@ -190,11 +190,15 @@ const rowName = (item) => `${item.ticket ?? item.key}: ${String(item.question ??
 
 // One row: ◆ · key · PR · kind · need · repo · held behind · waited.
 const offDate = (at) => at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'when its inputs change';
-function Row({ item, on, compact, showRepo, select, rowRef, indent = false, putOff = false }) {
+const offDay = (at) => at ? new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '—';
+// A put-off row keeps these columns, its last the day it comes back. In a compact window an Inbox row
+// drops the kind and repo; a put-off row puts them on a second line under its question, in the same 36 px.
+function Row({ item, on, tab = on, compact, showRepo, select, rowRef, indent = false, putOff = false }) {
   const h = hoursOf(item);
+  const question = `truncate ${putOff ? 'text-muted-fg' : item.production_broken ? 'font-medium' : ''}`;
   return (
     <li className="flex shrink-0 flex-col">
-      <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
+      <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={tab ? 0 : -1} data-item={item.id} onClick={select}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
         className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact && !putOff ? 'h-8' : 'h-9'}
           ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
@@ -202,11 +206,16 @@ function Row({ item, on, compact, showRepo, select, rowRef, indent = false, putO
         <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{putOff ? '◇' : item.production_broken ? '!' : '◆'}</span>
         <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
         {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
-        {(!compact || putOff) && <Kind kind={item.kind} />}
-        <span className={`min-w-0 flex-1 truncate ${putOff ? 'text-muted-fg' : item.production_broken ? 'font-medium' : ''}`}>{item.question}</span>
-        {showRepo && (!compact || putOff) && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
+        {!compact && <Kind kind={item.kind} />}
+        {compact && putOff ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className={`${question} leading-4`}>{item.question}</span>
+            <span className="truncate text-[11px] leading-[14px] text-muted-fg" data-kind-repo="">{item.kind} · {item.repo}</span>
+          </span>
+        ) : <span className={`min-w-0 flex-1 ${question}`}>{item.question}</span>}
+        {showRepo && !compact && <span className="shrink-0 text-xs text-muted-fg" data-repo="">{item.repo}</span>}
         {item.behind > 0 && !compact && <span className="shrink-0 font-mono text-[11.5px] font-medium text-muted-fg" title={`${item.behind} held behind it`}>⧗ {item.behind}</span>}
-        <span data-waited="" className={`${putOff ? 'w-[120px]' : 'w-[62px]'} shrink-0 text-right font-mono text-xs font-medium tabular-nums ${putOff ? 'text-muted-fg' : ageTone(h)}`}>{putOff ? offDate(item.until) : waitedText(item)}</span>
+        <span data-waited="" className={`w-[62px] shrink-0 text-right font-mono text-xs font-medium tabular-nums ${putOff ? 'text-muted-fg' : ageTone(h)}`}>{putOff ? offDay(item.until) : waitedText(item)}</span>
       </div>
     </li>
   );
@@ -1116,7 +1125,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     picked.current = true;
     setGone(null);
     setSel(id);
-    setResults((r) => (r[id]?.late ? { ...r, [id]: { ...r[id], late: false } } : r));
+    // A put-off item opened again is stepped from where it is listed, not from where it was put off.
+    setResults((r) => (r[id]?.late || r[id]?.phase === 'done' ? { ...r, [id]: { ...r[id], late: false, next: null } } : r));
     if (focus) requestAnimationFrame(() => rows.current.get(id)?.focus());
   };
   // /inbox/<item id>, the popover's row, opens that item, then the route goes back to the Inbox's own.
@@ -1156,13 +1166,15 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     if (hit) { setRepoF(''); setKindF(''); select(hit.id, true); }
     go?.('/inbox', { replace: true });
   }, [path, data, readHere]);
+  // j and k walk the list, then the put-off items beneath it while they are shown.
   const step = (by) => {
-    if (!visible.length) return;
+    const walk = offOpen ? [...visible, ...offItems] : visible;
+    if (!walk.length) return;
     // From an item that just left the list, j goes to the one that was after it.
     const after = results[sel]?.phase === 'done' ? results[sel].next : gone ? gone.next : undefined;
     if (by > 0 && after && visible.some((i) => i.id === after.id)) return select(after.id, true);
-    const at = visible.findIndex((i) => i.id === sel);
-    const next = visible[at < 0 ? (by > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + by))];
+    const at = walk.findIndex((i) => i.id === sel);
+    const next = walk[at < 0 ? (by > 0 ? 0 : walk.length - 1) : Math.min(walk.length - 1, Math.max(0, at + by))];
     select(next.id, true);
   };
   // Apply to all: the group's detail, its member list first; a finished apply of it starts over.
@@ -1277,7 +1289,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     let res;
     try {
       res = await resultOf(await get(`/api/repos/${encodeURIComponent(slug)}/${ticketRoute(item, 'bring-back')}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        // Two batches can each put off one key, so the item's own batch and entry say which.
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ batch: item.batch, entry_key: item.entry_key }),
       }));
     } catch { res = { phase: 'failed', message: "Desk couldn't reach its server." }; }
     setBringResult((r) => ({ ...r, [item.id]: res }));
@@ -1347,10 +1360,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const panel = starting && converse ? current : null;
   useEffect(() => { if (!converse && starting) setStarting(false); }, [converse, starting]);
 
+  const rowRef = (id) => (el) => { if (el) rows.current.set(id, el); else rows.current.delete(id); };
   const rowOf = (i, indent = false) => (
-    <Row key={i.id} item={i} on={i.id === sel} compact={compact} showRepo={!repoF} select={() => select(i.id)} indent={indent}
-      rowRef={(el) => { if (el) rows.current.set(i.id, el); else rows.current.delete(i.id); }} />
+    <Row key={i.id} item={i} on={i.id === sel} compact={compact} showRepo={!repoF} select={() => select(i.id)} indent={indent} rowRef={rowRef(i.id)} />
   );
+  // Tab goes from the put-off line to its open item, or to the first when none of them is.
+  const offTab = offItems.find((i) => i.id === sel) ?? offItems[0];
   // The rest of the list, each group drawn once, at its first member's place.
   const restRows = rest.flatMap((i) => {
     const members = groups.get(i.cause);
@@ -1458,7 +1473,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
               <Icon name="chevron-right" size={12} className={`transition-transform duration-150 motion-reduce:transition-none ${offOpen ? 'rotate-90' : ''}`} />Put off · {data.put_off}
             </button>
             <ul id="put-off-items" aria-label="Put off items" hidden={!offOpen}>
-              {offOpen && offItems.map((i) => <Row key={i.id} item={i} putOff on={i.id === sel} compact={compact} showRepo select={() => select(i.id)} />)}
+              {offOpen && offItems.map((i) => <Row key={i.id} item={i} putOff on={i.id === sel} tab={i === offTab} compact={compact} showRepo select={() => select(i.id)} rowRef={rowRef(i.id)} />)}
             </ul>
           </>}
         </div>
