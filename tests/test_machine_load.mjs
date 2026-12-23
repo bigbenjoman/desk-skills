@@ -1,4 +1,4 @@
-// suite: machine load record (a sample every 5 minutes, the hourly rollup, a reading that cannot be taken, rotation)
+// suite: machine load record (a sample every 5 minutes, the hourly rollup, a reading that cannot be taken, rotation, the load limit)
 // layer: L1
 // covers: desk/bin/machine-load.mjs
 // machine-load.mjs on stubbed sysctl, vm_stat and df output (darwin) and /proc text (linux), with a
@@ -6,13 +6,18 @@
 import {
   RAW_KEEP_DAYS,
   hourlyFile,
+  loadReading,
+  loadRoom,
+  loadState,
   loadTick,
+  loadUnknownLine,
   machineWorkers,
   parseDf,
   rollup,
   sampleFile,
   takeSample,
 } from '../desk/bin/machine-load.mjs';
+import { profileProblems } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
 import {
   readFileSync,
@@ -148,6 +153,33 @@ t('AC3 on linux an unreadable /proc leaves load and memory null',
   t('AC4 an hourly file that cannot be read fails the tick and keeps every hour', [threw, lines(hourlyFile(dir)).length, lines(hourlyFile(dir))[0].hour], ['EACCES', 721, '2026-11-21T00']);
   utimesSync(sampleFile(dir), 0, 0);
   t('AC4 the next tick, with the file readable again, rolls up the hours since', [loadTick({ dir, now: now + 180 * MIN, sample }).rolled, lines(hourlyFile(dir)).length], [2, 723]);
+}
+
+// DS-1914: the load against the machine profile's limit, from the last two usable samples.
+{
+  const s = (min, load, cores = 18) => ({ at: new Date(T0 - min * MIN).toISOString(), load_1m: load, cores });
+  const state = (...samples) => loadState(samples, 2, T0);
+  t('DS-1914 AC1 the last two over the limit: held, with the latest load and the cores', state(s(10, 5), s(6, 60), s(1, 73)), { state: 'held', load: 73, cores: 18, limit: 2 });
+  t('DS-1914 AC3 only the latest over it: not held', state(s(11, 60), s(6, 30), s(1, 73)).state, 'clear');
+  t('DS-1914 AC3 a first sample over it, with none before: not held', state(s(1, 73)).state, 'clear');
+  t('DS-1914 AC4 a new sample at or under it: not held', [state(s(6, 73), s(1, 36)).state, state(s(6, 73), s(1, 5)).state], ['clear', 'clear']);
+  t('DS-1914 the limit is per core', [state(s(6, 37), s(1, 37)).state, state(s(6, 37, 20), s(1, 37, 20)).state], ['held', 'clear']);
+  t('DS-1914 AC9 no sample, none in 15 minutes, or none usable: unknown', [state(), state(s(21, 73), s(16, 73)), state(s(6, null), s(1, 73, null))].map((r) => r.state), ['unknown', 'unknown', 'unknown']);
+  t('DS-1914 AC9 one 15 minutes old still counts, and an unusable one is passed over', [state(s(20, 73), s(15, 73)).state, state(s(11, 73), s(6, 73), s(1, null)).state], ['held', 'held']);
+  t('DS-1914 AC9 the report says the load is unknown', loadUnknownLine({ limit: 2 }), 'load unknown: no usable sample in the last 15 minutes, so load-limit-per-core 2 holds no start');
+  t('DS-1914 AC5 room for one with none running, else none', [loadRoom(0), loadRoom(1)], [1, 0]);
+
+  const dir = scratch('machine-load-');
+  const reading = (limit, env = {}) => loadReading({ get: (k) => (k === 'load-limit-per-core' ? limit : null), dir, now: T0, env });
+  t('DS-1914 AC9 with no sample file: unknown', reading('2').state, 'unknown');
+  writeFileSync(sampleFile(dir), [...Array.from({ length: 200 }, (_, i) => s(1000 - i, 1)), s(6, 60), s(1, 73)].map((x) => `${JSON.stringify(x)}\n`).join(''));
+  t('DS-1914 AC1 the samples are read from the end of the file', reading('2'), { state: 'held', load: 73, cores: 18, limit: 2 });
+  t('DS-1914 AC8 no limit set: off, whatever the samples', [reading(null), reading('')], [{ state: 'off', problem: null }, { state: 'off', problem: null }]);
+  t('DS-1914 the suites\' switch reads as off', reading('2', { AUTOPILOT_MACHINE_LOAD: 'off' }).state, 'off');
+  const bad = (v) => `\`load-limit-per-core\` is "${v}": want a number over 0; it reads as unset, so the load holds no start`;
+  t('DS-1914 AC10 a limit that is not a number over 0 reads as unset, and is named', ['0', '-1', 'two', 'TODO'].map((v) => reading(v)), ['0', '-1', 'two', 'TODO'].map((v) => ({ state: 'off', problem: bad(v) })));
+  const profile = (value) => ({ sizing: { 'load-limit-per-core': { value } } });
+  t('DS-1914 AC10 the machine profile check names it too', ['0', '1.5'].map((v) => profileProblems(profile(v))), [[bad('0')], []]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

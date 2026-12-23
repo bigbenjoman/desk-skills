@@ -454,6 +454,10 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   agree('memory held', M, 'SH-2', /waits for memory \(the last pass held it there\)/);
   agree('slots held under the machine budget', M, 'SH-3', /held with every spawn by the machine budget: mach/);
   agree('another hold held', M, 'SH-4', /waits for a hold on every spawn \(the last pass/);
+  const L = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'slots' }, cap: CAP },
+    pass: { hold: hold('load', 'load 73 on 18 cores (4.1 a core), over the limit of 2 a core (load-limit-per-core) in the last two samples: no new local worker starts') }, agents: LIVE });
+  t('DS-1914 AC2 a ticket the load holds says so on its screen, with the load, the cores and the limit',
+    /held with every spawn by load 73 on 18 cores \(4\.1 a core\), over the limit of 2 a core/.test(views(L, 'SH-2').whole) || views(L, 'SH-2').whole, true);
   const m = M.run('audit', 'shop');
   t('DS-1533 AC3 the audit after that pass reads no ready-hold break', `${m.code} ${m.out.includes('ready-hold')}`, '0 false');
   // A pass held on memory harm over every spawn: SH-2 held on memory shows that hold's words, and SH-3,

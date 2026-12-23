@@ -112,7 +112,7 @@ export function noteConflict(ctx, what, { files, ...entry }, branch = null) {
 // other queues read afresh, for one base worker: why none may start, or null where one may. With room,
 // the one slot is claimed on the queue and the machine-wide lock let go, the repo's kept (takeSlotLocks).
 export async function sharedRoom(ctx) {
-  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf, queue, qRun, dry } = ctx;
+  const { QUEUE_FILE, SLOTS_SNAP, COUNT_MACHINE, REPO_SLUG, repoSideOf, repoSidesOf, queue, qRun, dry } = ctx;
   const l = await takeSlotLocks({ slug: REPO_SLUG });
   if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
   ctx.borrowLock = l;
@@ -122,7 +122,7 @@ export async function sharedRoom(ctx) {
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
   const [again] = decideSlots({
     ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
-    repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
+    repoCaps: !COUNT_MACHINE ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });
@@ -133,7 +133,7 @@ export async function sharedRoom(ctx) {
 }
 export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,
-    lockWhy, BORROW, MACHINE_CAP, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
+    lockWhy, BORROW, COUNT_MACHINE, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
     spawnRefusal, leaseToWorker } = ctx;
   let fix = asked;
   const review = !mergeTry(fix);
@@ -147,7 +147,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   };
   // A conflict the sync met with nothing else wanting the lock was counted against the shared budgets
   // without it, so two passes could each take the same last slot: take it now and count again under it.
-  if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
+  if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || COUNT_MACHINE || SIBLINGS)) {
     const none = await sharedRoom(ctx);
     if (none) { ctx.baseOut.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
   }

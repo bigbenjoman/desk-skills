@@ -511,6 +511,7 @@ const ELIGIBILITY_CAUSES = [
 export function heldHoldOf(text) {
   const said = String(text ?? '');
   if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
+  if (/^load \d.* over the limit of /.test(said)) return { cause: 'load', scope: 'machine', detail: said };
   if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };
@@ -527,7 +528,7 @@ function eligibilityAction(text, bins) {
 
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
-//   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
+//   cause    test-lock, person, machine, load, repo-cap, base, memory, harm, collision, concurrency, or for
 //            an eligibility hold maintenance, spawn-hold, usage, budget, github-budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
@@ -558,6 +559,10 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
+  if (s.machine.room <= 0 && s.machine.load) {
+    const { load, cores, limit } = s.machine.load;
+    return h('load', 'machine', { numbers: { load, cores, limit }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
+  }
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });

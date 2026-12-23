@@ -140,6 +140,18 @@ person uses the computer. Running workers are never stopped. Each change is rewr
 profile's row as an override, appended to `worker-cap.log` beside the profile, said in the report and
 shown in desk-q (worker-cap.mjs).
 
+**A computer can hold new local workers while its processors are overloaded: the profile's
+`load-limit-per-core` row**, unset unless you set it (`desk-env machine set load-limit-per-core=<n>`;
+`load-limit-per-core=` with no value takes it off). It is the 1-minute load divided by the cores, so one
+value means the same on every computer. The supervisor samples the load at most every 5 minutes
+(machine-load.mjs, `load.jsonl`). While the last two samples are both over the limit, no pass starts a
+local worker of any kind (a new ticket, a resume, a handoff, a fix try, a base repair, an audit or a
+shadow review), unless none is running on the computer: then one may start. One sample at or under it
+lets the next pass start workers again. Running workers are never stopped, and tickets that can run in
+the cloud still start there. The report and desk-q give the load, the cores and the limit. With no
+usable sample in the last 15 minutes nothing is held, and the report says the load is unknown. A value
+that is not a number over 0 reads as unset, and `desk-env machine detect` and the report name it.
+
 **The machine budget weighs workers by their repo's memory, not only counts them.** Where the
 machine profile sets `memory-ceiling-gb` beside its `autopilot-concurrency` cap, each running worker
 in every queue counts its repo's config §3b "Worker memory weight (GB)" (`desk-env get

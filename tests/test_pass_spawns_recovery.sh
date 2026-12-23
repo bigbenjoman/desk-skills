@@ -415,6 +415,23 @@ q set-batch person_use=null; pu_pass
 check "DS-1504 AC1 with a machine cap the floors of two batches do not add up: the sibling's running worker holds one of the floor's 2" \
   '[ "$(x1field X-9 state)" = "\"running\"" ] && [ $(( $(spawns_of PK-1) + $(spawns_of PK-2) + $(spawns_of PK-3) )) = 1 ] && [ "$(bfield person_use.fit)" = 0 ]'
 for k in PK-1 PK-2 PK-3; do q set "$k" state=done session_id=null; done
+# DS-1914: with a load limit set and the last two samples over it, the sibling batch's running X-9 keeps
+# every local start back, a pending handoff's included; one new sample under it lets the next pass start.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `8 / 8` | test |\n| `load-limit-per-core` | `2` | test |\n' > "$T/machine-ld.md"
+mkdir -p "$T/leases-ld"
+ld_sample(){ node -e 'const [f, min, load] = process.argv.slice(1); require("fs").appendFileSync(f, `${JSON.stringify({ at: new Date(Date.now() - min * 60e3).toISOString(), load_1m: +load, cores: 18 })}\n`)' "$T/leases-ld/load.jsonl" "$1" "$2"; }
+ld_pass(){ out=$(AUTOPILOT_MACHINE_LOAD=on DESK_LEASE_DIR="$T/leases-ld" DESK_MACHINE="$T/machine-ld.md" node "$B/pass.mjs" 2>&1); }
+git -C "$T/repo" worktree add -q -b fix/LD-2 "$T/wt/LD-2"
+q add LD-1; q set LD-1 state=triaged lane=A branch=fix/LD-1
+q add LD-2; q set LD-2 state=triaged lane=A branch=fix/LD-2 "worktree=$T/wt/LD-2" handoff=pending handoff_stage=7; hfile LD-2 7 "typecheck: pass"
+ld_sample 7 60; ld_sample 2 73; ld_pass
+check "DS-1914 AC1 AC6 over the limit twice, neither a new ticket nor a handoff starts, and the running worker is left" \
+  '[ $(( $(spawns_of LD-1) + $(spawns_of LD-2) )) = 0 ] && [ "$(x1field X-9 state)" = "\"running\"" ]'
+check "DS-1914 AC2 the report and the record desk-q reads give the load, the cores and the limit" \
+  'echo "$out" | grep -qF "load 73 on 18 cores (4.1 a core), over the limit of 2 a core" && [ "$(bfield pass.hold.cause)" = "\"load\"" ]'
+ld_sample 0 20; ld_pass
+check "DS-1914 AC4 a new sample under the limit: the next pass starts both" '[ "$(spawns_of LD-1)" = 1 ] && [ "$(spawns_of LD-2)" = 1 ]'
+for k in LD-1 LD-2; do q set "$k" state=done session_id=null; done
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"

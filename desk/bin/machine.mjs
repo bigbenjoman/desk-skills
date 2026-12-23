@@ -248,6 +248,15 @@ export function sharedAccountsOf(raw) {
   }
   return { accounts, problem: null };
 }
+// The load per core over which no new local worker starts (machine-load.mjs loadReading).
+export const LOAD_LIMIT_KEY = 'load-limit-per-core';
+// -> { limit, problem }: limit null where the row is unset, or is no number over 0, which `problem` says.
+export function loadLimitOf(raw) {
+  if (raw == null || String(raw).trim() === '') return { limit: null, problem: null };
+  const bad = benchSettingError(LOAD_LIMIT_KEY, raw);
+  return bad ? { limit: null, problem: `${bad}; ${LOAD_LIMIT_OFF}` } : { limit: Number(raw), problem: null };
+}
+const LOAD_LIMIT_OFF = 'it reads as unset, so the load holds no start';
 const BENCH_RULES = Object.freeze({
   [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
     why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
@@ -331,6 +340,8 @@ const BENCH_RULES = Object.freeze({
   'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the least local cap while the person uses this computer, for local-only tickets; half the autopilot-concurrency cap, at least 1, when unset' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
   'person-use-max-h': { ok: (n) => n > 0, want: 'a number of hours over 0', why: 'hours the mode may hold the local cap at the floor before the cap comes back anyway and /desk-needs-you names the hold; 2 when unset' },
+  [LOAD_LIMIT_KEY]: { ok: (n) => n > 0, want: 'a number over 0',
+    why: '1-minute load per CPU core over which, in the last two load samples, no new local worker starts while one is running (machine-load.mjs); no limit when unset' },
   // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.
   'worker-cap-adjust': onOffRule('worker-cap-adjust',
     'on raises or lowers the cap in autopilot-concurrency by one from measured memory, swap, lock waits, usage and open PRs, between worker-cap-floor and worker-cap-ceiling; off when unset'),
@@ -360,7 +371,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged'], [LOAD_LIMIT_KEY, LOAD_LIMIT_OFF]]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
@@ -423,7 +434,7 @@ export function profileProblems(profile, { olderWaiters = [] } = {}) {
   const admit = admissionRows((k) => profileValue(profile, k)).problems.map((p) => `${p}; the locks grant as with \`lock-admission\` off`);
   const levers = LEVER_ROWS.flatMap(([k, off]) => {
     const raw = profile?.sizing?.[k]?.value;
-    const p = raw == null ? null : BENCH_RULES[k].problem(String(raw).trim());
+    const p = raw == null ? null : benchSettingError(k, raw);
     return p ? [`${p}; ${off}`] : [];
   });
   return [...(bad ? [bad] : []), ...(older ? [older] : []), ...admit, ...levers];

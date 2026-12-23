@@ -57,6 +57,7 @@ import {
   hasBatch,
   headroom,
   heldAsks,
+  heldLoad,
   holdShown,
   holdersOf,
   homeNeeds,
@@ -363,7 +364,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
       const mem = machineMemory(repos, { cap });
-      const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
+      const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker, load: heldLoad(now) }), mem);
       return { running, paused: machinePaused(repos), cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     health: healthJson(ok),

@@ -369,7 +369,7 @@ const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, {
 const isReady = (t, held, reboot) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision' && !rebootWaiting(t, reboot);
 // The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
-export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
+export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'load', 'repo-cap']);
 const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h === 'object' && !CAP_HOLDS.has(h.cause); };
 // A base conflict or failing-check fix the pass will start (base-fix.mjs startDue) is ready work for the
 // batch like a ticket, and the one its other tickets wait behind. Without it a batch whose every ticket

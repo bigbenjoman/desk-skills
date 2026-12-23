@@ -5,12 +5,14 @@
 // fails, times out or is missing) is null, and the rest are kept. The same tick rolls each finished UTC
 // hour up into load-hourly.jsonl, the median and maximum of every measure, then drops raw samples older
 // than RAW_KEEP_DAYS, never one in an hour not yet rolled up; hourly rows are kept HOURLY_KEEP_DAYS.
-// It only records: nothing reads these files to change the worker cap or admission.
+// With the machine profile's load-limit-per-core row set, the pass reads the last samples to hold new
+// local workers while the processors are overloaded (loadReading, below); unset, nothing reads them.
 import { otherQueues, runningIn } from './borrow.mjs';
 import { parseVmStat } from './desk-env.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { tailText } from './harvest.mjs';
 import { leaseDir, sampleLoad } from './leases.mjs';
-import { parseMeminfo } from './machine.mjs';
+import { LOAD_LIMIT_KEY, loadLimitOf, parseMeminfo } from './machine.mjs';
 import { quantile } from './quantile.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -72,12 +74,13 @@ export function takeSample({ now = Date.now(), platform = process.platform, run 
   };
 }
 
+const parseLines = (text) => text.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 // A file's rows; a file not there yet has none. Any other read failure throws, so a history that could
 // not be read is never taken as empty and written over.
 const readLines = (file, read) => {
   let text;
   try { text = read(file); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
-  return text.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+  return parseLines(text);
 };
 const hourOf = (at) => String(at).slice(0, 13);
 
@@ -101,6 +104,47 @@ export function rollup(samples, { afterHour = null, beforeHour = null } = {}) {
     return row;
   });
 }
+
+// ---- the load hold on new local workers ----------------------------------------------------------
+// A sample older than this says nothing about the load now.
+export const LOAD_FRESH_MS = 15 * 60 * 1000;
+// Enough of the file's end for the last two samples and some unusable ones between them.
+const LOAD_TAIL_BYTES = 8192;
+const usable = (s) => Number.isFinite(Date.parse(s?.at ?? '')) && Number.isFinite(s.load_1m) && s.load_1m >= 0 && s.cores > 0;
+
+// The load against `limit` (load per core, over 0), from `samples` in the order taken: held while the
+// last two usable ones are both over it, so one short burst holds nothing.
+// -> { state: 'held' | 'clear', load, cores, limit } | { state: 'unknown', limit } with no usable sample
+//    in the last LOAD_FRESH_MS
+export function loadState(samples, limit, now = Date.now()) {
+  const last = samples.filter(usable).slice(-2);
+  const s = last.at(-1);
+  if (!s || now - Date.parse(s.at) > LOAD_FRESH_MS) return { state: 'unknown', limit };
+  const held = last.length === 2 && last.every((x) => x.load_1m / x.cores > limit);
+  return { state: held ? 'held' : 'clear', load: s.load_1m, cores: s.cores, limit };
+}
+
+// This computer's reading: loadState with the profile's row (`get(key)`, a profile value or null) and the
+// samples in `dir`, or { state: 'off', problem } where the row is unset or not a number over 0 (`problem`
+// says which). AUTOPILOT_MACHINE_LOAD=off, as the suites run, reads as unset.
+export function loadReading({ get, dir = leaseDir(), now = Date.now(), env = process.env }) {
+  if (env.AUTOPILOT_MACHINE_LOAD === 'off') return { state: 'off', problem: null };
+  const { limit, problem } = loadLimitOf(get(LOAD_LIMIT_KEY));
+  if (limit == null) return { state: 'off', problem };
+  let samples = [];
+  try { samples = parseLines(tailText(sampleFile(dir), LOAD_TAIL_BYTES)); } catch { /* no samples: unknown */ }
+  return loadState(samples, limit, now);
+}
+
+// "load 73 on 18 cores (4.1 a core), over the limit of 2 a core"
+export const loadWords = (r) => `load ${r.load} on ${r.cores} core${r.cores === 1 ? '' : 's'} (${Math.round(r.load / r.cores * 10) / 10} a core), over the limit of ${r.limit} a core`;
+// How many local workers may start under a held reading with `running` on the computer: one with none
+// running, so a load that is not desk's never stops it for good, else none.
+export const loadRoom = (running) => (running > 0 ? 0 : 1);
+// The pass's words for a held reading, with `running` workers on the computer.
+export const loadHeldLine = (r, running) => `${loadWords(r)} (${LOAD_LIMIT_KEY}) in the last two samples: `
+  + (loadRoom(running) ? 'no worker is running on this computer, so one may start' : `no new local worker starts until a sample is at or under it, and the ${running} running carr${running === 1 ? 'ies' : 'y'} on`);
+export const loadUnknownLine = (r) => `load unknown: no usable sample in the last ${LOAD_FRESH_MS / 60_000} minutes, so ${LOAD_LIMIT_KEY} ${r.limit} holds no start`;
 
 // The tick's step, in machine folder `dir`: a sample when SAMPLE_EVERY_MS has passed since the last
 // (the sample file's mtime), then every finished hour not yet rolled up, then the raw file trimmed.

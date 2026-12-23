@@ -363,6 +363,11 @@ import {
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
+  loadReading,
+  loadRoom,
+  loadWords,
+} from './machine-load.mjs';
+import {
   HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
   RULES,
@@ -3179,10 +3184,17 @@ const allowedBy = (r) => Math.min(r.workers, r.cap);
 const liveAllowed = (repos) => repos.filter((r) => r.live && r.q).reduce((a, r) => a + allowedBy(r), 0);
 
 // How many more workers this machine could start: the smaller of the machine cap less the running
-// workers, and the free memory above the spawn gate at `perWorker` GB each.
-export function headroom({ running, cap, avail, gate, perWorker }) {
+// workers, and the free memory above the spawn gate at `perWorker` GB each; no more than the load limit
+// leaves while it holds (`load`, heldLoad's).
+export function headroom({ running, cap, avail, gate, perWorker, load = null }) {
   const byMemory = Math.max(0, Math.floor((avail - gate) / perWorker));
-  return cap == null ? byMemory : Math.max(0, Math.min(cap - running, byMemory));
+  const room = cap == null ? byMemory : Math.max(0, Math.min(cap - running, byMemory));
+  return load ? Math.min(room, loadRoom(running)) : room;
+}
+// This computer's load reading while it holds new local workers (machine-load.mjs), else null.
+export function heldLoad(now = Date.now()) {
+  const r = loadReading({ get: (k) => machineValue(k), now });
+  return r.state === 'held' ? r : null;
 }
 // headroom's `room` under the memory ceiling as well (machineMemory's `mem`): how many of the heaviest
 // repo's workers fit in the GB the running workers' weights leave, else, where only a lighter repo's
@@ -3234,8 +3246,9 @@ function needsLine(list, now, count = needsCount) {
 
 // The overview's second line: workers running, the machine cap, the GB their weights hold of the memory
 // ceiling (machineMemory's `mem`, where there is one), the room left, the ready tickets the test lock
-// queue keeps out of that room (`lockHeld`), free memory.
-function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHeld = 0) {
+// queue keeps out of that room (`lockHeld`), why the load limit leaves it no more (`load`, a held
+// machine-load.mjs loadReading), free memory.
+function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHeld = 0, load = null) {
   const w = weightedRoom(room, mem);
   const fits = w.light && w.room > 0 ? [w.room === 1 ? 'a light worker' : `${w.room} light workers`, BOLD] : [`${w.room} more`, BOLD];
   return segLine([[`● ${running} worker${running === 1 ? '' : 's'} running`, running ? STATE_SGR.running : GREY],
@@ -3244,6 +3257,7 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHel
     ...(mem ? [[' · ', GREY], [`${mem.used} of ${mem.ceiling} GB`, mem.used >= mem.ceiling ? WARN : BOLD]] : []),
     [' · ', GREY], ['room for ', GREY], fits, ...(w.light && w.room > 0 ? [[` (${mem.light} GB)`, GREY]] : []),
     ...(lockHeld ? [[' · ', GREY], [`${lockHeld} ready held by the test lock queue`, WARN]] : []),
+    ...(load ? [[' · ', GREY], [loadWords(load), WARN]] : []),
     BAR, [`${avail.toFixed(1)} GiB`, BOLD], [' free', GREY]]);
 }
 
@@ -4366,6 +4380,7 @@ function holdCopy(h, g, now = Date.now()) {
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
+    case 'load': return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
     case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
     case 'memory': {
       const free = gb(h.numbers?.availGB), need = gb(h.numbers?.minAvailGB);
@@ -4572,7 +4587,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -4773,9 +4788,9 @@ export function homeNeeds(repos, now) {
 // Every repo's header: a band for each batch no pass can run, what needs the user in each repo, the
 // machine, then usage.
 function overviewHead(repos, list, { now = Date.now(), solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
-  const running = machineRunning(repos);
+  const running = machineRunning(repos), load = heldLoad(now);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker, load }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos), load), ...(levers ? [levers] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -5264,7 +5279,7 @@ export function startHold(r, t) {
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && ['machine', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'load', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
   // The free slots go in queue order to the ready local tickets ahead of it that nothing else holds.
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
