@@ -8,3 +8,4 @@ __pycache__/
 .claude/settings.local.json
 # Runtime state a local test run writes when DESK_HOME points at the checkout's desk/.
 desk/state/
+/docs/design/
