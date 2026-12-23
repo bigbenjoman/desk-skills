@@ -386,11 +386,13 @@ const reviewCtx = (limited) => {
 {
   const p = passCtx({ env: {}, state: '/nowhere', writer: () => ({}), run: () => null, flushLines: () => [] });
   const waits = [];
-  const { ctx, stalls } = fakeCtx({ work: signedOutState }, { logPreflight: () => {}, sayWait: (kind, line) => waits.push([kind, line]),
+  const logged = [];
+  const { ctx, stalls } = fakeCtx({ work: signedOutState }, { logPreflight: (key, cost, opts) => logged.push([key, opts]), sayWait: (kind, line) => waits.push([kind, line]),
     loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
   goResumeHitLimit(ctx, { key: 'ABC-6' }, {}, { label: '#4 Go' }, 'seven-day limit');
   t('DS-1855 a refused Go resume waits, naming Go', j(waits), j([['usage-reset', 'ABC-6: waits for #4 Go, whose preflight was refused at its usage limit (seven-day limit)']]));
   t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHold?.vendor, 'go');
+  t('a refused Go resume logs its preflight as a resume\'s', j(logged), j([['ABC-6', { resume: true }]]));
   t('DS-1855 it leaves new work free to start', ctx.noLoginWhy, null);
   repoLogin(ctx);
   ctx.loginRefused.push('ABC-7');
