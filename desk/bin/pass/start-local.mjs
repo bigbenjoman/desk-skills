@@ -77,14 +77,13 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
-  goHold,
+  goResumeHeld,
   limitPreflight,
   loginVars,
   onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
-  recordHold,
   signedOut,
 } from './start-login.mjs';
 import {
@@ -160,11 +159,8 @@ export async function resumeKilled(ctx, t) {
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
-  const full = endpointWhy && go ? ctx.goStanding?.(go) : null;
-  if (full?.why) {
-    ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full.why}`));
-    recordHold(ctx, goHold({ ...full, sub: go }));
-  }
+  const full = endpointWhy && go ? goResumeHeld(ctx, go) : null;
+  if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return 'usage_limit'; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
   const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;

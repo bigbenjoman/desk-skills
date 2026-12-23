@@ -148,11 +148,19 @@ function subscriptionWait(ctx, why, hold) {
 }
 // The first limit this pass met that holds a start and is not the batch's own usage hold (`ctx.usageHold`),
 // for its decision record alone.
-export function recordHold(ctx, hold) { ctx.subscriptionHold ??= { ...hold, seen: Date.now() }; }
+function recordHold(ctx, hold) { ctx.subscriptionHold ??= { ...hold, seen: Date.now() }; }
 // The hold of a Go or Codex subscription at its limit, in the shape pass/hold-reading.mjs holdUsage reads:
 // a Go one from how it stood when read (go-usage.mjs goStanding), a Codex one from codexReading's answer
 // (a refused preflight's is read then).
-export const goHold = ({ sub, window = null, resetsAt = null, claude = null }) => ({ vendor: 'go', login: sub, type: window, resetsAt, reading: claude });
+const goHold = ({ sub, window = null, resetsAt = null, claude = null }) => ({ vendor: 'go', login: sub, type: window, resetsAt, reading: claude });
+// Why a session on Go subscription `go` cannot resume now, that subscription at a limit of its own, recorded
+// as a hold; or null.
+export function goResumeHeld(ctx, go) {
+  const now = ctx.goStanding?.(go);
+  if (!now?.why) return null;
+  recordHold(ctx, goHold({ ...now, sub: go }));
+  return now.why;
+}
 // The hold of Go subscription `go` whose own preflight was refused: OpenCode names no window, so it carries
 // the repo's subscription's last reading this pass (goWaitWhy's), or none where `go` is another.
 const goRefused = (ctx, go) => goHold({ ...(ctx.repoGo?.sub?.dir === go.key_file ? ctx.repoGo : {}), sub: go });
