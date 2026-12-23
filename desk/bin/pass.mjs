@@ -1877,7 +1877,13 @@ const probeOnce = (login = OWN_LOGIN) => {
 };
 // A limit with a known reset time lifts at that time, and no probe is made of it before then; one with
 // none lifts once the probe succeeds.
-const lifted = (l, login) => (limitModel(l.type) && WM.workerModel('opus', CTX.modelLimits, login) != null) || (l.resetsAt != null ? Date.now() >= l.resetsAt * 1000 : probeOnce(login).ok);
+const lifted = (l, login) => {
+  if (limitModel(l.type) && WM.workerModel('opus', CTX.modelLimits, login) != null) return true;
+  if (l.resetsAt != null) return Date.now() >= l.resetsAt * 1000;
+  if (!probeOnce(login).ok) return false;
+  WM.forgetGuessedLimit(CTX, l, login);
+  return true;
+};
 // A login's sign-in check, kept as its signed-out mark (usage-probe.mjs noteSignIn): no probe is made of
 // a login marked signed out until a check finds it signed in again.
 const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));

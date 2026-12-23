@@ -34,11 +34,21 @@ export function workerModel(model, limits = [], login = null, now = Date.now()) 
 export function rememberModelLimit(ctx, limit, login) {
   if (!limitModel(limit?.type)) return;
   const limits = ctx.modelLimits ??= [];
-  const rec = { type: limit.type, resetsAt: limit.resetsAt ?? Math.floor(Date.now() / 1000) + 300, login_dir: login?.dir ?? null };
+  const rec = { type: limit.type, resetsAt: limit.resetsAt ?? Math.floor(Date.now() / 1000) + 300, login_dir: login?.dir ?? null, ...(limit.resetsAt == null ? { guessed: true } : {}) };
   const i = limits.findIndex((l) => l.type === rec.type && l.login_dir === rec.login_dir);
   if (i >= 0 && (limits[i].resetsAt === rec.resetsAt || (limit.resetsAt == null && active(limits[i], Date.now())))) return;
   if (i < 0) limits.push(rec);
   else limits[i] = rec;
+  if (!ctx.dry) ctx.q?.('set-batch', `model_limits=${JSON.stringify(limits)}`);
+}
+
+// A probe that answers proves a limit with no reset time is over, so the reset guessed for it is dropped; a
+// limit whose reset time is known stands until then.
+export function forgetGuessedLimit(ctx, limit, login) {
+  const limits = ctx.modelLimits ?? [];
+  const kept = limits.filter((l) => !(l.guessed && l.type === limit?.type && (!l.login_dir || l.login_dir === login?.dir)));
+  if (kept.length === limits.length) return;
+  limits.splice(0, limits.length, ...kept);
   if (!ctx.dry) ctx.q?.('set-batch', `model_limits=${JSON.stringify(limits)}`);
 }
 

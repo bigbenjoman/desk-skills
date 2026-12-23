@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
 import { workerFamily } from '../desk/bin/config-schema.mjs';
-import { rememberModelLimit, resumeOnModel, safeWorkerModel, workerModel } from '../desk/bin/worker-model.mjs';
+import { forgetGuessedLimit, rememberModelLimit, resumeOnModel, safeWorkerModel, workerModel } from '../desk/bin/worker-model.mjs';
 import { preflight, preflightHitLimit } from '../desk/bin/pass/start-login.mjs';
 
 const now = Date.parse('2026-12-22T01:00:00Z');
@@ -96,6 +96,13 @@ assert.equal(workerModel('opus', unknownReset.modelLimits, login, Date.now() + 3
 const knownReset = { modelLimits: [{ type: 'seven_day_opus', resetsAt: reset, login_dir: login.dir }] };
 rememberModelLimit(knownReset, { type: 'seven_day_opus', resetsAt: null }, login);
 assert.equal(knownReset.modelLimits[0].resetsAt, reset);
+// A probe that answers clears a guessed reset on its own login only, and never one whose time is known.
+forgetGuessedLimit(knownReset, { type: 'seven_day_opus' }, login);
+assert.equal(workerModel('opus', knownReset.modelLimits, login), null);
+forgetGuessedLimit(unknownReset, { type: 'seven_day_opus' }, { dir: '/another-login' });
+assert.equal(workerModel('opus', unknownReset.modelLimits, login), null);
+forgetGuessedLimit(unknownReset, { type: 'seven_day_opus' }, login);
+assert.equal(workerModel('opus', unknownReset.modelLimits, login), 'opus');
 const codexEnv = { AUTOPILOT_CODEX_HOME: '/codex', AUTOPILOT_MODEL: '' };
 assert.equal(preflight(preCtx, 'DS-1856', '/wt', codexEnv).failure, null);
 assert.equal(codexEnv.AUTOPILOT_MODEL, '');
