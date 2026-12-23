@@ -1795,8 +1795,7 @@ export const loginFile = (state, key) => join(state, 'workers', `${key}.login.js
 // and every reader of round logs takes both. An empty log is left in place. The worker's login file
 // is copied to the same suffix, as the next round's start overwrites it and a round's usage readings
 // stay its login's. Returns the files moved.
-export function rotateRound(key, { answers = false } = {}) {
-  const state = stateDir();
+export function rotateRound(key, { answers = false, state = stateDir() } = {}) {
   const files = [join(state, 'logs', `${key}.log`), join(state, 'parks', `${key}.json`)];
   if (answers) files.push(join(state, 'answers', `${key}.txt`));
   const present = files.filter((f) => existsSync(f) && (!f.endsWith('.log') || statSync(f).size > 0));
