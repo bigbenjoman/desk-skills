@@ -774,6 +774,25 @@ t('DS-1275 the bench key takes a free name where its own and bench are taken', `
   reset();
   t('DS-1838 AC5 with no reading at all, the change goes through', tryDefault('b'), 'b was own');
   t('DS-1838 AC5 a caller that reads no usage changes it as before', L.setDefault(subs, { tool: 'claude', who: 'b' }).login.name, 'b');
+
+  // AC1: heldLimit, which a cloud session's hold reads: the limit above, or a reset kept on its record.
+  const { heldLimit } = await import('../desk/bin/usage-probe.mjs');
+  const iso = (secs) => new Date(secs * 1000).toISOString();
+  const weekly = ahead + 3 * 86400;
+  const held = (...kept) => { const h = heldLimit({ dir: U, login: null, kept }); return h ? `${h.type} ${h.resetsAt - ahead}` : 'none'; };
+  const age = () => utimesSync(join(U, 'probe.log'), sevenHoursAgo, sevenHoursAgo);
+  reset();
+  reading(1, weekly);
+  age();
+  t('DS-1838 AC1 a full weekly reading over six hours old, its reset ahead, still holds with nothing kept', held(), `seven_day ${3 * 86400}`);
+  reset();
+  t('DS-1838 AC1 with no reading, a kept reset still ahead holds until the latest of them', held(undefined, iso(ahead), iso(weekly)), `unknown ${3 * 86400}`);
+  t('DS-1838 AC1 a kept reset that has passed holds nothing', held(iso(ahead - 7200)), 'none');
+  t('DS-1838 AC1 nor does nothing kept', held(undefined, null), 'none');
+  reading(0.4, weekly);
+  t('DS-1838 AC1 a recent reading under the limit releases a kept reset: it lifted early', held(iso(weekly)), 'none');
+  age();
+  t('DS-1838 AC1 one over six hours old does not', held(iso(weekly)), `unknown ${3 * 86400}`);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all logins checks passed');

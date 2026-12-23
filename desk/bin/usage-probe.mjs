@@ -191,6 +191,20 @@ export function loginLimit({ dir = usageDir(), login = null, now = Date.now(), r
     .filter(Boolean).reduce((a, b) => (a && a.resetsAt >= b.resetsAt ? a : b), null);
 }
 
+// loginLimit for work a pass already holds for this login: `kept` is the resets (ISO times) recorded on
+// that work. A capped login that new work has left writes no new log, so with no limit read, a kept reset
+// still ahead holds until then. A reading from the last RECENT_MS with no window full releases it: that
+// limit lifted early. No reading, or only an older one, says nothing of it.
+//   -> { type, resetsAt } | null
+export function heldLimit({ dir = usageDir(), login = null, now = Date.now(), kept = [] } = {}) {
+  const limit = loginLimit({ dir, login, now });
+  if (limit) return limit;
+  const until = Math.max(...kept.map((at) => Date.parse(at ?? '')).filter((ms) => ms > now));
+  if (!Number.isFinite(until)) return null;
+  const recent = readUsage({ dir, login, now });
+  return recent.five_hour || recent.seven_day ? null : { type: 'unknown', resetsAt: Math.round(until / 1000) };
+}
+
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,
 // on the 5-minute prompt cache, as a one-request call never reads a cache an hour later.
 export function probeEnv(env = process.env, login = null) {

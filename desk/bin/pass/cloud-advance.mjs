@@ -359,7 +359,8 @@ export function cloudUnfinished(ctx, t, c, pr, view, mark, where) {
   // A session whose login is at its limit could not answer its last follow-up: the reset is kept
   // (`unfinished.held_until`) whenever a pass finds it so, within the follow-up's wait or past it. Once
   // that limit has lifted, the follow-up is counted unsent, so it is sent again and the session has its
-  // full wait on its own login before it is moved.
+  // full wait on its own login before it is moved. No hold here means lifted, never just unread:
+  // cloudLoginHold holds to the kept reset while no recent reading shows the limit gone.
   const hold = ctx.cloudLoginHold(c);
   const { held_until: heldUntil, ...was } = c.unfinished ?? {};
   const prior = !c.unfinished ? null : heldUntil && !hold ? { ...was, sent: Math.max(0, (Number(was.sent) || 0) - 1) } : c.unfinished;

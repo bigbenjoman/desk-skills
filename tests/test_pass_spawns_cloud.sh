@@ -599,9 +599,14 @@ q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-
 # its try is sent to it, on b, not given to a new writer on c.
 b_usage(){ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
   five_hour: { utilization: +process.argv[1], resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' "$1" > "$T/usage-fb/probe.b.log"; }
-b_usage 0.1
+# b's log, as a login new work has left keeps it: last written seven hours ago.
+b_old(){ node -e 'const t = Date.now() / 1000 - 7 * 3600; require("fs").utimesSync(process.argv[1], t, t)' "$T/usage-fb/probe.b.log"; }
 cloud_ticket CW-44; q set CW-44 result.pr=84 "$(cw4x_fix 84)" "$(cw4x_cloud 44 b session_01Vy49H7Z4T3CSgAhSxsuhqj)"
 q set CW-44 "cloud=$(field CW-44 cloud | jq -c '.login.fallback = true')"
+b_usage 1; b_old
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 a full reading over six hours old, its reset ahead, still keeps a fix try from its session" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-44 state)" = "\"triaged\"" ] && echo "$out" | grep -F "CW-44: its fix try 1 of 2 on PR #84 was not sent" | grep -qF "It stays queued for that session until the limit lifts"'
+b_usage 0.1
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC2 a fix try for a session on a retired fallback login is sent to it, on that login" '[ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-44 cloud.abandoned_at)" = null ] && echo "$out" | grep -qF "CW-44: fix try 1 of 2 on PR #84 sent to its cloud session https://claude.ai/code/session_cw44 on login b (b@example.com)"'
 q set CW-44 state=done; b_usage 1; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
@@ -706,6 +711,15 @@ check "DS-1838 AC1 once that limit lifts its last follow-up is sent again, and i
 b_usage 1
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC1 a limit seen within the last follow-up's wait is kept, and nothing is sent" '[ "$(field CW-13 cloud.unfinished.held_until)" != null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 3 ]'
+# New work has left b, so its log ages past six hours and then goes: neither reads as the limit lifted
+# while the reset is ahead, so the session is sent nothing and is not moved.
+cw13_waits='[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(field CW-13 cloud.unfinished.held_until)" != null ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ] && [ "$(wc -l < "$T/cloud-sent")" -eq 3 ] && echo "$out" | grep -F "CW-13: cloud session" | grep -qF "so it waits for that reset rather than moving to this computer"'
+cl_quiet CW-13; b_old
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 a full reading over six hours old, its reset ahead, still holds an unfinished session" "$cw13_waits"
+rm -f "$T/usage-fb/probe.b.log"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 and with no reading left, the reset kept on its record holds it" "$cw13_waits"
 b_usage 0.1; cl_quiet CW-13
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC1 lifted before that wait was up, its last follow-up is still sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 4 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ]'
