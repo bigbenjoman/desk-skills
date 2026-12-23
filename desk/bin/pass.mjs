@@ -177,6 +177,7 @@ import {
 } from './batches.mjs';
 import { isEndpointModel } from './bench-gate.mjs';
 import {
+  baseFixPaused,
   batchLabel,
   batchPriority,
   borrowSetting,
@@ -980,6 +981,7 @@ import {
   mergeOid,
   notOwnPr,
   ownsSpecsOf,
+  pausedOnLimit,
   phaseSnapshot,
   placeTicket,
   placedFront,
@@ -2004,7 +2006,6 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get QUEUE_FILE() { return QUEUE_FILE; },
   get SLOTS_SNAP() { return SLOTS_SNAP; },
   get BORROW() { return BORROW; },
-  get MACHINE_CAP() { return MACHINE_CAP; },
   get COUNT_MACHINE() { return COUNT_MACHINE; },
   get SIBLINGS() { return SIBLINGS; },
   get REPO_SLUG() { return REPO_SLUG; },
@@ -6138,7 +6139,9 @@ const CLOUD_CAP_PREV = readCloudCap(E.repoStateOf(STATE));
 const CLOUD_CAP_ON = !!CLOUD_CAP_ROWS?.on && !CLOUD.bad;
 const cloudCapGuess = CLOUD_CAP_ON ? lowestNext(CLOUD_CAP_PREV, CLOUD.n, CLOUD_CAP_ROWS) : CLOUD.n;
 const cloudOverflowGuess = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.length - Math.max(0, cloudCapGuess - runningCloud.length));
-const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && (!spawnHeld || REPAIR_THROUGH)) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue;
+const lockWanted = ((spawnableLocal.length || cloudOverflowGuess) && (!spawnHeld || REPAIR_THROUGH)) ||(gateFixDue && !baseWorkerHeld) || epicReviewDue || promotionChecksDue || auditDue
+  // Under the load limit one worker may start on the whole computer, a shadow review included, so any start is counted under it.
+  || LOAD.state === 'held';
 // A cloud start counts its sibling batches' cloud sessions against §3b "Cloud sessions at once", so it
 // takes the lock too, whatever the local slots, memory or the batch's number say: else two batches'
 // passes could each read the count unlocked and together start past the limit.
@@ -6284,13 +6287,15 @@ const SLOTS_SNAP = {
   urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) >= FIRST_TIERS.desk).length,
   batch: E.batchName(), lastStart: fresh.last_start ?? null, maintHold: MAINT.hold,
   memPool: MEM_POOL,
-  load: LOAD,
+  load: LOAD, paused: running.filter(pausedOnLimit).length + (baseFixPaused(fresh.base_fix) ? 1 : 0),
 };
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT, capRoom: CAP_ROOM = Infinity } = SLOTS;
 if (SLOTS.load) sayWait('slot', SLOTS.load.line);
-borrowLock?.claimSlots({ n: slots + (auditDue ? 1 : 0) + (gateFixDue || epicReviewDue || promotionChecksDue ? 1 : 0) + (EXPEDITE_SLOT ? 1 : 0), running: runningIn(queue(), null, { claim: false }), write: qRun, dry: DRY });
+// The load limit's one start is open: its claim and the lock are kept until the shadow reviews have run.
+const LOAD_ONE = (SLOTS.load?.room ?? 0) > 0;
+borrowLock?.claimSlots({ n: Math.max(LOAD_ONE ? 1 : 0, slots + (auditDue ? 1 : 0) + (gateFixDue || epicReviewDue || promotionChecksDue ? 1 : 0) + (EXPEDITE_SLOT ? 1 : 0)), running: runningIn(queue(), null, { claim: false }), write: qRun, dry: DRY });
 // What a higher Batch priority claim leaves of the free machine slots for any worker this batch starts (Infinity with none), and why none is left: a base worker or an audit is held by it as a ticket is.
 const { priorityRoom: PRIORITY_ROOM, priorityLine: PRIORITY_LINE } = SLOTS;
 const CEILING = E.memoryCeiling();
@@ -6483,8 +6488,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
       promotionDue: promotionOpens({ promotion: fresh.promotion ?? null, featureMode: fresh.feature === true, epicOn, epicDue: epicDue(fresh), gateBusy },
         (pr) => promotionMerge(pr)?.state === 'MERGED'),
-      // A paused try is counted as running itself, so the load holds its resume only beside another worker.
-      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && SLOTS.load.running > SLOTS_SNAP.ownBaseFix ? SLOTS.load.line : null),
+      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
@@ -7119,7 +7123,12 @@ if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
-if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
+if (baseFixResume && !envStop) {
+  const before = localSpawned();
+  await resumeBaseFix(CTX, baseFixResume);
+  // It holds its slot already, so it is no attempt, but under the load limit it is the one start.
+  if (LOAD_ONE && localSpawned() > before) attempts += 1;
+}
 // The slots those took, which a red base's repair is given back (ticketsFor).
 BASE_TOOK = attempts - attemptsBeforeBase;
 
@@ -7673,7 +7682,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, REPAIR_THROUGH ? null : spawnHeld)); else if (BASE_TOOK) REPAIR_GIVEN = true; }
+  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7948,7 +7957,7 @@ if (!DRY && (fresh.local_free_at != null) !== localFree) q('set-batch', `local_f
 // is released once the slot it counted is taken.
 // So does a due blind audit, which starts after the levers trips, until runAudits has started it.
 const baseKeepsLock = (epicReviewDue || promotionChecksDue) && baseTryRoom() && !baseFix;
-if (!baseKeepsLock && !auditDue) borrowLock?.release();
+if (!baseKeepsLock && !auditDue && !LOAD_ONE) borrowLock?.release();
 // The batch's hold on the usage limit, for desk-q, needs-you and the next pass: one record, kept from
 // the first pass that held until the one that finds it lifted. Saved again after the epic PR's review
 // try, which spawns after this point and may meet the limit.
@@ -9508,7 +9517,7 @@ if (!DRY) {
 // A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`); the §3b cap binds both.
 const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
   : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold
-  : lowMemory || usageStop || CHAIN || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+  : lowMemory || usageStop || CHAIN || envStop || MAINT.hold || repoUnlocked || (LOAD_ONE && !borrowLock) || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= CAP_ROOM || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
@@ -9624,7 +9633,7 @@ if (!DRY) {
   // An audit's or shadow review's preflight the usage limit refused held the batch after the save.
   saveUsage();
 }
-if (auditDue && !baseKeepsLock) borrowLock?.release();
+if ((auditDue || LOAD_ONE) && !baseKeepsLock) borrowLock?.release();
 // The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
 // soft deadline, by a later one, as the day's evaluation stays due until one records it.
 if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {

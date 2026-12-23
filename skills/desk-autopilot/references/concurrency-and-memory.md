@@ -146,7 +146,8 @@ shown in desk-q (worker-cap.mjs).
 value means the same on every computer. The supervisor samples the load at most every 5 minutes
 (machine-load.mjs, `load.jsonl`). While the last two samples are both over the limit, no pass starts a
 local worker of any kind (a new ticket, a resume, a handoff, a fix try, a base repair, an audit or a
-shadow review), unless none is running on the computer: then one may start. One sample at or under it
+shadow review), unless none is running on the computer: then one may start. A worker paused at a usage
+limit or for the maintenance window does not count as running here, though it keeps its slot. One sample at or under it
 lets the next pass start workers again. Running workers are never stopped, and tickets that can run in
 the cloud still start there. The report and desk-q give the load, the cores and the limit. With no
 usable sample in the last 15 minutes nothing is held, and the report says the load is unknown. A value

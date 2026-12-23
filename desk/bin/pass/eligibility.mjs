@@ -24,6 +24,7 @@
 import {
   borrowPlan,
   machineBudget,
+  pausedIn,
   repoBudget,
 } from '../borrow.mjs';
 import { parseBudget } from '../desk-env.mjs';
@@ -261,7 +262,8 @@ const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
 //   otherRepos    every other queue (borrow.mjs otherQueues), and repoBatches this repo's other batches
 //   batch, lastStart, maintHold
 //   memPool       the memory reservations (mem-lease.mjs memPool), or null where they are not read
-//   load          the load against the machine profile's limit (machine-load.mjs loadReading)
+//   load          the load against the machine profile's limit (machine-load.mjs loadReading), and paused
+//                 how many of this batch's running workers are paused (borrow.mjs pausedIn)
 export function decideSlots(s) {
   // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
   const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
@@ -322,13 +324,15 @@ export function decideSlots(s) {
 }
 
 // The room a held load reading (machine-load.mjs loadReading, `s.load`) leaves every local start, whatever
-// its kind: -> { room, line, load: the reading, running }. `all` is machineBudget's count of the workers
-// running on the computer, counted here where there is no machine total.
+// its kind: -> { room, line, load: the reading }. `all` is machineBudget's count of the workers running on
+// the computer, counted here where there is no machine total. A paused worker (borrow.mjs pausedIn) keeps
+// its slot in that count but puts no load on the computer, so it is left out here.
 function loadBudget(s, busy, all) {
-  const running = all ?? machineBudget({
+  const counted = all ?? machineBudget({
     running: busy, machine: Infinity, queues: s.otherRepos, capOf: (slug) => s.repoCaps[slug], sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
   }).all;
-  return { room: loadRoom(running), line: loadHeldLine(s.load, running), load: s.load, running };
+  const running = Math.max(0, counted - (s.paused ?? 0) - s.otherRepos.reduce((n, o) => n + (o.q ? pausedIn(o.q) : 0), 0));
+  return { room: loadRoom(running), line: loadHeldLine(s.load, running), load: s.load };
 }
 
 // Why a worker waits on the machine budget, for a caller that found it full: the budget that binds (the

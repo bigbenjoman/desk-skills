@@ -41,6 +41,7 @@ import {
   spawnSync,
 } from 'node:child_process';
 import {
+  appendFileSync,
   mkdirSync,
   readFileSync,
   utimesSync,
@@ -458,6 +459,17 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     pass: { hold: hold('load', 'load 73 on 18 cores (4.1 a core), over the limit of 2 a core (load-limit-per-core) in the last two samples: no new local worker starts') }, agents: LIVE });
   t('DS-1914 AC2 a ticket the load holds says so on its screen, with the load, the cores and the limit',
     /held with every spawn by load 73 on 18 cores \(4\.1 a core\), over the limit of 2 a core/.test(views(L, 'SH-2').whole) || views(L, 'SH-2').whole, true);
+  // A pass that started a cloud session records no hold on every spawn, so the views read the load themselves.
+  const live = (tickets) => {
+    const W = world({ tickets, line: { held_by: { 'SH-2': 'slots' }, cap: CAP }, agents: LIVE });
+    appendFileSync(W.env.DESK_MACHINE, '| load-limit-per-core | `2` | x |\n');
+    mkdirSync(join(W.env.HOME, '.desk-autopilot', 'machine'), { recursive: true });
+    writeFileSync(join(W.env.HOME, '.desk-autopilot', 'machine', 'load.jsonl'), [6, 1].map((m) => `${JSON.stringify({ at: minsAgo(m), load_1m: 73, cores: 18 })}\n`).join(''));
+    return W;
+  };
+  agree('DS-1914 AC2 the load held with no hold recorded', live({ 'SH-1': RUNNING, 'SH-2': READY }), 'SH-2', /waits for this computer's load to drop/);
+  const P = live({ 'SH-1': { ...RUNNING, usage_paused: { type: 'seven_day', resets_at: 4e9 } }, 'SH-2': READY });
+  t('DS-1914 AC5 with the only running worker paused at a usage limit, no ticket waits on the load', views(P, 'SH-2').whole.includes('load to drop'), false);
   const m = M.run('audit', 'shop');
   t('DS-1533 AC3 the audit after that pass reads no ready-hold break', `${m.code} ${m.out.includes('ready-hold')}`, '0 false');
   // A pass held on memory harm over every spawn: SH-2 held on memory shows that hold's words, and SH-3,

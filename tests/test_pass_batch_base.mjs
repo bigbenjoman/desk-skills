@@ -413,6 +413,8 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   // On the repo's own login it still waits for its limit, holding the batch as before.
   const own = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
   t('DS-1057 AC4 one gone at a limit with no other login free waits for it', j([types(own).includes('end-try'), state(own).baseFixLive, types(own).includes('usage-stop')]), '[false,true,true]');
+  t('DS-1914 AC5 one waiting at a limit is marked so on its record, live or gone, and one at work is not', j([own, pausedHeld, live].map((x) => state(x).bf.usage_paused ?? null)), '[true,true,null]');
+  t('DS-1914 AC5 one at work again loses the mark', j(state(sync(snap({ base_fix: { ...running, usage_paused: true } }, liveReg))).bf.usage_paused ?? null), 'null');
   t('DS-1219 AC1 and its ended session gets a stop row waiting on a usage resume', j(own.filter((a) => a.type === 'stop-row')), j([{ type: 'stop-row', resume: 'usage' }]));
   t('DS-1219 negative: one paused at a limit with its session live gets no stop row', types(pausedHeld).includes('stop-row'), false);
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);

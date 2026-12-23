@@ -219,6 +219,7 @@ t('DS-116 AC11 (DS-188 AC5) the header gives running, the machine cap, the room 
   unbanded(room)[1], '● 4 workers running │ machine cap 10 · room for 6 more │ 36.6 GiB free');
 t('DS-116 AC11 the room is the smaller of the machine cap and free memory', Q.headroom({ running: 4, cap: 10, avail: 18, gate: 8, perWorker: 3 }), 3);
 t('DS-1914 AC2 under the load limit there is no room beside a running worker, and for one with none', JSON.stringify([4, 0].map((running) => Q.headroom({ running, cap: 10, avail: 36, gate: 8, perWorker: 3, load: { load: 73, cores: 18, limit: 2 } }))), '[0,1]');
+t('DS-1914 AC5 nor does a paused worker take that one\'s room', Q.headroom({ running: 1, paused: 1, cap: 10, avail: 36, gate: 8, perWorker: 3, load: { load: 73, cores: 18, limit: 2 } }), 1);
 // issue-1523 AC5: the machine line's GB, each running worker at its repo's weight against the ceiling.
 {
   const fake = (slug, n) => ({ slug, rows: Array.from({ length: n }, () => ({ k: 'running' })), prs: [] });

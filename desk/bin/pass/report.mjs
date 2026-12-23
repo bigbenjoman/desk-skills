@@ -511,7 +511,9 @@ const ELIGIBILITY_CAUSES = [
 export function heldHoldOf(text) {
   const said = String(text ?? '');
   if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
-  if (/^load \d.* over the limit of /.test(said)) return { cause: 'load', scope: 'machine', detail: said };
+  // machine-load.mjs loadWords, its figures read back for a view that words the hold itself.
+  const load = said.match(/^load ([\d.]+) on (\d+) cores? .*over the limit of ([\d.]+) a core/);
+  if (load) return { cause: 'load', scope: 'machine', numbers: { load: +load[1], cores: +load[2], limit: +load[3] }, detail: said };
   if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };

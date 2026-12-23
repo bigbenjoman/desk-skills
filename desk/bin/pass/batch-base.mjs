@@ -251,15 +251,18 @@ export function* decideBaseSync(s) {
       // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
       // ticket's worker's does when it is queued to resume.
       if (awaitsLift && !s.dry) yield { type: 'stop-row', resume: 'usage' };
-      if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0)) {
-        bf = { ...bf, log_bytes: bytes, idle_passes: idle };
+      // `usage_paused` marks one waiting at its limit, for the load limit's count (borrow.mjs pausedIn).
+      const waits = awaitsLift || !!paused;
+      if (idle !== (bf.idle_passes ?? 0) || bytes !== (bf.log_bytes ?? 0) || waits !== !!bf.usage_paused) {
+        const { usage_paused: _was, ...rest } = bf;
+        bf = { ...rest, log_bytes: bytes, idle_passes: idle, ...(waits ? { usage_paused: true } : {}) };
         if (!s.dry) yield setBatch(`base_fix=${JSON.stringify(bf)}`);
       }
       // Resumed once its limit lifts (its reset passed, or the pass's one probe call succeeded) and
       // nothing else holds spawns: another limit, the maintenance window, the budget, memory.
       const ended = up ? `exited at ${limitName(atLimit.type)}, which lifted (${liftedHow(atLimit, s.now)})` : null;
       // Until then it waits on its own login, whose folder holds its transcript.
-      if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
+      if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length, usage_paused: null } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
         // Alone on the repo's login: a try on another login has ended above.

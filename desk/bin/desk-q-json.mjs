@@ -70,6 +70,7 @@ import {
   logPath,
   loginLabel,
   machineLockHeld,
+  machinePaused,
   machineMemory,
   machineRunning,
   needSegs,
@@ -143,7 +144,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
-import { keysOf, pausedOnLimit } from './pass/shared.mjs';
+import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
@@ -338,11 +339,6 @@ const usageJson = (u, now) => {
   return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
 
-// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
-// holds its slot, and resumes by itself when the limit lifts.
-/** @type {(repos: any[]) => number} */
-export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
-
 /**
  * @param {Batch[]} repos
  * @param {{ all?: boolean, now?: number, avail?: number, cap?: number | null, gate?: number, perWorker?: number, checkin?: boolean }} [opts]
@@ -364,8 +360,9 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
       const mem = machineMemory(repos, { cap });
-      const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker, load: heldLoad(now) }), mem);
-      return { running, paused: machinePaused(repos), cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
+      const paused = machinePaused(repos);
+      const w = weightedRoom(headroom({ running, paused, cap, avail, gate, perWorker, load: heldLoad(now) }), mem);
+      return { running, paused, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     health: healthJson(ok),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
