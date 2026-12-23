@@ -335,6 +335,16 @@ for (const [label, name] of [['*Design ref:*', 'bold'], ['**Design ref:**', 'dou
 t('a bold-label design ref repeats the same ref under a plain label', removedFrom(['*Design ref:* refs/desk/designs/A', 'Design ref: refs/desk/designs/A']), '*Design ref:* refs/desk/designs/A');
 t('two design refs sharing only their first word are both kept', removedFrom(['Design ref: [the design|https://x.test/A]', 'Design ref: [the design|https://x.test/B]']), '');
 t('a line holding two refs is kept beside a line holding one of them', removedFrom(['Design ref: refs/desk/designs/A refs/desk/designs/B', 'Design ref: refs/desk/designs/A']), '');
+const [bareA, bareB] = ['A', 'B'].map((n) => `refs/desk/designs/${n}`);
+for (const [name, wrap] of [['{{ }}', (r) => `{{${r}}}`], ['( )', (r) => `(${r})`], ['* *', (r) => `*${r}*`], ['[text|ref]', (r) => `[the old one|${r}]`], ['_ _', (r) => `_${r}_`], ['a trailing full stop', (r) => `${r}.`]]) {
+  const both = `Design ref: ${bareA} and ${wrap(bareB)}`;
+  t(`a second ref in ${name} is kept beside a line holding only the first`, `${removedFrom([both, `Design ref: ${bareA}`])}|${removedFrom([`Design ref: ${bareA}`, both])}`, '|');
+  t(`a second ref in ${name} is the ref it wraps`, removedFrom([both, `Design ref: ${bareB} ${bareA}`]), both);
+  t(`a lone ref in ${name} repeats the bare ref, and no other`, `${removedFrom([`Design ref: ${wrap(bareA)}`, `Design ref: ${bareA}`])}|${removedFrom([`Design ref: ${wrap(bareA)}`, `Design ref: ${bareB}`])}`, `Design ref: ${wrap(bareA)}|`);
+}
+t('two refs whose names are in markup after the slash are both kept', removedFrom(['Design ref: refs/desk/designs/{{A}}', 'Design ref: refs/desk/designs/{{B}}']), '');
+t('two refs differing past an escaped character are both kept', removedFrom(['Design ref: refs/desk/designs/DS\\-1', 'Design ref: refs/desk/designs/DS\\-2']), '');
+t('links to the same ref in two repos are both kept', removedFrom(['Design ref: [a|https://x.test/one/refs/heads/A]', 'Design ref: [a|https://x.test/two/refs/heads/A]']), '');
 t('a design label with its value on the next line is not a repeat', removedFrom(['*Design ref:*', 'refs/desk/designs/A', '*Design ref:*', 'refs/desk/designs/B']), '');
 ask.length = 0;
 

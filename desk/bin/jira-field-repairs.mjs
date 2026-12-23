@@ -12,9 +12,16 @@ const LABELLED = /^\s*(?:(?:[*#>|+-]|h[1-6]\.|bq\.)\s*)*[*_]*([A-Za-z][A-Za-z0-9
 const valueOf = (key, value) => {
   // Every link on the line: a line holding two links repeats only a line holding the same two.
   if (key === 'claude design') { const urls = [...new Set(claudeDesignLinks(value).map(canonicalUrl))].sort(); return urls.length ? urls.join(' ') : value; }
-  // A value opening with a ref is the refs it holds, whatever its other words; any other value is all of it.
-  if (key === 'design ref' && value.startsWith('refs/')) return [...new Set(value.split(/\s+/).filter((w) => w.startsWith('refs/')))].sort().join(' ');
+  if (key === 'design ref') return refsOf(value) ?? value;
   return value;
+};
+// Every ref in a value, wherever it sits: words end at a space, bracket, brace, pipe or asterisk, and lose
+// the markup and punctuation around them (a design's name is a ticket key, so it ends in neither). Null,
+// so the whole value is compared, when it holds no ref or one cut off at a slash (`refs/desk/designs/{A,B}`).
+const refsOf = (value) => {
+  const refs = value.replace(/\\(?=[^A-Za-z0-9\s])/g, '').split(/[\s|[\]{}()<>*]+/).filter((w) => /(?<![\p{L}\p{N}])refs\//iu.test(w))
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}/]+$/gu, ''));
+  return refs.length && !refs.some((r) => r.endsWith('/')) ? [...new Set(refs)].sort().join(' ') : null;
 };
 
 // `desk-jira facts` output ("<line>:<text>" per line) -> its line numbers.
