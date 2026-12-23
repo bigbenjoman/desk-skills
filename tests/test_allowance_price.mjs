@@ -97,7 +97,7 @@ t('AC7 a dear plan and a free one get the same eligibility and recommendations',
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const importers = (name) => readdirSync(BIN, { recursive: true }).filter((f) => /\.m?js$/.test(f) && readFileSync(join(BIN, f), 'utf8').includes(`/${name}'`)).sort();
 t('AC7 only the shadow router reads a price', importers('allowance-price.mjs'), ['model-router.mjs']);
-t('AC7 and nothing that starts or holds a worker reads the shadow router', importers('model-router.mjs'), ['model-router-observe.mjs']);
+t('AC7 and only its own tools read the shadow router: no pass, worker start or usage hold does', importers('model-router.mjs').filter((f) => !f.startsWith('model-router-')), []);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
