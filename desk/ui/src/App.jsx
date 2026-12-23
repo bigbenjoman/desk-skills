@@ -124,11 +124,15 @@ function Body({ c, get, routes, reload, desk, Events }) {
   if (card && !down) return <>{card}<div aria-hidden="true" data-drag="" style={WINDOW_DRAG} className="fixed inset-x-0 top-0 h-10" /></>;
   const screen = screenAt(path, routes);
   const Screen = screen ? routes[screen.id] : null;
+  // Whether to draw what sits under a part only the snapshot gives a size to. On a first load with none saved
+  // it waits, however long the server takes, rather than be pushed down when the snapshot lands; a server that
+  // answers without one, or is down, leaves nothing to wait for.
+  const sized = c.snapshot != null || c.view === 'app' || down;
   return (
     <>
       <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} jumped={jumped} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
-        banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
-        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
+        banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf} sized={sized}>
+        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} sized={sized} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {/* The live snapshot's time: a copy kept past its window is the title bar's "◌ As of" (useAsOf). */}
