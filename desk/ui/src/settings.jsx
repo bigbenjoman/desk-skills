@@ -2,8 +2,8 @@
 // app's own preferences, the one place a choice is saved here), Subscriptions, each repo's desk setup and the
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
-import { useEffect, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { Hold, repoCount, ResourceStamp, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
@@ -132,10 +132,11 @@ function Hour({ label, value, onPick }) {
   );
 }
 
-function NotificationsSection({ get }) {
+// `repos` is the repo list and `held` how many rows hold its place until it is read, as the nav's do. What
+// follows Mute a repo waits until the repos are `counted`, and is drawn afresh when their number changes.
+function NotificationsSection({ repos, held, counted }) {
   const { prefs, setPref } = usePrefsContext();
   const n = prefs.notifications;
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
   const [saved, save] = useSaved();
   const change = (id, next) => save(id, setPref('notifications', { ...n, ...next }));
   const flip = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
@@ -174,8 +175,9 @@ function NotificationsSection({ get }) {
           <Saved on={saved === 'quiet'} />
         </div>
       </Group>
-      <Group title="Mute a repo">
-        {repos.length === 0 && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
+      {(counted || held > 0) && <Group title="Mute a repo">
+        {Array.from({ length: held }, (_, i) => <div key={i} data-mute-held="" className="flex px-4 py-2.5"><Hold className="mt-px h-5 w-48" /></div>)}
+        {repos.length === 0 && !held && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
         {repos.map((r) => (
           <div key={r.slug} data-mute={r.slug} className="flex items-center gap-3 px-4 py-2.5">
             <Switch on={n.muted.includes(r.slug)} label={`Mute ${r.name}`} onFlip={() => change(`mute:${r.slug}`, { muted: flip(n.muted, r.slug) })} />
@@ -183,8 +185,8 @@ function NotificationsSection({ get }) {
             <Saved on={saved === `mute:${r.slug}`} />
           </div>
         ))}
-      </Group>
-      <p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
+      </Group>}
+      {counted && <Fragment key={repos.length}><p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
       <section aria-label="Who sends notifications" className="flex flex-col gap-2 pb-5">
         <h2 id="notify-sender" className="flex items-center text-xs font-medium text-muted-fg">Who sends notifications<Saved on={saved === 'sender'} /></h2>
         <div role="radiogroup" aria-labelledby="notify-sender" className="flex flex-col gap-2">
@@ -202,7 +204,7 @@ function NotificationsSection({ get }) {
             </button>
           ))}
         </div>
-      </section>
+      </section></Fragment>}
     </>
   );
 }
@@ -233,7 +235,7 @@ function SubscriptionsSection({ get, go, routes }) {
                   <span className="truncate text-[12.5px] text-muted-fg">{[r.badge === 'Default' ? r.note : r.tool, r.name === 'default' ? null : r.name, r.plan].filter(Boolean).join(' · ')}</span>
                 </span>
                 {r.badge === 'Off' && <span className="text-[12.5px] text-muted-fg">{r.note}</span>}
-                <span className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
+                <span key={r.badge} className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
               </div>
             ))}
           </Group>
@@ -296,7 +298,7 @@ function InstallSection({ get }) {
             </div>
             <div className="flex gap-3 px-4 py-2.5 text-[13px]">
               <span className="w-28 font-medium">GitHub main</span>
-              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{data.main.ahead ? ` · ${plural(data.main.ahead, 'commit')} ahead` : ''}{CHECK_WORD[data.main.check] ? ` · ${CHECK_WORD[data.main.check]}` : ''}</> : 'Not fetched yet.'}</span>
+              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{[data.main.ahead && `${plural(data.main.ahead, 'commit')} ahead`, CHECK_WORD[data.main.check]].filter(Boolean).map((t) => ` · ${t}`).join('')}</> : 'Not fetched yet.'}</span>
             </div>
             <p data-state-line="" className={`px-4 py-2.5 text-[13px] ${STATE_TONE[data.state.glyph] ?? ''}`}>{data.state.text}</p>
           </Group>
@@ -331,16 +333,23 @@ function NavItem({ on, onClick, children, badge = null }) {
       <button type="button" onClick={onClick} aria-current={on ? 'page' : undefined}
         className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] whitespace-nowrap hover:bg-muted ${on ? 'bg-muted font-medium' : ''}`}>
         <span className="min-w-0 truncate">{children}</span>
-        {badge && <span data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
+        {badge && <span key={badge} data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
       </button>
     </li>
   );
 }
 
 // `path` is /settings/<section>; `go` opens another; `get` is the window's fetch.
-export function Settings({ path, go, get, routes }) {
+export function Settings({ path, go, get, routes, snapshot = null }) {
   const s = sectionOf(path);
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
+  const list = useRead(get, '/api/settings/repos');
+  const repos = list.data ?? [];
+  // What sits under the repos is drawn once the list is read or has failed, and afresh when a later read
+  // changes how many there are. The snapshot can't size it: a repo whose setup was never finished is in
+  // the list alone.
+  const counted = !!(list.data || list.failed);
+  // Until then, a row is held for each repo the snapshot does name.
+  const held = counted ? 0 : repoCount(snapshot);
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
   const updates = useRead(get, '/api/meta').data?.updates;
@@ -357,14 +366,15 @@ export function Settings({ path, go, get, routes }) {
         <div className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-fg" id="settings-repos">Repos</div>
         <ul aria-labelledby="settings-repos" className="flex flex-col gap-px">
           {repos.map((r) => <NavItem key={r.slug} on={s.id === 'repo' && s.slug === r.slug} onClick={() => go(`/settings/repos/${encodeURIComponent(r.slug)}`)}>{r.name}</NavItem>)}
+          {Array.from({ length: held }, (_, i) => <li key={i} data-repo-held="" className="flex h-8"><Hold className="w-full" /></li>)}
         </ul>
-        <ul className="mt-3 flex flex-col gap-px">
+        {counted && <ul key={repos.length} className="mt-3 flex flex-col gap-px">
           <NavItem on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
-        </ul>
+        </ul>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="max-w-160">
-          {s.id === 'notifications' && <NotificationsSection get={get} />}
+          {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} counted={counted} />}
           {s.id === 'app' && <AppSection />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
           {s.id === 'repo' && <RepoSection key={repo.slug} get={get} slug={repo.slug} name={repo.name} />}
