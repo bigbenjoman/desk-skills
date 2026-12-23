@@ -109,19 +109,16 @@ printf '%s\0' "$@" > "$STUB_LOG.$n"
 [ -z "${STUB_LOGINS:-}" ] || printf '%s\n' "$CODEX_HOME" >> "$STUB_LOGINS"
 # STUB_QUEUE is the queue another writer leaves while the call runs.
 [ -z "${STUB_QUEUE:-}" ] || printf '%s\n' "$STUB_QUEUE" > "$DESK_QUEUE"
-# Call STUB_LIMIT is refused at the weekly limit (its reset left out with STUB_NO_RESET); call STUB_NOREC
-# writes nothing and talks, as any other failure would.
+# Call STUB_LIMIT is refused at the usage limit, whose reset (STUB_RESET, epoch seconds) Codex writes to its
+# session when one is given; call STUB_NOREC writes nothing and talks, as any other failure would.
 if [ "${STUB_LIMIT:-}" = "$n" ]; then
-  [ -n "${STUB_NO_RESET:-}" ] || echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":1800000000}}'
-  echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}'
+  [ -z "${STUB_RESET:-}" ] || "$T/stub/full-session" "$STUB_RESET"
+  echo "You have hit your usage limit"
   exit 1
 fi
-[ "${STUB_NATIVE_LIMIT:-}" != "$n" ] || { echo "You have hit your usage limit"; exit 1; }
 [ "${STUB_NOREC:-}" = "$n" ] && { echo "STUB-STDOUT"; exit 1; }
 # Call STUB_TIMEOUT writes nothing and ends as desk_timeout ends a call it cut off.
 [ "${STUB_TIMEOUT:-}" = "$n" ] && exit 124
-# Call STUB_REFUSED answers with the file it names, a recorded run the API refused.
-[ "${STUB_REFUSED_AT:-}" = "$n" ] && { cat "$STUB_REFUSED"; exit 1; }
 if [[ "$prompt" != "A first triage pass"* ]]; then
   # STUB_ANSWER is an answer the person saves while the pass runs.
   [ -z "${STUB_ANSWER:-}" ] || { mkdir -p "$DESK_STATE/briefings"; printf '%s' "$STUB_ANSWER" >> "$DESK_STATE/briefings/${STUB_TICKET:-fix-thing}.md"; }
@@ -135,7 +132,13 @@ echo "STUB-STDOUT"; echo "STUB-STDERR" >&2
 if [ "${STUB_REPLACE_CATALOG:-}" = "$n" ]; then printf '{"models":[{"slug":"other"}]}' > "$CODEX_HOME/models_cache.json"; fi
 exit 0
 EOF
-chmod +x "$T/stub/codex"
+# full-session <epoch seconds>: the login's own session file saying its week is used up until then.
+cat > "$T/stub/full-session" <<'EOF'
+#!/usr/bin/env bash
+node -e 'console.log(JSON.stringify({timestamp:new Date().toISOString(),type:"event_msg",payload:{type:"token_count",rate_limits:{primary:{used_percent:100,window_minutes:10080,resets_at:Number(process.argv[1])}}}}))' "$1" \
+  > "$(cd "$(dirname "$0")/.." && pwd)/home/.codex/sessions/rollout-full.jsonl"
+EOF
+chmod +x "$T/stub/codex" "$T/stub/full-session"
 # A forbidden provider would leave a marker even if the caller ignores its failure.
 printf '#!/usr/bin/env bash\ntouch "%s/claude-called"\nexit 1\n' "$T" > "$T/stub/claude"
 chmod +x "$T/stub/claude"
@@ -156,41 +159,10 @@ flags_ok(){ local n="$1"
 limits_of(){ tr '\0' '\n' < "$1" | grep '^permissions\.desk-triage='; }
 TLOG="$T/state/triage/fix-thing.log"
 
-# The rendered triage settings decide every git call a prompt names. permits <settings> <command>:
-# each `|` stage matches an allow rule and no deny rule, read the way the harness reads them (a
-# trailing `:*` is a prefix, any other `*` a glob, neither an exact string). `match.js prompt <argv>`
-# prints each backticked `git …` span of that call's -p prompt, one per line, placeholders as `x`.
-cat > "$T/match.js" <<'EOF'
-const fs = require('fs');
-const [mode, a, b] = process.argv.slice(2);
-if (mode === 'prompt') {
-  const argv = fs.readFileSync(a, 'utf8').split('\0');
-  const prompt = argv[argv.length - 2] || '';
-  for (const m of prompt.matchAll(/`(git [^`]*)`/g)) console.log(m[1].replace(/<[^<>]*>/g, 'x'));
-  process.exit(0);
-}
-const perms = JSON.parse(fs.readFileSync(a, 'utf8')).permissions;
-const body = (r) => (/^Bash\((.*)\)$/s.exec(r) || [])[1];
-const hit = (r, cmd) => {
-  const p = body(r);
-  if (p === undefined) return false;
-  if (p.endsWith(':*')) { const pre = p.slice(0, -2); return cmd === pre || cmd.startsWith(`${pre} `); }
-  if (p.includes('*')) return new RegExp(`^${p.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(cmd);
-  return cmd === p;
-};
-const ok = b.split(' | ').every((c) => perms.allow.some((r) => hit(r, c.trim())) && !perms.deny.some((r) => hit(r, c.trim())));
-process.exit(ok ? 0 : 1);
-EOF
-TS="$T/state/workers/fix-thing.triage.settings.json"
-permits(){ node "$T/match.js" allow "$TS" "$1"; }
-# Every git command call n names is permitted (`git <subcommand>` is the generic form, not one).
-prompt_git_ok(){ local n="$1" cmd bad=0 seen=0
-  while IFS= read -r cmd; do
-    [ "$cmd" = "git x" ] && continue
-    seen=$((seen+1))
-    if ! permits "$cmd"; then echo "     refused: $cmd"; bad=1; fi
-  done < <(node "$T/match.js" prompt "$STUB_LOG.$n")
-  [ "$seen" -ge 2 ] && [ "$bad" -eq 0 ]; }
+# prompt_git <call n>: each backticked `git …` span of that call's prompt, one per line, placeholders as `x`.
+prompt_git(){ node -e '
+  const argv = require("fs").readFileSync(process.argv[1], "utf8").split("\0");
+  for (const m of (argv.at(-2) ?? "").matchAll(/`(git [^`]*)`/g)) console.log(m[1].replace(/<[^<>]*>/g, "x"));' "$STUB_LOG.$1"; }
 
 # lc <jq args>: reads fix-thing's triage record. P0 and P1 print the first pass's and the challenge's argv,
 # one per line, so a check can grep their prompts.

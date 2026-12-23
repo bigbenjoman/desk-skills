@@ -22,8 +22,7 @@ check "DS-505 AC1: a triage that succeeds keeps its record as written"   '[ "$(j
 RUNS="$T/state/triage/runs.jsonl"
 check "DS-1657: a run that called the model is a row of runs.jsonl, with its calls and lane" \
   '[ "$(tail -n1 "$RUNS" | jq -r "[.ticket, .calls, .verdict.lane] | @tsv")" = "$(printf "fix-thing\t1\tA")" ]'
-check "first pass: every git command it names runs under triage settings" 'prompt_git_ok 0'
-check "first pass: names no git -C or fetch"                            '! node "$T/match.js" prompt "$STUB_LOG.0" | grep -qE "^git (-C|fetch)"'
+check "first pass: names git commands, and no git -C or fetch"          'prompt_git 0 | grep -q "^git show" && ! prompt_git 0 | grep -qE "^git (-C|fetch)"'
 check "AC1: the prompt asks for one of the four change kinds"           'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "\"change_kind\": \"relocate|schema|shared|surface\""'
 for k in '' 'move'; do
   rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
@@ -55,10 +54,6 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-346: §5 Branch names reaches the prompt with its <slug> kept, not the repo slug" \
   'tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "this repo'"'"'s branch convention, <type>/<slug>, with"'
-check "triage settings: git ls-tree on any ref"                       'permits "git ls-tree -r --name-only origin/main -- desk" && permits "git ls-tree HEAD"'
-check "triage settings: branch listing allowed"                         'permits "git branch -a" && permits "git branch -r" && permits "git branch --list -r"'
-check "triage settings: branch -r/-a cannot delete"                     '! permits "git branch -r -d origin/x" && ! permits "git branch -a -D x" && ! permits "git branch -rd origin/x"'
-check "triage settings: fetch and -C refused"                           '! permits "git fetch" && ! permits "git fetch origin" && ! permits "git -C /x log"'
 
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 export LC_STUB_LANE=C
@@ -66,8 +61,7 @@ out=$(bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "lane C: triage succeeds and challenges"                          '[ $rc -eq 0 ] && [ -f "$STUB_LOG.1" ]'
 check "challenge receives every flag"                                   'flags_ok 1 2'
 check "DS-505 AC1: challenge output is appended to the same log, not printed" '[ -f "$STUB_LOG.1" ] && [[ "$out" != *STUB-* ]] && [ "$(grep -c STUB-STDOUT "$TLOG")" = 2 ]'
-check "challenge: every git command it names runs under triage settings"  'prompt_git_ok 1'
-check "challenge: names no git -C or fetch"                             '! node "$T/match.js" prompt "$STUB_LOG.1" | grep -qE "^git (-C|fetch)"'
+check "challenge: names git commands, and no git -C or fetch"           'prompt_git 1 | grep -q "^git show" && ! prompt_git 1 | grep -qE "^git (-C|fetch)"'
 check "challenge: a CONFIRM with no failed reads stays CONFIRM"           '[ "$(jq -r .lane_challenge.verdict "$T/state/triage/fix-thing.json")" = CONFIRM ]'
 
 # A challenge whose code reads failed is INCONCLUSIVE, with the reads; a CONFIRM that lists failed
@@ -82,29 +76,28 @@ done
 check "challenge prompt asks for INCONCLUSIVE and failed_reads" \
   'node -e "const a=require(\"fs\").readFileSync(process.argv[1],\"utf8\").split(\"\\0\"); const p=a[a.length-2]; process.exit(/INCONCLUSIVE/.test(p) && /failed_reads/.test(p) ? 0 : 1)" "$STUB_LOG.1"'
 
-# A pass Claude refuses at a usage limit exits 3, naming the limit and its reset; any other failure is
-# as before. A first pass that writes nothing starts with an earlier triage's record on disk, which must
+# A pass Codex refuses at a usage limit exits 3, naming the login and the limit's reset; any other failure
+# is as before. A first pass that writes nothing starts with an earlier triage's record on disk, which must
 # not read as this pass's.
 stale(){ printf '{"ticket":"fix-thing","lane":"A","branch":"fix/fix-thing","change_kind":"surface"}' > "$T/state/triage/fix-thing.json"; }
+FULL="$T/home/.codex/sessions/rollout-full.jsonl"
+RESET=$(( $(date +%s) + 3600 ))
+RESET_AT=$(node --input-type=module -e 'console.log((await import(process.argv[1])).resetText(Number(process.argv[2])))' "$B/usage-limit.mjs" "$RESET")
 rm -f "$STUB_LOG".* "$TLOG"; stale
+out=$(LC_STUB_LANE=A LC_STUB_LIMIT=0 LC_STUB_RESET="$RESET" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-505 AC2: a first pass refused at the usage limit exits 3, naming its login and reset, and the earlier record on disk is set aside" \
+  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the usage limit on login default, which resets at $RESET_AT (log: $TLOG)" <<< "$out" && [[ "$out" != *"produced no triage record"* ]] && [ ! -f "$T/state/triage/fix-thing.json" ] && [ -f "$T/state/triage/fix-thing.earlier.json" ]'
+check "DS-505 AC1: the refused pass's output is kept in the log" 'grep -q "You have hit your usage limit" "$TLOG"'
+rm -f "$STUB_LOG".* "$FULL" "$TLOG"
 out=$(LC_STUB_LANE=A LC_STUB_LIMIT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-505 AC2: a first pass refused at the weekly limit exits 3, naming it and its reset, though an earlier record was on disk" \
-  '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login default, which resets at 2027-01-15 08:00 UTC (log: $TLOG)" <<< "$out" && [[ "$out" != *"produced no triage record"* ]] && [ ! -f "$T/state/triage/fix-thing.json" ]'
-check "DS-505 AC1: the refused pass's output is kept in the log" 'grep -q "\"api_error_status\":429" "$TLOG"'
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
-out=$(LC_STUB_LANE=A LC_STUB_LIMIT=0 LC_STUB_NO_RESET=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC2: a limit that gives no reset time exits 3 naming the limit alone" \
   '[ $rc -eq 3 ] && grep -qxF "USAGE LIMIT: fix-thing triage stopped at the usage limit on login default (log: $TLOG)" <<< "$out"'
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
-out=$(LC_STUB_LANE=C LC_STUB_LIMIT=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+rm -f "$STUB_LOG".* "$TLOG"
+out=$(LC_STUB_LANE=C LC_STUB_LIMIT=1 LC_STUB_RESET="$RESET" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-505 AC2: a challenge refused at the limit exits 3, and its record goes so the ticket is triaged again" \
-  '[ $rc -eq 3 ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the weekly usage limit on login default, which resets at 2027-01-15 08:00 UTC" <<< "$out" && [ ! -f "$T/state/triage/fix-thing.json" ] && [ "$(grep -c STUB-STDOUT "$TLOG")" = 1 ]'
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.earlier.json"; stale
-out=$(LC_STUB_LANE=A LC_STUB_NATIVE_LIMIT=0 bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
-check "DS-1864: a native Codex limit remains a usage hold on the selected subscription" \
-  '[ $rc -eq 3 ] && [[ "$out" == *"USAGE LIMIT: fix-thing triage stopped at the usage limit on login default"* ]] && [ ! -f "$T/state/triage/fix-thing.json" ] && [ -f "$T/state/triage/fix-thing.earlier.json" ]'
+  '[ $rc -eq 3 ] && grep -qF "USAGE LIMIT: fix-thing triage stopped at the usage limit on login default, which resets at $RESET_AT" <<< "$out" && [ ! -f "$T/state/triage/fix-thing.json" ] && [ "$(grep -c STUB-STDOUT "$TLOG")" = 1 ]'
 rm -f "$STUB_LOG".*
-node -e 'console.log(JSON.stringify({timestamp:new Date().toISOString(),type:"event_msg",payload:{type:"token_count",rate_limits:{primary:{used_percent:100,window_minutes:10080,resets_at:Math.floor(Date.now()/1000)+3600}}}}))' > "$T/home/.codex/sessions/rollout-full.jsonl"
+"$T/stub/full-session" "$RESET"
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1864: the selected subscription already at its limit calls no model" \
   '[ $rc -eq 3 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(cat "$T/state/triage/fix-thing.calls")" = 0 ] && [[ "$out" == *"which resets at"* ]]'
@@ -118,9 +111,8 @@ check "DS-1864: desk-q shows a triage a limit stopped before any call as waiting
 rm -f "$TLOG"
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1)
 check "DS-1864: and with no log from before" '[ "$(seen)" = "[[],[\"fix-thing\"],true]" ]'
-rm -f "$T/home/.codex/sessions/rollout-full.jsonl"
-rm -f "$STUB_LOG".* "$TLOG"
-out=$(LC_STUB_LANE=A LC_STUB_NATIVE_LIMIT=0 bash "$B/triage.sh" --force fix-thing 2>&1)
+rm -f "$FULL" "$STUB_LOG".* "$TLOG"
+out=$(LC_STUB_LANE=A LC_STUB_LIMIT=0 bash "$B/triage.sh" --force fix-thing 2>&1)
 check "DS-1864: desk-q shows a triage a limit stopped during a call as waiting, though codex gave no reset" '[ "$(seen)" = "[[],[\"fix-thing\"],false]" ]'
 rm -f "$STUB_LOG".*
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1)
@@ -141,13 +133,9 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
 out=$(LC_STUB_LANE=A LC_STUB_TIMEOUT=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-814 AC2: a first pass exiting 124 is held and names the exit" \
   '[ $rc -eq 1 ] && grep -qF "codex exited 124" <<< "$out"'
-# DS-812: a run the API refused with 403 (tests/fixtures/api-refused-403.jsonl, recorded from a real
-# triage behind a Cloudflare block) is named as that, not as the session limit.
 USAGE="$HOME/.desk-autopilot/costs/usage.jsonl"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$USAGE"
-out=$(LC_STUB_LANE=A LC_STUB_REFUSED_AT=0 LC_STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-812 AC4: an empty run whose log holds a 403 names the 403, not the session limit" \
-  '[ $rc -eq 1 ] && grep -qF "FAIL: fix-thing produced no triage record: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare). That is the login, not the session limit" <<< "$out" && [[ "$out" != *"can also be the account session limit"* ]] && [[ "$out" != *"USAGE LIMIT"* ]]'
+out=$(LC_STUB_LANE=A LC_STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1623 AC2: a triage call, one that failed too, has a usage line with its ticket and the caller triage" \
   '[ "$(jq -c "select(.caller) | [.ticket, .caller, .runner, .login, .model, .usd, .why, .tokens]" "$USAGE")" = "[\"fix-thing\",\"triage\",\"codex\",\"default\",\"gpt-6.1-sol\",null,\"a Codex call reports no dollars\",{\"input\":1000,\"output\":50,\"cache_read\":200,\"cache_write\":0}]" ] && [ "$(jq -r "select(.caller) | .session" "$USAGE")" = "$(tail -n1 "$RUNS" | jq -r ".sessions[0]")" ]'
 rm -f "$STUB_LOG".* "$TLOG" "$USAGE"
@@ -157,7 +145,7 @@ check "DS-1864: a call that left no Codex session has a usage line too, its toke
 # The ticket is dropped and added again while its triage runs.
 entry(){ printf '{"version":1,"tickets":{"fix-thing":{"key":"fix-thing","state":"parked","added_at":"%s"}}}' "$1"; }
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$HOME/.desk-autopilot/costs/usage.jsonl"; entry 2026-01-01T00:00:00.000Z > "$DESK_QUEUE"
-out=$(LC_STUB_QUEUE="$(entry 2026-01-02T00:00:00.000Z)" LC_STUB_REFUSED_AT=0 LC_STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+out=$(LC_STUB_QUEUE="$(entry 2026-01-02T00:00:00.000Z)" LC_STUB_NOREC=0 bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "AC4: a triage names the admission it started in, not one made while it ran" \
   '[ "$(jq -r .tickets[].added_at "$DESK_QUEUE")" = 2026-01-02T00:00:00.000Z ] && [ "$(jq -r "select(.caller) | .admitted_at" "$HOME/.desk-autopilot/costs/usage.jsonl")" = 2026-01-01T00:00:00.000Z ]'
 rm -f "$DESK_QUEUE"

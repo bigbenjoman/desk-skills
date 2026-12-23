@@ -176,6 +176,14 @@ reset();
 writeFileSync(AUTH, 'false');
 const refused = await pass2(D);
 t('DS-1127 AC2 a probe the API refuses marks the login signed out', `${calls().length} ${refused.refused?.status} ${existsSync(mark)}`, '1 401 true');
+{
+  // DS-812: a real run a Cloudflare block refused, as recorded.
+  const { apiRefusal, usageLimit } = await import(pathToFileURL(join(dirname(fileURLToPath(MOD)), 'usage-limit.mjs')).href);
+  const log = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'api-refused-403.jsonl'), 'utf8');
+  t('DS-812 AC4 a recorded 403 reads as the API refusing the call, not as a usage limit',
+    j([apiRefusal(log)?.why, usageLimit(log).last]),
+    j(['the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare)', null]));
+}
 stamp(D, Date.now() - 61000);
 const out2 = await pass2(D);
 t('DS-1127 AC2 a login marked signed out is not probed while a sign-in check finds it signed out', `${calls().length} ${out2.held} ${existsSync(mark)}`, '1 true true');

@@ -38,7 +38,6 @@ export const COMMANDS = Object.freeze({
   'bench.mjs': { '': W },
   'budget-replay.mjs': { '': W, calls: R },
   'cache-report.mjs': { '': R },
-  'call-login.mjs': { dir: R },
   'candidates.mjs': { '': R },
   'claude-policy.mjs': { '': W },
   'claude-logins.mjs': { agents: R, 'login-event': R },
@@ -267,10 +266,10 @@ export const COMMANDS = Object.freeze({
   'worker-agents.mjs': { '': W },
   'worker-cost.mjs': { '': R },
   'worker-endpoint.mjs': { deny: W, run: W },
-  'worker-settings.mjs': { worker: W, triage: W },
+  'worker-settings.mjs': { worker: W },
   'worker-stop.mjs': { exit: W },
   'worker-model.mjs': { '': R, safe: R },
-  'worker-tools.mjs': { worker: R, triage: R, none: R },
+  'worker-tools.mjs': { worker: R, none: R },
   // A module, not a command: it names process's argv only to read the running script (launchRefusal),
   // and a direct run of it does nothing.
   'wsl-tools.mjs': { '': R },
@@ -555,6 +554,5 @@ export const INTERNAL = Object.freeze({
   'worker-endpoint.mjs deny': "spawn-worker.sh and codex-exec.mjs deny a worker the provider's key file",
   'worker-endpoint.mjs run': 'spawn-worker.sh and codex-exec.mjs run a worker through the endpoint proxy',
   'worker-settings.mjs worker': "spawn-worker.sh writes a worker's settings file",
-  'worker-settings.mjs triage': "triage.sh writes a triage run's settings file",
   'worker-stop.mjs exit': "spawn-worker.sh's wrapper records a worker's exit",
 });

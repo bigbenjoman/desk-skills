@@ -87,8 +87,7 @@ ACTIVE="$STATE/triage/$TICKET.json"
 OUT="$ACTIVE"
 PENDING="$STATE/triage/$TICKET.pending.json"
 LOG="$STATE/triage/$TICKET.log"   # every call's output, and desk's own lines (triage-log.mjs): the first call starts it afresh
-SETTINGS="$STATE/workers/$TICKET.triage.settings.json"   # per repo, like the worker's
-mkdir -p "$STATE/triage" "$STATE/workers"
+mkdir -p "$STATE/triage"
 # Every model call this triage makes, recorded in the record as model_calls, and in $CALLS_FILE however
 # it exits, so a triage that fails or stops at a usage limit is counted too (intake.mjs modelCalls).
 CALLS=0
@@ -140,8 +139,6 @@ if [ "$KIND" != issue ] && SNAPS="$(node "$DESK_RUN_BIN/desk-design.mjs" snapsho
   done <<< "$SNAPS"
 fi
 
-node "$DESK_RUN_BIN/worker-settings.mjs" triage --ticket "$TICKET" --out "$SETTINGS" >/dev/null \
-  || { echo "FAIL: could not generate triage settings" >&2; exit 1; }
 # What is already settled for this ticket: the user's answers in its briefing (answer.mjs) and the
 # calls logged for it (decisions.mjs), so a re-triage does not ask them again.
 # Taken before this triage reads any answer: the record's `triaged_at`, so an answer saved while the
@@ -548,52 +545,16 @@ FIRST_RC=0
 [ "$CALLS" -gt 0 ] || : > "$LOG"
 CALLS=$((CALLS + 1))
 node "$DESK_RUN_BIN/triage-route.mjs" call "$DESK_TRIAGE_ROUTE" 600 "$PROMPT" > "$OUT" 2>> "$LOG" || FIRST_RC=$?
-# A pass refused at a usage limit is not a failed triage: usage-limit.mjs reads the log, and a
-# limit the run never resumed from is said with its reset time, for exit 3.
+# A pass refused at a usage limit is not a failed triage: triage-route.mjs writes the limit, with its
+# login and any reset, to the log as a USAGE LIMIT line, which is said for exit 3.
 at_limit() {
-  node --input-type=module - "$LOG" "$DESK_RUN_BIN" "$TICKET" <<'LIMIT_END'
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [log, bin, ticket] = process.argv.slice(2);
-const { usageLimit, limitName, resetText } = await import(pathToFileURL(join(bin, 'usage-limit.mjs')).href);
-let text = '';
-try { text = readFileSync(log, 'utf8'); } catch { /* no log: not a limit */ }
-const l = usageLimit(text).last;
-if (l?.kind !== 'limit' || l.resumed) {
-  const native = text.split('\n').find((line) => line.startsWith('USAGE LIMIT: '));
-  if (!native) process.exit(1);
-  console.error(`${native} (log: ${log})`);
-  process.exit(0);
-}
-// The coding login it waits for.
-const on = ` on login ${JSON.parse(process.env.DESK_TRIAGE_ROUTE).name}`;
-console.error(`USAGE LIMIT: ${ticket} triage stopped at ${limitName(l.type)}${on}${l.resetsAt != null ? `, which resets at ${resetText(l.resetsAt)}` : ''} (log: ${log})`);
-LIMIT_END
-}
-# A pass the API refused outright (HTTP 401 or 403, a Cloudflare page) is the login, not a limit:
-# usage-limit.mjs apiRefusal reads the log and says which status.
-refused() {
-  node --input-type=module - "$LOG" "$DESK_RUN_BIN" <<'REFUSED_END'
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [log, bin] = process.argv.slice(2);
-const { apiRefusal } = await import(pathToFileURL(join(bin, 'usage-limit.mjs')).href);
-let text = '';
-try { text = readFileSync(log, 'utf8'); } catch { /* no log: not a refusal */ }
-const r = apiRefusal(text);
-if (!r) process.exit(1);
-console.log(r.why);
-REFUSED_END
+  local line
+  line="$(grep -m 1 '^USAGE LIMIT: ' "$LOG")" || return 1
+  echo "$line (log: $LOG)" >&2
 }
 
 if [ "$FIRST_RC" -ne 0 ] || [ ! -s "$OUT" ]; then
   at_limit && exit 3
-  if REFUSED_WHY="$(refused)"; then
-    echo "FAIL: $TICKET produced no triage record: $REFUSED_WHY. That is the login, not the session limit: sign it in again, and if the call is still refused the API is turning away this machine's connection (log: $LOG)" >&2
-    exit 1
-  fi
   echo "FAIL: $TICKET produced no triage record at $ACTIVE ($(tail -n 1 "$LOG"))" >&2
   exit 1
 fi
@@ -721,7 +682,7 @@ fi
 # over-escalated ticket parks at plan-batch and does no work at all until
 # the user reads a question, so a wrong C/D costs a whole batch cycle while a
 # wrong A costs the worker one demotion. Bounded by construction — it fires on
-# the minority of tickets, reuses the read-only settings, and can only ever
+# the minority of tickets, runs under the first pass's read limits, and can only ever
 # downgrade. One whose code reads failed is INCONCLUSIVE, never a confirm:
 # plan-batch then shows the lane as unchecked. Set AUTOPILOT_SKIP_CHALLENGE=1
 # to turn it off.

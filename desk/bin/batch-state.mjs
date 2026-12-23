@@ -194,6 +194,8 @@ export const doneOnPr = (pr, { draft = false, summary }) => ['state=done', 'park
 // The PR a parked ticket recorded: the one it opened, else its draft. A PR that merged before the
 // ticket was requeued for more work (merged_at) belongs to that earlier work, not to this park.
 export const ownPr = (t) => { const earlier = t.merged_at ? Number(t.result?.pr) : NaN; return [t.result?.pr, t.draft_pr].find((n) => n != null && Number(n) !== earlier) ?? null; };
+// Whether that PR is open, as far as its last read status says.
+export const onOpenPr = (t) => ownPr(t) != null && !['CLOSED', 'MERGED'].includes(t.pr_status?.state);
 // A parked ticket's own PR, when one merging leaves only its after-merge steps: none once a worker was
 // sent back on it already (merged_tail), so a park of that worker's stays the person's.
 export function mergedTailPr(t) {
@@ -1121,8 +1123,10 @@ export function labelPark(r, stepLabels = [], inputLabels = []) {
 export const personStepPark = (t) => t?.state === 'parked' && parkKind(t) === 'person-step';
 // A ticket whose last triage did not finish: triage.sh set its record aside as <KEY>.earlier.json, and
 // only a triage that finishes removes it. What that record says is unverified, so no worker starts on
-// it: plan-batch parks the ticket on this, and queue.mjs requeue refuses it.
+// it: plan-batch parks the ticket on this, queue.mjs requeue refuses it, and no pass starts it
+// (pass/shared.mjs unverifiedStart).
 export const triageAsidePath = (stateDir, key) => statePath(stateDir, 'triageAside', key);
+export const triageUnfinished = (stateDir, key) => existsSync(triageAsidePath(stateDir, key));
 const UNFINISHED_PREFIX = 'its last triage did not finish';
 export const unfinishedParkText = (key) => `${UNFINISHED_PREFIX}, so its record is unverified: run triage.sh ${key}, then plan again`;
 export const unfinishedPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(UNFINISHED_PREFIX);

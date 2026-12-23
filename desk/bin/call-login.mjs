@@ -28,9 +28,7 @@ import {
   limitName,
   resetText,
 } from './usage-limit.mjs';
-import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // The first usage limit among `queues` (queue objects) holding work on `login` whose reset has not
 // passed at `now`, or null. A pass records a hold only for a limit on the repo's subscription, its
@@ -103,20 +101,4 @@ export function callLogin({ env = process.env, now = Date.now(), fixed = false }
   if (refuse) return { login: null, env, wait: wait ?? refuse, refuse };
   if (login.dir === own.dir) return { login: null, env, wait, refuse: null };
   return { login, env: loginEnv(login, env), wait, refuse: null };
-}
-
-// ---- CLI ---------------------------------------------------------------------------------------
-//   dir    for a shell caller: `keep` (run as the caller is), `default` (unset CLAUDE_CONFIG_DIR),
-//          the config folder to point it at, or `none: <why>` when no call may run
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  if (process.argv[2] !== 'dir') {
-    console.error('usage: call-login.mjs dir');
-    process.exit(2);
-  }
-  const c = callLogin({ fixed: process.argv[3] === '--fixed' });
-  console.log(c.refuse ? `none: ${c.refuse}` : !c.login ? 'keep' : c.login.configDir ?? 'default');
 }

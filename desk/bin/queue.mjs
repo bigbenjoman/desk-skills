@@ -37,6 +37,7 @@ import {
   mergedCurrent,
   needsSession,
   neverStep,
+  onOpenPr,
   openQuestion,
   ownPr,
   parkKind,
@@ -54,9 +55,9 @@ import {
   spinePark,
   stepLabel,
   stoppedHold,
-  triageAsidePath,
   triageGate,
   triagePark,
+  triageUnfinished,
   unfinishedPark,
   untilHeld,
   untilWords,
@@ -931,8 +932,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   // finished, and its tries work from that PR, so a later triage's failure holds only a restart (--fresh).
   // Said before its open questions, which answering would not free it from.
   const unverified = unfinishedPark(t);
-  const onPr = !fresh && ownPr(t) != null && !['CLOSED', 'MERGED'].includes(t.pr_status?.state);
-  if (unverified || (!onPr && existsSync(triageAsidePath(stateDir(), key)))) {
+  if (unverified || ((fresh || !onOpenPr(t)) && triageUnfinished(stateDir(), key))) {
     throw new Error(`${key}'s last triage did not finish, so no worker starts on its unverified record: ${unverified
       ? `\`queue.mjs drop ${key}\`, then /desk-admit ${key}, triages it afresh (before the batch starts: run triage.sh ${key} and re-plan with plan-batch.mjs)`
       : `run triage.sh ${key} until it finishes, then requeue it`}. Nothing was requeued`);

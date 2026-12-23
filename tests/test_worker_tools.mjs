@@ -11,7 +11,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSy
 import { join, dirname, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { WORKER_TOOLS, TRIAGE_TOOLS } from '../desk/bin/worker-tools.mjs';
+import { WORKER_TOOLS } from '../desk/bin/worker-tools.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -58,7 +58,7 @@ const SOURCES = [
 const DROPPED = ['Workflow', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger', 'PushNotification', 'DesignSync',
   'NotebookEdit', 'EnterWorktree', 'ExitWorktree'];
 t('AC1 the worker list excludes every unused tool', DROPPED.filter((x) => WORKER_TOOLS.includes(x)), []);
-t('every listed tool is a Claude Code built-in', [...WORKER_TOOLS, ...TRIAGE_TOOLS].filter((x) => !BUILTIN.includes(x)), []);
+t('every listed tool is a Claude Code built-in', WORKER_TOOLS.filter((x) => !BUILTIN.includes(x)), []);
 
 // AC7 and AC2: every tool a file names is offered (naming the tool and the file), and every tool
 // offered is named somewhere.
@@ -109,7 +109,6 @@ for (const f of readdirSync(join(root, 'agents')).filter((x) => x.endsWith('.md'
 // The CLI prints each list comma-joined, and refuses an unknown one.
 const cli = (k) => spawnSync('node', [join(root, 'desk/bin/worker-tools.mjs'), k], { encoding: 'utf8' });
 t('worker-tools.mjs worker', cli('worker').stdout.trim(), WORKER_TOOLS.join(','));
-t('worker-tools.mjs triage', cli('triage').stdout.trim(), 'Bash,Read,Write');
 t('worker-tools.mjs none is empty', cli('none').stdout, '\n');
 t('worker-tools.mjs <unknown> exits 2', cli('bogus').status, 2);
 

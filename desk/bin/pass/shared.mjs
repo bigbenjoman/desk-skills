@@ -1,6 +1,7 @@
 // The pure helpers more than one phase of a pass uses, and the snapshot every phase starts from. Each
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
+import { onOpenPr } from '../batch-state.mjs';
 import { cutText } from '../cut-text.mjs';
 import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
@@ -603,6 +604,11 @@ export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t
 // says each try). One that started before (its worktree or PR kept, a resume or handoff due) carries on.
 export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0
   && (!t.deferred || !!t.worktree || t.result?.pr != null || toResume(t) || toHandoff(t));
+// Whether a ticket would start on a triage that did not finish (`unfinished(key)`, batch-state.mjs
+// triageUnfinished), so on a record nobody verified. Read where a worker is about to start, whatever
+// released the ticket. Work begun on a triage that finished carries on: a session resuming or handed on, or
+// a try on the ticket's own open PR.
+export const unverifiedStart = (t, unfinished) => !toResume(t) && !toHandoff(t) && !onOpenPr(t) && unfinished(t.key);
 // A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
 // until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
 // alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.

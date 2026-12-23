@@ -18,6 +18,7 @@ import {
   frontSlotLedger,
   frontWaitsAfter,
   frontWaitsPass,
+  unverifiedStart,
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
@@ -42,7 +43,7 @@ const snap = (tickets, more = {}) => ({
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from READS; `stall` and `report` lines are collected.
-const READS = { collides: false, finished: false, 'reboot-wait': null };
+const READS = { unverified: false, collides: false, finished: false, 'reboot-wait': null };
 function eligibility(s, answers = {}) {
   let out = null;
   const lines = [];
@@ -140,6 +141,18 @@ function slots(s) {
   t('and the report says which comes first is asked', j(e.lines),
     j(['not spawning A (linked in Jira as blocked by B, which is held behind it), C (linked in Jira as blocked by D, E, which are held behind it): which comes first is asked in needs-you']));
   t('a cycle is not a person stall', j(e.stalls), '[]');
+}
+// DS-1864 AC3: a ticket whose last triage did not finish has no verified record to start on, however it
+// came to be triaged. Work begun on a triage that finished carries on.
+{
+  const pr = (state) => ({ result: { pr: 7 }, pr_status: { pr: 7, state } });
+  const tickets = byKey(triaged('A'), triaged('B'), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }),
+    triaged('O', { ...pr('OPEN'), fix: { kind: 'review' } }), triaged('C', pr('CLOSED')), triaged('W', { worktree: '/w/W' }), { key: 'P', state: 'parked' });
+  const aside = (k) => k !== 'B';
+  const e = eligibility(snap(tickets), { unverified: (a) => unverifiedStart(tickets[a.key], aside) });
+  t('DS-1864 AC3 only a ticket with a finished triage, or work begun on one, may start', j(keys(e.spawnable).sort()), j(['B', 'H', 'O', 'R']));
+  t('DS-1864 AC3 and the report names each held one and what clears it', j(e.lines),
+    j(['not spawning A, C, W: the last triage of each did not finish, so its record is unverified; run triage.sh <TICKET> until it finishes']));
 }
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'), triaged('C'))), { finished: (a) => a.key !== 'B' });
@@ -356,7 +369,7 @@ function slots(s) {
   t('AC7 the decisions threw nothing', run.threw, null);
   t('AC7 they started no process and wrote nothing', j(run.calls), '[]');
   t('AC7 every action they returned had a handler', j(run.out.e.failed), '[]');
-  t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'collides', 'finished', 'reboot-wait', 'eligibility']));
+  t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'unverified', 'collides', 'finished', 'reboot-wait', 'eligibility']));
 }
 
 // ---- a fronted start held for slots is not starved by resumes ----

@@ -20,11 +20,11 @@
 // the checker off is asked now.
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
-import { execFileSync, spawn } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { isNone, parseCommandItem } from './config-schema.mjs';
+import { isNone } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
 import { deskJira, JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
 import { startLog } from './triage-log.mjs';
@@ -41,11 +41,10 @@ export const QUESTIONS = Object.freeze({
   'prior-art': 'Does the ticket repeat earlier work? pass: nothing on the base or in its history already does what it asks. fail: a commit, a merged pull request or existing code already does what it asks, in whole or in part.',
 });
 
-// The row's checker: null when it is off (unset, `off`, `none` or a TODO), else {dir, cmd}.
-export function checkerOf(raw) {
+// Whether the row turns the checks on: not when unset, `off`, `none` or a TODO.
+export function checksOn(raw) {
   const v = String(raw ?? '').trim();
-  if (!v || /^off$/i.test(v) || isNone(v) || /^todo\b/i.test(v)) return null;
-  return parseCommandItem(v);
+  return !!v && !/^off$/i.test(v) && !isNone(v) && !/^todo\b/i.test(v);
 }
 
 export function requestFor({ ticket, kind, text, repo }) {
@@ -66,62 +65,6 @@ export function parseReply(raw) {
 }
 
 export const MAX_REPLY = 1 << 20;
-// Only stderr's tail is kept, and the last line quoted in an error is cut to ERR_LINE characters, so a
-// command flooding stderr neither grows this process nor floods triage's own output.
-const ERR_TAIL = 64 << 10;
-export const ERR_LINE = 500;
-
-// Runs `cmd` in `cwd` with `request` on stdin. -> {stdout} on exit 0 ({stdout: null, tooBig: true} for
-// a reply over MAX_REPLY bytes), else {error}. A command past `timeoutMs` is stopped with its whole
-// process group, and 2 seconds later the answer is given whatever still holds its pipes open (a helper it
-// started in a group of its own).
-export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_000, env = process.env } = {}) {
-  return new Promise((done) => {
-    let child;
-    try { child = spawn('/bin/sh', ['-c', cmd], { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
-    catch (e) { done({ error: `it could not start (${e.message})` }); return; }
-    const out = [];
-    const err = [];
-    let size = 0;
-    let timedOut = false;
-    let over = false;
-    let grace = null;
-    const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
-    const finish = (r) => {
-      if (over) return;
-      over = true;
-      clearTimeout(timer);
-      clearTimeout(grace);
-      for (const s of [child.stdin, child.stdout, child.stderr]) s?.destroy();
-      child.unref();
-      done(r);
-    };
-    const late = () => ({ error: `it passed its timeout of ${Math.round(timeoutMs / 1000)}s` });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      kill('SIGTERM');
-      grace = setTimeout(() => { kill('SIGKILL'); finish(late()); }, 2000);
-    }, timeoutMs);
-    child.stdout.on('data', (b) => { size += b.length; if (size <= MAX_REPLY) out.push(b); });
-    let errSize = 0;
-    child.stderr.on('data', (b) => {
-      err.push(b);
-      errSize += b.length;
-      while (errSize - err[0].length >= ERR_TAIL) errSize -= err.shift().length;
-    });
-    child.stdin.on('error', () => { /* a command that never reads its request */ });
-    child.on('error', (e) => finish({ error: `it could not start (${e.message})` }));
-    child.on('close', (code, signal) => {
-      const tail = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
-      const last = tail.length > ERR_LINE ? `${cutText(tail, ERR_LINE)}…` : tail;
-      if (timedOut) finish(late());
-      else if (code !== 0) finish({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
-      else if (size > MAX_REPLY) finish({ stdout: null, tooBig: true });
-      else finish({ stdout: Buffer.concat(out).toString('utf8') });
-    });
-    child.stdin.end(`${JSON.stringify(request)}\n`);
-  });
-}
 
 // The rules record's verdict against what a checker verdict implies: `pass` would admit a ticket here as
 // written, which a rule that routes, refuses or holds it contradicts. A `fail` stops it too, and
@@ -172,13 +115,13 @@ function textOf(key, { parentContext = false } = {}) {
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 export const semanticPath = (state, key) => join(state, 'triage', `${key}.semantic.json`);
 
-// Asks each question of `checker` ({dir, cmd}) and compares each verdict with `rules` (the rules
-// record, or null). -> { checker: 'on', results: [{kind, verdict, evidence, confidence} | {kind,
+// Asks each question with `ask(request)` (-> {stdout}, {tooBig: true} for a reply over MAX_REPLY bytes, or
+// {error}) and compares each verdict with `rules` (the rules record, or null). -> { checker: 'on', results: [{kind, verdict, evidence, confidence} | {kind,
 // verdict: null, why}], failures, disagreements }, and one log line per result in `lines`.
-export async function semanticChecks({ key, checker, text, repo, rules, cwd, timeoutMs, ask = askChecker }) {
+export async function semanticChecks({ key, text, repo, rules, ask }) {
   const lines = [];
   const results = await Promise.all(KINDS.map(async (kind) => {
-    const got = await ask(checker.cmd, requestFor({ ticket: key, kind, text, repo }), { cwd: resolve(cwd, checker.dir), timeoutMs });
+    const got = await ask(requestFor({ ticket: key, kind, text, repo }));
     if (got.error) return { kind, verdict: null, failed: true, why: `the checker failed: ${got.error}` };
     const p = got.tooBig ? { why: `it is over ${MAX_REPLY} bytes` } : parseReply(got.stdout);
     if (p.why) return { kind, verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})` };
@@ -246,12 +189,11 @@ if (isMain) {
 async function run({ key, base, rest, state, pending, out }) {
   let raw = null;
   try { raw = E.configValue('triage-semantic-checker'); } catch { /* unread: off */ }
-  const checker = checkerOf(raw);
   const rulesFile = rulesPath(state, key);
   const rules = readJson(rulesFile);
   if (rules?.settles) process.exit(0);
   let result;
-  if (!checker) {
+  if (!checksOn(raw)) {
     console.log(`[semantic] ${key}  checks skipped: ${ROW} is off, so triage runs on the code rules`);
     result = { checker: 'off', results: [], failures: [], disagreements: [] };
   } else if (rest.includes('--kept') && (readJson(join(state, 'triage', `${key}.earlier.json`)) ?? readJson(statePath(state, 'triage', key)))?.semantic?.checker === 'on') {
@@ -272,19 +214,17 @@ async function run({ key, base, rest, state, pending, out }) {
       startLog();
       let calls = 0;
       let limit = null;
-      const ask = async (_cmd, request, { timeoutMs }) => {
+      const ask = async (request) => {
         try {
           calls += 1;
-          const stdout = await triageCall(route, semanticPrompt(request), timeoutMs / 1000);
+          const stdout = await triageCall(route, semanticPrompt(request), secs > 0 ? secs : 300);
           return Buffer.byteLength(stdout) > MAX_REPLY ? { tooBig: true } : { stdout };
         } catch (e) {
           if (e.usageLimit) limit ??= e;
           return { error: e.message };
         }
       };
-      const r = await semanticChecks({ key, checker, text, rules, cwd: process.cwd(), ask,
-        repo: { name, root: process.cwd(), base },
-        timeoutMs: (secs > 0 ? secs : 300) * 1000 });
+      const r = await semanticChecks({ key, text, rules, ask, repo: { name, root: process.cwd(), base } });
       for (const l of r.lines) console.log(l);
       result = r.result;
       if (pending) writeFileSync(join(state, 'triage', `${key}.semantic.calls`), String(calls));
