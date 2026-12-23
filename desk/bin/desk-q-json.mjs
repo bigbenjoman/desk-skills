@@ -174,7 +174,7 @@ import {
  */
 /** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
 /** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
+/** @typedef {{ defaults: ReturnType<typeof usageOf>['defaults'], reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
 /** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
 /**
  * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
@@ -336,7 +336,7 @@ const usageJson = (u, now) => {
   const r = u.reading;
   const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
   for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
-  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+  return { defaults: u.defaults, reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
 
 /**

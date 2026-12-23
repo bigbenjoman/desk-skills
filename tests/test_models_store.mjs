@@ -242,6 +242,17 @@ const shown = JSON.parse(execFileSync(process.execPath, [BIN, 'show', '--owner',
 t('show gives the snapshot and the reversed sidecar', [shown.state, shown.counts, shown.crosswalk.state, shown.crosswalk.unresolved.length], ['current', { models: 2, routes: 3, pools: 2 }, 'reversed', 5]);
 t('and prints no dollar or token figure of a ledger line', figures(JSON.stringify(shown)), []);
 t('no owner is a usage error', cli('show')[0], 2);
+const costOf = (more) => {
+  const terms = { currency: 'USD', tax: 'exclusive', tax_rate: '0.2', from: AT, to: null, source: 'worker-cost.mjs' };
+  writeFileSync(join(T, 'costs.json'), JSON.stringify({ usage: [{ route: 'claude-opus-5-5', at: AT, tokens: { input: 500000, cache_read: 500000, output: 100000 } }],
+    tariffs: [{ route: 'claude-opus-5-5', ...terms }], fx: [{ currency: 'USD', gbp: '0.75', from: AT, to: null, source: 'made up' }], ...more }));
+  const r = spawnSync(process.execPath, [BIN, 'cost', join(T, 'costs.json')], { encoding: 'utf8', cwd: T });
+  return [r.status, ...Object.values(JSON.parse(r.stdout)).map((b) => b.total.gbp.total)];
+};
+// $4 a million in, $0.20 cached, $20 out: $2 + $0.10 + $2 as measured, $4 + $2, the same half cached, $0.20 + $0.19 + $2.
+t('cost prices usage at desk\'s list prices, as measured and at each cache share', costOf({}), [0, '3.075', '4.5', '3.075', '1.7925']);
+t('and exits 1 with a figure it cannot give', costOf({ fx: [] }), [1, null, null, null, null]);
+t('cost with no file is a usage error', cli('cost')[0], 2);
 t('no model CLI was started by any of it', existsSync(CALLS), false);
 
 console.log(fails ? `${fails} FAILED` : 'all models store checks passed');

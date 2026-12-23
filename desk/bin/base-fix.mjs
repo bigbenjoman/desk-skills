@@ -8,7 +8,7 @@
 // `landed` is a try whose push put its `source` on origin's base, `kept` the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
 // started from, `kept_stale` why the kept merge could not be, and `lock_wait` a try that parked only
 // on the busy test lock, which counts against no try, as `usage_moved` does: one ended at a usage limit
-// on a login new work had moved off.
+// on a login new work had moved off, or whose start its OpenCode Go subscription refused.
 // A merge try that is due and does not start is kept as `start` (notStarted), never as a try:
 //   { try, files, check, since, passes, failed, why }   (check: the §4 Merged-tree check's command, for a merged-tree fix)
 // `passes` counts the passes it waited, `failed` the spawns that failed or were refused, and `why` the
@@ -34,7 +34,8 @@ export const cleanedTry = (x) => mergeTry(x) || x?.kind === 'checks';
 const fileList = (files) => (files?.length ? files.join(', ') : 'not listed');
 
 // Whether try `x` (a merge try, or a review or check try, prTryCall) counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
-// one ended at a usage limit on a login new work had moved off (pass/batch-base.mjs decideBaseSync).
+// one ended at a usage limit on a login new work had moved off or refused its start by its OpenCode Go
+// subscription (pass/batch-base.mjs decideBaseSync).
 export const countedTry = (x) => !x.lock_wait && !x.usage_moved;
 // The merge tries that count against the cap now: those since the last try whose push landed on the
 // base (`landed`), since a conflict met after that is a new one, and not those countedTry leaves out.
