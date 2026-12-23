@@ -882,7 +882,8 @@ export function logsByRun(stateDir, queue) {
 
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
-if (isMain()) {
+// Never awaited at the top level: a module `outcomes` imports imports this one, and would wait on it for ever.
+async function main() {
   const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
@@ -949,3 +950,4 @@ if (isMain()) {
     process.exit(1);
   }
 }
+if (isMain()) main();
