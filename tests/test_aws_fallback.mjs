@@ -209,14 +209,14 @@ const wf = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url
 const on = mapping(wf.on.block);
 const called = mapping(on.workflow_call?.block ?? []);
 const checkout = steps.find((s) => s.uses?.value.startsWith('actions/checkout@'));
-t('DS-1373 AC1/AC2 the watch keeps its schedule and dispatch, and is callable with the three secrets and the watched repos as an input', [
+t('DS-1374 AC1/AC2 the watch has no schedule here, keeps its dispatch, and is callable with the three secrets and the watched repos as an input', [
   Object.keys(on),
   Object.entries(mapping(called.secrets?.block ?? [])).map(([k, v]) => [k, mapping(v.block).required?.value]),
   Object.keys(mapping(called.inputs?.block ?? [])),
   watchEnv[WATCHED_VAR]?.value,
   mapping(checkout?.with?.block ?? []).repository?.value,
 ], [
-  ['schedule', 'workflow_dispatch', 'workflow_call'],
+  ['workflow_dispatch', 'workflow_call'],
   [['DESK_GH_APP_ID', 'true'], ['DESK_GH_APP_PRIVATE_KEY', 'true'], ['DESK_AWS_FALLBACK_TOKEN', 'true']],
   ['watched-repos'],
   '${{ inputs.watched-repos || vars.DESK_AWS_WATCHED_REPOS }}',

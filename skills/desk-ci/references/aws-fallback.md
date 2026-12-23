@@ -11,9 +11,10 @@ job's `runs-on`: at `on`, those jobs run on GitHub-hosted runners instead. When 
 taking jobs (a broken stack, a quota, an AWS outage), the watchdog turns it on, and only the user
 turns it off.
 
-**The watchdog** is desk-skills' `.github/workflows/aws-fallback-watch.yml`, every 10 minutes, or the
-same workflow called from a repo in the watched org (below). For
-each repo in the desk-skills variable `DESK_AWS_WATCHED_REPOS` (comma-separated `owner/name`) it reads
+**The watchdog** runs every 10 minutes in `Sophos-Education/studia-ops`, whose
+`.github/workflows/aws-fallback-watch.yml` calls desk-skills' workflow of that name (below).
+desk-skills no longer runs it on a schedule, only when dispatched by hand. For
+each repo in the home's variable `DESK_AWS_WATCHED_REPOS` (comma-separated `owner/name`) it reads
 the AWS runner labels the repo's `.github/desk-ci.yml` declares (*A repo's AWS runners*, in
 `../SKILL.md`) at its default branch, then:
 
@@ -40,8 +41,8 @@ owner means installing the App there and adding that owner's step to the workflo
 
 ### Running it from the watched org's own repo
 
-The watch can run from a repo in the org it watches instead, on that org's runners, so it takes no
-desk-skills runner slots. That repo needs:
+The watch runs from a repo in the org it watches, on that org's runners, so it takes no
+desk-skills runner slots: `Sophos-Education/studia-ops` is that repo today. A home needs:
 
 - **A caller workflow named `.github/workflows/aws-fallback-watch.yml`**, the name `status` reads
   for the watchdog's last run:
@@ -82,8 +83,8 @@ adding that step in desk-skills.
 
 Then set this repo's §4 AWS fallback watch home (`desk-env get aws-watch-home`) to the calling repo,
 so `status` reads its `DESK_AWS_WATCHED_REPOS` and its watchdog's runs. Unset, `status` reads
-desk-skills. Once the caller has run, take its repos out of desk-skills' `DESK_AWS_WATCHED_REPOS`:
-a repo both watch gets a second issue from each outage.
+desk-skills, which has no scheduled runs. A hand dispatch in desk-skills watches desk-skills'
+own `DESK_AWS_WATCHED_REPOS`: a repo both watch gets a second issue from an outage it finds.
 
 **Status and off** run from the user's machine with their own `gh` login:
 
