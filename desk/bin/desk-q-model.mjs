@@ -357,6 +357,7 @@ import {
   numbered,
   readSubscriptions,
   repoSubscription,
+  roleDefault,
   signInParts,
   subscriptionRoles,
   toolDefault,
@@ -3364,17 +3365,18 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fullUntil: Full.untilOf(login, now),
-    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(now, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that home shows a line for: with the machine profile's
-// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
-// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// The Claude logins home shows a line for besides its defaults': with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to, the Claude default included (another
+// subscription may code by default; usageLines leaves out one it already shows). Off, a pinned login gets
+// no line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned }, `pinned` how many repos are pinned to it; the most first.
-function othersOn(repos, now, def, uses) {
+function othersOn(now, uses) {
   const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
-  const logins = new Map(pinned.filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const logins = new Map(pinned.map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
@@ -3429,18 +3431,18 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
   return segLine(segs.filter(([s]) => s));
 }
 
-// The usage lines: with no subscriptions file, the usage line alone. With one, a line per tool naming
-// its default (loginsNow), its bars as the usage line's, then "│ default", the Claude line adding how
-// many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
-// when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
-// line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only with home-pinned-login-lines on does a login a
-// repo is pinned to (claudeSide's `others`) have a line, under the default's, saying why it is shown; the
-// Usage tab (view 6) lists every login.
+// The usage lines: with no subscriptions file, the usage line alone. With one, a line per role's default
+// (roleLines). Where that file gives no default, a line per tool naming its default (loginsNow), its bars
+// as the usage line's, then "│ default", the Claude line adding how many repos are pinned elsewhere. The
+// Codex line has no "as of" or pace note: its reading changes only when Codex is used, which logs anew.
+// The names take the longest one's width, so the lines' bars line up. Weekly pace is judged on desk-q's
+// own login (usageOf), which need not be the one named, so a hold is the note alone. Of the other Claude
+// logins, only with home-pinned-login-lines on does a login a repo is pinned to (claudeSide's `others`)
+// have a line, under the defaults', saying why it is shown; the Usage tab (view 6) lists every login.
 const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
-function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
+function loginLine(tool, s, { now, solid = false, nameW = 0, toolW = 8 }, { held = false, heldBy = [], running = null } = {}, why = null) {
   const r = s.reading;
-  const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
+  const segs = [[pad(tool, toolW), GREY], [`${s.name.padEnd(nameW)}  `, null]];
   if (r?.at == null) segs.push(['no reading yet', GREY]);
   else segs.push(...barSegs(r, false, now, solid));
   segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${Full.shareText(s)}`}`, GREY]);
@@ -3449,17 +3451,37 @@ function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, h
 }
 // Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
 const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
-export function usageLines(u, opts) {
-  if (u.defaults?.length) return u.defaults.map((s) => segLine([
-    [pad(s.role, 15), GREY], [`${s.provider} ${s.account}  `, null],
+// A line per role's default (homeSubscriptions), then one per other Claude login repos are pinned to. The
+// Claude default's line counts the repos pinned elsewhere while it codes. A login already shown as the
+// reviewer says why it is pinned on its own line, never on a second one.
+const CODER = 'Default coder', ROLE_W = 15;
+function roleLines(u, opts) {
+  const name = (s) => `${s.provider} ${s.account}`;
+  const claude = u.logins?.claude;
+  const named = (s) => `${KIND_LABEL.claude} ${s.name}`;
+  const pinned = (claude?.others ?? []).map((s) => ({ ...s, name: named(s) }));
+  const others = pinned.filter((p) => !u.defaults.some((s) => name(s) === p.name));
+  const o = { ...opts, toolW: ROLE_W, nameW: Math.max(...u.defaults.map((s) => name(s).length), ...others.map((s) => s.name.length)) };
+  const why = (s) => {
+    const coder = s.role === CODER;
+    const pin = coder ? null : pinned.find((p) => p.name === name(s));
+    return [...(s.also_reviewer ? ['also reviewer'] : []), ...(coder && claude?.pinned && name(s) === named(claude) ? [repoCount(claude.pinned)] : []),
+      ...(pin ? [otherWhy(pin)] : [])].join(' · ');
+  };
+  return [...u.defaults.map((s) => segLine([
+    [pad(s.role, ROLE_W), GREY], [`${name(s).padEnd(o.nameW)}  `, null],
     ...Object.entries(s.windows).filter(([, w]) => w).flatMap(([k, w], i) => [
       ...(i ? [[' · ', GREY]] : []), [`${WINDOW_LABELS[k]} `, GREY],
       ...barRun(w.pct, usageSgr(w.pct, false), opts.solid),
       ...(w.resets_at != null ? [[` ${resetText(w.resets_at, opts.now)}`, null]] : [])]),
     ...(Object.values(s.windows).some(Boolean) ? [] : [['no reading yet', GREY]]),
-    ...(s.also_reviewer ? [['  │ also reviewer', GREY]] : [])]));
+    ...(why(s) ? [[`  │ ${why(s)}`, GREY]] : [])])),
+  ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s)))];
+}
+export function usageLines(u, opts) {
+  if (u.defaults?.length) return roleLines(u, opts);
   const l = u.logins;
-  const others = l?.claude?.others ?? [];
+  const others = (l?.claude?.others ?? []).filter((s) => s.login.dir !== l.claude.login.dir);
   const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex, ...others].map((s) => s?.name.length ?? 0)) };
   return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts),
     ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
@@ -3811,17 +3833,26 @@ function otherLines(x, now) {
 // its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
 // account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
 //   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
-// Home uses the same role resolution and account-keyed readings as the Usage table.
+// Home uses the same role resolution and account-keyed readings as the Usage table. That table has no row
+// for a listed login whose folder is missing, so a default it leaves out gets one here, with no reading.
 export function homeSubscriptions(repos, now) {
-  let table;
+  let rows;
   try {
     if (!readSubscriptions(subscriptionsPath()).exists) return [];
-    table = usageTable(repos, now);
+    rows = usageTable(repos, now).all.filter((x) => x.codes || x.reviews);
+    const subs = listedSubs();
+    for (const [role, has] of [['coding', 'codes'], ['reviews', 'reviews']]) {
+      const s = subs && !rows.some((x) => x[has]) ? roleDefault(subs, role) : null;
+      if (s?.source !== 'file') continue;
+      let x = rows.find((r) => r.tool === s.tool && r.login.dir === s.dir);
+      if (!x) rows.push(x = { n: numberOf(s.tool, s.dir), tool: s.tool, login: s, reading: null, codes: false, reviews: false });
+      x[has] = true;
+    }
   } catch { return []; }
-  return table.all.filter((x) => x.codes || x.reviews)
+  return rows
     .sort((a, b) => Number(a.codes) - Number(b.codes))
     .map((x) => ({ n: x.n, provider: KIND_LABEL[x.tool] ?? 'OpenCode Go', account: loginLabel(x.login),
-      role: x.codes ? 'Default coder' : 'Reviewer', also_reviewer: !!(x.codes && x.reviews),
+      role: x.codes ? CODER : 'Reviewer', also_reviewer: !!(x.codes && x.reviews),
       windows: Object.fromEntries(['five_hour', 'seven_day', 'monthly'].map((k) => {
         const w = x.reading?.[k] && hasWindow(x, k) ? windowRead(x, k, now) : null;
         return [k, w ? { pct: w.pct, resets_at: w.at } : null];

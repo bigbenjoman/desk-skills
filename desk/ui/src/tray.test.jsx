@@ -41,15 +41,32 @@ describe('the menu-bar popover', () => {
       windows: { five_hour: null, seven_day: { pct: 88, resets_at: null }, monthly: null } };
     const snapshot = { ...SNAPSHOT, usage: { defaults: shared ? [coder] : [reviewer, coder] } };
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': snapshot, '/api/inbox': INBOX })} />);
-    await screen.findByText('Default coder');
+    await screen.findByText(shared ? 'Coder & reviewer' : 'Default coder');
     const groups = [...document.querySelectorAll('[data-usage] section')];
     expect(groups).toHaveLength(shared ? 1 : 2);
     expect(groups.at(-1).textContent).toContain('coder@example.com');
     expect(groups.at(-1).textContent).toContain('5h32%');
     expect(groups.at(-1).textContent).not.toContain('7d');
-    if (shared) expect(groups[0].textContent).toContain('also reviewer');
+    // One entry for both roles, its label the design's, so nothing after the account takes its room.
+    if (shared) expect(groups[0].firstChild.textContent).toBe('Coder & reviewerClaudecoder@example.com');
     else expect(groups[0].textContent).toBe('ReviewerClaudereview@example.com7d88%');
     expect(screen.getAllByRole('button', { name: /Open Desk|Answer next/ })).toHaveLength(2);
+  });
+
+  // now is Wednesday 23 December 2026, 22:30: a time for a 5-hour window even past midnight, then a time
+  // today, a weekday within the week and a date after it.
+  it.each([
+    ['five_hour', new Date(2026, 11, 23, 23, 15), '5h 23:15'],
+    ['five_hour', new Date(2026, 11, 24, 1, 30), '5h 01:30'],
+    ['seven_day', new Date(2026, 11, 23, 23, 0), '7d 23:00'],
+    ['seven_day', new Date(2026, 11, 27, 17, 0), '7d Sun'],
+    ['monthly', new Date(2027, 0, 12, 9, 0), 'Month 12 Jan'],
+  ])('AC4 a %s window says when it resets (%s)', async (k, resets, label) => {
+    const windows = { five_hour: null, seven_day: null, monthly: null, [k]: { pct: 32, resets_at: resets.getTime() } };
+    const snapshot = { ...SNAPSHOT, usage: { defaults: [{ n: 1, role: 'Default coder', provider: 'Claude', account: 'coder@example.com', also_reviewer: false, windows }] } };
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': snapshot, '/api/inbox': INBOX })} now={() => new Date(2026, 11, 23, 22, 30).getTime()} />);
+    await screen.findByText('Default coder');
+    expect(document.querySelector('[data-usage] section').lastChild.textContent).toBe(`${label}32%`);
   });
 
   it('AC1 reads the count and the oldest, health, workers and usage, and the top 3 items, production broken first', async () => {

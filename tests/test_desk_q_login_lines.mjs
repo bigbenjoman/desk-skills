@@ -96,8 +96,8 @@ const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 // Home in plain output, every configured repo listed; its usage lines; its table head.
 const home = (opts = {}) => Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30, all: true, ...opts }).split('\n');
-// A usage line: a tool's, or under the Claude line another Claude login's, its tool column blank.
-const usageRow = (l) => /^(Default coder|Reviewer|Claude usage) /.test(l) || /^ {8}\S.*│ /.test(l);
+// A usage line: a role's, or under those another Claude login's, its role column blank.
+const usageRow = (l) => /^(Default coder|Reviewer|Claude usage) /.test(l) || /^ {15}\S.*│ /.test(l);
 const lines = () => home().filter(usageRow);
 const head = (opts) => home(opts).find((l) => /^ {2}REPO /.test(l));
 // solo's tab in plain output, and its usage lines.
@@ -131,6 +131,47 @@ subscriptions([...CLAUDE, ...CODEX]);
 t("reviewer is above coder", lines().map((l) => l.split(/ +/)[0]).join(" "), "Reviewer Default");
 t("reviewer has its own readings", lines()[0].includes("16% 16:40"), true);
 t("coder keeps its own readings", lines()[1], AC3);
+
+// ---- issue-1842 / #1929: repos pinned to other Claude logins. The coder's line counts them; with the
+// machine profile's home-pinned-login-lines on, each such login also has a line under the role lines, the
+// names padded alike. The profile is read once a process, so these run desk-q in a child reading a
+// profile with the row on: { home, tab } usage lines.
+const MACHINE_ON = join(T, 'machine-pinned-on.md');
+writeFileSync(MACHINE_ON, `${readFileSync(env.DESK_MACHINE, 'utf8')}| home-pinned-login-lines | \`on\` | x |\n`);
+const pinnedOn = () => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `const Q = await import(${JSON.stringify(join(BIN, 'desk-q.mjs'))});
+  const row = ${usageRow.toString()}, rs = Q.loadRepos(${FIXED});
+  console.log(JSON.stringify({ home: Q.overview(rs, { now: ${FIXED}, avail: 30, all: true }).split('\\n').filter(row),
+    tab: Q.repoScreen(rs.find((r) => r.slug === 'acme__solo'), { now: ${FIXED} }).split('\\n').filter(row) }));`],
+  { env: { ...process.env, DESK_MACHINE: MACHINE_ON }, encoding: 'utf8' }));
+const W = 'Claude ben.lavender@me.com'.length;
+const REVIEWER = `Reviewer       ${'Codex codex-2'.padEnd(W)}  5h ██········ 16% 16:40 · 7d ███······· 27% Mon 09:00`;
+const WORK_LINE = `${' '.repeat(15)}${'Claude ben@voicepa.ai'.padEnd(W)}  5h █████····· 50% 13:20 · 7d ███████··· 70% Mon 09:00  │ new work runs here`;
+const SPARE_LINE = `${' '.repeat(15)}${'Claude ben@studia.io'.padEnd(W)}  5h ·········· 0% 15:00 · 7d ·········· 4% Thu 22:00  │ new work runs here`;
+repos('ben@voicepa.ai', 'ben@studia.io');
+const COUNTED = [REVIEWER, `${AC3}  │ 2 repos pinned`];
+t('#1929 off: the coder\'s line counts two repos pinned to two other logins, with no line for either', lines().join('\n'), COUNTED.join('\n'));
+t('#1929 off: the same on a repo\'s tab', tabLines().join('\n'), COUNTED.join('\n'));
+const on1 = pinnedOn();
+const WITH_PINNED = [...COUNTED, `${SPARE_LINE} · 1 repo pinned`, `${WORK_LINE} · 1 repo pinned`].join('\n');
+t('issue-1842 on: a line for each login a repo is pinned to, under the role lines', on1.home.join('\n'), WITH_PINNED);
+t('issue-1842 on: the same on a repo\'s tab', on1.tab.join('\n'), WITH_PINNED);
+repos('ben@voicepa.ai', 'ben@voicepa.ai');
+t('issue-1842 on: two repos pinned to one login are one line', pinnedOn().home.at(-1), `${WORK_LINE} · 2 repos pinned`);
+repos('ben@voicepa.ai', 'ben.lavender@me.com');
+t('issue-1842 on: a row naming the coder\'s own email is not counted, and gives it no second line', pinnedOn().home.join('\n'),
+  [REVIEWER, `${AC3}  │ 1 repo pinned`, `${WORK_LINE} · 1 repo pinned`].join('\n'));
+repos();
+t('issue-1842 on, nothing pinned: the role lines alone', pinnedOn().home.join('\n'), [REVIEWER, AC3].join('\n'));
+// The reviewer a repo is pinned to for coding: one line, saying so.
+const table = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+writeFileSync(env.DESK_SUBSCRIPTIONS, `${table}\n## Reviews\n\n| Reviews default |\n|---|\n| claude work |\n`);
+repos('ben@voicepa.ai');
+t('issue-1842 on: the reviewer pinned to by a repo says so on its own line, never twice', pinnedOn().home.join('\n'),
+  [`Reviewer       ${WORK_LINE.trimStart()} · 1 repo pinned`, `${AC3}  │ 1 repo pinned`].join('\n'));
+repos();
+// A configured default whose folder is missing keeps its line, with no reading.
+subscriptions([...CLAUDE, ['codex', 'gone', '~/.codex-logins/gone', 'default'], ['codex', 'codex-2', '~/.codex', 'unused']]);
+t('AC1 a reviewer whose folder is missing is still named', lines().join('\n'), [`Reviewer       ${'Codex gone'.padEnd(W)}  no reading yet`, AC3].join('\n'));
 subscriptions(CLAUDE);
 
 // ---- AC6: more than one Claude subscription: RUNS ON after REPO
