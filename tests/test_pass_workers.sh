@@ -387,7 +387,10 @@ new_worker
 # A session reserves 34 GB more while the pass runs the preflight, after the pass counted 10 GB: the
 # share is refused under the store's lock, so the worker does not start.
 printf 'if [ "$3" = preflight ]; then node "%s/leases.mjs" acquire mem build --units 34 --ttl 3600 --label "acme/shop build" --pid %s >/dev/null; echo "[preflight] pass"; else echo "[spawn] ticket=$1 pid=%s port=$AUTOPILOT_PORT"; fi\n' "$B" "$PEER" "$WPID" > "$T/desk/bin/spawn-worker.sh"
+# Its log is a worker's from before it joined this queue: the refused start's preflight goes in a log of its own.
+mkdir -p "$T/state-M-9/logs"; printf '{"type":"result","session_id":"m9-old","total_cost_usd":2}\n' > "$T/state-M-9/logs/M-9.log"; touch -t 202601010000 "$T/state-M-9/logs/M-9.log"
 spawn_one M-9
+check "a refused start's preflight leaves an earlier admission's log at its own write time" '[ "$(grep -c . "$T/state-M-9/logs/M-9.log")" = 1 ] && grep -q "\"type\":\"desk_preflight\"" "$T/state-M-9/logs/M-9.log" && gzip -dc "$T/state-M-9/logs/M-9.log.round1.gz" | grep -q m9-old && [ -z "$(find "$T/state-M-9/logs/M-9.log.round1.gz" -newermt 2026-01-02)" ]'
 check "DS-916 with the kind on, a share refused since the pass counted starts no worker and says why" '[ "$(field M-9 state)" != "\"running\"" ] && [ -z "$(memlist | jq -r "select(.key == \"worker M-9\") | .id")" ] && echo "$out" | grep -qF "memory: M-9 not started, its 8G share no longer fits under the 48G ceiling: 44 of 48 GiB of memory are held, and this asks for 8"'
 new_worker
 spawn_one M-1

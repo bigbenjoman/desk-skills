@@ -1424,8 +1424,8 @@ import {
   batchCost,
   batchTickets,
   costTable,
+  logPreflight as logPreflightIn,
   noTokens,
-  preflightLine,
   wallTime,
 } from './worker-cost.mjs';
 import {
@@ -6958,16 +6958,11 @@ function startFinder(t) {
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
-// Into the log the worker is about to write, so the batch report counts it with that run; a failed
-// one goes into the log as it stands, and the next spawn moves it aside with that round. A skipped one
-// made no call, so it has no line. Returns the log's size, the stall check's starting point: the line
-// is not the worker's output.
-const logPreflight = (key, cost) => {
-  const log = join(STATE, 'logs', `${key}.log`);
-  mkdirSync(join(STATE, 'logs'), { recursive: true });
-  if (!cost.skipped) appendFileSync(log, preflightLine(cost));
-  return existsSync(log) ? statSync(log).size : 0;
-};
+// A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has
+// no queue row, so its log is never an earlier admission's.
+const logPreflight = (key, cost) => logPreflightIn(STATE, key, cost, {
+  addedAt: E.readQueueOrNull()?.tickets?.[key]?.added_at, busy: () => userHold(join(WORKTREES, key), { fresh: true }) != null,
+});
 const spawnRefusal = (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out.split('\n').slice(-3).join(' ')}`);
 
 // A fresh worker started after a park's requeue (queue.mjs requeue keeps the park as prev_park) acts on

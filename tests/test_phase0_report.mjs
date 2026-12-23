@@ -9,9 +9,9 @@ import { appendFileSync, existsSync, mkdirSync, writeFileSync, readFileSync, rea
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, pinMismatches } from '../desk/bin/phase0-report.mjs';
+import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, windowSpend, pinMismatches } from '../desk/bin/phase0-report.mjs';
 import { roundLine } from '../desk/bin/token-log.mjs';
-import { preflightLine } from '../desk/bin/worker-cost.mjs';
+import { logPreflight, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { parseLevers, LEVERS, HOME } from '../desk/bin/desk-env.mjs';
 import { REGISTRY, leverFingerprints, installedPath, isValued } from '../desk/bin/lever-registry.mjs';
 import { scratch } from './scratch.mjs';
@@ -250,7 +250,7 @@ has('AC7: the levers on for the batch', batch, /levers on: codex \(1 start\(s\)\
 has('AC6: the report names an unknown lever as off', out, /^levers row now: on none; unknown, read as off: turbo$/);
 t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c)), true);
 
-// DS-1859: logs without queue rows still belong to the batch and the repo's window spend.
+// Logs without queue rows still belong to the batch and the repo's window spend.
 {
   const state = join(T, 'batches', 'spend');
   mkdirSync(join(state, 'logs'), { recursive: true });
@@ -360,7 +360,9 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
   utimesSync(log, earlier, earlier);
   run('drop', 'SAME');
   run('add', 'SAME');
-  appendFileSync(log, preflightLine({ usd: 0.25, turns: 1 }));
+  t('readmission leaves the log to a dropped worker that may still write it', readdirSync(join(state, 'logs')).join(), 'SAME.log');
+  const addedAt = JSON.parse(readFileSync(queue, 'utf8')).tickets.SAME.added_at;
+  logPreflight(state, 'SAME', { usd: 0.25, turns: 1 }, { addedAt });
   const opts = { ...base, now: Date.now() + 1000,
     batches: [{ name: 'readmitted-log', state, queue }], ci: false };
   has('a preflight without a start leaves old spend excluded', report(opts),
@@ -374,6 +376,20 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
   has('both worker sessions remain in total spend', lines,
     /spent in the window: 700 input tokens · 70 output tokens · \$7.25/);
+
+  // A log is moved aside only when it is an earlier admission's and nothing still writes it.
+  const rounds = (key, cost, opts) => {
+    const file = join(state, 'logs', `${key}.log`);
+    writeFileSync(file, `${result(1, 10, 10)}\n`);
+    utimesSync(file, earlier, earlier);
+    logPreflight(state, key, cost, opts);
+    return readdirSync(join(state, 'logs')).filter((n) => n.startsWith(key)).join();
+  };
+  const paid = { usd: 0.1, turns: 1 };
+  t('a dropped worker still running keeps its log', rounds('BUSY', paid, { addedAt, busy: () => true }), 'BUSY.log');
+  t('a log written since admission keeps its place', rounds('LATER', paid, { addedAt: new Date(NOW - 3 * DAY_MS).toISOString() }), 'LATER.log');
+  t('a key with no queue row keeps its log', rounds('base-x', paid), 'base-x.log');
+  t('a skipped preflight moves nothing', rounds('SKIPPED', { skipped: true }, { addedAt }), 'SKIPPED.log');
 }
 
 // Readmission leaves earlier spend out; a resumed session's usage is cumulative across a move.
@@ -556,7 +572,11 @@ t('per-ticket AC1: every key once', new Set(pt.rows.map((r) => r.key)).size, 36)
   t('per-ticket: an archived ticket is never marked reworked', rw.rows.find((r) => r.key === 'RW-3')?.reworked, false);
 }
 t('per-ticket AC1: the archived batch\'s tickets are there', rowOf('P-30')?.batch, 'E-8 (archived)');
-const aggregateOf = () => ptBatches.map((b) => batchFigures({ queue: b.queue, state: b.state, slug: 'o__r', since: SINCE })).reduce((n, f) => n + f.cost, 0);
+const aggregateOf = () => {
+  const spend = windowSpend({ slug: 'o__r', batches: ptBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
+  return ptBatches.map((b) => batchFigures({ queue: b.queue, state: b.state, slug: 'o__r', since: SINCE, spend: spend.of(b) })).reduce((n, f) => n + f.cost, 0);
+};
+const noSpend = { rounds: [], leftOut: [] };
 const printedTotal = () => {
   const printed = report({ ...base, batches: ptBatches, ci: false });
   return printed.slice(printed.findIndex((l) => l.startsWith('total'))).find((l) => /spent in the window/.test(l)).match(/\$([\d,.]+) API-equivalent/)?.[1];
@@ -654,7 +674,7 @@ t('DS-1453 AC4 a ticket once stuck reads stuck after the mark clears, and a spen
 const archRows = ticketRows({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('levers: an archived ticket has a per-ticket row, and a ticket in both is the live copy once',
   archRows.map((r) => `${r.key} ${r.state}`).sort().join(', '), 'A-1 done, L-1 parked');
-t('levers: an archived ticket counts in the batch figures', batchFigures({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).accepted, 1);
+t('levers: an archived ticket counts in the batch figures', batchFigures({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE, spend: noSpend }).accepted, 1);
 t('per-ticket: red CI not read is null, never zero', perTicket({ slug: 'o__r', batches: ptBatches, since: SINCE, until: NOW, ci: false }).rows[0].ci_reds, null);
 const nineIso = new Date(NOW - 5 * DAY_MS).toISOString();
 const twoIso = new Date(NOW - 2 * DAY_MS).toISOString();
@@ -806,7 +826,7 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const since = NOW - 7 * DAY_MS;
   const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
   t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
-    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since, spend: noSpend }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
 }
 
 // ---- DS-1634: the model each start's session named, beside the one its worker-model arm assigned ----

@@ -3,7 +3,7 @@
 // has no result event is unknown, never zero: a killed or still-running worker spent something
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
@@ -57,6 +57,23 @@ export const codexPrices = (model) => {
 const PREFLIGHT_EVENT = 'desk_preflight';
 export const preflightLine = ({ usd, turns }, at = new Date()) =>
   `${JSON.stringify({ type: PREFLIGHT_EVENT, total_cost_usd: usd, num_turns: turns, at: at.toISOString() })}\n`;
+// Adds a preflight's line to `<KEY>.log`, the log the worker is about to write, so the batch report
+// counts it with that run; a failed one goes into the log as it stands, and the next spawn moves it aside
+// with that round. A skipped one made no call, so it has no line. A log last written before the ticket
+// joined this queue (`addedAt`) is an earlier admission's, and is moved aside first: a log is dated by its
+// last write (workerLogs, token-log.mjs unrecorded), so a line added to it would date that spend as this
+// admission's. Where that admission's worker still runs (`busy()`), it is left to that worker, whose later
+// writes would go to the moved file and be lost. Returns the log's size, the stall check's starting
+// point: the line is not the worker's output.
+export function logPreflight(state, key, cost, { addedAt = null, busy = () => false } = {}) {
+  const log = join(state, 'logs', `${key}.log`);
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  if (!cost.skipped) {
+    if (existsSync(log) && statSync(log).mtimeMs < Date.parse(addedAt ?? '') && !busy()) E.rotateRound(key, { state });
+    appendFileSync(log, preflightLine(cost));
+  }
+  return existsSync(log) ? statSync(log).size : 0;
+}
 // Whether log text `text` holds anything but the preflight lines pass.mjs writes before a spawn: the
 // spawn's own start line (spawn-worker.sh's desk_spawn), or a session's output, a line of stderr
 // included: a worker that ran and died. A fresh round's log
