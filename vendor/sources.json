@@ -470,15 +470,15 @@
         "path": "skills/neon"
       },
       "pin": {
-        "commit": "3d0a32483",
-        "date": "2026-12-18"
+        "commit": "e9c49e313",
+        "date": "2026-12-22"
       },
       "license": "Apache-2.0",
       "notes": "Before the patch below, git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 47 versions checked) and every local file in the skill dir was byte-identical upstream at this commit; with it, SKILL.md and references/getting-started.md differ from upstream by vendor-patches/neon.patch. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 11). Listed in ~/skills-l. Patched locally (DS-1341): upstream tells the agent to check and update the Neon skills every session with `neon skills update`, which would overwrite this pinned, hashed copy; the patch drops that and says desk updates it with `bin/skills-upstream upgrade neon`. `upgrade` re-applies the patch; if it no longer applies, rework it against the new upstream.",
       "patches": [
         "vendor-patches/neon.patch"
       ],
-      "tree_sha256": "4f424f3a6bc79db55779ac21086f961d10c8014b1ef7d3a1fe4b06bbc7a44f4b"
+      "tree_sha256": "a7da263afda002de0d272719503f44e5f36013e31a5474f5f51b3bbaf5baaa31"
     },
     "nextjs-app-router-patterns": {
       "source": {
