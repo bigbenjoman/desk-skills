@@ -49,7 +49,11 @@ import { beatSeen, liveBeat, repoCap } from './borrow.mjs';
 import { NOBODY, groupOf, heldAsks, holdContext, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
 import { passLineSeen } from './desk-q-seen.mjs';
 import { rowPutOff } from './needs-you.mjs';
+import { ADMIT_FILE, admitCandidatesOn, slotCandidatesOn } from './candidates.mjs';
+import { intakeQuery } from './intake.mjs';
 
+// Intake's register in a standing slot's state folder (intake.mjs intakePath).
+const INTAKE_FILE = 'intake.json';
 // A Launch Priority value or a label naming post-launch.
 const POST_LAUNCH = /\bpost[\s_-]?launch\b/i;
 // Park kinds desk clears by itself: a date, or a step desk runs.
@@ -248,8 +252,9 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //   health      each ready ticket (queued or triaged) of a repo waits on each check holding new spawns
 //               in the newest health.json of its batches (`holding`), since that check began failing
 //   backlog     a repo's free slot (fewer tickets of its batches running or able to start than its `cap`)
-//               waits on its backlog where its last intake run admitted none of its candidates
-//               (`reasons`: each one's key, outcome and why, refusalsOf), or found none
+//               waits on its backlog where its last intake run and the pass's last free-slot admit
+//               admitted none of their candidates (`reasons`: each one's key, outcome and why,
+//               repoRefusals), or found none
 // Needs-you items that are no ticket's row (a step, a check after merge, an ask of a batch or repo) have
 // no node: needs-you.mjs builds them from the queues and this graph (deadRootItems), and the tickets
 // they hold have their own edges here.
@@ -261,8 +266,8 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 // `driver` ({ state: dead | archived, source, since }, driverState), `gate` ({ required, advisory,
 // levers }: §4 Required and Advisory checks and §3b levers, as desk-q-model.mjs prNeed reads them),
 // `people` (§4 People rows by role, route-step.mjs peopleRows) and `me` (the person's name),
-// `health` (its health.json) and `healthFile`, `intake` (its intake.json) and `intakeFile`, `cap` (its
-// repo's §3b worker cap; 1 without one), and `ctx` (its hold context, desk-q-model.mjs holdContext, by
+// `health` (its health.json) and `healthFile`, `intake` (its intake.json) and `intakeFile`, `admit` (its
+// candidate-admit.json) and `admitFile`, `cap` (its repo's §3b worker cap; 1 without one), and `ctx` (its hold context, desk-q-model.mjs holdContext, by
 // which desk-q sorts its tickets into rows; without one a ticket's row is read as if nothing moved the
 // batch, NOBODY).
 const EPIC_ID = (b) => `epic:${b.repo ?? ''}:${b.batch ?? 'standing'}`;
@@ -441,28 +446,55 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
       for (const n of mine) if (READY.includes(n.t.state)) add(n, { to: h.id, kind: 'health', source: hb.healthFile ?? null, since: rec.since?.[id] ?? rec.at, check: id });
     }
     if (mine.filter((n) => BUSY.includes(n.t.state) && !vacant.has(n.id)).length >= Math.max(...bs.map((b) => b.cap ?? 1))) continue;
-    const b = bs.find((x) => refusalsOf(x.intake));
-    if (!b) continue;
-    const { at: last, reasons } = refusalsOf(b.intake);
+    const refused = repoRefusals(bs);
+    if (!refused) continue;
+    const { at: last, source, reasons } = refused;
     const slot = typed(`slot:${repo}`, { kind: 'slot', key: `free slot${repo ? ` ${repo}` : ''}`, repo: repo || null, batch: null });
     const backlog = typed(`backlog:${repo}`, { kind: 'backlog', key: `backlog${repo ? ` ${repo}` : ''}`, repo: repo || null, batch: null, reasons });
-    add(slot, { to: backlog.id, kind: 'backlog', source: b.intakeFile ?? null, since: last, reasons });
+    add(slot, { to: backlog.id, kind: 'backlog', source, since: last, reasons });
   }
 }
 
-// What intake register `reg` (intake.mjs readIntake) says its last run refused: { at, reasons: [{ key,
-// outcome, why }] }, or null where no run is recorded or the last one admitted a ticket. A run's `refused`
+// What the last runs that fill a free slot of the repo with batches `bs` refused: intake's (`intake`) and
+// the pass's own free-slot admit's (`admit`), as { at, source: the newest run's file, reasons }, or null
+// where neither is recorded or the newest admitted a ticket. An older run that admitted one is left out.
+// A ticket both refused is listed once, by the newer, and one in a batch of the repo since is refused no longer.
+function repoRefusals(bs) {
+  const runs = bs.flatMap((b) => [{ run: intakeRefusals(b.intake), source: b.intakeFile ?? null }, { run: admitRefusals(b.admit), source: b.admitFile ?? null }])
+    .filter((x) => x.run).sort((a, b) => Date.parse(b.run.at) - Date.parse(a.run.at));
+  if (!runs.length || runs[0].run.admitted) return null;
+  const reasons = new Map();
+  for (const r of runs.filter((x) => !x.run.admitted).flatMap((x) => x.run.reasons)) {
+    if (!reasons.has(r.key) && !bs.some((b) => b.q?.tickets?.[r.key])) reasons.set(r.key, r);
+  }
+  return { at: runs[0].run.at, source: runs[0].source, reasons: [...reasons.values()] };
+}
+
+// What the pass's last free-slot admit `run` (candidate-admit.json, candidates.mjs admitRun) refused, as
+// intakeRefusals gives it: each candidate its checks or its admit refused in that run, and each passed over
+// since its admit refused it in the last day, which later runs do not try and so do not name. null where no
+// run is recorded, or its listing failed and nothing is passed over, which says nothing of the backlog.
+function admitRefusals(run) {
+  if (!Number.isFinite(Date.parse(run?.at ?? ''))) return null;
+  if (run.admitted) return { at: run.at, admitted: true, reasons: [] };
+  const why = new Map([...Object.entries(run.passed_over ?? {}).map(([key, e]) => [key, e?.why]), ...(run.refused ?? []).map((x) => [x.key, x.why])]);
+  if (!why.size && run.listed === false) return null;
+  return { at: run.at, admitted: false, reasons: [...why].map(([key, w]) => ({ key, outcome: 'refused', why: w ?? null })) };
+}
+
+// What intake register `reg` (intake.mjs readIntake) says its last run refused: { at, admitted: whether it
+// admitted a ticket, reasons: [{ key, outcome, why }] }, or null where no run is recorded. A run's `refused`
 // names each ticket it found and did not admit; a register from before it was kept names only those with
 // an entry of that run's own. A start that failed leaves last_run null, and its refusals stand.
-function refusalsOf(reg) {
+function intakeRefusals(reg) {
   const kept = reg?.refused?.at != null && (reg.last_run == null || reg.refused.at === reg.last_run) ? reg.refused : null;
   const at = kept?.at ?? reg?.last_run ?? null;
   if (at == null) return null;
   const mine = Object.entries(reg.tickets ?? {}).filter(([, e]) => e?.at === at);
-  if (mine.some(([, e]) => e.outcome === 'admitted')) return null;
+  if (mine.some(([, e]) => e.outcome === 'admitted')) return { at, admitted: true, reasons: [] };
   // One admitted since that run, by hand or by a push, is refused no longer.
   const list = kept ? Object.entries(kept.tickets ?? {}).filter(([key]) => reg.tickets?.[key]?.outcome !== 'admitted') : mine.filter(([, e]) => e.outcome !== 'done');
-  return { at, reasons: list.map(([key, e]) => ({ key, outcome: e.outcome ?? null, why: e.text ?? null })) };
+  return { at, admitted: false, reasons: list.map(([key, e]) => ({ key, outcome: e.outcome ?? null, why: e.text ?? null })) };
 }
 
 // The state key desk-q draws ticket node `n` with (desk-q-model.mjs shownState), read with its batch's
@@ -700,7 +732,7 @@ function offOf(n, k) {
   if (park || groupOf(k) !== 'needs') return park;
   const reg = n.b?.register;
   if (![...(reg?.values() ?? [])].some((e) => e.ticket === n.key && e.cause !== 'park' && !e.claim)) return null;
-  const b = n.b, r = b.listing ?? { slug: b.repo, batch: b.batch, stateDir: b.stateDir, q: b.q, ctx: b.ctx ?? NOBODY };
+  const b = n.b, r = b.listing ?? { slug: b.repo, batch: b.batch, stateDir: b.stateDir, q: b.q, ctx: b.ctx ?? NOBODY, register: { ok: true, entries: reg } };
   try {
     const e = rowPutOff(r, { t: n.t, k, ...(n.t.state === 'done' ? { pr: true } : {}) }, { ok: true, entries: reg });
     return e && { by: e.by ?? null, at: e.at ?? null };
@@ -743,7 +775,9 @@ export function deadLines(graph, stateDir, mode, { file = null, dry = false } = 
 
 // Every batch of every configured repo read from disk, as buildGraph takes them. `own` ({ repo,
 // stateDir, q }) stands in for the batch read at `own.stateDir`, as a pass holds its queue in memory.
-// A queue that does not read is left out and named in `unread`.
+// A queue that does not read is left out and named in `unread`. A standing slot with no queue is read as an
+// empty one where intake or a free-slot admit left its record there: intake runs before the repo has a
+// batch, and move-batch.mjs moves the queue away and leaves both.
 export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), own = null } = {}) {
   const out = [], unread = [];
   const ownDir = own ? resolve(own.stateDir) : null;
@@ -752,7 +786,10 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
     try { list = listBatches(slug); } catch (e) { unread.push(`${slug}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
     for (const b of list) {
       if (ownDir && resolve(b.state) === ownDir) continue;
-      if (!existsSync(b.queue)) continue;
+      if (!existsSync(b.queue)) {
+        if (b.name == null && [INTAKE_FILE, ADMIT_FILE].some((f) => existsSync(join(b.state, f)))) out.push(onDisk(slug, null, b.state, { tickets: {} }, { queue: b.queue }));
+        continue;
+      }
       let q;
       try { q = readQueueSeen(b.queue); } catch (e) { unread.push(`${b.queue}: ${String(e?.message ?? e).split('\n')[0]}`); continue; }
       out.push(onDisk(slug, b.name, b.state, q, { queue: b.queue }));
@@ -800,7 +837,10 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
     return recs.get(key);
   };
   const json = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-  const healthFile = join(stateDir, 'health.json'), intakeFile = join(stateDir, 'intake.json');
+  const healthFile = join(stateDir, 'health.json'), intakeFile = join(stateDir, INTAKE_FILE), admitFile = join(stateDir, ADMIT_FILE);
+  // Intake's register and the free-slot admit's record count only while the repo's config still runs them:
+  // once a row is off, the last run it left is no word on the backlog now.
+  const row = (id) => { try { return (repo && E.repoConfigValue(repo, id)) || ''; } catch { return ''; } };
   const me = repo ? personName((id) => E.repoConfigValue(repo, id)) : null;
   // The batch as desk-q's listing holds it (desk-q-model.mjs loadBatch), with its hold context, read on
   // first use: a batch with no ticket in a row never needs it. A context that cannot be read is nobody's.
@@ -822,7 +862,8 @@ export function onDisk(repo, batch, stateDir, q, { queue = null } = {}) {
   return { repo, batch, stateDir, q, queue, queueAt: mtime(queue), driver: driverState(repo, stateDir, q, { batch, queue }), gate: repoGate(repo),
     register: reg.ok ? reg.entries : new Map(), registerFile: notNowPath(stateDir), triage,
     people: repo ? peopleRows((id) => E.repoConfigValue(repo, id)) : {}, me,
-    health: json(healthFile), healthFile, intake: json(intakeFile), intakeFile,
+    health: json(healthFile), healthFile, intake: intakeQuery(row('intake-query')) ? json(intakeFile) : null, intakeFile,
+    admit: slotCandidatesOn(row('slot-candidates')) && admitCandidatesOn(row('admit-candidates')) ? json(admitFile) : null, admitFile,
     cap: repo ? repoCap(repo) : 1, get listing() { return listed(); }, get ctx() { return listed().ctx; } };
 }
 

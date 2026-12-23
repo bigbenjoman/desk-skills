@@ -690,6 +690,21 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     const g = buildGraph([b]);
     t('DS-1806 L1 a parked ticket\'s row is read', g.nodes.get(`${dir}\tL-1`).row, 'Needs you');
     t('DS-1806 L1 reading it writes no migration into the register, nor any file beside it', `${readFileSync(file, 'utf8') === legacy} ${readdirSync(dir).join()}`, 'true not-now.jsonl');
+    // A triaged ticket with a question open and an entry of its own is looked up under its needs-you item,
+    // whose words are the digest's open questions: they are read from the graph's own register too.
+    const dir2 = join(T, 'legacy-triage'), file2 = join(dir2, 'not-now.jsonl');
+    mkdirSync(dir2, { recursive: true });
+    const legacy2 = `${legacy}${j({ key: 'def456def456', question: 'L-2 triage', ticket: 'L-2', at: AT, by: 'Joni', inputs: { ticket: 'L-2', need: '1 triage question(s) open' }, deadline: '2036-12-20T09:00:00.000Z', hash: 'x' })}\n`;
+    writeFileSync(file2, legacy2);
+    const same = () => `${readFileSync(file2, 'utf8') === legacy2} ${readdirSync(dir2).join()}`;
+    const tickets = { 'L-2': { state: 'triaged', open_questions: 1, updated_at: AT } };
+    const b2 = onDisk('acme__app', null, dir2, queue(tickets));
+    const g2 = buildGraph([b2]);
+    t('DS-1806 L1 a triaged ticket\'s put-off is found in a legacy register, so its item was built', `${g2.nodes.get(`${dir2}\tL-2`).row} ${kinds(g2, `${dir2}\tL-2`)}`, 'Put off ["put-off>person:Joni"]');
+    t('DS-1806 L1 building it writes no migration either', same(), 'true not-now.jsonl');
+    // The same with no desk-q listing on the batch, as a batch built in memory has none.
+    const g3 = buildGraph([{ ...batch('acme__app', dir2, tickets), register: b2.register }]);
+    t('DS-1806 L1 nor does a batch with no listing', `${g3.nodes.get(`${dir2}\tL-2`).row} ${same()}`, 'Put off true not-now.jsonl');
   }
 
   // ---- AC4: an approval relayed from another session
@@ -732,6 +747,42 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
       j([capped({ 'B-1': { state: 'running' } }), capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'running' } }), capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'triaged' } })]), j([true, false, false]));
     t('DS-1806 AC5 a finished worker and a ticket that needs someone before it can start keep no slot busy',
       capped({ 'B-1': { state: 'running' }, 'B-2': { state: 'running' }, 'B-3': { state: 'triaged', open_questions: 1 } }, { ctx: { ...NOBODY, finished: (k) => k === 'B-2' } }), true);
+
+    // The pass's own free-slot admit (candidate-admit.json) refuses candidates too, with or without intake.
+    const LATER = '2026-12-20T09:30:00.000Z', EARLIER = '2026-12-20T08:30:00.000Z';
+    const admit = { at: LATER, admitted: null, refused: [{ key: 'A-1', why: 'no Acceptance criteria' }, { key: 'I-2', why: 'blocker I-9 is not Done' }], why: null,
+      passed_over: { 'A-2': { at: EARLIER, why: 'not admitted A-2: open questions' } } };
+    const both = (over, tickets = {}) => buildGraph([{ ...batch('acme__app', '/s/b', tickets), intakeFile: '/s/b/intake.json', admitFile: '/s/b/candidate-admit.json', ...over }]);
+    const from = (x) => x.edges.map((e) => `${e.source} ${e.since}`).join();
+    const only = both({ admit });
+    t('DS-1806 AC5 with no intake run, the root lists what the free-slot admit refused, those passed over in the last day included', reasonsOf(only),
+      j(['A-2 not admitted A-2: open questions', 'A-1 no Acceptance criteria', 'I-2 blocker I-9 is not Done']));
+    t('DS-1806 AC5 and the slot waits on it from the admit\'s own file and time', from(only), `/s/b/candidate-admit.json ${LATER}`);
+    t('DS-1806 AC5 beside an intake run it lists both runs\' refusals, one both refused once by the newer', reasonsOf(both({ intake, admit })),
+      j(['A-2 not admitted A-2: open questions', 'A-1 no Acceptance criteria', 'I-2 blocker I-9 is not Done', 'I-1 lane C: needs a plan first']));
+    t('DS-1806 AC5 with the intake run the newer, its reason and file are the ones given', `${reasonsOf(both({ intake, admit: { ...admit, at: EARLIER } }))} ${from(both({ intake, admit: { ...admit, at: EARLIER } }))}`,
+      `${j(['I-1 lane C: needs a plan first', 'I-2 held until I-9 lands', 'A-2 not admitted A-2: open questions', 'A-1 no Acceptance criteria'])} /s/b/intake.json ${AT}`);
+    t('DS-1806 AC5 negative control: no root once the newest run admitted one', both({ intake, admit: { ...admit, admitted: { key: 'A-3' } } }).nodes.has('backlog:acme__app'), false);
+    t('DS-1806 AC5 an older run that admitted one leaves the newer run\'s refusals standing', reasonsOf(both({ intake, admit: { ...admit, at: EARLIER, admitted: { key: 'A-3' } } })), j(['I-1 lane C: needs a plan first', 'I-2 held until I-9 lands']));
+    t('DS-1806 AC5 a refused candidate since put in a batch of the repo is listed no longer', reasonsOf(both({ admit }, { 'A-1': { state: 'done', merged_at: AT } })), j(['A-2 not admitted A-2: open questions', 'I-2 blocker I-9 is not Done']));
+    const none = { at: LATER, admitted: null, refused: [], passed_over: {} };
+    t('DS-1806 AC5 an admit that found no candidates is an empty backlog; one whose listing failed says nothing of it',
+      j([both({ admit: { ...none, why: 'no candidates' } }), both({ admit: { ...none, listed: false, why: 'Jira did not answer' } })].map(reasonsOf)), '["[]",null]');
+
+    // From disk: a standing slot with no queue file, as before a repo's first batch or after move-batch.mjs.
+    const bare = (slug, rows, files) => {
+      const state = join(process.env.HOME, '.desk-autopilot', slug), conf = join(T, 'config', 'repos', slug);
+      for (const d of [state, conf]) mkdirSync(d, { recursive: true });
+      writeFileSync(join(conf, 'config.md'), `## 3b. Autopilot\n\n| Field | Value |\n|---|---|\n${rows.map(([k, v]) => `| ${k} | \`${v}\` |\n`).join('')}`);
+      for (const [f, body] of Object.entries(files)) writeFileSync(join(state, f), j(body));
+      const { batches, unread } = loadBatches({ slugs: [slug] });
+      return `${batches.length} ${unread.length} ${j(buildGraph(batches).nodes.get(`backlog:${slug}`)?.reasons.map((r) => r.key))}`;
+    };
+    const QUERY = ['Intake query', 'project = ACME'], PROPOSE = ['Propose candidates for a free slot', 'on'], ADMITS = ['Admit candidates for a free slot', 'on'];
+    t('DS-1806 AC5 a standing slot with no queue keeps its intake record\'s refusals', bare('acme__bare1', [QUERY], { 'intake.json': intake }), '1 0 ["I-1","I-2"]');
+    t('DS-1806 AC5 and its free-slot admit\'s', bare('acme__bare2', [PROPOSE, ADMITS], { 'candidate-admit.json': admit }), '1 0 ["A-2","A-1","I-2"]');
+    t('DS-1806 AC5 negative control: a record left by a row since turned off is no word on the backlog', bare('acme__bare3', [PROPOSE], { 'intake.json': intake, 'candidate-admit.json': admit }), '1 0 undefined');
+    t('DS-1806 AC5 negative control: a repo with neither a queue nor a record has no batch', bare('acme__bare4', [QUERY], {}), '0 0 undefined');
   }
 
   // ---- AC6: a Waiting, Needs-you or Put-off row with no edge is listed as unexplained
