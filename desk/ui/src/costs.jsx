@@ -121,9 +121,11 @@ function modelSeries(days) {
     .map((m) => [m, m, MODEL_FILL[m] ?? 'var(--muted-fg)']);
 }
 
+// The chart's own width and height, which its hold keeps the proportions of.
+const CHART_W = 636, CHART_H = 230;
 // Stacked bars by day in `series` (the four token kinds unless given), with cache hit % as a line on the right axis.
 function Chart({ days, series = KINDS, part = KIND_PART }) {
-  const W = 636, H = 230, L = 44, R = 40, T = 12, B = 28;
+  const W = CHART_W, H = CHART_H, L = 44, R = 40, T = 12, B = 28;
   const pw = W - L - R, ph = H - T - B, n = days.length, bw = (pw / n) * 0.62;
   const top = Math.max(...days.map((d) => d.total), 1);
   const step = [1e4, 1e5, 1e6, 5e6, 1e7, 2.5e7, 5e7, 1e8, 2.5e8, 5e8, 1e9].find((s) => s * 4 >= top) ?? 1e9;
@@ -172,7 +174,14 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-const Skeleton = ({ h = 'h-[230px]' }) => <Hold className={`block w-full ${h}`} />;
+const Skeleton = ({ h }) => <Hold className={`block w-full ${h}`} />;
+// The tokens card's body always has the same three parts, so the cards under it stay put: the total's line,
+// the chart at its proportions and the legend's line. ChartHold is them while its read is out, NoChart a
+// message in the chart's place, and BlankChart that message with no total or legend to show.
+const PLOT = { aspectRatio: `${CHART_W} / ${CHART_H}` };
+const ChartHold = () => <><Hold className="h-[1lh] w-64" /><Hold className="w-full" style={PLOT} /><Hold className="h-4 w-80" /></>;
+const NoChart = ({ children }) => <div data-no-chart="" style={PLOT} className="flex w-full items-center justify-center text-center text-muted-fg">{children}</div>;
+const BlankChart = ({ children }) => <><div className="h-[1lh]" /><NoChart>{children}</NoChart><div className="h-4" /></>;
 // A card's part with nothing to show: a dash and the inline error line, with Try again where a read could help.
 const Failed = ({ children, retry }) => <Unanswered error={children} retry={retry} />;
 function Legend({ series }) {
@@ -197,28 +206,28 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   let body;
   if (byCaller) {
     const series = CALLER_SERIES.filter(([k]) => k !== 'other' || callers?.callers?.some((c) => c.caller === 'other'));
-    body = !callers ? <Skeleton />
-      : !callers.by_day ? <Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed>
+    body = !callers ? <ChartHold />
+      : !callers.by_day ? <BlankChart><Failed retry={retryCallers}>{callers.error ?? "The callers can't be read."}</Failed></BlankChart>
         : (
           <>
             <p className="m-0" data-tokens-total="">{`Tokens ${mtok(callers.total)} · every caller, from the session transcripts`}</p>
-            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <p className="m-0 py-6 text-center text-muted-fg">{`No session in the last ${callersDays} days.`}</p>}
+            {callers.total ? <Chart days={callers.by_day} series={series} part={CALLER_PART} /> : <NoChart>{`No session in the last ${callersDays} days.`}</NoChart>}
             <Legend series={series} />
           </>
         );
   } else {
     const series = view === 'model' && tk && !tk.empty ? modelSeries(tk.by_day) : KINDS;
-    body = !read ? <Skeleton />
-      : !tk ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
-        : tk.empty ? <p data-tokens-state="empty" className="m-0 py-6 text-center text-muted-fg">{NO_HISTORY}</p>
+    body = !read ? <ChartHold />
+      : !tk ? <BlankChart><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></BlankChart>
+        : tk.empty ? <BlankChart><p data-tokens-state="empty" className="m-0">{NO_HISTORY}</p></BlankChart>
           : (
             <>
-              <p className="m-0" data-tokens-total="">
+              <p key={`${t.total} ${t.usd} ${t.rounds}`} className="m-0" data-tokens-total="">
                 {`Tokens ${mtok(t.total)} · Notional ${money(t.usd)} · ${plural(t.rounds, 'round')}`}
                 {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted`}</span>}
               </p>
               {t.rounds ? <Chart days={tk.by_day} series={series} part={view === 'model' ? MODEL_PART : KIND_PART} />
-                : <p className="m-0 py-6 text-center text-muted-fg">{`No worker finished in ${shown} in the last ${drawn.days} days.`}</p>}
+                : <NoChart>{`No worker finished in ${shown} in the last ${drawn.days} days.`}</NoChart>}
               <Legend series={series} />
             </>
           );
@@ -247,6 +256,11 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
   );
 }
 
+// A card of table rows, 2rem each, keeps the height of the most rows the server lists, read or not and
+// however few it lists, so the cards under it stay put. RowsHold is its body while unread, less its padding.
+const rowsTall = (rows) => ({ minHeight: `${rows * 2}rem` });
+const RowsHold = ({ rows }) => <Hold className="block w-full" style={{ height: `${rows * 2 - 2}rem` }} />;
+
 // The window's tokens by caller, every repo's, with each caller's cache hit and share of the total.
 export function ByCaller({ read, days, retry }) {
   return (
@@ -255,31 +269,35 @@ export function ByCaller({ read, days, retry }) {
         <h2 id="by-caller" className="text-[13px] font-semibold">By caller</h2>
         <span className="text-[12.5px] text-muted-fg">{`· last ${days} days · all repos`}</span>
       </div>
-      {!read ? <div className="p-4"><Skeleton h="h-40" /></div>
+      <div data-caller-body="" style={rowsTall(CALLER_SERIES.length)}>
+      {!read ? <div className="p-4"><RowsHold rows={CALLER_SERIES.length} /></div>
         : !read.callers ? <div className="p-4"><Failed retry={retry}>{read.error ?? "The callers can't be read."}</Failed></div>
           : (
-            <table className="w-full text-[12.5px]">
+            // Fixed columns, and a row or figure drawn afresh once its rank or value changes, as Top tickets' are.
+            <table className="w-full table-fixed text-[12.5px]">
+              <colgroup><col className="w-24" /><col className="w-[4.5rem]" /><col /><col className="w-20" /></colgroup>
               <thead className="sr-only"><tr><th>Caller</th><th>Tokens</th><th>Share</th><th>Cache hit</th></tr></thead>
               <tbody>
-                {read.callers.map((c) => (
-                  <tr key={c.caller} data-caller={c.caller} className="h-8 border-t border-border first:border-t-0">
-                    <td className="w-[84px] pl-4">{c.caller}</td>
-                    <td className="px-2 text-right tabular-nums">{mtok(c.total)}</td>
-                    <td className="w-full px-2">
+                {read.callers.map((c, i) => (
+                  <tr key={`${i} ${c.caller}`} data-caller={c.caller} className="h-8 border-t border-border first:border-t-0">
+                    <td className="pl-4">{c.caller}</td>
+                    <td key={`total ${c.total}`} className="px-2 text-right tabular-nums">{mtok(c.total)}</td>
+                    <td className="px-2">
                       <span className="flex items-center gap-2">
                         <span role="meter" aria-label={`${c.caller} share`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={c.share ?? 0}
                           className="relative block h-1.5 grow overflow-hidden rounded-full bg-muted">
                           <span className="absolute inset-y-0 left-0 rounded-full bg-run" style={{ width: `${c.share ?? 0}%` }} />
                         </span>
-                        <span className="w-9 text-right tabular-nums">{c.share == null ? '—' : `${c.share}%`}</span>
+                        <span key={c.share} className="w-9 text-right tabular-nums">{c.share == null ? '—' : `${c.share}%`}</span>
                       </span>
                     </td>
-                    <td className="pr-4 text-right text-muted-fg tabular-nums whitespace-nowrap">{`hit ${pct(c.hit)}`}</td>
+                    <td key={`hit ${c.hit}`} className="pr-4 text-right text-muted-fg tabular-nums whitespace-nowrap">{`hit ${pct(c.hit)}`}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
+      </div>
     </section>
   );
 }
@@ -290,24 +308,33 @@ const dollarsOf = (n) => (Number.isInteger(n) ? `$${n}` : money(n));
 // Each repo's batch budget and how much of it its current batch has used, toned as the usage meters
 // are. A budget changes only through /desk-setup, so a repo with none says where to add one. `read` is
 // the costs read, whose `budgets` is null where the server couldn't read desk's state.
-export function Budgets({ read, retry }) {
+// Until the costs are read, a row's place is held for each of the `held` repos the snapshot names.
+// Every row is at least as tall as one with a meter (its line, the gap and the meter), as its hold is. It
+// is a style, not a class: theme.css's own min-height on a hold wins over a class's.
+const BUDGET_ROW = { minHeight: 'calc(1lh + 0.625rem)' };
+// The body, padding included, as tall as `held` rows, and never shorter than a failed read's message on three
+// lines, so neither an answer nor a failure moves what is under it.
+const budgetsTall = (held) => ({ minHeight: `max(5.5rem, calc(${held} * (1lh + 1.375rem) + 0.75rem))` });
+export function Budgets({ read, retry, held = 0 }) {
   const rows = read?.budgets;
   return (
     <section aria-labelledby="budgets" className="rounded-lg border border-border">
       <h2 id="budgets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Budgets</h2>
-      <div className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
-        {!read ? <Skeleton h="h-16" />
+      <div data-budgets-body="" style={budgetsTall(held)} className="flex flex-col gap-3 px-4 py-3 text-[12.5px]">
+        {!read ? (held ? Array.from({ length: held }, (_, i) => <Hold key={i} className="w-full" style={BUDGET_ROW} />) : <Skeleton h="h-16" />)
           : rows === undefined ? <Failed retry={retry}>{read.error ?? UNREADABLE}</Failed>
           : rows === null ? <Failed>desk's state can't be read, so the budgets can't be shown. See the server log.</Failed>
             : !rows.length ? <p className="m-0 text-muted-fg">No repo is set up on this computer yet.</p>
               : rows.map((b) => {
-                if (b.error) return <p key={b.slug} data-budget={b.name} className="m-0"><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
-                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} className="m-0"><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
+                // One line each, cut where it is longer (its title has the rest), as tall as its hold.
+                if (b.error) return <p key={b.slug} data-budget={b.name} title={`its budget can't be read: ${b.error}`} className="m-0 truncate" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-fail">{` · its budget can't be read: ${b.error}`}</span></p>;
+                if (b.budget_usd == null) return <p key={b.slug} data-budget={b.name} title={`${b.name} · No budget set. Add one with /desk-setup.`} className="m-0 truncate" style={BUDGET_ROW}><span className="font-medium">{b.name}</span><span className="text-muted-fg"> · No budget set. Add one with /desk-setup.</span></p>;
                 const tone = level(b.used, false).tone;
                 return (
                   <div key={b.slug} data-budget={b.name} className="flex flex-col gap-1">
-                    <span className="flex items-baseline gap-2">
-                      <span className="grow">{`${b.name} · per batch ${dollarsOf(b.budget_usd)} · `}<span className={BUDGET_TEXT[tone]}>{`used ${b.used}%`}</span></span>
+                    {/* Drawn afresh with new figures: where the name is cut, their width says where it ends. */}
+                    <span key={`${b.budget_usd} ${b.used}`} data-budget-line="" className="flex items-baseline whitespace-pre">
+                      <span className="min-w-0 truncate" title={b.name}>{b.name}</span><span className="shrink-0">{` · per batch ${dollarsOf(b.budget_usd)} · `}<span className={BUDGET_TEXT[tone]}>{`used ${b.used}%`}</span></span>
                     </span>
                     <span role="meter" aria-label={`${b.name} budget used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, b.used)}
                       className="relative block h-1.5 overflow-hidden rounded-full bg-muted">
@@ -323,29 +350,37 @@ export function Budgets({ read, retry }) {
 
 // The window's tickets by tokens, highest first; one with an unrecorded run reads unknown. A key opens
 // its ticket page only where the server found it in a batch (`open`), so an archived one never 404s.
-export function TopTickets({ read, repos, open }) {
+// The server lists at most TOP_ROWS, and with none, or no answer, the card stays and says so.
+const TOP_ROWS = 10;
+export function TopTickets({ read, repos, open, retry }) {
   const top = read?.tokens?.top;
-  if (!top || read.tokens.empty) return null;
   const repoOf = (slug) => repos.find((r) => r.slug === slug) ?? null;
   return (
     <section aria-labelledby="top-tickets" className="rounded-lg border border-border">
       <h2 id="top-tickets" className="border-b border-border px-4 py-2.5 text-[13px] font-semibold">Top tickets by tokens</h2>
-      {!top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
-        <table className="w-full text-[12.5px]">
+      <div data-top-body="" style={rowsTall(TOP_ROWS)}>
+      {!read ? <div className="p-4" data-top-held=""><RowsHold rows={TOP_ROWS} /></div>
+        : !top ? <div className="p-4"><Failed retry={retry}>{read.error ?? UNREADABLE}</Failed></div>
+        : !top.length ? <p className="m-0 px-4 py-3 text-[13px] text-muted-fg">No ticket in this window.</p> : (
+        // Fixed columns, and a row or figure drawn afresh once its rank or value changes, so newer figures
+        // over a saved copy move none of the rows that stay.
+        <table className="w-full table-fixed text-[12.5px]">
+          <colgroup><col /><col className="w-[4.5rem]" /><col className="w-20" /><col className="w-[5.75rem]" /></colgroup>
           <tbody>
-            {top.map((x) => (
-              <tr key={`${x.repo} ${x.ticket}`} data-top={x.ticket} className="h-8 border-t border-border first:border-t-0">
-                <td className="px-4">
+            {top.map((x, i) => (
+              <tr key={`${i} ${x.repo} ${x.ticket}`} data-top={x.ticket} className="h-8 border-t border-border first:border-t-0">
+                <td className="pl-4">
                   <TicketLink ticket={x.ticket} browse={repoOf(x.repo)?.jira_browse} open={x.open && repoOf(x.repo) && open ? () => open(repoOf(x.repo).name, x.ticket) : null} />
                 </td>
-                <td className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
-                <td className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
-                <td className="px-4 text-muted-fg">{plural(x.rounds, 'round')}</td>
+                <td key={`total ${x.total}`} className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
+                <td key={`usd ${x.usd}`} className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
+                <td className="pr-4 pl-2 whitespace-nowrap text-muted-fg">{plural(x.rounds, 'round')}</td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      </div>
     </section>
   );
 }
@@ -385,7 +420,7 @@ function triedLine(tried, label) {
 export function BillsTab({ read, get = null, refresh = () => {} }) {
   const [tries, tryAgain] = useTryAgain(get, refresh, read);
   const [zeros, setZeros] = useState(false);
-  if (!read) return <div className="m-5"><Hold className="h-40 w-full" /></div>;
+  if (!read) return <div className="flex max-w-[900px] flex-col p-5"><Hold className="h-40 w-full" /></div>;
   const b = read.infra;
   if (!b) return <Unanswered className="m-5" error={read.error ?? UNREADABLE} retry={refresh} />;
   if (b.state !== 'ok') return <p className="p-5 text-[13px] text-muted-fg" data-bills-state={b.state}>{b.text}</p>;
@@ -398,7 +433,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const rows = zeros ? b.rows : b.rows.filter((r) => !zero.includes(r));
   return (
     <div className="flex max-w-[900px] flex-col gap-3 p-5">
-      <h2 className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
+      <h2 key={b.header} className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
         <span className="text-[22px] font-semibold tracking-tight text-foreground tabular-nums">{b.header.slice(0, cut)}</span>{b.header.slice(cut)}
       </h2>
       {settled.map(([s, t]) => (t.phase === 'done' && t.result === 'read' && t.at ? (
@@ -432,15 +467,16 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             <tr className="h-9"><th className="w-[200px] px-3 font-medium">Repo</th><th className="w-[120px] px-3 text-right font-medium">Charged</th><th className="px-3 font-medium">Notes</th></tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.name} data-bill={r.name} className="h-9 border-t border-border">
+            {/* By charge, highest first: a row whose place changes is drawn afresh there. */}
+            {rows.map((r, i) => (
+              <tr key={`${i} ${r.name}`} data-bill={r.name} className="h-9 border-t border-border">
                 <td className="px-3">{r.name}</td>
-                <td className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
+                <td key={`charged ${r.total}`} className={`px-3 text-right tabular-nums ${r.total == null ? 'text-muted-fg' : ''}`}>{r.total == null ? '–' : usd(r.total)}</td>
                 <td className={`px-3 ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>
               </tr>
             ))}
             <tr className="h-9 border-t border-border font-semibold" data-bill="total">
-              <td className="px-3">total</td><td className="px-3 text-right tabular-nums">{usd(b.total)}</td>
+              <td className="px-3">total</td><td key={b.total} className="px-3 text-right tabular-nums">{usd(b.total)}</td>
               <td className="px-3 font-normal text-muted-fg">{b.total_note ?? ''}</td>
             </tr>
           </tbody>

@@ -734,5 +734,12 @@ const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~
   '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
 t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
+// ---- DS-1871: the allowances the subscriptions draw on, one per kind and account
+const pooled = parseSubscriptions(['| Tool | Name | Folder | Account | Rule |', '|---|---|---|---|---|', '| `claude` | `a` | `~/p/a` | `me@x.io` | `default` |', '| `claude` | `b` | `~/p/b` | `Me@X.io` | `unused` |',
+  '| `claude` | `c` | `~/p/c` | `other@x.io` | `unused` |', '| `codex` | `d` | `~/p/d` | `-` | `default` |', '| `codex` | `e` | `~/p/e` | `-` | `unused` |', '| `opencode-go` | `g` | `~/p/g.key` | `-` | `unused` |', '',
+  '| Name | Account | Plan | Model |', '|---|---|---|---|', '| `g` | `me@x.io` | - | - |', ''].join('\n'));
+t('DS-1871 two logins of one account are one pool, another vendor\'s on the same email is not, and an account nobody can read shares none',
+  L.subscriptionPools(pooled).map((p) => `${p.kind}:${p.names.join('+')}`).join(' '), 'claude:a+b claude:c codex:d codex:e opencode-go:g');
+
 console.log(fails ? `${fails} FAILED` : 'all logins checks passed');
 process.exit(fails ? 1 : 0);

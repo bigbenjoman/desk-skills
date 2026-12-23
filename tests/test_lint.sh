@@ -39,7 +39,7 @@ done
 # the suite would be held to the default budget instead of its own.
 # shellcheck source=suite_env.sh
 . "$S/suite_env.sh"
-BUDGET_CAP=930 # 600 again once DS-1857 splits the five suites over it
+BUDGET_CAP=600
 budget_problem(){ local l n
   l=$(head -n 10 "$1" | grep -m 1 -E '^(#|//) budget:') || {
     l=$(grep -n -m 1 -E '^(#|//) budget:' "$1") && echo "its budget line is on line ${l%%:*}, past the first ten lines budget_of reads: ${l#*:}"

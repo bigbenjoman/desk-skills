@@ -21,6 +21,8 @@ export const providersPath = (dir = usageDir()) => join(dir, 'bench-providers.js
 export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
 // The quota calibration runner's weights file, which the local Trends page's usage-limit cards read.
 export const weightsPath = (dir = usageDir()) => join(dir, 'quota-weights.json');
+// The Models snapshots of one owner (models-store.mjs), a folder each so no owner's facts sit in another's.
+export const modelsDir = (owner, dir = usageDir()) => join(dir, 'models', 'v1', owner);
 
 // The bench's OpenCode Go key file (the providers file's opencode-go key_file, relative to that file),
 // or null.

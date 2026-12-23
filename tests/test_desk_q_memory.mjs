@@ -1,7 +1,7 @@
 // suite: desk-q's memory: a fresh screen's RSS at its first frame, and its growth over a compressed day of refreshes
 // layer: L2
 // covers: bin/desk-q desk/bin/desk-q.mjs desk/bin/desk-q-launch.mjs desk/bin/build-memo.mjs desk/bin/usage-pace.mjs desk/bin/codex-usage.mjs desk/bin/marked-lines.mjs desk/bin/never-started.mjs desk/bin/leases.mjs tests/lib/desk_q_memory_child.mjs
-// budget: 860 DS-1858 (717 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+// budget: 30 DS-1857 (startup and one minute open, 1.4% of the unsplit suite's local CPU: about 10 of its 717 CPU s at p90; the rest runs in test_desk_q_memory_day.mjs)
 // desk-q is started with the node flags bin/desk-q starts it with, against fixture worlds of
 // tests/desk_q_setup.mjs under a throwaway HOME. AC2: started as bin/desk-q starts it, in a pseudo-terminal
 // (tests/lib/pty_run.py) over three repos of 120 tickets each, every one with a worker log and the logs
@@ -148,6 +148,8 @@ const rssParts = (pid) => {
   return ` (peak ${of('VmHWM')} MB, anonymous ${of('RssAnon')} MB, of it malloc's heap ${mb(maps, /\[heap\]\n(?:.+\n)*?Rss:\s+(\d+)/)} MB and huge pages ${huge.toFixed(0)} MB, file ${of('RssFile')} MB)`;
 };
 
+const dayPart = process.argv.includes('--day');
+if (!dayPart) {
 // ---- AC2: a fresh desk-q's first frame --------------------------------------------------------------
 const bigRepos = repos(['mem-a', 'mem-b', 'mem-c'], 120);
 const W2 = atRealSizes(withLogs(world(bigRepos), bigRepos), bigRepos);
@@ -182,14 +184,17 @@ p.stdin.write('q');
 const code = await Promise.race([new Promise((res) => p.on('close', res)), sleep(5000).then(() => 'still running')]);
 if (code === 'still running') p.kill('SIGKILL');
 t('it left on q', code, 0);
+}
 
+if (dayPart) {
 // ---- AC3: a day of refreshes on one open screen ------------------------------------------------------
 // No worker runs on this machine (the fixture world's voicepa, whose do, is left out), and the screen runs
 // on the default login whatever login runs the suite, so the usage probe is due whenever its timer fires
 // (probesDue).
 const dayRepos = repos(['day-a'], 40, STATES.filter((s) => s.state !== 'running'));
 const W3 = withLogs(world({ ...dayRepos, voicepa: null }), dayRepos);
-const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 20 };
+// Probe children still run throughout, without starting one every four refresh timers.
+const args = { BIN, QUEUE: qPath(W3, 'day-a'), LOGS: join(W3.env.HOME, '.desk-autopilot', 'acme__day-a', 'logs'), WARM_TICKS: 150, DAY_TICKS: DAY_RUN, NEW_EVERY: 25, MARK_EVERY: 20, PROBE_MS: 200 };
 const env3 = { ...process.env, ...W3.env };
 delete env3.CLAUDE_CONFIG_DIR;
 const r = spawnSync(process.execPath, [...(FLAGS ?? []), join(HERE, 'lib', 'desk_q_memory_child.mjs'), JSON.stringify(args)],
@@ -345,6 +350,7 @@ syncBuiltinESMExports();
 t('with no zlib handle to inflate through, a gzipped file is still read', [handleless, wholeMarked, wholeLines, L.markedLines(hexFile, 'mark').length], [2, 12, true, 12]);
 // The stream's own error for the two files above comes a turn later: it must not end the process.
 await sleep(50);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q memory checks passed');
 process.exit(fails ? 1 : 0);
