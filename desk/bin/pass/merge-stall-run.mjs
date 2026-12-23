@@ -99,9 +99,9 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
     const t = ctx.queue().tickets[x.key] ?? null;
     const holder = t ?? ctx.queue().tickets[x.behind];
     if (!holder) continue;
-    let r;
-    try { r = settleStall(x, t, { now, read: () => read(ctx, t, x) }); }
-    catch (e) { lines.push(`${head}: it could not be settled (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); continue; }
+    // A read that throws is a failed read, so a stall whose read never works still reaches Needs you.
+    const live = () => { try { return read(ctx, t, x); } catch (e) { return { error: String(e?.message ?? e).split('\n')[0] }; } };
+    const r = settleStall(x, t, { now, read: live });
     let rec = r.rec;
     if (r.act === 'fix') {
       const from = ctx.out.length;

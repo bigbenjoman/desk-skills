@@ -5810,7 +5810,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   } } });
   const items = () => N.collect({ word: 'mergestall1798' }).items.filter((i) => i.kind === 'merge-stall');
   t('DS-1798 AC3 the clean stalled PR is listed in Needs you with the driver\'s own reason', items().length === 1
-    && items()[0].key === 'merge-stall:M-1' && items()[0].need.includes('#1798 green at aaaaaaaaa — confirming'), true);
+    && items()[0].t.key === 'merge-stall:M-1' && items()[0].need.includes('#1798 green at aaaaaaaaa — confirming'), true);
   const standing = () => loadRepos(Date.now(), 'mergestall1798').find((r) => r.slug === 'acme__mergestall1798' && r.batch == null);
   t('DS-1798 AC3 desk-q counts the same Needs-you root', N.needsCount(standing()).items.some((i) => i.item?.kind === 'merge-stall' || i.kind === 'merge-stall'), true);
 }

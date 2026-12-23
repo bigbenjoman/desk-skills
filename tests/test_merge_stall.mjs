@@ -425,6 +425,9 @@ function stallContext(...tickets) {
   t('DS-1798 AC4 a day on, a failed live read, a changed PR and a clean one are each in Needs you', j([day({ error: 'GitHub did not answer' }), day({ changed: 'its checks read pending' }), day(liveRead())]), j(['needs-you', 'needs-you', 'needs-you']));
   t('DS-1798 AC4 and one whose ticket a worker has is recorded queued', day(liveRead(), { ...stallTicket(x), state: 'running' }), 'queued');
   t('DS-1798 AC4 before that, an unread PR is read again next pass', day({ error: 'x' }, stallTicket(x), { wakes: WAKES_MAX, stalled_at: NOW - STALL_LIMIT_MS + 1 }), 'unread');
+  const thrown = stallTicket(x), kept = seenOf(x);
+  runStalls(stallContext(thrown).ctx, { stalls: [x], seen: kept, wake: () => {}, now: NOW, read: () => { throw new Error('no such ref'); } });
+  t('DS-1798 AC4 a day on, a live read that throws leaves it in Needs you too', j([kept[x.pr].outcome?.kind, thrown.merge_stall?.why]), j(['needs-you', 'its live read failed (no such ref), for a day']));
   const ticket = stallTicket(x), seen = seenOf(x);
   const { ctx } = stallContext(ticket);
   ctx.hostFullNow = () => 'the disk is full';
