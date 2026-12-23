@@ -645,12 +645,12 @@ export const holdsSignIn = (tool, dir, claudeJson = join(dir, '.claude.json')) =
 
 // The account a login spends, as grouping reads it: two logins signed in to one account share that
 // account's limits, so readings, holds and the logins check group them by it. Its email is the one its
-// folder records (a Claude login's .claude.json, else its pin; a Codex login's auth.json; an OpenCode Go
-// row's own cell), lower-cased; the caller may pass the folder's email it already read (`email`). A
+// folder records (a Claude login's .claude.json, else its pin; a Codex login's auth.json; an endpoint
+// subscription's own cell), lower-cased; the caller may pass the folder's email it already read (`email`). A
 // login whose account cannot be read stands as its own account, marked account unknown.
 //   -> { key, email, unknown, label }
 export const ACCOUNT_UNKNOWN = 'account unknown';
-const folderEmail = (l) => (l.tool === GO ? l.account : l.tool === 'codex' ? codexAccount(l).email : claudeAccount(l).email) ?? null;
+const folderEmail = (l) => (isEndpointKind(l.tool) ? l.account : l.tool === 'codex' ? codexAccount(l).email : claudeAccount(l).email) ?? null;
 const emailKey = (s) => (typeof s === 'string' && s.trim() ? s.trim().toLowerCase() : null);
 export function loginAccount(l, email = folderEmail(l)) {
   const e = emailKey(email) ?? (l.tool === 'claude' ? emailKey(l.account) : null);
@@ -679,8 +679,9 @@ export function groupByAccount(items, accountOfItem) {
   }
   return [...groups.values()];
 }
-// The provider each kind of subscription is an allowance of, as a Models route names it.
-export const PROVIDER_OF = Object.freeze({ claude: 'anthropic', codex: 'openai', [GO]: GO });
+// The provider each kind of subscription is an allowance of, as a Models route names it: an endpoint kind's
+// is the kind itself, which is what its model ids name before their first slash.
+export const PROVIDER_OF = Object.freeze({ claude: 'anthropic', codex: 'openai', ...Object.fromEntries(ENDPOINTS.map((r) => [r.kind, r.kind])) });
 // The allowances the listed subscriptions draw on: one per kind and account, however many logins are
 // signed in to it.  -> [{ kind, names, account }], `account` its loginAccount key, null where it cannot be read
 export const subscriptionPools = (subs) => KINDS.flatMap((kind) => groupByAccount(numbered(subs).filter((s) => s.tool === kind), (s) => loginAccount(s))
