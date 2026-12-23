@@ -101,6 +101,19 @@ describe('the Workers grid', () => {
     expect(tile.getByText('· opus · high · ben@studia.example')).toBeTruthy();
   });
 
+  it('a tile\'s log box is as tall with no line read as with its four, so a log arriving moves no tile', async () => {
+    const s = grid();
+    await screen.findByText('DS-682');
+    const box = () => document.querySelector('[data-worker="DS-676"] [data-tlog]');
+    const unread = box();
+    // Four 18 px lines, 16 px of padding and the 2 px border.
+    expect(new Set([...document.querySelectorAll('[data-tlog]')].map((b) => b.style.minHeight))).toEqual(new Set(['90px']));
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [said('one'), said('two'), said('three'), said('four'), said('five')] });
+    expect(box()).toBe(unread);
+    expect(box().style.minHeight).toBe('90px');
+    expect(box().children).toHaveLength(4);
+  });
+
   it('AC3: a worker with no activity for over 10 minutes and two idle passes has an amber border, says it may be stuck, and offers Look closer', async () => {
     const { go } = grid({ workers: [worker('DS-676', { idle_passes: 2, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
     const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));
@@ -109,6 +122,20 @@ describe('the Workers grid', () => {
     expect(within(tile).getByText(/No activity for/).textContent).toBe('No activity for 14 min. It may be stuck.');
     fireEvent.click(within(tile).getByRole('button', { name: 'Look closer' }));
     expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
+  });
+
+  it('DS-1851 AC1: a tile\'s last line is drawn afresh as it turns to may be stuck, since its mark is wider', async () => {
+    const quiet = (idle_passes) => ({ workers: [worker('DS-676', { idle_passes, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
+    const reads = [quiet(1), quiet(2)];
+    const s = server();
+    s.get.mockImplementation(async () => json(reads.length > 1 ? reads.shift() : reads[0]));
+    const page = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(page(1));
+    const line = (await screen.findByText('last activity 14 min ago')).parentElement;
+    rerender(page(2));
+    const stuck = (await screen.findByText('No activity for 14 min. It may be stuck.')).parentElement;
+    expect(stuck).not.toBe(line);
+    expect(line.isConnected).toBe(false);
   });
 
   it('a quiet worker the passes have not seen idle twice is not called stuck', async () => {
@@ -226,6 +253,30 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     expect(tileOf('DS-677').hasAttribute('data-paused')).toBe(false);
   });
 
+  it('DS-1851 AC1: its box is as tall as a live one, the pause note starts where it will stay before the log is read, and a pause redraws the last line', async () => {
+    const s = server();
+    let list = [worker('DS-676')];
+    s.get.mockImplementation(async () => json({ workers: list, ready: [], next_pass_at: null }));
+    const draw = (pausedN) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running: 1, paused: pausedN } }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(draw(0));
+    const live = (await screen.findByText(/^last activity/)).parentElement;
+    const key = screen.getByText('DS-676');
+    const mark = () => tileOf('DS-676').firstElementChild.firstElementChild.className.split(' ').filter((c) => /^(w|shrink)-/.test(c));
+    const wide = mark();
+    list = [paused('DS-676')];
+    await act(async () => { rerender(draw(1)); });
+    await vi.waitFor(() => expect(tileOf('DS-676').hasAttribute('data-paused')).toBe(true));
+    expect([live.isConnected, key.isConnected, mark()]).toEqual([false, true, wide]);
+    const box = tileOf('DS-676').querySelector('[data-tlog]');
+    const note = () => box.querySelector('[data-pause-note]');
+    // Two 18 px lines are held above a note of at most two: four lines in all, as a live tile has.
+    expect([box.style.minHeight, note().style.marginTop, note().className.includes('line-clamp-2'), note().title]).toEqual(['90px', '36px', true, note().textContent]);
+    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT.slice(0, 1) });
+    expect([box.children.length, note().style.marginTop]).toEqual([2, '18px']);
+    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
+    expect([box.children.length, note().style.marginTop]).toEqual([3, '0px']);
+  });
+
   it('AC2: a reset on another day shows its weekday, and a limit with no reset time or a window Desk can\'t name says so', async () => {
     grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 10, 29, 21, 0).toISOString() }), paused('DS-677', { type: 'unknown', resets_at: null })], ready: [], next_pass_at: null });
     await screen.findByText('DS-677');
@@ -253,6 +304,18 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     expect(header()).toBe('1 running · 2 paused · machine cap 30 · 22.2 GiB free');
     await act(async () => { rerender(draw({ running: 27, paused: 0, cap: 30, room: 3, avail_gib: 22.2 })); });
     expect(header()).toBe('27 running · machine cap 30 · 22.2 GiB free');
+  });
+
+  it('DS-1851 AC1: the header keeps its figures on one line, whole in the tooltip, and the read stamp holds no room from them while empty', async () => {
+    grid({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
+    await screen.findByText('DS-676');
+    const line = document.querySelector('[data-header-line]');
+    // jsdom does no layout, so the rules are read as written: the line starts at the title and is cut, never wrapped.
+    expect(line.previousElementSibling.tagName).toBe('H1');
+    expect(line.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'flex-1', 'truncate']));
+    expect(line.title).toBe(line.textContent);
+    expect(line.nextElementSibling.className).toBe('desk-resource-stamp w-auto! max-w-none!');
+    expect(line.nextElementSibling.textContent).toBe('');
   });
 
   it('AC4: Stop… and Open work on a paused card as they do on a live one', async () => {
