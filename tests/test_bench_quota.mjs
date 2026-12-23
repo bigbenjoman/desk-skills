@@ -450,7 +450,7 @@ t("DS-1855 AC1 its retained check lets the start through", subscriptionFullWhy(s
 const { walkChain } = await import("../desk/bin/pass/limit-chain.mjs");
 const chainSubs = { go: [subA], logins: [{ tool: "codex", name: "cx", dir: "/cx", rule: "default" }] };
 const walkGo = (gate) => walkChain({ fallback: { order: ["go", "codex"] }, subs: chainSubs,
-  goGate: async () => gate, codexState: () => ({ unusable: null, until: null }), now });
+  endpointGate: async () => gate, codexState: () => ({ unusable: null, until: null }), now });
 t("DS-1855 AC1 the fallback selects Go", (await walkGo(openGate)).pick?.vendor, "go");
 const fullCheck = { state: "accepted", usage: { seven_day: { used: 100, limited: true, resetsAt: Math.ceil(now / 1000) + 3600 } } };
 const fullGate = await G.goStartGate(subA, { ...gateOpts, check: async () => fullCheck });
