@@ -211,7 +211,7 @@ import { recordCalls } from './usage-ledger.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 import { dailyDone as graduationDone } from './graduation.mjs';
 import { appendDecisions, decisionEntry } from './decisions.mjs';
-import { appendTick, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
+import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, unchangedTick } from './supervisor-ticks.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // A filing run is due, or a filed ticket's admit refused only for now is due again.
@@ -714,10 +714,22 @@ let tickHeld = null;
 // installed interval on, so a long --interval never reads as a supervisor gone quiet between ticks. A
 // tick that crashes in the batch records nothing. A batch an archive moved away, or with no queue, gets none.
 const tickEveryMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
-function recordTick(state, record, wake = {}, batch = E.batchName() || null) {
+// The exit files the round under way has read, and the state folder this tick takes a push's lines from
+// (interval sets both).
+let roundRead = new Set();
+let pushState = null;
+// Appends a tick record (supervisor-ticks.mjs) for batch `state`. Beside the times in `wake`, every record
+// counts what already waits to bring the next look forward: a push's lines, and a worker's exit, due
+// WAKE_GAP_MS after the last round started. An exit this round has read is deleted as the round ends, so
+// it is no wake, except with `kept`: a round whose pass a held lock stopped deletes none.
+function recordTick(state, record, { kept = false, ...wake } = {}, batch = E.batchName() || null) {
   try {
     const now = Date.now();
-    appendTick(state, { now, repo: E.repoSlug(), batch, ...record, ...nextWake({ now, everyMs: tickEveryMs(), ...wake }) });
+    const waiting = exitFiles(exitsDir()).some((f) => kept || !roundRead.has(f.file));
+    appendTick(state, { now, repo: E.repoSlug(), batch, ...record, ...nextWake({
+      now, everyMs: tickEveryMs(), exitAt: waiting ? Math.max(now, wakeAt('round') + WAKE_GAP_MS) : null,
+      intake: pushWaiting(pushState ?? E.stateDir()), ...wake,
+    }) });
   } catch { /* evidence is advisory */ }
 }
 const ticked = (b, held = null, step = {}) => {
@@ -801,7 +813,7 @@ const COUNT_SLACK_MS = 5000;
 const countDueMs = () => tickEveryMs() - COUNT_SLACK_MS;
 
 // The repo's tick lock: one tick at a time runs rounds for exits. -> whether this process holds it.
-const TICK_LOCK_WAIT_MS = 30 * 60 * 1000;
+const TICK_LOCK_WAIT_MS = Number(process.env.DESK_TICK_LOCK_WAIT_MS) || 30 * 60 * 1000;
 // With `wait` it waits for the lock, unless another tick already does: that one takes the lock before it
 // reads the exits, so it passes this one's too. It lets go of its place only once it holds the lock, so
 // an exit landing after that read finds the place free.
@@ -870,6 +882,7 @@ function interval() {
   // a long round never lets it lapse while work remains.
   // Pinned once: a round enters each batch in turn, which would read as a pin to the next round.
   const named = batchPinned();
+  pushState = E.stateDir();
   try { keepAwake(tickBatches(named)); } catch { /* the round's own renewal tries again */ }
   noteTickLock();
   const exits = exitsDir();
@@ -878,9 +891,11 @@ function interval() {
   // one may have left batches to this timer. A pinned tick passes its one batch whatever woke it, so it
   // is never owed one.
   const fullOwed = () => !named && fullDue();
-  const recordSkipped = (record, wake = {}) => {
+  // A record for each batch of a tick that runs no round. A batch passed while the tick waited for the tick
+  // lock (sideRound) had its look then, so it gets one only with `tried`.
+  const recordSkipped = (record, { tried = false } = {}) => {
     for (const b of tickBatches(named)) {
-      if (!sideTried.has(b.state) && (existsSync(b.queue) || existsSync(b.state))) recordTick(b.state, record, wake, b.name || null);
+      if ((tried || !sideTried.has(b.state)) && (existsSync(b.queue) || existsSync(b.state))) recordTick(b.state, record, {}, b.name || null);
     }
   };
   // A push's lines waiting mean intake push started this tick, which runs whenever it lands.
@@ -892,10 +907,7 @@ function interval() {
   const held = takeTickLock(woken);
   if (woken && !held) {
     const lock = readTickLock(E.repoStateOf(E.stateDir()));
-    recordSkipped(lockOutcome(tickLock(), lock?.pid), {
-      exitAt: exitFiles(exits).length ? Math.max(Date.now(), wakeAt('round') + WAKE_GAP_MS) : null,
-      intake: pushWaiting(E.stateDir()),
-    });
+    recordSkipped(lockOutcome(tickLock(), lock?.pid), { tried: true });
     return;
   }
   try {
@@ -911,16 +923,16 @@ function interval() {
       // consumes only the exits it read here: one renamed in later keeps its earlier mtime, and its batch
       // may not have been passed, so it gets the next round.
       const seen = exitFiles(exits);
+      roundRead = new Set(seen.map((f) => f.file));
       const keys = (woken || round > 1) && !named && !fullDue(start) ? exitKeys(seen) : null;
       if (!keys && !named) noteWake('full', start);
       const workerExits = (woken || round > 1) ? seen.filter((f) => !isOffer(f)) : [];
       const exited = workerExits.length ? [...exitKeys(workerExits)].sort() : null;
       const offered = (woken || round > 1) ? [...exitKeys(seen.filter(isOffer))].sort() : [];
       if (!intervalRound(named, keys, exited, offered)) return;
-      const read = new Set(seen.map((f) => f.file));
       const left = exitFiles(exits);
-      consumeExits(left.filter((f) => read.has(f.file)));
-      if (round >= WAKE_ROUNDS || left.every((f) => read.has(f.file))) return;
+      consumeExits(left.filter((f) => roundRead.has(f.file)));
+      if (round >= WAKE_ROUNDS || left.every((f) => roundRead.has(f.file))) return;
       sleep(start + WAKE_GAP_MS - Date.now());
     }
   } finally {
@@ -985,12 +997,7 @@ function startDriver(batches) {
 const ROUNDS_KEEP = 500;
 const ROUND_SLOW_MS = Number(process.env.DESK_ROUND_SLOW_MS) || 30 * 1000;
 function noteRound(standing, round) {
-  const file = repoFile('supervisor.rounds.jsonl');
-  try {
-    appendFileSync(file, `${JSON.stringify(round)}\n`);
-    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
-    if (lines.length > ROUNDS_KEEP * 1.2) writeTextAtomic(file, `${lines.slice(-ROUNDS_KEEP).join('\n')}\n`);
-  } catch { /* the round's lines below still say what was slow */ }
+  try { appendTrimmed(repoFile('supervisor.rounds.jsonl'), round, ROUNDS_KEEP); } catch { /* the round's lines below still say what was slow */ }
   const slow = Object.entries(round.steps).filter(([, ms]) => ms > ROUND_SLOW_MS);
   if (!slow.length) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)(slow.map(([step, ms]) => `== ${stamp()} round: ${step} took ${(ms / 1000).toFixed(1)}s before the batch passes`)); } catch { /* nowhere to say it */ }
@@ -1457,8 +1464,9 @@ function batchInterval(intake) {
       .map((t) => t.park.clears_when.at).filter((at) => Date.parse(at) > Date.now()).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     const recheckAt = Math.min(unchanged ? idleAt + IDLE_RECHECK_MS : Infinity,
       all.some(waitingOnRun) || all.some(bareHold) ? idleAt + RUN_RECHECK_MS : Infinity);
-    if (unchanged) {
-      log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${s.unchanged.at}; a pass runs on a change, or by ${new Date(Math.min(idleAt + IDLE_RECHECK_MS, Date.parse(s.unchanged.next ?? '') || Infinity)).toISOString()}`]);
+    const skipped = unchanged ? unchangedTick(s.unchanged.at, recheckAt, retryAt) : null;
+    if (skipped) {
+      log([`== ${stamp()} skipped as unchanged: nothing could start, no worker runs and nothing changed since the pass at ${skipped.pass_at}; a pass runs on a change, or by ${skipped.pass_by}`]);
       // Its pass would have asked for the driver where PRs wait to merge and none runs.
       if (!driverHolder(state) && E.mergeGrant(q).by && (toMerge(q).length || ticketlessToMerge(q).length)) driverWanted = true;
     }
@@ -1468,14 +1476,10 @@ function batchInterval(intake) {
     idleUnshown(state, s, log);
     idleBeat(state, q);
     idleCheckin(state, s, log, stamp);
-    recordTick(state, unchanged ? unchangedTick(s.unchanged.at, recheckAt, retryAt)
-      : { outcome: 'idle' }, { retryAt, parkAt, passBy: recheckAt });
+    recordTick(state, skipped ?? { outcome: 'idle' }, { retryAt, parkAt, passBy: recheckAt });
     return;
   }
-  const holder = takeLock(state, (file, pid) => recordTick(state, lockOutcome(file, pid), {
-    exitAt: exitFiles(exitsDir()).length ? Math.max(Date.now(), wakeAt('round') + WAKE_GAP_MS) : null,
-    intake: pushWaiting(state),
-  }));
+  const holder = takeLock(state, (file, pid) => recordTick(state, lockOutcome(file, pid), { kept: true }));
   if (holder) { tickHeld = { by: 'lock', pid: holder }; log([`== ${stamp()} skipped: a pass is still running (pid ${holder})`, ...intake]); return 'skipped'; }
   try {
     if (!configRefused(state, s, log, intake)) {
@@ -1840,6 +1844,8 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
     const why = r.error?.code === 'ETIMEDOUT' ? `timed out after ${PASS_TIMEOUT_MS / 60000} minutes` : `exited ${r.status ?? r.signal} without a verdict`;
     v = { status: 'error', code: r.status, message: `pass.mjs ${why}: ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-5).join(' / ')}` };
   }
+  // Another run took the orchestrator lock after takeLock looked, so the pass refused and says who holds it.
+  if (v.held) recordTick(state, v.held);
   const out = [`== ${stamp()} pass: exit ${r.status ?? r.signal} (${v.status}); approvals passed on: ${given.join(', ') || 'none'}`, ...intake, String(v.message ?? '').trimEnd()];
 
   let qAfter = q;

@@ -35,7 +35,7 @@ export const intakeQuery = () => 'project = ACME';
 export const prOpen = () => true;
 export const handedByIntake = () => [];
 export const takePushed = () => [];
-export const pushWaiting = () => false;
+export const pushWaiting = (state) => existsSync(\`\${state}/intake.pushed\`);
 export const coveredAnswers = () => [];
 export const coveredDrops = () => [];
 if (process.argv[2] === 'run') {
@@ -334,6 +334,19 @@ check "and the batch it passed reads as ticked, its lock and the waiting tick's 
 late "$XS"; sleep 30 & SIDE=$!; printf '{"pid":%s,"since":"x"}\n' "$SIDE" > "$SS/supervisor.tick.wait"; waiting
 check "one waiting tick at a time passes overdue batches" '[ ! -s "$T/pass.batches" ]'
 kill "$SIDE" 2>/dev/null; wait "$SIDE" 2>/dev/null; rm -f "$SS/supervisor.tick.wait" "$SS/supervisor.tick.lock"
+# A waiting tick that gives up on the tick lock says so for every batch, the one it passed meanwhile too.
+sleep 30 & HOLDER=$!
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$SS/supervisor.tick.lock"
+gave_up(){ [ "$(tick_record "$1" outcome)" = lock_held ] && [ "$(tick_record "$1" pid)" = "$HOLDER" ] && [ "$(tick_record "$1" wake_cause)" = exit ]; }
+late "$XS"; exit_at A.9; : > "$T/pass.batches"
+out=$(DESK_WAKE_GAP_MS=0 DESK_TICK_LOCK_WAIT_MS=1500 mtick)
+check "DS-1828 AC2: giving up on the tick lock records its holder for each batch, one passed while waiting included" '[ "$(cat "$T/pass.batches")" = "X-1 feat/x" ] && gave_up "$SS" && gave_up "$XS"'
+rm -f "$SS/supervisor.tick.lock" "$SS/exits/A.9.json"
+# A feature batch's record sees a push waiting in the standing batch's folder, where the tick takes it.
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$XS/supervisor.lock"; : > "$SS/intake.pushed"
+out=$(mtick)
+check "DS-1828 AC5: a push waiting for the repo is the next wake of a feature batch's record" '[ "$(tick_record "$XS" outcome)" = lock_held ] && [ "$(tick_record "$XS" wake_cause)" = intake ]'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$XS/supervisor.lock" "$SS/intake.pushed"
 # A tick lock a live process has held for hours while the standing batch went unticked: a tick says so in
 # the standing batch's log, naming the lock file, its holder and how long. Held seconds, it says nothing.
 # The lock carries no `since`, so its age is its mtime: a `since` that old would read as a pid the holder

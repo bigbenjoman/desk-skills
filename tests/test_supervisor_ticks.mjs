@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { appendTick, killedPass, lockOutcome, nextWake, ticksPath, unchangedTick } from '../desk/bin/supervisor-ticks.mjs';
+import { appendTick, appendTrimmed, killedPass, lockOutcome, nextWake, ticksPath, unchangedTick } from '../desk/bin/supervisor-ticks.mjs';
 import { scratch } from './scratch.mjs';
 
 const state = scratch('supervisor-ticks-');
@@ -64,4 +64,7 @@ writeFileSync(ticksPath(state), rows().map(JSON.stringify).join('\n').concat('\n
 append(skipped);
 assert.equal(rows().length, 500);
 assert.equal(rows().at(-1).outcome, 'skipped_unchanged');
+const journal = join(state, 'journal.jsonl');
+for (let n = 1; n <= 13; n += 1) appendTrimmed(journal, { n }, 10);
+assert.deepEqual(readFileSync(journal, 'utf8').trim().split('\n').map((l) => JSON.parse(l).n), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
 console.log('ok supervisor tick records (AC1–AC5, retention)');

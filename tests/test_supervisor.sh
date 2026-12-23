@@ -327,6 +327,17 @@ beat; out=$(tick)
 check "DS-736 and not again while it stands" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ]'
 rm -rf "$NDIR" "$HOME/Library/Application Support/Desk"
 
+# ---- DS-1828: a pass refused on the lock another took after the tick looked, and the exits it leaves ----
+verdict '{"status":"error","code":2,"message":"another orchestrator holds the lock","held":{"outcome":"pass_running","lock":"orchestrator.lock","pid":4242,"age_ms":7000}}'
+TICKS="$T/state/supervisor.ticks.jsonl"; rm -f "$WAKE" "$TICKS"; old A.30.json
+out=$(DESK_WAKE_GAP_MS=0 tick)
+check "DS-1828 AC3: a pass that refused on the lock is recorded with the running pass's pid and age" '[ "$(tick_record "$T/state" outcome)" = pass_running ] && [ "$(tick_record "$T/state" pid)" = 4242 ] && [ "$(tick_record "$T/state" age_ms)" = 7000 ]'
+check "DS-1828 AC5: an exit the round has read is no wake" '[ "$(count "$TICKS")" = 1 ] && [ "$(tick_record "$T/state" wake_cause)" = timer ]'
+rm -f "$WAKE" "$TICKS"; old A.31.json; touch "$T/exit.during"
+out=$(DESK_WAKE_GAP_MS=0 tick)
+check "DS-1828 AC5: an exit landing during the round is its record's next wake, and not the next round's" '[ "$(jq -r .wake_cause "$TICKS" | tr "\n" " ")" = "exit timer " ]'
+rm -f "$WAKE" "$COUNTED" "$TICKS"
+
 # ---- AC8: only the approvals recorded with the batch are passed on -----------------------------
 config ask yes; verdict "$NOTHING"; : > "$T/pass.calls"
 out=$(AUTOPILOT_USER_APPROVED=1 tick)

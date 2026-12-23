@@ -42,15 +42,18 @@ export function killedPass(result, startedAt, now = Date.now()) {
   return { outcome: 'pass_killed', pass_at: startedAt, pid: result.pid ?? null, age_ms: Math.max(0, now - Date.parse(startedAt)) };
 }
 
+// Appends `record` to JSONL journal `file`, and keeps the newest `keep` once it holds a fifth more than that.
+export function appendTrimmed(file, record, keep) {
+  appendFileSync(file, `${JSON.stringify(record)}\n`);
+  const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  if (lines.length > keep * 1.2) writeTextAtomic(file, `${lines.slice(-keep).join('\n')}\n`);
+}
+
 // A waiting tick can write alongside the round holding the tick lock. Serialize the append and
 // occasional trim on the journal's own lock, independent of the locks reported in its lines.
 export function appendTick(state, { now, repo, batch = null, ...record }) {
   const file = ticksPath(state);
   try {
-    withDirLock(`${file}.lock`, () => {
-      appendFileSync(file, `${JSON.stringify({ at: iso(now), repo, batch, ...record })}\n`);
-      const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
-      if (lines.length > KEEP * 1.2) writeTextAtomic(file, `${lines.slice(-KEEP).join('\n')}\n`);
-    });
+    withDirLock(`${file}.lock`, () => appendTrimmed(file, { at: iso(now), repo, batch, ...record }, KEEP));
   } catch { /* advisory, like supervisor.rounds.jsonl */ }
 }
