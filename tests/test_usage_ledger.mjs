@@ -174,7 +174,7 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
 }
 
-// ---- DS-1912: a Codex run's line comes from its usage event, whichever way it ended ------------------------
+// ---- a Codex run's line comes from its usage event, whichever way it ended ---------------------------------
 {
   const b = batch({ 'DS-6': { key: 'DS-6', lane: 'A', state: 'done' } });
   const used = (input) => ({ type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: { input, output: 5, cache_read: 20, cache_write: 0 }, usd: 0.5, why: null });

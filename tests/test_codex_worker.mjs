@@ -312,7 +312,7 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   git(wt, 'checkout', '--', 'src.txt');
 }
 
-// DS-1912: what a run used, from Codex's own session log to its ledger line.
+// What a run used, from Codex's own session log to its ledger line.
 {
   const count = (input, cached, output, last) => ({ total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, last_token_usage: { input_tokens: last } });
   const lineOf = (out, session) => {
