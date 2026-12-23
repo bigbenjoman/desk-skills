@@ -129,6 +129,19 @@ const fakeWriter = ({ direct = false, refuse = null } = {}) => {
   ctx.heldBy('ABC-4', null);
   t('DS-1751 AC1 a start waiting for the hold set on purpose is among the tickets it refused, and only that one', j(ctx.loginHeldRec()), j({ why: ctx.loginHeld, tickets: ['ABC-2'] }));
 }
+// DS-1855: what the why-idle line reads of the login step.
+{
+  const ctx = passCtx({ env: {}, state: '/nowhere', writer: () => fakeWriter(), run: () => null, flushLines: () => [] });
+  ctx.loginHeld = 'o/r: resumes wait for #4 Go, which is at its limit';
+  ctx.heldBy('ABC-1', ctx.loginHeld);
+  t('DS-1855 AC3 a pass with a login to start on gives the why-idle line no login reason', ctx.idleLogin(), null);
+  ctx.noLoginWhy = 'o/r: signed out of work';
+  ctx.loginRefused.push('ABC-2');
+  t('DS-1855 AC3 an accidental no-login names the tickets it stopped, not those waiting for the hold', j(ctx.idleLogin()), j({ why: 'o/r: signed out of work', keys: ['ABC-2'], stopped: false }));
+  ctx.noLoginWhy = ctx.loginHeld;
+  ctx.limitStop = true;
+  t('DS-1855 AC3 a start refused at a vendor\'s limit names that hold, each ticket it stopped, and that the loop ended there', j(ctx.idleLogin()), j({ why: ctx.loginHeld, keys: ['ABC-2', 'ABC-1'], stopped: true }));
+}
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall passed');
 process.exit(fails ? 1 : 0);
