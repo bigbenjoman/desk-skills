@@ -1,6 +1,6 @@
 // suite: pass-pr-reads (the real pass.mjs's GitHub reads in a supervisor tick)
 // layer: L3
-// covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs
+// covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs
 // AC4: a pass the supervisor starts, its queue holding N tickets with open PRs (one a draft),
 // against a fake gh that logs every call, with the tick's batched read (pr-status-batch.mjs) named in
 // DESK_PR_TICK, makes no per-PR `gh pr view` and no `gh pr list`: every PR's status, and the draft's
@@ -50,6 +50,21 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const v = JSON.parse(fs.readFileSync(f, 'utf8'));
   const want = a[a.indexOf('--json') + 1].split(',');
   console.log(JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
+} else if (a[0] === 'api' && String(a[1]).startsWith('repos/acme/widgets/pulls?')) {
+  // The newest-updated PRs, as REST gives them, and a 304 to the ETag of the same answer.
+  const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => [f.split('.')[0], JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8'))]);
+  const body = JSON.stringify(all.map(([n, v]) => ({ number: Number(n), state: v.state === 'OPEN' ? 'open' : 'closed', title: 'PR ' + n, html_url: v.url, body: v.body, created_at: v.createdAt, updated_at: v.updatedAt,
+    merged_at: v.mergedAt, user: { login: 'me', type: 'User' }, head: { ref: v.headRefName, sha: v.headRefOid, repo: { full_name: 'acme/widgets' } }, base: { ref: v.baseRefName, repo: { full_name: 'acme/widgets' } } }))
+    .sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1)));
+  const etag = '"' + require('crypto').createHash('sha256').update(body).digest('hex') + '"';
+  if (a.includes('If-None-Match: ' + etag)) { process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nEtag: ' + etag + '\\r\\n\\r\\n'); process.exit(1); }
+  process.stdout.write('HTTP/2.0 200 OK\\r\\nEtag: ' + etag + '\\r\\n\\r\\n' + body);
+} else if (a[1] === 'graphql' && a.some((x) => x.includes('pullRequest(number: '))) {
+  // The tick's batched query, as a pass makes it for the PRs its tick lacks.
+  const asked = [...a.join(' ').matchAll(/pr(\\d+): pullRequest/g)].map((m) => m[1]);
+  const node = (n) => { const f = ${JSON.stringify(views)} + '/' + n + '.json'; if (!fs.existsSync(f)) return null; const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+    return { ...v, author: { __typename: 'User', login: 'me' }, reviews: { totalCount: 0, nodes: [] }, comments: { totalCount: 0, nodes: [] }, commits: { nodes: [{ commit: { oid: v.headRefOid, statusCheckRollup: null } }] } }; };
+  console.log(JSON.stringify({ data: { rateLimit: { cost: 1 }, repository: Object.fromEntries(asked.map((n) => ['pr' + n, node(n)])) } }));
 } else if (a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads'))) {
   console.log(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: 'h' + (a.find((x) => x.startsWith('n=')) || '').slice(2), reviewDecision: '', author: { login: 'me' },
     reviews: { nodes: [] }, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }));
@@ -83,8 +98,9 @@ writeFileSync(join(state, 'eta-history.jsonl'), '');
 const q = join(state, 'queue.json');
 writeFileSync(q, JSON.stringify({ version: 1, batch: 'batch', tickets: Object.fromEntries(PRS.map((pr, i) => [`A-${i + 1}`, { key: `A-${i + 1}`, state: 'done', branch: `b${pr}`, result: { pr } }])) }));
 const log = join(state, 'gh.log');
+const main = { state, q, log };
 // One pass in a fresh tick: the gh calls it made.
-const pass = () => {
+const pass = ({ state, q, log } = main) => {
   tick();
   writeFileSync(log, '');
   const r = spawnSync(process.execPath, [join(BIN, 'pass.mjs'), '--json'], { encoding: 'utf8', cwd: repo, timeout: 120000,
@@ -111,6 +127,37 @@ t('AC4 it read the draft from the tick: the undraft step decided on it and recor
 t('its only GraphQL reads are the 3 ready PRs\' review threads, none kept yet', kinds(first.calls).filter((k) => k.startsWith('graphql')), ['graphql n=11', 'graphql n=13', 'graphql n=14']);
 const second = pass();
 t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.ended, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [true, []]);
+
+// DS-1915: tickets that wait on PRs the tick does not hold, each a read every pass while it waits: a park
+// on another's open PR, a park whose branch has no PR, and a cloud session with no PR yet.
+{
+  const st = join(W, 'waiting');
+  mkdirSync(join(st, 'logs'), { recursive: true });
+  mkdirSync(join(st, 'locks'), { recursive: true });
+  writeFileSync(join(st, 'eta-history.jsonl'), '');
+  const now = iso(Date.now());
+  const parked = (key, branch, cond) => ({ key, state: 'parked', branch, park: { question: 'waits on a PR', since: now, clears_when: cond } });
+  const waiting = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log') };
+  writeFileSync(join(views, '50.json'), JSON.stringify(view(50)));
+  writeFileSync(waiting.q, JSON.stringify({ version: 1, batch: 'waiting', tickets: {
+    'W-1': { key: 'W-1', state: 'done', branch: 'b11', result: { pr: 11 } },
+    'W-2': parked('W-2', 'b60', { kind: 'pr-merged', pr: 50 }),
+    'W-3': parked('W-3', 'b61', { kind: 'pr-merged', pr: 50 }),
+    'W-4': { key: 'W-4', state: 'running', location: 'cloud', branch: 'b70', spawned_at: now, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', started: now } },
+  } }));
+  const reads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l) || (l.startsWith('api graphql') && l.includes('pullRequest(number: ')));
+  const one = pass(waiting);
+  t('DS-1915 AC2 a first pass reads the open PR list once, for every step that needs it', [one.ended, one.calls.filter((l) => /^pr list .*--state open --limit/.test(l)).length], [true, 1]);
+  const lists = reads(one).filter((l) => l.startsWith('pr list'));
+  t('DS-1915 and no list twice', new Set(lists).size, lists.length);
+  const two = pass(waiting);
+  t('DS-1915 AC1 the next pass, no PR changed, makes no gh pr view, no gh pr list and no batched read', [two.ended, reads(two)], [true, []]);
+  t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
+  writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
+  const three = pass(waiting);
+  t('DS-1915 once the PR they wait on merges, the pass reads it and clears both parks',
+    [reads(three).length > 0, ['W-2', 'W-3'].map((k) => JSON.parse(readFileSync(waiting.q, 'utf8')).tickets[k].state === 'parked')], [true, [false, false]]);
+}
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

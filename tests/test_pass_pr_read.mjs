@@ -86,6 +86,29 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
     [null, null, null, null]);
 }
 
+// A PR the tick lacks is read into it, with the others dropped, in one query.
+{
+  const { PrTick, tickable } = await import('../desk/bin/pass/pr-read.mjs');
+  const asked = [];
+  const read = (numbers) => { asked.push(numbers); return { views: Object.fromEntries(numbers.filter((n) => n !== 99).map((n) => [n, { state: 'OPEN', n }])) }; };
+  const views = () => new Map([[1, { state: 'OPEN' }], [2, { state: 'OPEN' }], [3, { state: 'OPEN' }]]);
+  let tick = new PrTick(views(), read);
+  t('a PR it holds asks nothing', [tick.topUp([1]), asked.length], [true, 0]);
+  tick.delete(1);
+  tick.delete(2);
+  t('one it lacks is read with every other dropped so far', [tick.topUp([7]), asked, [...tick.keys()].sort()], [true, [[7, 1, 2]], [1, 2, 3, 7]]);
+  t('one the query did not give is asked for once, then read live', [tick.topUp([99]), tick.topUp([99]), asked.length], [false, false, 2]);
+  tick.clear();
+  t('a cleared tick is read again whole', [tick.topUp([3]), asked.at(-1).length, tick.size], [true, 4, 4]);
+  t('a query that throws leaves each PR to its live read', new PrTick(views(), () => { throw new Error('x'); }).topUp([7]), false);
+  t('a pass with no tick asks nothing', new PrTick(new Map()).topUp([7]), false);
+  tick = new PrTick(views(), read);
+  s = setup(undefined);
+  t('a finished PR is read after its worker\'s push by that query, not one by one', [prView(3, { ...s.o, tick, finished: 0 })?.v, s.calls.length], [{ state: 'OPEN', n: 3 }, 0]);
+  const ask = (fields, repo = 'o/r') => tickable('o/r', 'gh', ['pr', 'view', '5', '--repo', repo, '--json', fields]);
+  t('only a view of fields the batched read gives is one it can answer', [ask('state,statusCheckRollup'), ask('state,title'), ask('body'), ask('commits'), ask('state', 'o/x')], [5, null, null, null, null]);
+}
+
 // The tick's reads outlive the pass's own writes that cannot change them.
 {
   const tick = () => new Map([[12, { state: 'OPEN' }], [13, { state: 'OPEN' }]]);
@@ -95,8 +118,20 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
   t('a push drops every PR', b.size, 0);
   const c = tick(); dropWritten(c, 'gh', ['pr', 'merge', '12', '--repo', 'acme/w']);
   t('a merge drops every PR', c.size, 0);
+  const run = (id) => [{ detailsUrl: `https://github.com/acme/w/actions/runs/${id}/job/1` }];
+  const branched = () => new Map([[12, { headRefName: 'x', baseRefName: 'main', statusCheckRollup: run(7) }], [13, { headRefName: 'y', baseRefName: 'x' }], [14, { headRefName: 'z', baseRefName: 'main' }]]);
+  const left = (cmd, args) => { const m = branched(); dropWritten(m, cmd, args); return [...m.keys()]; };
+  t('a push of a branch drops the PR from it and those into it', left('git', ['-C', '/r', '-c', 'core.hooksPath=/x', 'push', '--no-verify', 'origin', 'abc:refs/heads/x']), [14]);
+  t('a push that names no branch, or two, drops every PR', [left('git', ['push']), left('git', ['push', 'origin', 'x', 'y'])], [[], []]);
+  t('a PR created drops none', left('gh', ['pr', 'create', '--head', 'x']), [12, 13, 14]);
+  t('a rerun drops the PR whose checks its run holds, or every PR where none does', [left('gh', ['run', 'rerun', '7', '--failed']), left('gh', ['run', 'rerun', '8'])], [[13, 14], []]);
   let cleared = 0;
   const clear = () => { cleared += 1; };
+  const alls = [];
+  afterSync({ ok: true, pushed: true }, (all) => alls.push(all));
+  afterSync({ ok: false, reason: 'conflict' }, (all) => alls.push(all));
+  afterSync({ ok: true, pushed: true, recreated: { at: 'a' } }, (all) => alls.push(all));
+  t('a sync that pushed moved its base\'s PRs alone; one that failed or recreated the base may have moved any', alls, [false, true, true]);
   const r = afterSync({ ok: true, merged: 0, pushed: false, retried: false }, clear);
   t('a base sync that pushed nothing keeps the reads, and its result is given back', [cleared, r.ok], [0, true]);
   afterSync({ ok: true, merged: 2, pushed: true }, clear);

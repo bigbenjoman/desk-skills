@@ -126,6 +126,34 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
     [1, 0, [[50, `no answer in ${B.QUERY_TIMEOUT_MS / 1000}s`]]]);
 }
 
+// ---- a PR whose lists run past one page has the rest read in the tick, so no pass reads it live --------
+{
+  const node = gql(spec(21, { reviews: [['zed', 'COMMENTED', 'h21']] }));
+  const contexts = (nodes, pageInfo) => ({ nodes: [{ commit: { oid: 'h21', committedDate: iso(NOW), statusCheckRollup: { contexts: { pageInfo, nodes } } } }] });
+  node.reviews = { ...node.reviews, totalCount: 3, pageInfo: { startCursor: 'R2' } };
+  node.commits = contexts([{ __typename: 'StatusContext', context: 'one', state: 'SUCCESS' }], { hasNextPage: true, endCursor: 'C1' });
+  const review = (id) => ({ id, author: { login: 'ann' }, state: 'COMMENTED', commit: { oid: 'h21' } });
+  const pages = [
+    { headRefOid: 'h21', reviews: { totalCount: 3, pageInfo: { startCursor: 'R1' }, nodes: [review('second')] }, commits: contexts([{ __typename: 'StatusContext', context: 'two', state: 'SUCCESS' }], { hasNextPage: false }) },
+    { headRefOid: 'h21', reviews: { totalCount: 3, pageInfo: { startCursor: 'R0' }, nodes: [review('first')] } },
+  ];
+  const read = (answers) => {
+    const asked = [];
+    const r = B.readStatuses({ repo: REPO, numbers: [21, 22], run: (args) => {
+      asked.push(args[3]);
+      const at = asked.length - 1;
+      return { status: 0, stdout: JSON.stringify({ data: { rateLimit: { cost: 1 }, repository: at === 0 ? { pr21: node, pr22: gql(spec(22)) } : { pr21: answers[at - 1] } } }) };
+    } });
+    return { r, asked };
+  };
+  const { r, asked } = read(pages);
+  t('its reviews, oldest first, and its checks are whole', [r.views[21].reviews.map((x) => x.id), r.views[21].statusCheckRollup.map((c) => c.context)], [['first', 'second', 'R21-0'], ['one', 'two']]);
+  t('each further query is for that PR, from the page before', [asked.length, /pr22/.test(asked[1]), /before: "R2"/.test(asked[1]), /after: "C1"/.test(asked[1]), /before: "R1"/.test(asked[2]), /contexts/.test(asked[2])], [3, false, true, true, true, false]);
+  t('and is counted', r.queries.map((q) => q.prs), [[21, 22], [21], [21]]);
+  t('a head that moved between pages, or a page not read, leaves the PR to a live read, the others kept',
+    [Object.keys(read([{ ...pages[0], headRefOid: 'moved' }]).r.views), Object.keys(read([null]).r.views)], [['22'], ['22']]);
+}
+
 // ---- AC4: the batched read gives the same status, and the same pass decisions, as readPrStatus's read ----
 {
   const at = new Date(NOW);

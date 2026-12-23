@@ -18,19 +18,68 @@ import { logWrittenAt } from '../desk-q-audit.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { DEGRADED_MS, degradedRun, prRead, viewOf } from '../mirror/reads.mjs';
 import { asksPast, readRequest, slugOf, storedPr } from '../mirror/store.mjs';
-import { FRESH_PR_FIELDS, prViewOf, prWritten } from '../pr-reads.mjs';
+import { VIEW_FIELDS } from '../pr-status-batch.mjs';
+import { FRESH_PR_FIELDS, prViewOf, prWritten, pushedBranch } from '../pr-reads.mjs';
 
+// The supervisor tick's reads as a pass holds them: a Map of PR number to view, which `topUp(numbers)`
+// adds to. A PR the tick lacks (opened since it, or dropped by the pass's own write) is read by `read`
+// (pr-status-batch.mjs readStatuses, giving { views }) in one query with every other PR dropped so far, in
+// place of a `gh pr view` for each step that reads one. `read` null adds none: the pass reads live. A
+// number that query did not give is not asked for again, and is read live.
+export class PrTick extends Map {
+  constructor(views, read = null) {
+    super();
+    this.dropped = new Set();
+    this.unread = new Set();
+    this.read = read;
+    for (const [n, v] of views) this.set(n, v);
+  }
+  delete(n) { if (this.has(n)) this.dropped.add(n); return super.delete(n); }
+  clear() { for (const n of this.keys()) this.dropped.add(n); super.clear(); }
+  // Whether every one of `numbers` is held after it.
+  topUp(numbers) {
+    const want = numbers.map(Number).filter((n) => !this.has(n));
+    if (!want.length) return true;
+    if (!this.read || want.some((n) => this.unread.has(n))) return false;
+    const ask = [...new Set([...want, ...this.dropped])].filter((n) => !this.unread.has(n));
+    let views = {};
+    try { views = this.read(ask)?.views ?? {}; } catch { /* unread: each is read live */ }
+    for (const n of ask) {
+      if (views[n]) this.set(n, views[n]); else this.unread.add(n);
+      this.dropped.delete(n);
+    }
+    return want.every((n) => this.has(n));
+  }
+}
+
+// Drops from `tick` each PR a push of `branch` moves: the one from it, and those into it, whose
+// mergeability it changes. A view that names no branches may be either.
+export function dropBranch(tick, branch) {
+  for (const [n, v] of [...tick]) if (!v?.headRefName || v.headRefName === branch || v.baseRefName === branch) tick.delete(n);
+}
 // Drops from the supervisor tick's reads `tick` (pass.mjs PR_TICK) what a write `cmd args` may change:
-// only the PR a gh write names (prWritten), else every PR.
+// only the PR a gh write names (prWritten), the PRs of the branch a push names, or the PRs whose checks a
+// rerun's run holds; none for a PR created, which the tick cannot hold; else every PR.
 export function dropWritten(tick, cmd, args) {
-  const one = cmd === 'gh' ? prWritten(args) : null;
+  if (cmd === 'git') {
+    const branch = pushedBranch(args);
+    if (branch) dropBranch(tick, branch); else tick.clear();
+    return;
+  }
+  if (args[0] === 'pr' && args[1] === 'create') return;
+  if (args[0] === 'run' && args[1] === 'rerun' && /^\d+$/.test(String(args[2]))) {
+    const on = [...tick].filter(([, v]) => (v?.statusCheckRollup ?? []).some((c) => String(c?.detailsUrl ?? '').includes(`/runs/${args[2]}/`)));
+    if (on.length) { for (const [n] of on) tick.delete(n); return; }
+  }
+  const one = prWritten(args);
   if (one == null) tick.clear(); else tick.delete(one);
 }
 
-// base-sync.mjs syncBase's result `r`, after `clear()` drops the reads a push may have changed: a sync that
-// pushed nothing (`pushed: false`, the base already holding the default branch) leaves every PR as it was.
+// base-sync.mjs syncBase's result `r`, after `clear(all)` drops the reads a push may have changed: a sync that
+// pushed nothing (`pushed: false`, the base already holding the default branch) leaves every PR as it was, and
+// one that pushed moved the base's own PRs alone (`all` false). A failed or recreating one may have moved any.
 export function afterSync(r, clear) {
-  if (r?.pushed !== false || r?.recreated) clear();
+  if (r?.pushed !== false || r?.recreated) clear(r?.pushed !== true || !!r?.recreated);
   return r;
 }
 
@@ -60,6 +109,14 @@ export function tickAnswer(tick, repo, cmd, args, opts) {
   if (!v) return undefined;
   if (p.jq) return typeof v[p.jq] === 'string' ? v[p.jq] : undefined;
   return JSON.stringify(v);
+}
+// The PR of `repo` a `gh pr view` `args` reads, where the tick would answer it once it held that PR, or
+// null: every field one the batched read gives (pr-status-batch.mjs VIEW_FIELDS).
+export function tickable(repo, cmd, args) {
+  const p = cmd === 'gh' ? prViewOf(args) : null;
+  if (!p || p.fields.some((f) => NOT_FROM_TICK.has(f) || !VIEW_FIELDS.has(f))) return null;
+  const [r, n] = p.key.split('#');
+  return r.toLowerCase() === String(repo).toLowerCase() ? Number(n) : null;
 }
 // The fields the undraft step reads of a draft (pass/undraft.mjs decideUndraft's `pr-view`).
 export const UNDRAFT_FIELDS = 'headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,body,reviews,comments,statusCheckRollup';
@@ -113,9 +170,11 @@ export const finishedAt = (state, key) => logWrittenAt(state, key) ?? 0;
 // carrying the degraded mirror's env. `unread` is called where the mirror's copy is unread, so a caller
 // can tell that from a failed read. `gone` is called with the mirror's reason where its copy is GitHub
 // saying it has no such PR: a failed read, as a live one would be, never unread (a refresh would only
-// store the same answer).
+// store the same answer). A PR the tick lacks is read into it with the others it lacks (PrTick topUp)
+// before any is read live, one that `finished` included: that query is made after its worker's push.
 export function prView(n, { repo, args, tick, before, run, finished = null, unread = null, gone = null }) {
   if (finished != null) tick.delete(Number(n));
+  tick.topUp?.([Number(n)]);
   const fromTick = tick.get(Number(n));
   if (fromTick) return { v: fromTick, copied: true, live: false };
   const m = prRead(repo, n, { since: finished });

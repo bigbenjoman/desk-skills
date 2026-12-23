@@ -8,6 +8,12 @@
 // person opens and merges PRs in processes the pass never sees. The pass's own `gh pr create`, `close`,
 // `reopen` and `merge` drop the file (`wrote`), so its next read of the lists is live.
 //
+// Given the pass's change reads (`changes`, pr-changes.mjs), a list is read in full once per FULL_MS and
+// no more: a miss, a list past LIST_MS and one the pass's own write may have changed are each answered
+// by the kept list with the PRs updated since it was read put in or taken out (PATCH). A miss is the
+// usual answer before a spawn, so reading the list again for each would be a `gh pr list` or two a pass.
+// Where the changes cannot be told, it is read live as without them.
+//
 // The file, <cache dir>/pr-lists/<owner>__<name>.json, is read-cache.mjs's: `open` and `merged` each a
 // list kept for LIST_MS, and `reviews-unread` for REVIEWS_UNREAD_MS once a read with the open PRs'
 // review requests was refused for want of access while one without them was not (DS-1235): until then
@@ -20,6 +26,7 @@ import { memo } from '../base-reads.mjs';
 import { MERGED_WINDOW } from '../desk-q-eta.mjs';
 
 export const LIST_MS = 20 * 60 * 1000;
+export const FULL_MS = 12 * 60 * 60 * 1000;
 export const REVIEWS_UNREAD_MS = 6 * 60 * 60 * 1000;
 export const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,baseRefName,body,createdAt,author,isCrossRepository';
 export const MERGED_FIELDS = 'number,title,headRefName,mergedAt,url,createdAt';
@@ -40,31 +47,71 @@ export function branchPrOf(lists, branch) {
   return n == null ? '' : String(n);
 }
 
+// A changed PR (pr-changes.mjs `since`) as each list's `gh pr list` prints it.
+const openRow = (r) => ({ number: r.number, title: r.title, url: r.html_url, headRefName: r.head?.ref, headRefOid: r.head?.sha, baseRefName: r.base?.ref, body: r.body ?? '',
+  createdAt: r.created_at, author: r.user?.type === 'Bot' ? { is_bot: true, login: `app/${r.user.login.replace(/\[bot\]$/, '')}` } : { is_bot: false, login: r.user?.login ?? '' },
+  isCrossRepository: r.head?.repo?.full_name == null || r.head.repo.full_name !== r.base?.repo?.full_name });
+const requestsOf = (r) => [...(r.requested_reviewers ?? []).map((u) => ({ __typename: u.type === 'Bot' ? 'Bot' : 'User', login: u.login })),
+  ...(r.requested_teams ?? []).map((x) => ({ __typename: 'Team', name: x.name, slug: x.slug }))];
+const mergedRow = (r) => ({ number: r.number, title: r.title, headRefName: r.head?.ref, mergedAt: r.merged_at, url: r.html_url, createdAt: r.created_at });
+// `list` with each changed PR taken out, and put back as it is now where it belongs, newest first as gh lists them.
+const patchRows = (list, rows, state, row) => {
+  if (!rows.length) return list;
+  const moved = new Set(rows.map((r) => r.number));
+  return [...list.filter((p) => !moved.has(Number(p?.number))), ...rows.filter((r) => r.state === state).map(row)].sort((a, b) => b.number - a.number);
+};
+const PATCH = {
+  open: (v, rows) => ({ ...v, prs: patchRows(v.prs, rows, 'OPEN', (r) => ({ ...openRow(r), ...(v.reviewsUnread ? {} : { reviewRequests: requestsOf(r) }) })) }),
+  merged: (v, rows) => patchRows(v, rows, 'MERGED', mergedRow).slice(0, MERGED_WINDOW), // cut-ok: a list of PRs
+};
+// The entry beside a kept list saying when it was read: { at, full, mark, stale }: `full` its last read in
+// full, `mark` what the change reads tell it by, and `stale` once the pass's own write may have changed it.
+const readKey = (name) => `${name}-read`;
+
 // The lists of `repo` (owner/name). `run(what, args, opts)` is gh: its output, or a throw naming `what`.
 // `path` null keeps nothing on disk. Each list is read at most once a pass (base-reads.mjs memo): a failed
 // read throws again on a later call with no second read. `confirmed(pick)` is `pick` of the list, and
 // where that is empty and the list came from the file, `pick` of one live read of it, kept for the pass.
 //   -> { open() -> { prs, reviewsUnread }, merged() -> [pr], openConfirmed(pick), mergedConfirmed(pick),
 //        wrote(cmd, args), drop() }
-export function prLists({ repo, path, run, now = () => Date.now() }) {
+export function prLists({ repo, path, run, changes = null, now = () => Date.now() }) {
   const cache = new Map();
   const once = memo(cache);
   // The lists this pass took from the file, which a confirmed read may read again live.
   const fromFile = new Set();
-  const save = (name, v) => {
+  const save = (name, v, { full = now(), mark = null } = {}) => {
     // Opened again: the read may have written `reviews-unread` meanwhile.
-    const c = openCache(path, { now: now() });
-    c.set(name, v, { ttl: LIST_MS });
+    const c = openCache(path, { now: now() }), ttl = mark == null ? LIST_MS : FULL_MS;
+    c.set(name, v, { ttl });
+    c.set(readKey(name), { at: now(), full, mark }, { ttl });
     c.save();
     return v;
   };
+  const load = (name) => {
+    const c = openCache(path, { now: now() }), v = c.get(name), r = c.get(readKey(name));
+    return v === undefined ? null : { v, at: r?.at ?? null, full: r?.full ?? null, mark: r?.mark ?? null, stale: !!r?.stale };
+  };
+  // The kept list as it is now, or undefined where the changes since it was read cannot be told. Written
+  // only where it moved.
+  const patched = (name) => {
+    const had = changes ? load(name) : null;
+    if (had?.mark == null || now() - had.full >= FULL_MS) return undefined;
+    const rows = changes.since(had.mark);
+    if (!rows) return undefined;
+    return rows.length || had.stale ? save(name, PATCH[name](had.v, rows), { full: had.full, mark: changes.mark() }) : had.v;
+  };
+  // Read in full. The mark is taken first, so a PR changed while the list is read still shows as changed.
+  const whole = (name, read) => {
+    const mark = changes?.mark() ?? null;
+    return save(name, read(), { mark });
+  };
   const kept = (name, read) => {
-    const had = openCache(path, { now: now() }).get(name);
-    if (had !== undefined) { fromFile.add(name); return had; }
-    return save(name, read());
+    const had = load(name);
+    if (had && !had.stale && (had.at == null || now() - had.at < LIST_MS)) { fromFile.add(name); return had.v; }
+    return patched(name) ?? whole(name, read);
   };
   const live = (name, read) => once(`${name}:live`, () => {
-    const v = save(name, read());
+    const v = patched(name) ?? whole(name, read);
     cache.set(name, { v });
     fromFile.delete(name);
     return v;
@@ -107,6 +154,13 @@ export function prLists({ repo, path, run, now = () => Date.now() }) {
   const drop = () => {
     cache.clear();
     fromFile.clear();
+    if (changes && path) {
+      changes.again();
+      const c = openCache(path, { now: now() });
+      for (const name of Object.keys(PATCH)) { const r = c.get(readKey(name)); if (r) c.set(readKey(name), { ...r, stale: true }, { ttl: FULL_MS }); }
+      c.save();
+      return;
+    }
     if (path) try { rmSync(path, { force: true }); } catch { /* a file left behind lapses with LIST_MS */ }
   };
   return {

@@ -87,6 +87,7 @@ export function prFacts({ repo, run }) {
     draft(n, tick) {
       const m = prRead(repo(), n);
       if (m.source === 'unread' || m.source === 'gone') return null;
+      if (m.source === 'live' && m.mode === 'off') tick?.topUp?.([n]);
       if (m.source === 'live') return (m.mode === 'off' ? tickView(tick, n, UNDRAFT_FIELDS) : null) ?? parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', UNDRAFT_FIELDS], degradedRun(m.mode)));
       const text = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'body,comments']));
       return text ? { ...m.view, ...text, mirrored: true } : null;

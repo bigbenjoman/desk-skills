@@ -17,7 +17,7 @@ for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete proc
 process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const { prLists, listsPath, branchPrOf, LIST_MS, REVIEWS_UNREAD_MS } = await import('../desk/bin/pass/pr-lists.mjs');
+const { prLists, listsPath, branchPrOf, FULL_MS, LIST_MS, REVIEWS_UNREAD_MS } = await import('../desk/bin/pass/pr-lists.mjs');
 
 const REPO = 'acme/widgets';
 const path = listsPath(join(T, 'cache'), REPO);
@@ -130,6 +130,49 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   said = [];
   try { odd.open(); } catch (e) { said.push(e.message); }
   t('an open list that is not a list throws; a merged one reads as empty', [said, odd.merged()], [['gh pr list --state open: not a PR list'], []]);
+}
+
+// Given the pass's change reads (pr-changes.mjs), a list is read in full once and then kept as GitHub has it.
+{
+  const cp = join(T, 'cache-changes', 'l.json');
+  let rows = [], unread = false, again = 0;
+  const changes = { mark: () => (unread ? null : clock), since: (m) => (unread ? null : rows.filter((r) => r.updated > m)), again: () => { again++; } };
+  const row = (n, state, more = {}) => ({ number: n, state, title: `t${n}`, html_url: `u${n}`, body: null, created_at: 'c', merged_at: state === 'MERGED' ? 'm' : null, updated: clock,
+    user: { login: 'me', type: 'User' }, head: { ref: `b${n}`, sha: `h${n}`, repo: { full_name: REPO } }, base: { ref: 'main', repo: { full_name: REPO } }, requested_reviewers: [], requested_teams: [], ...more });
+  const gh = fake();
+  const pass = () => { clock += 60 * 1000; return prLists({ repo: REPO, path: cp, run: gh.run, changes, now }); };
+  const missing = (l) => (l.prs ?? l).filter((p) => p.number === 99);
+  const first = pass();
+  first.openConfirmed(missing);
+  first.mergedConfirmed(missing);
+  t('with change reads, the first pass reads each list once', gh.calls, ['open +requests', 'merged']);
+  for (let i = 0; i < 3; i++) { const p = pass(); p.openConfirmed(missing); p.mergedConfirmed(missing); p.open(); }
+  clock += LIST_MS;
+  pass().openConfirmed(missing);
+  t('AC2 later passes that find none read neither again, past LIST_MS too', gh.calls.length, 2);
+  clock += 60 * 1000;
+  rows = [row(3, 'OPEN', { user: { login: 'robo[bot]', type: 'Bot' }, requested_reviewers: [{ login: 'ann', type: 'User' }], requested_teams: [{ name: 'Core', slug: 'core' }] }), row(4, 'MERGED'), row(1, 'CLOSED')];
+  let p = pass();
+  t('a PR opened since is found on a miss, as gh prints it, and one closed is gone', [p.openConfirmed((l) => l.prs.filter((x) => x.number === 3)), p.open().prs.map((x) => x.number), gh.calls.length],
+    [[{ number: 3, title: 't3', url: 'u3', headRefName: 'b3', headRefOid: 'h3', baseRefName: 'main', body: '', createdAt: 'c', author: { is_bot: true, login: 'app/robo' }, isCrossRepository: false,
+      reviewRequests: [{ __typename: 'User', login: 'ann' }, { __typename: 'Team', name: 'Core', slug: 'core' }] }], [3], 2]);
+  t('one merged since is in the merged list', [p.mergedConfirmed((l) => l.find((x) => x.number === 4) ?? null)?.headRefName, gh.calls.length], ['b4', 2]);
+  p = pass();
+  p.wrote('gh', ['pr', 'create']);
+  rows = [row(5, 'OPEN', { head: { ref: 'b5', sha: 'h5', repo: null } })];
+  t('the pass\'s own create puts the new PR in with no list read, a deleted fork\'s as another repo\'s', [p.open().prs.map((x) => [x.number, x.isCrossRepository]), again, gh.calls.length], [[[5, true], [3, false]], 1, 2]);
+  unread = true;
+  pass().openConfirmed(missing);
+  t('where the changes cannot be told, a miss reads the list live as before', gh.calls.slice(2), ['open +requests']);
+  unread = false;
+  clock += LIST_MS;
+  pass().open();
+  clock += FULL_MS - LIST_MS;
+  pass().open();
+  t('it is kept up to FULL_MS', gh.calls.length, 4);
+  clock += LIST_MS;
+  pass().open();
+  t('and past that read in full again', gh.calls.length, 5);
 }
 
 // The advance step's open PR from a ticket's branch comes from the shared list, not a per-branch read.
