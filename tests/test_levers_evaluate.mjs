@@ -1269,6 +1269,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1871 a recorded endpoint start is its exact path at its own effort', of(endpoint.model, endpoint.endpoint.provider, endpoint.effort), ['resolved', 'r1']);
   t('DS-1871 a family name or a dated release no snapshot names is not guessed at', [of('sonnet', 'claude'), of('claude-sonnet-5-5-20261001', 'claude')], [['unresolved', 'unknown_name'], ['unresolved', 'unknown_name']]);
   t('DS-1871 a native start is its vendor\'s route, and none of another provider\'s', [of('claude-sonnet-5-5', 'claude'), of('claude-sonnet-5-5', 'opencode-go')], [['resolved', 'r3'], ['model_only', 'unknown_route']]);
+  t('DS-1871 a recorded path is never another path of the same model, at an effort only that one has', of(KIMI, 'opencode-go', 'medium', [...snap.routes, { ...snap.routes[0], id: 'r5', path: `${KIMI}-fast`, effort: 'medium' }]), ['model_only', 'unknown_route']);
   t('DS-1871 a start two routes fit stays without one', of(KIMI, 'opencode-go', 'high', [...snap.routes, { ...snap.routes[0], id: 'r4' }]), ['model_only', 'ambiguous_route']);
 }
 

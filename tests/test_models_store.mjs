@@ -34,7 +34,7 @@ const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const rec = (n, fields) => ({ id: id(n), version: 1, owner: OWNER, captured_at: AT, ...fields });
 const route = (n, model, provider, path, effort, more = {}) => rec(n, { model_id: id(model), provider, path, harness: 'claude', harness_version: '2.1.355', effort, tools: ['Bash', 'Read'], context: 200000, region: null, missing: { region: 'not_published' }, ...more });
 const entitlement = (n, routeId, pool, kind, name, more = {}) => rec(n, { route_id: id(routeId), pool_id: id(pool), subscription: { kind, name }, source: 'subscriptions file', status: 'active', observed_at: AT, expires_at: LATER, ...more });
-const window = (n, pool, name, used, more = {}) => rec(n, { pool_id: id(pool), window: name, used, limit: 100, unit: 'percent', resets_at: LATER, observed_at: AT, expires_at: LATER, ...more });
+const window = (n, pool, name, used, more = {}) => rec(n, { pool_id: id(pool), window: name, model_ids: null, used, limit: 100, unit: 'percent', resets_at: LATER, observed_at: AT, expires_at: LATER, missing: { model_ids: 'not_applicable' }, ...more });
 // One release, `glint-3`, on OpenCode Go at two efforts and on OpenAI at one; both Go routes draw on one pool,
 // through two Go subscriptions of one account.
 const base = () => ({
@@ -93,9 +93,14 @@ t('a route with a live entitlement and a fresh reading is not held', held(() => 
 t('one past its expiry is', held(() => {}, Date.parse(LATER)), ['entitlement_expired', 'pool_unread']);
 t('an expiry nobody knows is', held((s) => { Object.assign(s.entitlements[3], { expires_at: null, missing: { expires_at: 'not_observed' } }); }), ['expiry_unknown']);
 t('one with no entitlement is', held((s) => { s.entitlements.pop(); }), ['no_entitlement']);
-t('one whose pool has no reading is', held((s) => { Object.assign(s.windows[1], { used: null, missing: { used: 'unreadable' } }); }), ['pool_unread']);
+t('one whose pool has no reading is', held((s) => { Object.assign(s.windows[1], { used: null, missing: { used: 'unreadable', model_ids: 'not_applicable' } }); }), ['pool_unread']);
+const unreadFor = (model) => held((s) => { s.windows.push(window(53, 32, 'weekly_one_model', null, { model_ids: [id(model)], missing: { used: 'unreadable' } })); });
+t('an unread limit on one model holds that model\'s routes and no other\'s', [unreadFor(1), unreadFor(2)], [['pool_unread'], []]);
 t('one whose subscription has since left the file is', held(() => {}, NOW, parseSubscriptions(subsText().replace('| codex | default |', '| codex | other |'))), ['subscription_unlisted']);
 t('one whose subscription is off is', held(() => {}, NOW, parseSubscriptions(subsText().replace('~/.codex | default |', '~/.codex | off |'))), ['subscription_off']);
+const goHeld = (subs) => readModels(OWNER, { ...opts, subs }).routes[1].entitlements.map((e) => e.held);
+t('a login moved to another account is held, and the one still on the pool\'s account is not', goHeld(parseSubscriptions(subsText('b@x.io'))), [[], ['pool_changed']]);
+t('so are both once both have moved together', goHeld(parseSubscriptions(subsText('b@x.io').replace('| a@x.io |', '| b@x.io |'))), [['pool_changed'], ['pool_changed']]);
 
 // ---- AC2: a refused revision changes nothing
 const before = tree();
@@ -126,6 +131,9 @@ t('a reason for a value that is there is refused', codes(change((s) => { s.model
 t('a duplicate id is refused across tables that agree on nothing else', snapshotProblems(change(refusals.duplicate_id), OWNER).map((p) => p.table), ['pools']);
 t('one account\'s logins on two pools would count its allowance twice', codes(change((s) => { s.pools.push(rec(33, { provider: 'opencode-go' })); s.entitlements[2].pool_id = id(33); })), ['split_pool']);
 t('two accounts on one pool are refused', codes(base(), { subs: parseSubscriptions(subsText('b@x.io')) }), ['mixed_pool']);
+t('a limit on a model the snapshot does not hold is an orphan', codes(change((s) => { Object.assign(s.windows[0], { model_ids: [id(999)], missing: {} }); })), ['orphan_reference']);
+const price = (value, unit) => codes(change((s) => { const o = s.observations[0]; Object.assign(o, { currency: 'USD', value, unit }); delete o.missing.currency; }));
+t('a price is a whole number of millionths', [price(300000, 'micro_per_mtok'), price(0.3, 'micro_per_mtok'), price(3, 'dollars')], [[], ['invalid_field'], ['invalid_field']]);
 t('a subscription the file does not list is an orphan', codes(change((s) => { s.entitlements[3].subscription.name = 'gone'; })), ['orphan_reference']);
 
 // ---- ids stay the thing they were
@@ -133,6 +141,15 @@ t('an id moved to another route is refused', publish(OWNER, change((s) => { s.ro
 t('a changed record keeps its id only with a raised version', publish(OWNER, change((s) => { s.windows[0].used = 60; }), opts).problems.map((p) => p.code), ['version_not_raised']);
 t('and with one is the next revision', publish(OWNER, change((s) => { Object.assign(s.windows[0], { used: 60, version: 2 }); }), opts).rev, 2);
 t('the revision before it is still there, unchanged', tree().filter(([f]) => f.startsWith('1-')), before.filter(([f]) => f.startsWith('1-')));
+const steps = (...fns) => { const usage = join(T, `steps-${Math.random()}`); let got; publish(OWNER, base(), { ...opts, usage }); for (const fn of fns) got = publish(OWNER, change(fn), { ...opts, usage }); return [got.rev, [...new Set(got.problems.map((p) => p.code))]]; };
+const noThird = (s) => { s.routes.pop(); s.entitlements.pop(); };
+const third = (more) => (s) => { noThird(s); s.routes.push(route(23, 1, 'openai', 'glint/glint-3', 'high', { harness: 'codex', ...more })); };
+t('the same record under a new id is refused', steps((s) => { s.routes[2].id = id(24); s.entitlements[3].route_id = id(24); }), [null, ['identity_changed']]);
+t('an id a revision dropped is not another route\'s later', steps(noThird, third({ path: 'glint/other', version: 2 })), [null, ['identity_changed']]);
+t('nor is its record given a new id', steps(noThird, (s) => { third({})(s); s.routes[2].id = id(24); }), [null, ['identity_changed']]);
+t('but it can come back as itself', steps(noThird, third({})), [3, []]);
+t('a key field that was not known is filled in under the same id, with a raised version', [steps((s) => { Object.assign(s.routes[2], { region: 'eu', version: 2, missing: {} }); }), steps((s) => { Object.assign(s.routes[2], { region: 'eu', missing: {} }); })], [[2, []], [null, ['version_not_raised']]]);
+t('a pool is not another account\'s later', publish(OWNER, change((s) => { Object.assign(s.windows[0], { used: 60, version: 2 }); }), { ...opts, subs: parseSubscriptions(subsText('b@x.io').replace('| a@x.io |', '| b@x.io |')) }).problems.map((p) => p.code), ['identity_changed']);
 
 // ---- AC3: the sidecar for the ledger's recorded names, and its reversal
 const LEDGER = join(T, 'costs', 'usage.jsonl');

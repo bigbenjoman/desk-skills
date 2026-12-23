@@ -7,7 +7,9 @@
 // The subscriptions file (logins.mjs) stays the authority on subscriptions. An entitlement names one by
 // kind and name and never copies its account or plan; both are read from the file when a snapshot is.
 //
-//   revisions/<rev>-<hash>.json   a published snapshot, never rewritten
+//   revisions/<rev>-<hash>.json   a published revision, never rewritten: { v, owner, snapshot, retired, accounts },
+//                                 `retired` every record an earlier revision held and this one does not,
+//                                 `accounts` a hash of the account each pool is the allowance of
 //   current.json                  the revision in force: { v, owner, rev, file, sha256, at }
 //   crosswalk/<n>-<hash>.json     a sidecar giving the usage ledger's recorded model names their identities
 //   crosswalk.json                the sidecar last applied, and whether it is `applied` or `reversed`
@@ -37,6 +39,7 @@ import {
   readSubscriptions,
   subscriptionPools,
 } from './logins.mjs';
+import { same } from './queue-store.mjs';
 import { modelsDir } from './usage-files.mjs';
 import { usageLogPath } from './usage-ledger.mjs';
 
@@ -58,12 +61,15 @@ const must = (ok) => ({ ok });
 const may = (ok) => ({ ok, nullable: true });
 const ref = (table) => ({ ok: uuid, table });
 const mayRef = (table) => ({ ok: uuid, table, nullable: true });
+const mayRefs = (table) => ({ ok: (v) => texts(v) && v.length > 0 && v.every(uuid), table, nullable: true });
 
 const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) && v > 0), owner: must(text), captured_at: must(time) };
 // Each table's fields beside COMMON, and `key`, the fields that make a record the thing it is: two records
-// never share one, and an id never moves to another. A route's path is kept as its provider writes it,
-// slashes and all, and each effort is a route of its own. A window is its pool's, not an entitlement's, so
-// an allowance several routes draw on has one reading.
+// never share one, and an id never moves to another, though a key field that was not known may be filled in.
+// A route's path is kept as its provider writes it, slashes and all, and each effort is a route of its own.
+// A window is its pool's, not an entitlement's, so an allowance several routes draw on has one reading; its
+// `model_ids` are the models it limits, null where it limits the whole pool. An observation with a
+// `currency` is a price: a whole number of millionths of that currency, its unit `micro` or `micro_per_…`.
 const TABLES = {
   models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf('preview', 'active', 'deprecated', 'retired')) } },
   aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
@@ -73,17 +79,20 @@ const TABLES = {
   entitlements: { key: ['route_id', 'subscription'], fields: {
     route_id: ref('routes'), pool_id: ref('pools'), subscription: must(subscription), source: must(text), status: must(oneOf('active', 'held', 'unknown')), observed_at: must(time), expires_at: may(time) } },
   windows: { key: ['pool_id', 'window'], fields: {
-    pool_id: ref('pools'), window: must(text), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
+    pool_id: ref('pools'), window: must(text), model_ids: mayRefs('models'), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
   observations: { key: ['id'], fields: {
     model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
     value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text) } },
 };
-const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null)));
+const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
+const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
+// Whether `now` may be the record `old` was: the same key, bar a field `old` had not learned.
+const stillIs = (table, now, old) => TABLES[table].key.every((k) => same(keyPart(now, k), keyPart(old, k)) || (old[k] === null && old.missing?.[k] !== 'not_applicable'));
 const tablesOf = (s) => Object.keys(TABLES).map((name) => [name, Array.isArray(s?.[name]) ? s[name].filter(isObject) : []]);
 
 // Every problem that keeps `snapshot` from being `owner`'s, none when it is sound.
-//   opts: subs (the subscriptions file as read, which its entitlements must agree with), was (the snapshot
-//   in force, whose ids it must keep)
+//   opts: subs (the subscriptions file as read, which its entitlements must agree with), was (the revision
+//   in force, { snapshot, retired, accounts }, whose ids and every earlier one's it must keep)
 //   -> [{ code, table, id, detail }]
 export function snapshotProblems(snapshot, owner, { subs = null, was = null } = {}) {
   const out = [];
@@ -113,7 +122,7 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
       for (const [f, { ok, nullable, table }] of Object.entries(fields)) {
         if (r[f] === null && nullable) { if (!MISSING.includes(missing[f])) say('missing_reason', name, r, `${f} is null with no known reason`); }
         else if (!ok(r[f])) say('invalid_field', name, r, f);
-        else if (table && !at[table].has(r[f])) say('orphan_reference', name, r, `${f} names no record in ${table}`);
+        else if (table && [r[f]].flat().some((x) => !at[table].has(x))) say('orphan_reference', name, r, `${f} names no record in ${table}`);
       }
     }
   }
@@ -130,22 +139,33 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
     }
   }
   for (const o of tables.observations) if (at.routes.has(o.route_id) && at.routes.get(o.route_id).model_id !== o.model_id) say('orphan_reference', 'observations', o, 'route_id is another model\'s route');
+  for (const o of tables.observations) if (o.currency != null && ((o.value != null && !Number.isSafeInteger(o.value)) || !/^micro(_per_[a-z0-9_]+)?$/.test(o.unit))) say('invalid_field', 'observations', o, 'a price is a whole number of millionths, its unit micro or micro_per_…');
   if (subs) poolProblems(tables.entitlements, subs, say);
   if (was) {
-    for (const [name, rows] of tablesOf(was)) {
-      for (const old of rows) {
-        const now = at[name].get(old.id);
-        if (!now) { if (seen.has(old.id)) say('identity_changed', name, old, 'this id is now in another table'); }
-        else if (keyOf(name, now) !== keyOf(name, old)) say('identity_changed', name, now, `this id was another ${TABLES[name].key.join(', ')}`);
-        else if (now.version < old.version || (now.version === old.version && canonical(now) !== canonical(old))) say('version_not_raised', name, now, `it changed since version ${old.version}`);
-      }
+    const idOf = Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, new Map(rows.map((r) => [keyOf(name, r), r.id]))]));
+    for (const { table: name, record: old } of everRecorded(was)) {
+      const now = at[name].get(old.id), other = idOf[name].get(keyOf(name, old));
+      if (!now && seen.has(old.id)) say('identity_changed', name, old, 'this id is now in another table');
+      else if (!now) { if (other) say('identity_changed', name, { id: other }, `this record's id is ${old.id}`); }
+      else if (!stillIs(name, now, old)) say('identity_changed', name, now, `this id was another ${TABLES[name].key.join(', ')}`);
+      else if (now.version < old.version || (now.version === old.version && !same(now, old))) say('version_not_raised', name, now, `it changed since version ${old.version}`);
+    }
+    for (const [pool, account] of Object.entries(subs ? poolAccounts(tables.entitlements, subs) : {})) {
+      if ((was.accounts[pool] ?? account) !== account) say('identity_changed', 'pools', { id: pool }, 'this id was another account\'s allowance');
     }
   }
   return out;
 }
+// Every record revision `was` or one before it held, as last published.  -> [{ table, record }]
+const everRecorded = (was) => [...tablesOf(was.snapshot).flatMap(([table, rows]) => rows.map((record) => ({ table, record }))), ...was.retired];
 
-// `v` as JSON with every object's keys in order, so two records written in another order read the same.
-const canonical = (v) => JSON.stringify(v, (_, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+// The account each listed subscription spends, hashed, by its kind and name.
+const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, sha256(`${a.kind} ${a.key}`)])));
+// The account each entitled pool is the allowance of, hashed.  -> { <pool id>: hash }
+function poolAccounts(entitlements, subs) {
+  const hashes = accountHashes(subs);
+  return Object.fromEntries(entitlements.map((e) => [e.pool_id, hashes.get(`${e.subscription?.kind} ${e.subscription?.name}`)]).filter(([, h]) => h));
+}
 
 // The entitlements' pools against the subscriptions file: each subscription is listed, and the logins of
 // one account, and no others, share one pool.
@@ -207,11 +227,12 @@ function pinnedNow(dir, kind, owner) {
   } catch (e) { return { state: 'unreadable', why: e.message }; }
 }
 
-// The snapshot in force, checked again as read.
-function snapshotNow(dir, owner) {
+// The revision in force, its snapshot checked again as read.
+function revisionNow(dir, owner) {
   const got = pinnedNow(dir, REVISIONS, owner);
   if (got.state !== 'current') return got;
-  const problems = snapshotProblems(got.body, owner);
+  if (got.body?.v !== 1 || !Array.isArray(got.body.retired) || !isObject(got.body.accounts)) return { state: 'unreadable', why: `${got.pin.file} is no revision` };
+  const problems = snapshotProblems(got.body.snapshot, owner);
   return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
 }
 
@@ -221,24 +242,29 @@ export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.sub
   const early = snapshotProblems(snapshot, owner, { subs });
   if (early.length) return { rev: null, problems: early };
   return writing(owner, usage, (dir) => {
-    const was = snapshotNow(dir, owner);
+    const was = revisionNow(dir, owner);
     if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
     const problems = snapshotProblems(snapshot, owner, { subs, was: was.body ?? null });
     if (problems.length) return { rev: null, problems };
     const rev = (was.pin?.rev ?? 0) + 1;
-    writePointer(dir, REVISIONS, { v: 1, owner, rev, ...writePinned(dir, REVISIONS, rev, snapshot), at: iso(now) });
+    const ids = new Set(tablesOf(snapshot).flatMap(([, rows]) => rows.map((r) => r.id)));
+    const body = { v: 1, owner, snapshot, retired: was.body ? everRecorded(was.body).filter(({ record }) => !ids.has(record.id)) : [],
+      accounts: { ...was.body?.accounts, ...poolAccounts(snapshot.entitlements, subs) } };
+    writePointer(dir, REVISIONS, { v: 1, owner, rev, ...writePinned(dir, REVISIONS, rev, body), at: iso(now) });
     return { rev, problems: [] };
   });
 }
 
 // ---- the read model ------------------------------------------------------------------------------------
 const over = (t, now) => t != null && Date.parse(t) <= now;
-// Why entitlement `e` lets nothing run at `now`. An expiry nobody knows is no proof it still stands.
-function heldBy(e, windows, sub, now) {
+// Why entitlement `e` lets nothing run at `now`, by the windows that limit its route's model. An expiry
+// nobody knows is no proof it still stands, nor is its pool's reading once its login is on another account.
+function heldBy(e, windows, sub, moved, now) {
   return [
     ...(e.status === 'active' ? [] : [`entitlement_${e.status}`]),
     ...(e.expires_at == null ? ['expiry_unknown'] : over(e.expires_at, now) ? ['entitlement_expired'] : []),
     ...(!sub ? ['subscription_unlisted'] : sub.rule === 'off' ? ['subscription_off'] : []),
+    ...(sub && moved ? ['pool_changed'] : []),
     ...(!windows.length || windows.some((w) => w.used == null || w.stale) ? ['pool_unread'] : []),
   ];
 }
@@ -248,14 +274,18 @@ function heldBy(e, windows, sub, now) {
 // empty only where one of its entitlements stands. With no snapshot to trust there are no routes at all.
 //   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models, aliases, routes, pools, observations }
 export function readModels(owner, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
-  const got = snapshotNow(checkedDir(owner, usage), owner);
+  const got = revisionNow(checkedDir(owner, usage), owner);
   const head = { v: 1, owner, state: got.state, ...(got.why ? { why: got.why } : {}), rev: got.pin?.rev ?? null, at: got.pin?.at ?? null };
-  const s = got.body ?? Object.fromEntries(Object.keys(TABLES).map((k) => [k, []]));
+  const s = got.body?.snapshot ?? Object.fromEntries(Object.keys(TABLES).map((k) => [k, []]));
   const listed = subs.errors.length ? [] : numbered(subs);
+  const accounts = accountHashes(subs);
+  const modelOf = new Map(s.routes.map((r) => [r.id, r.model_id]));
   const windows = s.windows.map((w) => ({ ...w, stale: w.expires_at == null || over(w.expires_at, now) || over(w.resets_at, now) }));
   const entitlements = s.entitlements.map((e) => {
     const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
-    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, windows.filter((w) => w.pool_id === e.pool_id), sub, now) };
+    const mine = windows.filter((w) => w.pool_id === e.pool_id && (w.model_ids === null || w.model_ids.includes(modelOf.get(e.route_id))));
+    const moved = accounts.get(`${e.subscription.kind} ${e.subscription.name}`) !== got.body.accounts[e.pool_id];
+    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, moved, now) };
   });
   const routes = s.routes.map((r) => {
     const mine = entitlements.filter((e) => e.route_id === r.id);
@@ -292,7 +322,7 @@ function historyIntact(file, h) {
 export function identityIn(cw, l, raw = JSON.stringify(l)) {
   const legacy = legacyOf(l);
   const e = cw.state === 'applied' ? cw.byKey.get(lineKey(l, raw)) : null;
-  const found = e && canonical(e.legacy) === canonical(legacy) ? e
+  const found = e && same(e.legacy, legacy) ? e
     : { status: 'unresolved', model_id: null, route_id: null, reason: cw.state === 'applied' ? 'not_in_crosswalk' : 'no_crosswalk', candidates: [] };
   const { status, model_id, route_id, reason, candidates } = found;
   return { legacy, status, model_id, route_id, reason, candidates, held: status !== 'resolved' };
@@ -317,7 +347,7 @@ function crosswalkNow(dir, owner) {
 export function migrateLegacy(owner, { usage, repos, history = usageLogPath(), now = Date.now() }) {
   if (!repos?.length) throw new Error('name the repos whose lines are this owner\'s');
   return writing(owner, usage, (dir) => {
-    const snap = snapshotNow(dir, owner);
+    const snap = revisionNow(dir, owner);
     if (snap.state !== 'current') throw new Error(`no snapshot to resolve names against (${snap.why ?? snap.state})`);
     const was = crosswalkNow(dir, owner);
     if (was.state === 'applied') throw new Error('a sidecar is already applied: reverse it first');
@@ -328,9 +358,9 @@ export function migrateLegacy(owner, { usage, repos, history = usageLogPath(), n
     const entries = new Map();
     for (const { raw, l } of mine) {
       const key = lineKey(l, raw), legacy = legacyOf(l), had = entries.get(key);
-      if (had && canonical(had.legacy) !== canonical(legacy)) throw new Error(`two ledger lines share the id ${key} and name different models`);
+      if (had && !same(had.legacy, legacy)) throw new Error(`two ledger lines share the id ${key} and name different models`);
       if (had) had.lines += 1;
-      else entries.set(key, { key, lines: 1, legacy, ...legacyIdentity(legacy, snap.body) });
+      else entries.set(key, { key, lines: 1, legacy, ...legacyIdentity(legacy, snap.body.snapshot) });
     }
     const of = (status) => [...entries.values()].filter((e) => e.status === status).reduce((n, e) => n + e.lines, 0);
     const counts = { lines: mine.length, resolved: of('resolved'), model_only: of('model_only'), unresolved: of('unresolved'),

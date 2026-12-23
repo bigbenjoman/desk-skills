@@ -148,17 +148,17 @@ process.on('exit', () => unlockFile());
 // sees one whole version. With `mode`, the temporary file has that mode before any text is in it (a
 // left-over one included), so the file is never readable more widely, not even before the rename.
 // The text goes through the one descriptor that created the file, so a mode read-only for its owner
-// (0400, 0440) still writes; a failed write removes the temporary file. With `sync` too, the text and
-// then its rename reach the disk before it returns, so a power cut leaves the old file or the whole new one.
+// (0400, 0440) still writes; a failed write removes the temporary file. With `sync`, the text and then
+// its rename reach the disk before it returns, so a power cut leaves the old file or the whole new one.
 export function writeTextAtomic(file, text, { mode, sync = false } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
-  if (mode == null) { writeFileSync(tmp, text); renameSync(tmp, file); return; }
+  if (mode == null && !sync) { writeFileSync(tmp, text); renameSync(tmp, file); return; }
   rmSync(tmp, { force: true }); // a left-over one may be wider, or read-only, and is never reopened
   let fd;
   try {
-    fd = openSync(tmp, 'wx', mode);
-    fchmodSync(fd, mode); // the umask may have narrowed it
+    fd = openSync(tmp, 'wx', mode ?? 0o666);
+    if (mode != null) fchmodSync(fd, mode); // the umask may have narrowed it
     writeFileSync(fd, text);
     if (sync) fsyncSync(fd);
     closeSync(fd);

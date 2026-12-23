@@ -659,9 +659,9 @@ export function groupByAccount(items, accountOfItem) {
 // The provider each kind of subscription is an allowance of, as a Models route names it.
 export const PROVIDER_OF = Object.freeze({ claude: 'anthropic', codex: 'openai', [GO]: GO });
 // The allowances the listed subscriptions draw on: one per kind and account, however many logins are
-// signed in to it.  -> [{ kind, names }]
+// signed in to it.  -> [{ kind, names, key }], `key` the account's (loginAccount)
 export const subscriptionPools = (subs) => KINDS.flatMap((kind) => groupByAccount(numbered(subs).filter((s) => s.tool === kind), (s) => loginAccount(s))
-  .map((g) => ({ kind, names: g.items.map((s) => s.name) })));
+  .map((g) => ({ kind, names: g.items.map((s) => s.name), key: g.key })));
 
 // Folders under a tool's logins folder that no login in `listed` points at and `removed` does not name.
 function folderCandidates(tool, listed, removed) {

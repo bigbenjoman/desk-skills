@@ -58,7 +58,9 @@ export function legacyIdentity({ model, runner, effort, at }, { models = [], ali
   ])].sort();
   if (ids.length !== 1) return none(ids.length ? 'ambiguous_name' : 'unknown_name', ids);
   const only = (reason, candidates = []) => ({ status: 'model_only', model_id: ids[0], route_id: null, reason, candidates });
-  const on = routes.filter((r) => r.model_id === ids[0] && r.provider === (PROVIDER_OF[runner] ?? runner));
+  // A name that is a route's whole path is that path's routes alone, never another path of the same model.
+  const named = routes.filter((r) => r.path === model);
+  const on = (named.length ? named : routes).filter((r) => r.model_id === ids[0] && r.provider === (PROVIDER_OF[runner] ?? runner));
   if (!on.length) return only('unknown_route');
   if (!effort) return only('effort_not_recorded', on.map((r) => r.id).sort());
   const fit = on.filter((r) => r.effort === effort).map((r) => r.id).sort();
