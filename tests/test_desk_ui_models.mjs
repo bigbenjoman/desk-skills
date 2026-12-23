@@ -135,6 +135,9 @@ t('the filters keep what they name', [names(await read('/api/models?provider=ant
 now += 3 * 24 * 3600e3;
 const aged = await read('/api/models');
 t('AC1 a revision two days old is stale, and what it entitled has expired', [aged.stale, aged.items.some((m) => m.runnable), aged.items.find((m) => m.release === 'pro').routes[0].held], [true, false, ['entitlement_expired', 'pool_unread']]);
+const expired = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
+t('AC4 with none that can be run the orders still differ, over every model, at each one\'s best effort', expired.map((r) => r.items.slice(0, 3).map((i) => [i.release, i.best_effort])), [[['far', 'high'], ['open', 'high'], ['pro', 'medium']], [['far', 'high'], ['pro', 'high'], ['open', 'high']]]);
+t('AC4 and the reply still says when the scores were read', expired.map((r) => [r.ranking.over, r.ranking.scores_read_at]), [['all', AT], ['all', AT]]);
 now -= 3 * 24 * 3600e3;
 
 // ---- AC4: ranks. pro is 60 for $4 in 1600 s at high and 50 for $2 in 400 s at medium; open is 40 for $1 in 800 s.

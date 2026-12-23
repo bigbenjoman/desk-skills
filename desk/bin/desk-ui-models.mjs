@@ -11,7 +11,7 @@
 //
 // Each answers { v, rev, asOf, stale, state, items, next, total }, with more beside them where a read
 // says so. `rev` names what was read, `asOf` when that was put in force (the newest decision's time, and when
-// the policy's file was last written), `stale` whether it is over STALE_MS old or cannot be trusted, and
+// the policy's file was last written), `stale` whether it cannot be trusted or, but for those two, is over STALE_MS old, and
 // `next` the cursor of the next page (?cursor=, with the same other parameters), null on the last. `state` is
 // `current` (`applied` or `reversed` for performance), else why there is nothing: `absent`, `unreadable` or
 // `owner_unset`. `limit` is 1 to MAX_LIMIT. A cursor holds the revision and a hash of the order it was cut
@@ -22,7 +22,7 @@
 // The figures ranked are three observations of one model at one effort: `coding_index` in `points`,
 // `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
 // ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
-// can run, or of every model where those do not differ. A model beyond them ranks by how far, and its score
+// can run, or of every model where those do not differ or none can be run. A model beyond them ranks by how far, and its score
 // is shown as 0 or 100. Only one benchmark version and one currency are ranked, the newest observed; a model
 // with a figure missing, or measured on another version, has no score and comes last.
 //
@@ -227,7 +227,7 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
 
   const rankedRows = (xs) => xs.flatMap((x) => effortsOf(x.rows, x.routes, basis).best).filter((r) => rankable(r, basis));
   const own = rankedRows(all.filter((x) => x.line.runnable));
-  const over = !own.length || Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
+  const over = Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
   const scale = over === 'all' ? rankedRows(all) : own;
   const score = order ? scorer(order, scale, basis) : () => null;
   const items = kept.map(({ routes, rows, line }) => {
