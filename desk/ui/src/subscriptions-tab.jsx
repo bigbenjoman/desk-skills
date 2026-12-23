@@ -167,7 +167,8 @@ function ModelMenu({ s, get, choose, bench }) {
     <Menu label={`${tagOf(s)} model`} wide onOpen={open}
       button={(
         <span className="flex h-7 w-full min-w-0 items-center gap-1 rounded-md border border-border px-2" data-model-select="" title={s.model_label}>
-          <span className="min-w-0 grow truncate text-left">{s.model_label}</span>
+          {/* Without its maker (`moonshotai/`), which would fill the fixed column and cut the model's own name. */}
+          <span className="min-w-0 grow truncate text-left">{String(s.model_label).split('/').at(-1)}</span>
           <span className="shrink-0"><Icon name="chevron-down" size={12} /></span>
         </span>
       )}>

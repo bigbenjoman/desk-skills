@@ -913,7 +913,8 @@ describe('a Vercel Token Pass subscription', () => {
   it('AC1 its row shows the dollars left and the reset day in the Month column, with 5 hour and 7 day n/a', async () => {
     await subsTab(serveSubs({ rows: [...apiRows(), tpRow()] }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
-    expect(cells(rowOf(8))).toBe('8 team-pass@studia.example Token Pass moonshotai/kimi-k3 — — n/a n/a $145.16 left · resets 17 Jan ⋯');
+    expect(cells(rowOf(8))).toBe('8 team-pass@studia.example Token Pass kimi-k3 — — n/a n/a $145.16 left · resets 17 Jan ⋯');
+    expect(rowOf(8).querySelector('[data-model-select]').getAttribute('title')).toBe('moonshotai/kimi-k3');
     // The day is on a line of its own: the Month column is a fixed width the two don't fit on one line.
     expect(text(rowOf(8).querySelector('[data-credit] .block'))).toBe('resets 17 Jan');
     expect(text(document.querySelector('[data-token-pass-note]'))).toBe("Token Pass codes with any of its featured models. Its Month column is the credit left on the team's Token Pass and the day it resets, as Vercel reports it.");
@@ -940,7 +941,7 @@ describe('a Vercel Token Pass subscription', () => {
     expect(items.map((i) => i.disabled)).toEqual([false, false]);
     expect(within(menu).queryByText(/benched/i)).toBe(null);
     fireEvent.click(items[0]);
-    await vi.waitFor(() => expect(text(rowOf(8).querySelector('[data-model-select]'))).toBe('zai/glm-5.3'));
+    await vi.waitFor(() => expect(text(rowOf(8).querySelector('[data-model-select]'))).toBe('glm-5.3'));
     expect(s.calls).toEqual([{ method: 'PUT', url: '/api/subscriptions/8/model', body: { model: `${TP}/zai/glm-5.3`, kind: TP, name: 'team-pass' } }]);
     expect(screen.getByText('#8 Token Pass now codes with zai/glm-5.3. Running workers finish on moonshotai/kimi-k3; new workers use zai/glm-5.3.')).toBeTruthy();
   });
