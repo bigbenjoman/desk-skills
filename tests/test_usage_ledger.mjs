@@ -489,7 +489,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // of tickets and the spend in no arm, never a ticket's cost, the Levers view, whose Trends page renders on this
   // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the weekly cohort score
   // and the allowance per run report, which print to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
-  // and which only its replay, as local, imports or runs, import or run the usage ledger, and only the ticket
+  // and which only its replay, as local, imports or runs, and the Models store, which takes the model names of its
+  // lines and no figure (test_models_store.mjs checks what it keeps and prints), import or run the usage ledger, and only the ticket
   // ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
@@ -498,8 +499,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report and the fix-try inventory import or run the usage ledger', j(importers.sort()),
-    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory and the Models store import or run the usage ledger',j(importers.sort()),
+    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');

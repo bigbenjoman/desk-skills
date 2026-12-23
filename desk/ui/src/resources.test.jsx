@@ -48,6 +48,9 @@ describe('the saved copy', () => {
     expect(saves('/api/repos/acme__web/tickets/SV-1/pr/jobs/77/log')).toBe(false);
     expect(saves('/api/costs/callers?days=7')).toBe(false);
     expect(saves('/api/costs?days=7')).toBe(true);
+    // Settings' repo list, so a cold Settings draws its rows on the first frame.
+    expect(saves('/api/settings/repos')).toBe(true);
+    expect(saves('/api/settings/repos/acme__web')).toBe(false);
   });
 
   it('drops the oldest saved reads once the copy passes its cap, so the total stays at or under it', async () => {
