@@ -323,6 +323,19 @@ const oneLink = 'Claude Design: https://claude.ai/design/p/A';
 const twoRepair = repairDuplicateFieldLines(withDesign([twoLinks, oneLink]), []);
 t('a line holding two design links is kept beside a line holding one of them', `${twoRepair.removed.length} ${twoRepair.text.includes(twoLinks)}`, '0 true');
 t('a line holding the same two design links twice keeps its last copy', repairDuplicateFieldLines(withDesign([twoLinks, oneLink, twoLinks]), []).removed.map((l) => l.text).join('|'), twoLinks);
+
+// A label with its colon inside the emphasis: the closing marker is no part of the value.
+const removedFrom = (rows) => repairDuplicateFieldLines(withDesign(rows), []).removed.map((l) => l.text).join('|');
+for (const [label, name] of [['*Design ref:*', 'bold'], ['**Design ref:**', 'double bold'], ['_Design ref:_', 'italic'], ['*Design ref*:', 'bold, colon outside']]) {
+  const [refA, refB] = ['A', 'B'].map((n) => `${label} refs/desk/designs/${n}`);
+  t(`two different design refs under one label are both kept (${name})`, removedFrom([refA, refB]), '');
+  const twice = [`${refA} first`, refB, `${refA} last`];
+  t(`the same design ref twice under one label keeps its last copy (${name})`, repairDuplicateFieldLines(withDesign(twice), []).text === withDesign(twice.slice(1)), true);
+}
+t('a bold-label design ref repeats the same ref under a plain label', removedFrom(['*Design ref:* refs/desk/designs/A', 'Design ref: refs/desk/designs/A']), '*Design ref:* refs/desk/designs/A');
+t('two design refs sharing only their first word are both kept', removedFrom(['Design ref: [the design|https://x.test/A]', 'Design ref: [the design|https://x.test/B]']), '');
+t('a line holding two refs is kept beside a line holding one of them', removedFrom(['Design ref: refs/desk/designs/A refs/desk/designs/B', 'Design ref: refs/desk/designs/A']), '');
+t('a design label with its value on the next line is not a repeat', removedFrom(['*Design ref:*', 'refs/desk/designs/A', '*Design ref:*', 'refs/desk/designs/B']), '');
 ask.length = 0;
 
 // migrate: AC6 the folder is deleted though its ticket could not be written; AC7 a repo migrated before.

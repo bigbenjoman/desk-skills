@@ -8,11 +8,12 @@ const HANDOFF_LINES = ['Claude Design', 'Design ref'];
 export const REPAIRABLE_FIELD_LINES = ['Status', 'Priority', 'Size', ...HANDOFF_LINES];
 const handoffLine = new Set(HANDOFF_LINES.map((l) => l.toLowerCase()));
 
-const LABELLED = /^\s*(?:(?:[*#>|+-]|h[1-6]\.|bq\.)\s*)*[*_]*([A-Za-z][A-Za-z0-9 -]*?)[*_]*\s*:\s*(.*?)\s*$/;
+const LABELLED = /^\s*(?:(?:[*#>|+-]|h[1-6]\.|bq\.)\s*)*[*_]*([A-Za-z][A-Za-z0-9 -]*?)[*_]*\s*:[*_\s]*(.*?)\s*$/;
 const valueOf = (key, value) => {
   // Every link on the line: a line holding two links repeats only a line holding the same two.
   if (key === 'claude design') { const urls = [...new Set(claudeDesignLinks(value).map(canonicalUrl))].sort(); return urls.length ? urls.join(' ') : value; }
-  if (key === 'design ref') return value.split(/\s+/)[0];
+  // A value opening with a ref is the refs it holds, whatever its other words; any other value is all of it.
+  if (key === 'design ref' && value.startsWith('refs/')) return [...new Set(value.split(/\s+/).filter((w) => w.startsWith('refs/')))].sort().join(' ');
   return value;
 };
 
@@ -37,6 +38,8 @@ export function repairDuplicateFieldLines(text, facts = []) {
     if (!m) continue;
     const name = m[1].trim().replace(/\s+/g, ' ');
     const key = name.toLowerCase();
+    // A hand-off label with nothing after it heads the lines below, so it repeats no other line.
+    if (handoffLine.has(key) && !m[2]) continue;
     const id = `${key}\n${valueOf(key, m[2])}`;
     if (!groups.has(id)) groups.set(id, { name, allowed: handoffLine.has(key), at: [] });
     groups.get(id).at.push(kept[n - 1]);
