@@ -50,7 +50,19 @@ const blocks = (css) => ({
 const chrome = (name) => /^(cv-|tl-|win-edge$)/.test(name);
 const appTokens = (t) => Object.fromEntries(Object.entries(t).filter(([k]) => !chrome(k)));
 
-describe("the theme is the canvas's", () => {
+// The approved Dispatch boards' own colours (approved v3 review.css, the lemon palette), by the names it gives
+// them; `muted` is desk's addition, a neutral between the boards' panel and line that they have no name for.
+const BOARD = {
+  light: { bg: '#ffffff', panel: '#fcfbf5', ink: '#220a0f', sub: '#655956', line: '#ded9ca', tint: '#fffdd3', accent: '#220a0f',
+    warn: '#75490f', amber: '#fff1cd', good: '#125a22', goodBg: '#e6f6e7', sand: '#c0b591', muted: '#f5f2e8' },
+  dark: { bg: '#220a0f', panel: '#30171d', ink: '#fffdd3', sub: '#c0b591', line: '#583d40', tint: '#41242b', accent: '#ffe500',
+    warn: '#ffe38d', amber: '#4b3015', good: '#a1edab', goodBg: '#163a20', sand: '#c0b591', muted: '#41242b' },
+};
+const approved = (b, dark) => ({ background: b.bg, foreground: b.ink, card: b.bg, popover: dark ? b.panel : b.bg, muted: b.muted, 'muted-fg': b.sub,
+  subtle: b.panel, faint: dark ? b.panel : b.muted, border: b.line, input: b.line, ring: b.sand, focus: b.accent, primary: '#ffe500', 'primary-fg': '#220a0f',
+  secondary: b.muted, 'secondary-fg': b.ink, sidebar: b.panel, 'sidebar-accent': b.tint, needs: b.warn, 'needs-bg': b.amber, done: b.good, 'done-bg': b.goodBg });
+
+describe("the theme is the canvas's, in the approved palette", () => {
   // A path, not a URL object: under jsdom the global URL is jsdom's, which node:fs does not take.
   const here = dirname(fileURLToPath(import.meta.url));
   const canvas = blocks(readFileSync(join(here, '../../../docs/design/DS-691/project/index.html'), 'utf8'));
@@ -58,13 +70,13 @@ describe("the theme is the canvas's", () => {
 
   it('has every light token, value for value', () => {
     const { 'font-sans': sans, ...rest } = appTokens(canvas.light);
-    expect(app.light).toMatchObject(rest);
+    expect(app.light).toMatchObject({ ...rest, ...approved(BOARD.light, false) });
     // The fontsource package names Geist "Geist Sans"; it sits second, after the canvas's "Geist".
     expect(app.light['font-sans']).toBe(sans.replace('"Geist",', '"Geist","Geist Sans",'));
   });
 
   it('has every dark token, value for value, for the system appearance and for data-theme="dark"', () => {
-    expect(app.system).toEqual(appTokens(canvas.system));
-    expect(app.dark).toEqual(appTokens(canvas.dark));
+    expect(app.system).toEqual({ ...appTokens(canvas.system), ...approved(BOARD.dark, true) });
+    expect(app.dark).toEqual({ ...appTokens(canvas.dark), ...approved(BOARD.dark, true) });
   });
 });

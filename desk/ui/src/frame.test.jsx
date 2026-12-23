@@ -410,7 +410,7 @@ describe('the title bar, sidebar and status bar', () => {
       await open({ routes: REPOS, snapshot: several() });
       fireEvent.click(within(list()).getByRole('button', { name: /^DS-1795/ }));
       expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
-      const selected = (el) => el.className.includes(' bg-sidebar-accent') && el.className.includes('before:w-0.5');
+      const selected = (el) => el.getAttribute('aria-current') === 'page' && el.className.includes(' bg-primary');
       expect(selected(row('desk-skills'))).toBe(false);
       expect(row('desk-skills').textContent).toBe('desk-skills◆ 4● 15');
       fireEvent.click(chevron('desk-skills'));
@@ -433,7 +433,7 @@ describe('the title bar, sidebar and status bar', () => {
       expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
       expect(chevron('desk-skills').getAttribute('aria-expanded')).toBe('true');
       expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
-      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).getAttribute('aria-current')).toBe('page');
     });
 
     it('AC8 the command palette lists a batch, and opening it opens its folded repo', async () => {
@@ -442,7 +442,7 @@ describe('the title bar, sidebar and status bar', () => {
       pick('ds-1795');
       expect(screen.getByText('Repos page /repos/owner__desk-skills:DS-1795')).toBeTruthy();
       expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
-      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).getAttribute('aria-current')).toBe('page');
     });
 
     it('AC8 the palette opens a repo folded over its open batch, from the batch itself and from its ticket page', async () => {
@@ -466,7 +466,7 @@ describe('the title bar, sidebar and status bar', () => {
       await open({ routes: { ...REPOS, ticket: ({ path, go }) => <button type="button" onClick={() => go(`${path}/pr`)}>Tab of {path}</button> }, snapshot: several() });
       act(() => links[0]('/t/desk-skills/DS-1795'));
       expect(shown('desk-skills')).toEqual(['DS-1762', 'DS-1795']);
-      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).className).toContain(' bg-sidebar-accent');
+      expect(within(list()).getByRole('button', { name: /^DS-1795/ }).getAttribute('aria-current')).toBe('page');
       fireEvent.click(chevron('desk-skills'));
       fireEvent.click(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795' }));
       expect(screen.getByRole('button', { name: 'Tab of /t/desk-skills/DS-1795/pr' })).toBeTruthy();
@@ -568,6 +568,91 @@ describe('the title bar, sidebar and status bar', () => {
     const light = vars(css.match(/:root\{([\s\S]*?)\n\}/)[1]);
     const dark = vars(css.match(/:root\[data-theme="dark"\]\{([\s\S]*?)\n\}/)[1]);
     for (const t of [light, dark]) for (const surface of ['sidebar', 'sidebar-accent']) expect(contrast(t.focus, t[surface])).toBeGreaterThanOrEqual(3);
+    // The open row: its text, counts and focus outline are all primary-fg on primary.
+    for (const t of [light, dark]) expect(contrast(t['primary-fg'], t.primary)).toBeGreaterThanOrEqual(4.5);
+    for (const t of [light, dark]) for (const text of ['foreground', 'muted-fg', 'needs', 'fail', 'run']) {
+      for (const surface of ['background', 'sidebar', 'sidebar-accent', 'muted']) expect([text, surface, contrast(t[text], t[surface]) >= 4.5]).toEqual([text, surface, true]);
+    }
+  });
+});
+
+describe('DS-1879 the refreshed sidebar and its rail', () => {
+  const ALL = Object.fromEntries(['inbox', 'repos', 'workers', 'conversations', 'usage', 'levers', 'health', 'decisions', 'settings'].map((id) => [id, page(id)]));
+  const LABELS = ['Inbox', 'Repos', 'Workers', 'Conversations', 'Usage & costs', 'Levers', 'Health', 'Decisions', 'Settings'];
+  const resize = (width) => act(() => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
+  const item = (id) => nav().querySelector(`button[data-nav="${id}"]`);
+
+  it('AC1 collapsed to the rail, every destination is still a named button in the tab order, in the sidebar\'s order, and opens its screen', async () => {
+    await open({ routes: ALL });
+    resize(900);
+    const buttons = within(nav()).getAllByRole('button');
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(LABELS);
+    for (const b of buttons) {
+      expect([b.disabled, b.tabIndex, !!b.querySelector('svg')]).toEqual([false, 0, true]);
+      b.focus();
+      expect(document.activeElement).toBe(b);
+      fireEvent.click(b);
+      expect(screen.getByText(`${b.dataset.nav} page`)).toBeTruthy();
+      expect(b.getAttribute('aria-current')).toBe('page');
+    }
+  });
+
+  it('AC1 the destination holding focus keeps it when the sidebar collapses, opens again, or is hidden and shown', async () => {
+    await open({ routes: ALL });
+    item('health').focus();
+    resize(900);
+    expect(document.querySelector('[data-rail]').contains(item('health'))).toBe(true);
+    expect(document.activeElement).toBe(item('health'));
+    resize(1440);
+    expect(document.querySelector('[data-rail]')).toBeNull();
+    expect(document.activeElement).toBe(item('health'));
+    cmd('\\');
+    expect(document.activeElement).toBe(document.body);
+    cmd('\\');
+    expect(document.activeElement).toBe(item('health'));
+    // A repo's row, which the rail does not draw, hands its focus to Repos.
+    within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }).focus();
+    resize(900);
+    expect(document.activeElement).toBe(item('repos'));
+  });
+
+  it('AC1 a collapse leaves focus alone when it is on the page, not the sidebar', async () => {
+    await open({ routes: { ...ALL, inbox: () => <button type="button">On the page</button> } });
+    cmd('1');
+    const on = screen.getByRole('button', { name: 'On the page' });
+    on.focus();
+    resize(900);
+    expect(document.activeElement).toBe(on);
+  });
+
+  it('refuses a destination not loaded while the server is down, in the rail as in the sidebar', () => {
+    const go = vi.fn();
+    for (const width of [900, 1440]) {
+      window.innerWidth = width;
+      const { unmount } = render(<Frame snapshot={fixture()} live={false} path="/inbox" go={go} routes={ALL} title="Inbox" reach={(to) => to !== '/health'} />);
+      expect([item('health').disabled, item('health').title]).toEqual([true, 'Opens once the server is back']);
+      fireEvent.click(item('health'));
+      expect(go).not.toHaveBeenCalled();
+      expect(item('workers').disabled).toBe(false);
+      unmount();
+    }
+  });
+
+  it('AC3 a long label is the part cut: beside it every count, chevron and control keeps its width', async () => {
+    const long = 'a-repository-with-a-very-long-name';
+    const snapshot = { ...fixture(), health: { failing: 120, total: 130 }, machine: { running: 127, paused: 112, cap: 130, room: 103, avail_gib: 122.2 },
+      repos: [repo(long, { running: 127, needs_you: 114, batches: [{ id: `owner__${long}:b`, name: `${long}:nightly-release-candidate-2`, running: 12, needs_you: 114 }] })] };
+    await open({ routes: { ...ALL, repos: page('repos') }, snapshot });
+    act(() => { fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^a-repository/ })); });
+    const cut = (el) => el.classList.contains('truncate') && el.classList.contains('min-w-0');
+    expect([...nav().querySelectorAll('button[data-nav]')].map((b) => cut(b.querySelector('svg + span')))).toEqual(LABELS.map(() => true));
+    for (const li of document.querySelectorAll('[data-repos] li')) {
+      const [label, counts] = (li.dataset.under ? li.firstElementChild : li.querySelector(':scope > div > :last-child')).children;
+      expect([cut(label), counts.classList.contains('shrink-0')]).toEqual([true, true]);
+    }
+    expect(cut(document.querySelector('[data-page-title]'))).toBe(true);
+    expect(cut(document.querySelector('[data-segment="machine"]'))).toBe(true);
+    expect(document.querySelector('[data-segment="server"]').classList.contains('shrink-0')).toBe(true);
   });
 });
 
@@ -650,10 +735,10 @@ describe('only the screens that exist', () => {
     expect(document.querySelector('[data-page-title]').textContent).toBe('Repos');
     const label = within(nav()).getByRole('button', { name: 'Repos' });
     expect(label.title).toBe('Repos ⌘2');
-    expect(label.textContent).toBe('Repos⌘2');
+    expect(label.textContent).toBe('Repos');
     expect(label.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
     expect(label.getAttribute('aria-current')).toBe('page');
-    expect(within(nav()).getByRole('list', { name: 'Repos' }).querySelectorAll('li').length).toBe(5);
+    expect(within(nav()).getByRole('list', { name: 'Repositories' }).querySelectorAll('li').length).toBe(5);
     fireEvent.click(within(document.querySelector('[data-repos]')).getByRole('button', { name: /^studia-web/ }));
     expect(screen.getByText('Repos page /repos/owner__studia-web')).toBeTruthy();
     expect(document.querySelector('[data-page-title]').textContent).toBe('studia-web · Queue');
@@ -739,14 +824,19 @@ describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
   beforeEach(() => { window.innerWidth = 1440; });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('draws the rows under the repos once the snapshot says how many repos there are', () => {
+  it('draws every screen at once, the repos after them, so the snapshot moves none of them', () => {
     const { rerender } = render(frame(null));
-    expect(within(nav()).getByRole('button', { name: /Inbox/ })).toBeTruthy();
-    expect([workers(), settings()]).toEqual([null, null]);
+    const early = [workers(), settings()];
+    expect(early.every(Boolean)).toBe(true);
     expect(within(nav()).queryByText('No repos set up yet')).toBeNull();
     rerender(frame(fixture()));
-    expect(workers()).toBeTruthy();
-    expect(settings()).toBeTruthy();
+    expect([workers(), settings()]).toEqual(early);
+    const repos = document.querySelector('[data-repos]');
+    expect(repos.querySelectorAll('li').length).toBe(5);
+    expect(workers().compareDocumentPosition(repos) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Settings is outside the part that scrolls, so a long list of repos never pushes it away.
+    expect(repos.parentElement.classList.contains('overflow-y-auto')).toBe(true);
+    expect(repos.parentElement.contains(settings())).toBe(false);
   });
 
   it('draws them while the server is down, whatever was read', () => {
@@ -755,7 +845,7 @@ describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
     expect(settings()).toBeTruthy();
   });
 
-  it('waits for a slow snapshot however long it takes, and no longer once the server answers without one', async () => {
+  it('says no repos are set up only once the server has answered, however slow the snapshot is', async () => {
     let answer;
     const s = stubServer();
     const served = s.get.getMockImplementation();
@@ -764,14 +854,16 @@ describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
     render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME }} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(answer).toBeTruthy();
-    expect(workers()).toBeNull();
-    await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+    const none = () => within(nav()).queryByText('No repos set up yet');
     const early = workers();
     expect(early).toBeTruthy();
-    // The stream's first snapshot brings the repos: the rows are drawn afresh under them, not pushed down.
+    expect(none()).toBeNull();
+    await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+    expect(none()).toBeTruthy();
+    // The stream's first snapshot brings the repos, under the rows already drawn.
     s.send('snapshot', fixture());
-    expect(workers()).toBeTruthy();
-    expect(early.isConnected).toBe(false);
+    expect(none()).toBeNull();
+    expect(workers()).toBe(early);
   });
 });
 

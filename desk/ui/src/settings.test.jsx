@@ -317,7 +317,7 @@ describe('the route', () => {
     vi.stubGlobal('caches', undefined);
     render(<App deps={{ get, Events: null }} />);
     const footer = await screen.findByRole('button', { name: /^Settings/ });
-    expect(footer.closest('ul').classList.contains('mt-auto')).toBe(true);
+    expect(footer.closest('nav').lastElementChild).toBe(footer.closest('ul'));
     act(() => { fireEvent.keyDown(window, { key: '1', metaKey: true }); });
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
     act(() => { fireEvent.keyDown(window, { key: ',', metaKey: true }); });
