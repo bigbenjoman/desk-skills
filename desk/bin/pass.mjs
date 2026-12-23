@@ -42,6 +42,7 @@ import {
   epicReviewCall,
   notStarted,
   promotionChecksCall,
+  promotionRedCall,
   startDue,
 } from './base-fix.mjs';
 import {
@@ -855,11 +856,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import {
-  changesDir,
-  keptReads,
-  prChanges,
-} from './pass/pr-changes.mjs';
+import { keptIn, readVia } from './pass/pr-changes.mjs';
 import { prFacts } from './pass/pr-facts.mjs';
 import {
   branchPrOf,
@@ -1134,6 +1131,7 @@ import {
   freePreviewSlot,
   keepPreviewSlot,
   openPrLookup,
+  prStateLookup,
   takePreviewSlot,
 } from './preview-slot.mjs';
 import { withBaseSyncLock } from './promotion-owner.mjs';
@@ -1651,33 +1649,21 @@ try {
 const FACTS = prFacts({ repo: () => GH_REPO, run: (a, o) => shOut('gh', a, o) });
 const PR_READS = FACTS.memo(prReads());
 // the supervisor tick's batched PR status read (pr-status-batch.mjs, PRR.tickAnswer), by PR number: empty for
-// a pass the supervisor did not start. It predates anything pushed since, so what a push, a write to GitHub or a
-// base sync by the pass may have changed is dropped from it (PRR.dropWritten), and a PR is once its worker's
-// finish is read (readPrStatus's `live`, and the done and fix-finished steps): that worker may have pushed
-// since. A PR it lacks is read into it in one query with every other dropped (PRR.PrTick topUp).
+// a pass the supervisor did not start. What a push, a write to GitHub or a base sync by the pass may have changed since
+// is dropped from it (PRR.dropWritten), and a PR is once its worker's finish is read (the done and fix-finished steps),
+// as that worker may have pushed. A PR it lacks is read into it in one query with every other dropped (PRR.PrTick topUp).
 const TICKED = !!process.env[TICK_ENV] && !readsOn();
 const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED ? (numbers) => readStatuses({ repo: GH_REPO, numbers }) : null);
 // Which PRs changed since a read kept on disk, and those reads (pass/pr-changes.mjs), last of all: only for a
 // pass the supervisor started, with mirror reads off.
-const KEPT_IN = TICKED ? changesDir(E.cacheDir(), GH_REPO) : null;
-const PR_CHANGES = KEPT_IN ? prChanges({ repo: GH_REPO, path: join(KEPT_IN, 'newest.json') }) : null;
-const KEPT = KEPT_IN ? keptReads({ repo: GH_REPO, path: join(KEPT_IN, 'reads.json'), changes: PR_CHANGES }) : null;
-const heldAnswer = (cmd, args, opts, keep) => {
-  const tick = () => PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args, opts);
-  const had = PR_READS.before(cmd, args) ?? tick();
-  if (had !== undefined || !KEPT || !keep || cmd !== 'gh') return had;
-  const kept = KEPT.before(args);
-  if (kept !== undefined) return kept;
-  const n = PRR.tickable(GH_REPO, cmd, args);
-  const topped = n != null && PR_TICK.topUp([n]) ? tick() : undefined;
-  if (topped !== undefined) KEPT.after(args, topped);
-  return topped;
-};
+const KEPT_IN = TICKED ? E.cacheDir() : null;
+const { changes: PR_CHANGES, kept: KEPT } = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
+// What PRR.heldAnswer answers from, and what PRR.onBranchPr and openPrsNow read live through (the shared lists only with a tick).
+const HELD = { repo: GH_REPO, own: PR_READS, tick: PR_TICK, kept: KEPT }, LIVE = { repo: GH_REPO, tick: PR_TICK, lists: () => (TICKED ? prListsNow() : null) };
 // `fresh: true` on a read that decides a write: it is always made, as the PR may have changed since
 // outside the pass (a background base gate, the merge driver, a person), and what it reads is kept.
-// `proven: true` on one a step repeats every pass while it waits: made as a fresh read is, unless GitHub
-// has just said the PR is unchanged since an earlier pass read it (KEPT). `keep: false` on a branch's PR
-// list that decides whether one is opened: read live.
+// `proven: true` on one a step repeats every pass while it waits: made as a fresh read is, unless GitHub has just said the PR
+// is unchanged since an earlier pass read it (KEPT). `keep: false` on a branch's PR list that decides whether one is opened.
 // Counts the git calls that may move a ref, so what was read from one (pass/budget.mjs treeOf) is read
 // again after.
 let refsMoved = 0;
@@ -1686,7 +1672,7 @@ const beforeRun = (cmd, args, { fresh, proven, keep }, opts) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
   if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PRR.dropWritten(PR_TICK, cmd, args); prListsNow().wrote(cmd, args); KEPT?.wrote(cmd, args); }
   if (proven) return KEPT?.before(args, { proven });
-  return fresh ? undefined : heldAnswer(cmd, args, opts, keep);
+  return fresh ? undefined : PRR.heldAnswer(HELD, cmd, args, opts, keep);
 };
 const afterRun = (cmd, args, out, proven) => { PR_READS.after(cmd, args, out); if (cmd === 'gh') KEPT?.after(args, out, { proven }); };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
@@ -1702,13 +1688,9 @@ const sh = (cmd, args, { fresh, proven = false, keep = true, ...opts } = {}) => 
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
 // as GitHub reads it (preview-slot.mjs). freeSlot gives back a unit a failed push took; keepSlot renews
 // one a push that went through took, for its build, with `pr` once the pass has opened the PR.
-const openPr = openPrLookup(GH_REPO, (cmd, args) => { const r = shOut(cmd, args); return r.ok ? r.out : null; });
-const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY, prState: slotPrState });
-// The state of the PR a preview-build unit is labelled with, for the units given back once it is shut.
-function slotPrState(repo, n) {
-  const r = shOut('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state']);
-  try { return r.ok ? JSON.parse(r.out)?.state ?? null : null; } catch { return null; }
-}
+const slotRun = (cmd, args) => { const r = shOut(cmd, args); return r.ok ? r.out : null; };
+const openPr = openPrLookup(GH_REPO, slotRun);
+const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY, prState: prStateLookup(slotRun) });
 function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
 function freeSlot(slot) { freePreviewSlot(slot); }
 function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }); }
@@ -2569,9 +2551,9 @@ function handoffPr(t) {
   try { return prListsNow().openConfirmed((l) => ownOpenNaming(l.prs, t.key, t.branch)); } catch { return null; }
 }
 
-// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output; `fresh` (not the mirror) for one written back.
-function prBody(prNo, { fresh = false } = {}) {
-  const view = shOut('gh', ['pr', 'view', String(prNo), '--repo', GH_REPO, '--json', 'body'], { fresh });
+// PR #prNo's body, null where it could not be read, and `why`, the read's last line of output; `fresh` for one written back, `proven` for one asked every pass.
+function prBody(prNo, { fresh = false, proven = false } = {}) {
+  const view = shOut('gh', ['pr', 'view', String(prNo), '--repo', GH_REPO, '--json', 'body'], { fresh, proven });
   const why = view.out.split('\n').pop();
   try { return { body: view.ok ? String(JSON.parse(view.out).body ?? '') : null, why }; } catch { return { body: null, why }; }
 }
@@ -2673,17 +2655,8 @@ function buildParkOf(t, question) {
   }, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), ...gateLists() }));
   return b ? { ...b, pr: pr.number, head: pr.headRefOid } : null;
 }
-// `decide(read)` of ticket `t`'s open PR from its branch (`read()` -> { number, ...fields } or null): on
-// the tick's view first where it holds one, and again on a live read only where that would act, so no
-// park is settled and no build rerun on a read up to TICK_MAX_MS old. With none in the tick, whether the
-// branch has one comes from the pass's open list (branchPrOf), so a ticket with no PR reads none.
-function onBranchPr(t, fields, decide) {
-  const none = () => { try { return TICKED && branchPrOf(prListsNow(), t.branch) === ''; } catch { return false; /* unlisted: read live */ } };
-  const live = () => { try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', fields, '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { return null; } };
-  const ticked = PRR.tickOnBranch(PR_TICK, t.branch, fields);
-  const r = decide(ticked ? () => ticked : () => (none() ? null : live()));
-  return r && ticked ? decide(live) : r;
-}
+// `decide(read)` of ticket `t`'s open PR from its branch, on the tick first and live before it acts.
+function onBranchPr(t, fields, decide) { return PRR.onBranchPr({ ...LIVE, run: (args) => sh('gh', args, { tolerant: true }) }, t, fields, decide); }
 
 // §1 GitHub handle, with the §4 Review account desk posts verdicts from, whose desk-review verdicts
 // and reviews count as the user's own (E.verdictLogins), or null unread.
@@ -3253,7 +3226,9 @@ const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git
 // A PR's head and checks, from the mirror with mirror reads on (pr-read.mjs checksView); hoisted for the advance loop.
 function prChecksRead(n) { return PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }); }
 const clearsRead = {
-  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt']))),
+  // Another repo's is kept between passes on that repo's own change read; this repo's, by readOrThrow.
+  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readVia(repo === GH_REPO ? null : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo).kept),
+    ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt'], (args) => readOrThrow(`gh pr view ${n}`, 'gh', args)))),
   checks: (n) => cached(`checks:${n}`, () => prChecksRead(n)), // the latest run of each check
   // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only
   // a re-run's latest. Null where it cannot be read, so the note leaves it out.
@@ -3862,7 +3837,7 @@ function logAgentAccept(t, n, post) {
   if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const ACCEPT_FIELDS = 'state,isDraft,headRefOid,body,comments,reviews';
-function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { fresh: true })); }
+function readAccepting(n) { return JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', ACCEPT_FIELDS], { proven: true })); }
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
 // The fix-tries step calls it for gaps desk settles itself (DS-1460) or the person accepted (DS-1674),
 // so the gap is settled in that pass, never waits on the person, and gets no fix try.
@@ -5205,21 +5180,11 @@ function writeFollow(rec) {
     else if (existsSync(path)) unlinkSync(path);
   } catch {}
 }
-// The open PRs into the red base, each with the queue ticket whose PR it is, or null where unread. They are the
-// open list's, their heads and checks the tick's, topped up in one query; read by a list of their own only
-// where one of them is not in it, or for a pass with no tick.
-function openPrsInTick() {
-  if (!TICKED) return null;
-  try {
-    const numbers = prListsNow().openConfirmed((l) => l.prs.filter((p) => p.baseRefName === BASE_RED.branch).map((p) => p.number));
-    return PR_TICK.topUp(numbers) ? numbers.map((n) => ({ number: n, headRefOid: PR_TICK.get(n).headRefOid, statusCheckRollup: PR_TICK.get(n).statusCheckRollup })) : null;
-  } catch { return null; }
-}
+// The open PRs into the red base, each with the queue ticket whose PR it is, or null where unread. A repair is
+// admitted or a PR followed on them, so they are read live.
 function readOpenPrs() {
-  const ticked = openPrsInTick();
-  const r = ticked ? { ok: true, out: JSON.stringify(ticked) } : shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', BASE_RED.branch, '--limit', '100', '--json', 'number,headRefOid,statusCheckRollup']);
   let list = null;
-  try { list = r.ok ? JSON.parse(r.out) : null; } catch {}
+  try { list = PRR.openPrsNow(BASE_RED.branch, { ...LIVE, read: (what, args, o) => readOrThrow(what, 'gh', args, o) }); } catch { /* unread */ }
   if (!Array.isArray(list)) return null;
   const tickets = Object.values(queue().tickets);
   const keyOf = (n) => tickets.find((t) => String(t.result?.pr ?? t.draft_pr ?? '') === String(n))?.key ?? null;
@@ -9279,7 +9244,7 @@ const cleanNow = new Set();
       'tries-usd': (a) => triesUsd(STATE, fixTicket(a.key).t),
       'repeat-log': (a) => logRepeat(STATE, a.entry),
       judge: judgeDispute,
-      'pr-body': (a) => prBody(a.pr, { fresh: true }).body, // live: its sweep marker decides a rebuild and its push
+      'pr-body': (a) => prBody(a.pr, { proven: true }).body, // as it is now: its sweep marker decides a rebuild and its push
       // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so
       // late that it and its push could pass 90% of the pass's hard limit (supervisor.mjs stops the pass
       // there, mid-rebuild otherwise).
@@ -9530,7 +9495,7 @@ if (!DRY) {
         outFile: (item) => { const d = join(STATE, 'reviews', item.key); mkdirSync(d, { recursive: true }); return join(d, 'shadow-review.md'); },
         ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
         body: (item) => { try { return readFileSync(item.out, 'utf8'); } catch { return null; } },
-        prHead: (pr) => { try { const v = JSON.parse(sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,headRefOid'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); return { state: v.state, head: v.headRefOid }; } catch { return null; } },
+        prHead: (pr) => { try { const v = JSON.parse(sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,headRefOid'], { tolerant: true, proven: true, stdio: ['ignore', 'pipe', 'ignore'] })); return { state: v.state, head: v.headRefOid }; } catch { return null; } },
         post: (item, body) => {
           const f = join(dirname(item.out), 'posted.md');
           writeFileSync(f, body);
@@ -9937,9 +9902,11 @@ PASS_CLOCK.mark('promotion PR checks'); // -------------------------------------
 async function promotionChecksStep(qx) {
   const p = qx.promotion ?? {};
   const clear = () => { if (p.red && !DRY) q('set-batch', 'promotion.red=null'); };
-  // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write (read red or
-  // unread, or recorded red); a PR read green with nothing recorded writes nothing, and the next pass meets a red since the tick.
-  const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, (v) => v.unreadable || promotionRed(qx, v) || p.red, () => readPromotionPr(qx, { fresh: true }));
+  const callOf = (v, failing) => promotionRedCall(bf, v, failing, p.red, { alive: baseFixLive, push: BASE_PUSH, at: PASS_AT });
+  // Read again here, as the base sync or base gate may have moved it since the pass began: fresh where it decides a write; a PR
+  // read green with nothing recorded, or red just as recorded, writes nothing, and the next pass meets a change since the tick.
+  const acts = (v) => { const f = promotionRed(qx, v); return v.unreadable || (f ? !callOf(v, f).recorded : !!p.red); };
+  const now = PRR.rereadWhere(promoPr ? readPromotionPr(qx) : null, acts, () => readPromotionPr(qx, { fresh: true }));
   // Unread, what was recorded stands until a pass can read it, and a PR this pass found red keeps the
   // batch from idling until one does.
   if (now?.unreadable && p.pr === now.pr) { out.push(`promotion PR #${now.pr}: its checks could not be read; the next pass tries again`); return !!p.red || promoRed != null; }
@@ -9948,11 +9915,9 @@ async function promotionChecksStep(qx) {
   const n = now.pr;
   const link = p.url ?? `https://github.com/${GH_REPO}/pull/${n}`;
   const said = `promotion PR #${n}: ${failing.join(', ')} ${failing.length === 1 ? 'fails' : 'fail'}`;
-  const c = promotionChecksCall(bf, { pr: n, head: now.head, failing }, { alive: baseFixLive, push: BASE_PUSH });
-  if (c.call === 'stuck' || c.call === 'person') {
-    const red = { pr: n, head: now.head, checks: failing, why: c.why, tried: c.tried, since: p.red?.pr === n ? p.red.since : PASS_AT };
-    const same = p.red && ['pr', 'head', 'why', 'tried'].every((k) => p.red[k] === red[k]) && p.red.checks?.join() === red.checks.join();
-    if (!same && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
+  const { c, red, recorded } = callOf(now, failing);
+  if (red) {
+    if (!recorded && !DRY) q('set-batch', `promotion.red=${JSON.stringify(red)}`);
     sayWait('step', `PROMOTION PR: #${n} is red: ${c.why}. Fix it on ${BASE}; merging it stays yours. ${link}`);
     return true;
   }
@@ -10119,26 +10084,12 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
     : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
-// GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
-// read fails: a mergeability wait about to be said, or said already, is read again first, as this
-// pass's read of the PR can be an UNKNOWN GitHub has answered since (pass/deadlines.mjs mergeRecheck).
-// Fresh, as the PR status step's read of the same fields is kept for the pass (PR_READS).
-function readMergeAnswer(n) {
-  let v;
-  try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
-  shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v });
-  return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
-}
 runPhase({
   name: 'deadlines',
   snapshot: () => {
     const tickets = queue().tickets;
-    const mergeAnswers = {};
-    for (const t of Object.values(tickets)) {
-      const n = mergeRecheck(t, PASS_AT);
-      const answer = n == null ? null : readMergeAnswer(n);
-      if (answer) mergeAnswers[t.key] = answer;
-    }
+    const mergeAnswers = PRR.mergeAnswers(Object.values(tickets).map((t) => [t.key, mergeRecheck(t, PASS_AT)]).filter(([, n]) => n != null),
+      { repo: GH_REPO, tick: PR_TICK, run: (args) => sh('gh', args, { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] }) });
     const pending = Object.values(tickets).filter((t) => t.state === 'triaged' && toHandoff(t));
     const collisionHeld = Object.fromEntries(pending.map((t) => [t.key, collisionHolds(CTX, t)]).filter(([, c]) => c));
     const handoffHolds = Object.fromEntries(pending.map((t) => [t.key, handoffHoldOf(t.key)]).filter(([, why]) => why));

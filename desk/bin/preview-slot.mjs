@@ -52,8 +52,8 @@ function heldUnit(repo, branch, pr) {
 // `prState(repo, n)` -> the PR's state as gh reports it (OPEN, CLOSED or MERGED), or null unread; only
 // CLOSED and MERGED release, and an unread state or a branch's label keeps its unit. Released only where
 // the unit was not renewed since it was read (--if-expires). -> how many were released.
-const ghPrState = (repo, n) => String(ghRun('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '-q', '.state']) ?? '').trim() || null;
-export function reclaimClosedUnits({ prState = ghPrState, units = teamUnits() } = {}) {
+export const prStateLookup = (run = ghRun) => (repo, n) => String(run('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state']) ?? '').trim() || null;
+export function reclaimClosedUnits({ prState = prStateLookup(),units = teamUnits() } = {}) {
   let freed = 0;
   for (const l of units) {
     const m = /^(.+)#(\d+)$/.exec(String(l.label ?? ''));
@@ -69,8 +69,8 @@ export function reclaimClosedUnits({ prState = ghPrState, units = teamUnits() } 
 // free unit (leases.mjs --front). `reclaim`: a unit the branch already holds under its other label is
 // taken as it stands, and on a refusal the units of PRs no longer open are released and the take tried
 // once more (reclaimClosedUnits).
-// `prState`: how that reads a PR's state, for a caller that keeps its own PR reads.
-export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0, front = false, reclaim = false, prState = ghPrState }) {
+// `prState`: how that reads a PR's state (prStateLookup), for a caller that keeps its own PR reads.
+export function takePreviewSlot(branch, { repo, openPr = () => null, dry = false, wait = 0, front = false, reclaim = false, prState = prStateLookup() }) {
   if (dry || !previewOn()) return {};
   const raw = openPr(branch);
   const pr = /^\d+$/.test(String(raw ?? '')) ? String(raw) : null;

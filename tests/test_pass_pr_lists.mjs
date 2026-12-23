@@ -135,8 +135,9 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
 // Given the pass's change reads (pr-changes.mjs), a list is read in full once and then kept as GitHub has it.
 {
   const cp = join(T, 'cache-changes', 'l.json');
-  let rows = [], unread = false, again = 0;
-  const changes = { mark: () => (unread ? null : clock), since: (m) => (unread ? null : rows.filter((r) => r.updated > m)), again: () => { again++; } };
+  let rows = [], unread = false, again = 0, later = null;
+  // `later`: PRs that changed after the pass's first change read, seen only by one made since.
+  const changes = { mark: () => (unread ? null : clock), since: (m) => (unread ? null : rows.filter((r) => r.updated > m)), again: () => { again++; }, within: () => { rows = later ?? rows; } };
   const row = (n, state, more = {}) => ({ number: n, state, title: `t${n}`, html_url: `u${n}`, body: null, created_at: 'c', merged_at: state === 'MERGED' ? 'm' : null, updated: clock,
     user: { login: 'me', type: 'User' }, head: { ref: `b${n}`, sha: `h${n}`, repo: { full_name: REPO } }, base: { ref: 'main', repo: { full_name: REPO } }, requested_reviewers: [], requested_teams: [], ...more });
   const gh = fake();
@@ -161,6 +162,19 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   p.wrote('gh', ['pr', 'create']);
   rows = [row(5, 'OPEN', { head: { ref: 'b5', sha: 'h5', repo: null } })];
   t('the pass\'s own create puts the new PR in with no list read, a deleted fork\'s as another repo\'s', [p.open().prs.map((x) => [x.number, x.isCrossRepository]), again, gh.calls.length], [[[5, true], [3, false]], 1, 2]);
+  p = pass();
+  p.open();
+  later = [row(99, 'OPEN')];
+  t('a PR another process opened after the pass\'s first change read is found on a miss', [p.openConfirmed(missing).map((x) => x.number), gh.calls.length], [[99], 2]);
+  clock += LIST_MS;
+  p = pass();
+  p.merged();
+  later = [row(99, 'MERGED')];
+  t('and one merged since, by a list past LIST_MS patched earlier in the pass', [p.mergedConfirmed(missing).map((x) => x.number), gh.calls.length], [[99], 2]);
+  p.open();
+  later = [row(98, 'OPEN')];
+  t('the list a step acts on is as it is now, though a PR it wants is in the one held', [p.openNow().prs.some((x) => x.number === 98), gh.calls.length], [true, 2]);
+  later = null;
   unread = true;
   pass().openConfirmed(missing);
   t('where the changes cannot be told, a miss reads the list live as before', gh.calls.slice(2), ['open +requests']);

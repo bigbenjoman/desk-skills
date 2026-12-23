@@ -19,11 +19,11 @@
 // review requests was refused for want of access while one without them was not (DS-1235): until then
 // the list is read without them, so a repo whose token cannot read a team reviewer spends one call a
 // read, not two. Any other failure of that read (a 5xx, a timeout) leaves them out of that read alone.
-import { join } from 'node:path';
 import { rmSync } from 'node:fs';
-import { openCache } from '../read-cache.mjs';
+import { openCache, repoCachePath } from '../read-cache.mjs';
 import { memo } from '../base-reads.mjs';
 import { MERGED_WINDOW } from '../desk-q-eta.mjs';
+import { PROVEN_MS } from './pr-changes.mjs';
 
 export const LIST_MS = 20 * 60 * 1000;
 export const FULL_MS = 12 * 60 * 60 * 1000;
@@ -35,7 +35,7 @@ const LIST_WRITES = ['create', 'close', 'reopen', 'merge'];
 // What gh says when the token may not read a field (a team reviewer's request), as against a failed call.
 const UNREADABLE = /not accessible|required scopes|read:org|INSUFFICIENT_SCOPES|FORBIDDEN|HTTP 403/i;
 
-export const listsPath = (dir, repo) => (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') ? join(dir, 'pr-lists', `${repo.replace('/', '__')}.json`) : null);
+export const listsPath = (dir, repo) => { const at = repoCachePath(dir, 'pr-lists', repo); return at && `${at}.json`; };
 
 const none = (v) => v == null || (Array.isArray(v) && v.length === 0);
 
@@ -72,8 +72,9 @@ const readKey = (name) => `${name}-read`;
 // `path` null keeps nothing on disk. Each list is read at most once a pass (base-reads.mjs memo): a failed
 // read throws again on a later call with no second read. `confirmed(pick)` is `pick` of the list, and
 // where that is empty and the list came from the file, `pick` of one live read of it, kept for the pass.
-//   -> { open() -> { prs, reviewsUnread }, merged() -> [pr], openConfirmed(pick), mergedConfirmed(pick),
-//        wrote(cmd, args), drop() }
+// `openNow()` is the open list read live whatever the pass holds, for a step that acts on what is in it.
+//   -> { open() -> { prs, reviewsUnread }, merged() -> [pr], openNow(), openConfirmed(pick),
+//        mergedConfirmed(pick), wrote(cmd, args), drop() }
 export function prLists({ repo, path, run, changes = null, now = () => Date.now() }) {
   const cache = new Map();
   const once = memo(cache);
@@ -108,9 +109,15 @@ export function prLists({ repo, path, run, changes = null, now = () => Date.now(
   const kept = (name, read) => {
     const had = load(name);
     if (had && !had.stale && (had.at == null || now() - had.at < LIST_MS)) { fromFile.add(name); return had.v; }
-    return patched(name) ?? whole(name, read);
+    const v = patched(name);
+    if (v === undefined) return whole(name, read);
+    fromFile.add(name);
+    return v;
   };
+  // As GitHub has it now: patched on a change read this recent, never the one the pass began with, as a
+  // worker, a person or the merge driver may have opened or merged a PR since.
   const live = (name, read) => once(`${name}:live`, () => {
+    changes?.within(PROVEN_MS);
     const v = patched(name) ?? whole(name, read);
     cache.set(name, { v });
     fromFile.delete(name);
@@ -166,6 +173,7 @@ export function prLists({ repo, path, run, changes = null, now = () => Date.now(
   return {
     open: () => once('open', () => kept('open', open)),
     merged: () => once('merged', () => kept('merged', merged)),
+    openNow: () => { cache.delete('open:live'); return live('open', open); },
     openConfirmed: confirmed('open', open),
     mergedConfirmed: confirmed('merged', merged),
     wrote: (cmd, args = []) => { if (cmd === 'gh' && args[0] === 'pr' && LIST_WRITES.includes(args[1])) drop(); },

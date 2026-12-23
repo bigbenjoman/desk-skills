@@ -11,7 +11,7 @@
 // mirror's reads off (the mirror keeps its own copies): pass.mjs PR_CHANGES and KEPT.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { condGet, openCache } from '../read-cache.mjs';
+import { condGet, openCache, repoCachePath } from '../read-cache.mjs';
 import { FRESH_PR_FIELDS, prViewOf, prWritten, pushedBranch } from '../pr-reads.mjs';
 
 // The newest-updated PRs one change read lists. More updated than this since a mark, and what changed
@@ -34,7 +34,15 @@ const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 
 const rowOf = (p) => ({ ...p, updated: Date.parse(p.updated_at), state: p.merged_at ? 'MERGED' : String(p.state).toUpperCase() });
 const rowsOf = (body) => (Array.isArray(body) && body.every((p) => Number.isInteger(p?.number) && Number.isFinite(Date.parse(p?.updated_at))) ? body : null);
 
-export const changesDir = (dir, repo) => (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') ? join(dir, 'pr-changes', repo.replace('/', '__')) : null);
+export const changesDir = (dir, repo) => repoCachePath(dir, 'pr-changes', repo);
+// The change reads of `repo` and the reads kept on them, in its files under the cache directory `dir`:
+// { changes, kept }, both null with no directory. `more` goes to keptReads.
+export function keptIn(dir, repo, more = {}) {
+  const at = changesDir(dir, repo);
+  if (!at) return { changes: null, kept: null };
+  const changes = prChanges({ repo, path: join(at, 'newest.json') });
+  return { changes, kept: keptReads({ repo, path: join(at, 'reads.json'), changes, ...more }) };
+}
 
 // The change reads of `repo` (owner/name), its ETag kept in `path`. One read serves a pass until
 // `again()` (the pass wrote to GitHub) or `within(ms)` finds it older than that.
@@ -64,6 +72,14 @@ export function prChanges({ repo, path, run = ghRun, now = () => Date.now() }) {
     within(ms) { if (seen && now() - seen.at > ms) seen = null; },
     again() { seen = null; },
   };
+}
+// What `gh args` prints: from `kept` (keptReads, or null for none), else `read(args)`, which is then kept.
+export function readVia(kept, args, read) {
+  const had = kept?.before(args);
+  if (had !== undefined) return had;
+  const out = read(args);
+  kept?.after(args, out);
+  return out;
 }
 
 // The fields that move only with updated_at.
@@ -96,13 +112,23 @@ function askOf(repo, args, proven) {
 //   after(args, out, { proven })
 //   wrote(cmd, args)         the pass wrote to GitHub: what that may have changed is read live from here
 //   pushed(branch)           the same for a push made outside the pass's runner; null: any branch
-export function keptReads({ repo, path, changes, now = () => Date.now() }) {
+// `branchOf(n)` is the branch PR `n` is from, null where unknown: a push of another leaves its head as read.
+export function keptReads({ repo, path, changes, branchOf = () => null, now = () => Date.now() }) {
   let cache = null, pending = null;
   const disk = () => (cache ??= openCache(path, { now: now(), ttl: KEEP_MS }));
   const own = { all: false, prs: new Set(), branches: new Set() };
+  const mayHavePushed = (n) => { const branch = branchOf(n); return branch == null || own.branches.has(branch); };
   const blind = (a) => own.all || (a.pr != null
-    ? own.prs.has(a.pr) || (own.branches.size > 0 && a.fields.some((f) => PUSHED.includes(f)))
+    ? own.prs.has(a.pr) || (own.branches.size > 0 && a.fields.some((f) => PUSHED.includes(f)) && mayHavePushed(a.pr))
     : own.prs.size > 0 || own.branches.has(a.branch));
+  // A read that still stands is kept under the newest mark, so PRs changing one after another never add up
+  // to more than one change read lists.
+  const standsOn = (a, had) => {
+    const mark = changes.mark();
+    if (!(mark > had.mark)) return;
+    disk().set(a.key, { ...had, mark }, { ttl: KEEP_MS });
+    disk().save();
+  };
   const holds = (a, had) => a.fields.every((f) => f in (had?.v ?? {}));
   const unchanged = (a, had) => {
     const rows = changes.since(had.mark);
@@ -121,7 +147,7 @@ export function keptReads({ repo, path, changes, now = () => Date.now() }) {
       if (blind(a)) return undefined;
       if (proven) changes.within(PROVEN_MS);
       const stands = !!had && a.still && unchanged(a, had);
-      if (stands && (a.pr == null || holds(a, had))) return said(a, had);
+      if (stands && (a.pr == null || holds(a, had))) { standsOn(a, had); return said(a, had); }
       pending = { key: a.key, mark: a.still ? changes.mark() : null, had: stands || had?.v?.state === 'MERGED' ? had : null };
       return undefined;
     },

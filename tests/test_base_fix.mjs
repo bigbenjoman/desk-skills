@@ -1,6 +1,6 @@
 // suite: base conflict fix (a batch base in conflict with the default branch goes to a worker, twice)
 // layer: L1
-import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
+import { baseFixCall, baseFixOutcome, lockWaitPark, baseFixTicket, baseFixBrief, baseFixTask, epicReviewCall, epicReviewTicket, epicReviewBrief, epicReviewTask, promotionChecksCall, promotionRedCall,promotionChecksTicket, promotionChecksBrief, promotionChecksTask, mergeTry, cleanedTry, notStarted, FIX_TRIES_MAX, START_TRIES_MAX } from '../desk/bin/base-fix.mjs';
 import { epicDue, epicCarry } from '../desk/bin/batch-state.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -181,6 +181,11 @@ t('DS-786 AC1 negative: a PR with tries left waits on a conflict fix worker', pr
 const promoNoPush = promotionChecksCall(null, pv, { alive: false, push: { ok: false, perm: 'no', key: 'batch-base-push' } });
 t('DS-786 AC2 without the base push grant no try starts: the person, told why', `${promoNoPush.call} ${promoNoPush.tried}: ${promoNoPush.why}`, 'person 0: flows-image, portal (1/3) fail, and config §3 batch-base-push is "no", so no worker may push a fix to the base');
 t('DS-786 AC1 with the grant a try starts', promotionChecksCall(null, pv, { alive: false, push: { ok: true, perm: 'yes', key: 'batch-base-push' } }).call, 'spawn');
+const redAt = (rec, v, was) => promotionRedCall(rec, v, pv.failing, was, { alive: false, at: 'now' });
+const personRed = redAt(checked, pv, null);
+t('a PR left to the person has a red record, not yet written', JSON.stringify([personRed.red, personRed.recorded]), JSON.stringify([{ pr: 400, head: H1, checks: pv.failing, why: ps1.why, tried: 1, since: 'now' }, false]));
+t('the same call against that record writes nothing, and keeps when it began', JSON.stringify([redAt(checked, pv, { ...personRed.red, since: 'then' }).recorded, redAt(checked, pv, { ...personRed.red, since: 'then' }).red.since]), '[true,"then"]');
+t('a call that starts a try is never as recorded', JSON.stringify([redAt(checked, { ...pv, head: H2 }, personRed.red).red, redAt(checked, { ...pv, head: H2 }, personRed.red).recorded]), '[null,false]');
 const pctx = { key: 'base-feat-x', base: 'feat/x', source: 'main', fix: p1.fix };
 t('DS-786 the check ticket names the PR and its failing checks', promotionChecksTicket(pctx).includes(`At its head ${H1.slice(0, 12)} these checks fail: flows-image, portal (1/3).`), true);
 t('DS-786 the check briefing has its section', promotionChecksBrief(pctx).startsWith('## Promotion PR check try 1 of 2: #400'), true);

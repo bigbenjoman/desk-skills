@@ -14,7 +14,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const T = scratch('pass-pr-changes-');
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete process.env[k];
 process.env.HOME = join(T, 'home');
-const { prChanges, keptReads, changesDir, PAGE, SETTLE_MS, PROVEN_MS } = await import('../desk/bin/pass/pr-changes.mjs');
+const { prChanges, keptReads, readVia, changesDir, PAGE, SETTLE_MS, PROVEN_MS } = await import('../desk/bin/pass/pr-changes.mjs');
 
 const REPO = 'acme/widgets';
 const MIN = 60 * 1000;
@@ -44,10 +44,10 @@ const world = (list) => {
   const dir = join(T, `d${++dirs}`);
   const live = [];
   // One pass: `read(args, opts)` answers from what is kept, else runs gh, as pass.mjs shOut does.
-  const pass = () => {
+  const pass = (more = {}) => {
     clock += MIN;
     const changes = prChanges({ repo: REPO, path: join(dir, 'newest.json'), run: (a) => gh.run(a), now });
-    const kept = keptReads({ repo: REPO, path: join(dir, 'reads.json'), changes, now });
+    const kept = keptReads({ repo: REPO, path: join(dir, 'reads.json'), changes, now, ...more });
     const read = (args, opts = {}) => {
       const had = kept.before(args, opts);
       if (had !== undefined) return had;
@@ -150,6 +150,8 @@ t('the files are the repo\'s own, and none without a cache directory or a repo',
   for (let n = 2; n <= PAGE + 1; n++) w.gh.touch(n);
   w.pass().read(view(1, 'state'));
   t('more PRs changed than one change read lists: what changed is unknown, so it is read', w.took(), ['pr view 1']);
+  for (let n = 2; n <= PAGE + 1; n++) { clock += 2 * MIN; w.gh.touch(n); clock += 2 * MIN; w.pass().read(view(1, 'state')); }
+  t('as many changing one after another, a pass between each, leaves it kept', w.took(), []);
 }
 {
   const w = world([pr(1)]);
@@ -158,21 +160,33 @@ t('the files are the repo\'s own, and none without a cache directory or a repo',
   t(`a PR updated within ${SETTLE_MS / 1000}s of the change read reads as changed once more, in case GitHub was still to show an update`, w.took().length, 2);
 }
 {
-  const reads = (write) => {
+  const reads = (write, more) => {
     const w = world([pr(1), pr(2)]);
     const all = [view(1, 'state'), view(2, 'state,headRefOid'), list('b1')];
     const first = w.pass();
     all.forEach((a) => first.read(a));
     w.took();
-    const p = w.pass();
+    const p = w.pass(more);
     write(p.kept);
     return all.map((a) => { p.read(a); return w.took().length; });
   };
   t('after the pass\'s own write to one PR, that PR and the branch lists are read live', reads((k) => k.wrote('gh', ['pr', 'close', '1', '--repo', REPO])), [1, 0, 1]);
   t('after its push, what a push moves is, and that branch\'s list', reads((k) => k.wrote('git', ['-C', '/r', 'push', 'origin', 'x:refs/heads/b1'])), [0, 1, 1]);
+  const branchOf = (n) => `b${n}`;
+  t('a PR known to be from another branch keeps its head through a push, and one from the pushed branch does not',
+    [reads((k) => k.pushed('b1'), { branchOf }), reads((k) => k.pushed('b2'), { branchOf })], [[0, 0, 1], [0, 1, 0]]);
   t('after a PR it opened, the same', reads((k) => k.wrote('gh', ['pr', 'create', '--head', 'b1'])), [0, 1, 1]);
   t('after a merge, or a push naming no branch, everything is', [reads((k) => k.wrote('gh', ['pr', 'merge', '1'])), reads((k) => k.wrote('git', ['push']))], [[1, 1, 1], [1, 1, 1]]);
   t('a rerun changes none of it', reads((k) => k.wrote('gh', ['run', 'rerun', '9'])), [0, 0, 0]);
+}
+
+{
+  const w = world([pr(1)]);
+  let ran = 0;
+  const read = () => { ran++; return '{"state":"OPEN"}'; };
+  const said = [readVia(w.pass().kept, view(1, 'state'), read), readVia(w.pass().kept, view(1, 'state'), read)];
+  t('a read through what is kept is made once over two passes', [said, ran], [['{"state":"OPEN"}', '{"state":"OPEN"}'], 1]);
+  t('and with nothing kept, each time', [readVia(null, view(1, 'state'), read), ran], ['{"state":"OPEN"}', 2]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -57,9 +57,6 @@ const FIELDS = `state url updatedAt createdAt mergedAt isDraft reviewDecision me
   ${LISTS.reviews()}
   ${LISTS.comments()}
   ${LISTS.checks()}`;
-// The fields of each view (viewOf), by the names `gh pr view --json` gives them.
-export const VIEW_FIELDS = new Set(['state', 'url', 'updatedAt', 'createdAt', 'mergedAt', 'isDraft', 'reviewDecision', 'mergeable', 'mergeStateStatus', 'headRefOid', 'headRefName',
-  'baseRefName', 'baseRefOid', 'body', 'author', 'mergeCommit', 'reviews', 'comments', 'commits', 'statusCheckRollup']);
 // A PR author's login as gh prints it: an account that is not a user (an App's bot) as app/<login>.
 // A review's author gh prints as GitHub gives it.
 const loginOf = (a) => (a?.login && a.__typename && a.__typename !== 'User' ? `app/${a.login}` : a?.login ?? '');
@@ -125,6 +122,8 @@ export function viewOf(node) {
     ...(node.updatedAt ? { updatedAt: node.updatedAt } : {}),
   };
 }
+// The fields of a view read with FIELDS, by the names `gh pr view --json` gives them.
+export const VIEW_FIELDS = new Set(Object.keys(viewOf({ state: 'OPEN', body: '', createdAt: null, comments: {}, updatedAt: ZERO_TIME })));
 
 const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   timeout: QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' });

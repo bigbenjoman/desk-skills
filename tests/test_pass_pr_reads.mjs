@@ -43,7 +43,7 @@ mkdirSync(views, { recursive: true });
 writeFileSync(join(stub, 'gh'), `#!${process.execPath}
 const fs = require('fs');
 const a = process.argv.slice(2);
-fs.appendFileSync(process.env.GH_LOG, a.join(' ') + '\\n');
+fs.appendFileSync(process.env.GH_LOG, a.join(' ').replace(/\\s+/g, ' ') + '\\n'); // one line a call, a query's own lines joined
 if (a[0] === 'pr' && a[1] === 'view') {
   const f = ${JSON.stringify(views)} + '/' + a[2] + '.json';
   if (!fs.existsSync(f)) process.exit(1);
@@ -128,8 +128,8 @@ t('its only GraphQL reads are the 3 ready PRs\' review threads, none kept yet', 
 const second = pass();
 t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.ended, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [true, []]);
 
-// DS-1915: tickets that wait on PRs the tick does not hold, each a read every pass while it waits: a park
-// on another's open PR, a park whose branch has no PR, and a cloud session with no PR yet.
+// Tickets that wait on PRs the tick does not hold, each a read every pass while it waits: a park on
+// another's open PR, a park whose branch has no PR, and a cloud session with no PR yet.
 {
   const st = join(W, 'waiting');
   mkdirSync(join(st, 'logs'), { recursive: true });
@@ -150,6 +150,7 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   t('DS-1915 AC2 a first pass reads the open PR list once, for every step that needs it', [one.ended, one.calls.filter((l) => /^pr list .*--state open --limit/.test(l)).length], [true, 1]);
   const lists = reads(one).filter((l) => l.startsWith('pr list'));
   t('DS-1915 and no list twice', new Set(lists).size, lists.length);
+  t('DS-1915 and the PR they wait on once, in a batched query', reads(one).filter((l) => l.includes('pr50: pullRequest(')).length, 1);
   const two = pass(waiting);
   t('DS-1915 AC1 the next pass, no PR changed, makes no gh pr view, no gh pr list and no batched read', [two.ended, reads(two)], [true, []]);
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);

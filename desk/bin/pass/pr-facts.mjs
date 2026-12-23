@@ -12,7 +12,7 @@ import { githubHandle } from '../desk-env.mjs';
 import { touch } from '../mirror/client.mjs';
 import { degradedRun, listRead, prRead, readMode, readsOn, textRead } from '../mirror/reads.mjs';
 import { readPrs, slugOf } from '../mirror/store.mjs';
-import { FRESH_PR_FIELDS, prViewOf } from '../pr-reads.mjs';
+import { FRESH_PR_FIELDS, prViewOf, pushedBranch } from '../pr-reads.mjs';
 import { prCopy, tickView, UNDRAFT_FIELDS } from './pr-read.mjs';
 
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
@@ -27,7 +27,7 @@ const PR_WRITES = new Set(['ready', 'close', 'reopen', 'update-branch', 'edit', 
 export function writtenPrs(slug, cmd, args) {
   if (cmd === 'gh') return args[0] === 'pr' && PR_WRITES.has(args[1]) && /^\d+$/.test(String(args[2])) ? [Number(args[2])] : [];
   if (cmd !== 'git' || !args.includes('push')) return [];
-  return openOn(slug, String(args.at(-1)).replace(/^.*:/, '').replace(/^refs\/heads\//, ''));
+  return openOn(slug, pushedBranch(args));
 }
 
 // What `gh args` prints where it is a `gh pr view` of `repo` asking for a body or comments that the

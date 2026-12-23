@@ -102,11 +102,48 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
   t('a cleared tick is read again whole', [tick.topUp([3]), asked.at(-1).length, tick.size], [true, 4, 4]);
   t('a query that throws leaves each PR to its live read', new PrTick(views(), () => { throw new Error('x'); }).topUp([7]), false);
   t('a pass with no tick asks nothing', new PrTick(new Map()).topUp([7]), false);
+  const held = new PrTick(views(), read);
+  t('a PR a step acts on is read again though the tick holds it', [held.again([2]), asked.at(-1), held.get(2)], [true, [2], { state: 'OPEN', n: 2 }]);
+  const mirrored = new PrTick(views());
+  t('a pass that reads live keeps what it holds', [mirrored.again([2]), mirrored.has(2)], [false, true]);
   tick = new PrTick(views(), read);
   s = setup(undefined);
   t('a finished PR is read after its worker\'s push by that query, not one by one', [prView(3, { ...s.o, tick, finished: 0 })?.v, s.calls.length], [{ state: 'OPEN', n: 3 }, 0]);
   const ask = (fields, repo = 'o/r') => tickable('o/r', 'gh', ['pr', 'view', '5', '--repo', repo, '--json', fields]);
   t('only a view of fields the batched read gives is one it can answer', [ask('state,statusCheckRollup'), ask('state,title'), ask('body'), ask('commits'), ask('state', 'o/x')], [5, null, null, null, null]);
+}
+
+// The reads a step acts on: of the PRs the shared open list names, asked again in one tick query.
+{
+  const { PrTick, onBranchPr, openPrsNow, mergeAnswers, branchIn } = await import('../desk/bin/pass/pr-read.mjs');
+  const pr = (branch, more = {}) => ({ state: 'OPEN', headRefName: branch, headRefOid: 'new', statusCheckRollup: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...more });
+  const world = (github, held = {}) => {
+    const queries = [], ran = [];
+    const tick = new PrTick(new Map(Object.entries(held).map(([n, v]) => [Number(n), v])), (ns) => { queries.push([...ns].sort()); return { views: Object.fromEntries(ns.filter((n) => github[n]).map((n) => [n, github[n]])) }; });
+    const listed = Object.entries(github).filter(([, v]) => v.listed !== false).map(([n, v]) => ({ number: Number(n), headRefName: v.headRefName, baseRefName: v.baseRefName ?? 'main' }));
+    const list = { open: () => ({ prs: listed }), openNow: () => ({ prs: listed }), openConfirmed: (pick) => pick({ prs: listed }) };
+    return { queries, ran, tick, o: { repo: 'o/r', tick, lists: () => list, run: (a) => { ran.push(a.slice(0, 3).join(' ')); return '{"number":1}'; }, read: (w, a) => { ran.push(a.slice(0, 3).join(' ')); return JSON.stringify(pr('x')); } } };
+  };
+  const acts = (read) => read()?.headRefOid ?? null;
+  let w = world({ 5: pr('b5') });
+  t('a branch\'s PR the tick lacks is read by its number, and the branch never listed', [onBranchPr(w.o, { branch: 'b5' }, 'number,headRefOid', acts), w.queries, w.ran], ['new', [[5]], []]);
+  w = world({ 5: pr('b5') }, { 5: pr('b5', { headRefOid: 'old' }) });
+  t('one it holds is decided on, then read again before the step acts', [onBranchPr(w.o, { branch: 'b5' }, 'number,headRefOid', acts), w.queries, w.ran], ['new', [[5]], []]);
+  w = world({ 5: pr('b5') });
+  t('a branch with no open PR reads nothing', [onBranchPr(w.o, { branch: 'b6' }, 'number', acts), w.queries, w.ran], [null, [], []]);
+  w.o.lists = () => null;
+  t('with no tick the branch is listed on its own', [onBranchPr(w.o, { branch: 'b6' }, 'number', (read) => read()), w.ran], [{ number: 1 }, ['pr list --repo']]);
+  w = world({ 5: pr('b5'), 6: pr('b6', { state: 'CLOSED' }), 7: pr('b7', { baseRefName: 'other' }) }, { 5: pr('b5', { headRefOid: 'old' }), 6: pr('b6') });
+  t('the open PRs into a base are read again in one query, whatever the tick held, one closed since left out',
+    [openPrsNow('main', w.o).map((p) => [p.number, p.headRefOid]), w.queries, w.ran], [[[5, 'new']], [[5, 6]], []]);
+  w = world({ 5: pr('b5'), 6: pr('b6') });
+  w.tick.read = () => ({ views: { 5: pr('b5') } });
+  t('one that query does not give is read on its own, and no list is made again', [openPrsNow('main', w.o).map((p) => p.number), w.ran], [[5, 6], ['pr view 6']]);
+  w = world({ 5: pr('b5'), 6: pr('b6', { mergeable: 'UNKNOWN' }) }, { 5: pr('b5', { mergeable: 'UNKNOWN' }) });
+  t('the mergeability of every waiting PR is asked again in one query', [mergeAnswers([['A', 5], ['B', 6]], w.o), w.queries, w.ran],
+    [{ A: { mergeable: 'MERGEABLE', mergeState: 'CLEAN' }, B: { mergeable: 'UNKNOWN', mergeState: 'CLEAN' } }, [[5, 6]], []]);
+  t('and none asks nothing', [mergeAnswers([], w.o), w.queries.length], [{}, 1]);
+  t('a PR\'s branch comes from the tick, else the open list', [branchIn(w.tick, w.o.lists, 5), branchIn(new Map(), w.o.lists, 6), branchIn(new Map(), w.o.lists, 9)], ['b5', 'b6', null]);
 }
 
 // The tick's reads outlive the pass's own writes that cannot change them.
