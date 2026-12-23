@@ -45,7 +45,7 @@ import { everyTicket } from './queue-store.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
-import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalWithPreflights, batchOf } from './token-log.mjs';
+import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalWithPreflights, batchOf, sessionKey } from './token-log.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
@@ -357,9 +357,7 @@ export function windowSpend({ slug, batches, since, now, tokenLog }) {
     return { b, tickets, name: b.archived ?? batchOf(b.state), created: Date.parse(b.created ?? batchIdentity(b.state)?.created) };
   });
   const sources = new Map();
-  const sessionKey = (r) => `${r.repo}\0${r.ticket}\0${r.session}`;
-  // Resuming after a batch move records cumulative usage for the same session again.
-  let every = [...new Map(readTokenLog(tokenLog).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((r) => [sessionKey(r), r])).values()];
+  let every = readTokenLog(tokenLog);
   const place = (x, ticket, at) => {
     const t = x?.tickets[ticket];
     return { b: x?.b, left: !t || at < Date.parse(t.added_at) };

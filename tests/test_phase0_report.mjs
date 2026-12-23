@@ -10,7 +10,7 @@ import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, windowSpend, pinMismatches } from '../desk/bin/phase0-report.mjs';
-import { roundLine, totalOf as roundTotal } from '../desk/bin/token-log.mjs';
+import { readTokenLog, roundLine, tokensView, totalOf as roundTotal } from '../desk/bin/token-log.mjs';
 import { logPreflight, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { parseLevers, LEVERS, HOME, rotateRound } from '../desk/bin/desk-env.mjs';
 import { REGISTRY, leverFingerprints, installedPath, isValued } from '../desk/bin/lever-registry.mjs';
@@ -441,6 +441,8 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     /spent in the window: 700 input tokens · 70 output tokens · \$7.00/.test(l)).length, 2);
   has('deduplicated token log agrees with spend', lines,
     /token log, rounds recorded in the window: 770 tokens .* · \$7.00 notional, over 2 round/);
+  const usage = tokensView({ rounds: readTokenLog(tokenLog), repo: 'o__r', days: 7, now: NOW });
+  t('and Usage & costs counts the moved session once too', `${usage.total.total} ${usage.total.usd} ${usage.total.rounds}`, '770 7 2');
 }
 
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.

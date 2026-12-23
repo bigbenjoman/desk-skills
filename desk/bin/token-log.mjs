@@ -88,8 +88,11 @@ export function record({ log, repo, batch = null, ticket, session, caller = 'wor
   return line;
 }
 
+export const sessionKey = (r) => `${r.repo}\u0000${r.ticket}\u0000${r.session}`;
+
 // Every round in the token log, oldest first: the last line written for each session, in the place
-// of its first. A line that cannot be read is skipped.
+// of its first, whichever batch each line names: a session resumed after its batch moved records its
+// usage so far again under the new one. A line that cannot be read is skipped.
 export function readTokenLog(path = tokenLogPath()) {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch { return []; }
@@ -98,7 +101,7 @@ export function readTokenLog(path = tokenLogPath()) {
     let d;
     try { d = JSON.parse(l); } catch { continue; }
     if (!d?.repo || !d.ticket || !d.session || !Number.isFinite(Date.parse(d.at))) continue;
-    rounds.set(`${d.repo}\u0000${d.batch ?? ''}\u0000${d.ticket}\u0000${d.session}`, d);
+    rounds.set(sessionKey(d), d);
   }
   return [...rounds.values()];
 }
@@ -127,7 +130,6 @@ function logRead(path, st) {
   return read;
 }
 
-const sessionKey = (r) => `${r.repo}\u0000${r.ticket}\u0000${r.session}`;
 // Whether reading `a` of a session shows more spent than `b`: a result where `b` has none, or, both
 // with one or both without, a larger cost, its preflights' included.
 const spent = (r) => (Number(r.usd) || 0) + (Number(r.preflight_usd) || 0);
