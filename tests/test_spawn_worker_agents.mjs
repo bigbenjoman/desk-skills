@@ -57,6 +57,7 @@ const stub = join(T, 'stub', 'claude');
 writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; exit 0; fi
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+if [ "$1" = --help ]; then exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
 prev=""; for arg in "$@"; do

@@ -868,7 +868,7 @@ fi
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
-  ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} --runner "$RUNNER" ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
+  ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} --runner "$RUNNER" ${CODEX_HOME_DIR:+--codex-home "$CODEX_HOME_DIR"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
   ${ENDPOINT:+--endpoint "${ENDPOINT%% *}" --endpoint-url "${ENDPOINT#* }"} \
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
