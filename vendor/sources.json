@@ -204,12 +204,12 @@
         "path": "skills/find-skills"
       },
       "pin": {
-        "commit": "e9ba77b1d",
-        "date": "2026-12-21"
+        "commit": "d466dd73a",
+        "date": "2026-12-22"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (c2f31172). 3 newer commits on the path, latest 773fb2c7b 2026-07-10.",
-      "tree_sha256": "c221f71cb768cfe7ec387a1afd900e44fd1a924e822b1efb0095fb037def9b5e"
+      "tree_sha256": "785fe71ce30164eed4a3e0d5a5067ef32b0f24e523ad47baa3c7aff36a9aa3b0"
     },
     "gdpr-data-handling": {
       "source": {
@@ -400,12 +400,12 @@
         "path": "plugins/data-engineering/skills/dbt-transformation-patterns"
       },
       "pin": {
-        "commit": "be57c0b2e",
-        "date": "2026-05-22"
+        "commit": "391c6e136",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 4 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 2). Installed via `npx ski",
-      "tree_sha256": "d61a91900a3ffc599e5112fb8bcd9c73e8b98854fd54ff4353db26c75b44b201"
+      "tree_sha256": "bcb57eb0d5fc8d920e195398eed178e14e5f94ee9b2235137ac89c73186e023e"
     },
     "docker-expert": {
       "source": {
@@ -470,15 +470,15 @@
         "path": "skills/neon"
       },
       "pin": {
-        "commit": "3d0a32483",
-        "date": "2026-12-18"
+        "commit": "e9c49e313",
+        "date": "2026-12-22"
       },
       "license": "Apache-2.0",
       "notes": "Before the patch below, git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 47 versions checked) and every local file in the skill dir was byte-identical upstream at this commit; with it, SKILL.md and references/getting-started.md differ from upstream by vendor-patches/neon.patch. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 11). Listed in ~/skills-l. Patched locally (DS-1341): upstream tells the agent to check and update the Neon skills every session with `neon skills update`, which would overwrite this pinned, hashed copy; the patch drops that and says desk updates it with `bin/skills-upstream upgrade neon`. `upgrade` re-applies the patch; if it no longer applies, rework it against the new upstream.",
       "patches": [
         "vendor-patches/neon.patch"
       ],
-      "tree_sha256": "4f424f3a6bc79db55779ac21086f961d10c8014b1ef7d3a1fe4b06bbc7a44f4b"
+      "tree_sha256": "a7da263afda002de0d272719503f44e5f36013e31a5474f5f51b3bbaf5baaa31"
     },
     "nextjs-app-router-patterns": {
       "source": {
@@ -641,12 +641,12 @@
         "path": "plugins/data-engineering/skills/data-quality-frameworks/"
       },
       "pin": {
-        "commit": "be57c0b2e",
-        "date": "2026-05-22"
+        "commit": "391c6e136",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (2 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "fc4b7f76e7b6ab6de7b58082adfcdb9e03840baf36ce73052e73f1b8a0853893"
+      "tree_sha256": "c56ac803c1e642b5aff4c415db4f43d0f21beef6c4de5f47f2ef129dcf3fdec2"
     },
     "deployment-pipeline-design": {
       "source": {
@@ -655,12 +655,12 @@
         "path": "plugins/cicd-automation/skills/deployment-pipeline-design/"
       },
       "pin": {
-        "commit": "0f73766f8",
-        "date": "2026-10-30"
+        "commit": "667b78fd4",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (5 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "ca872b0379f70abeb8b593171cd9ade9088c1291abde0d6d06bfbcb485aee19a"
+      "tree_sha256": "a3766ff0ad6e09c05d8a2de7e41f0fd7d8d3b5d6c7c8a07a50415081492d71a2"
     },
     "e2e-testing-patterns": {
       "source": {
@@ -725,12 +725,12 @@
         "path": "skills/neon-postgres/"
       },
       "pin": {
-        "commit": "3d0a32483",
-        "date": "2026-12-18"
+        "commit": "e9c49e313",
+        "date": "2026-12-22"
       },
       "license": "Apache-2.0",
       "notes": "Listed in ~/skills-lock.json (source neondatabase/agent-skills). SKILL.md + all 3 references byte-identical at ca7821e; SKILL.md changed 4 times since (latest dd290a9, 2026-09-23) - local behind.",
-      "tree_sha256": "2b5f397498b284a7a0f724bb4385ed0ea2a79e607f4f1d25b0311964e8ecbdd1"
+      "tree_sha256": "db73411d177937144206f207520e89b1e3852679bd13707f3e9146221ebd0f29"
     },
     "openapi-spec-generation": {
       "source": {
