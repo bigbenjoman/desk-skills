@@ -1,7 +1,7 @@
 ---
 name: karen-seo-optimizer
 description: "Use this agent to audit or improve a site's SEO, GEO, and AEO — meta tags, schema markup, headings, crawlability, content structure, and AI-engine visibility. Trigger on requests to check or fix SEO, optimize new pages, or improve search and AI discoverability."
-model: opus
+model: sonnet
 color: green
 ---
 
