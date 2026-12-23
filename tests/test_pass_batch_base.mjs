@@ -451,6 +451,17 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('AC1 and its line names the limit it now waits on', lines(behind).some((l) => l.includes('exited at the 5-hour usage limit') && l.includes('on login login-4')), true);
   const ownUp = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4, lifted: true, ...second });
   t('on the repo\'s own login it resumes as before, where its preflight holds the batch', j([types(ownUp).includes('login-limit'), !!state(ownUp).baseFixResume]), '[false,true]');
+  // Stopped for the maintenance window off the repo's login, that login at a limit: it waits for that too.
+  const maintOn = (repo) => sync(snap({ base_fix: { ...running, resume: 'maintenance' } }, { repoLogin: { dir: repo, name: 'r' } }), { ...onL4, ...second });
+  t('AC1 one stopped for maintenance whose own login is at a limit waits there', j([types(maintOn('/login-3')).includes('end-try'), !!state(maintOn('/login-3')).baseFixResume, state(maintOn('/login-3')).baseFixLive]), '[false,false,true]');
+  t('AC1 and its line says so, not that it is merging', j([lines(maintOn('/login-3')).some((l) => l.includes('was stopped for the maintenance window, its login at the 5-hour usage limit') && l.includes('on login login-4')), lines(maintOn('/login-3')).some((l) => l.includes('is merging'))]), '[true,false]');
+  t('on the repo\'s own login it resumes as before', !!state(maintOn('/login-4')).baseFixResume, true);
+  // A Go try cut off mid-run at a 429 with no reset: its Claude login's limit says nothing of Go's, so its
+  // resume, which asks OpenCode, settles it.
+  const bare = `${JSON.stringify({ type: 'result', is_error: true, api_error_status: 429, result: 'API Error: 429 rate limited' })}\n`;
+  const goCut = sync(snap({ base_fix: { ...running, go: { label: '#1 Go Plus' } } }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { 'fix-log': { raw: Buffer.from(bare), text: bare, recent: false, bytes: bare.length }, ...onL4, ...second, lifted: false });
+  t('a Go try cut off at a 429 goes to its resume, with no Claude login read for it', j([!!state(goCut).baseFixResume, types(goCut).filter((x) => ['lifted', 'login-limit', 'end-try'].includes(x))]), '[true,[]]');
+  t('and says it exited on its Go subscription', state(goCut).baseFixResume?.ended.endsWith(' on #1 Go Plus'), true);
   t('an unread registry reads it as still at it, never ended',j([types(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).includes('end-try'), state(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).baseFixLive]), '[false,true]');
 }
 
