@@ -37,6 +37,7 @@ import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
 import { initModel, startModels } from './launched-model.mjs';
+import { checkEligibility, cliVersion, hostEvidence, readRights } from './host-eligibility.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
@@ -49,19 +50,15 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
 
 // ---- what spawn-worker.sh records ----------------------------------------------------------------
-// The first line `claude --version` prints, or null when it fails or prints nothing.
-export function claudeVersion(run = () => spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
-  try {
-    const r = run();
-    return (r?.status === 0 && String(r.stdout ?? '').trim().split('\n')[0].trim()) || null;
-  } catch { return null; }
-}
+// The first line `claude --version` prints, or null when it fails or prints nothing (host-eligibility.mjs cliVersion).
+export const claudeVersion = (run) => cliVersion('claude', run);
 
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
 // was missing), and the bytes of the system prompt, first message and --agents file it was handed.
+// `host` is the host's worker policy and CLI eligibility (host-eligibility.mjs hostEvidence), where read.
 export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, textStep = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
-  installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
+  installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints(), host = null }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
     at: now.toISOString(), ticket, session,
@@ -86,6 +83,7 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
     system_bytes: n(systemBytes), prompt_bytes: n(promptBytes), agents_bytes: n(agentsBytes),
+    ...(host ? { host } : {}),
   });
 }
 
@@ -265,6 +263,8 @@ const startRecords = (x, pin = null) => {
     ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
     ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
     ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+    // The host it started on and the worker policy installed there.
+    ...(s?.host ? { host: s.host.name ?? null, policy_revision: s.host.policy_revision ?? null } : {}),
     ...models[i],
   }));
 };
@@ -657,6 +657,23 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   return lines;
 }
 
+// Each host workers started on, as its own newest recorded start there saw it: its worker policy, desk
+// release and CLI, what that start could not verify, and whether the route is eligible at `now` against
+// the rights ledger `rights` (host-eligibility.mjs checkEligibility, which probes nothing).
+function hostLines(spawns, { rights, now }) {
+  const newest = new Map();
+  for (const s of spawns) {
+    const had = s.host?.name && newest.get(s.host.name);
+    if (s.host?.name && (!had || String(s.at) >= String(had.at))) newest.set(s.host.name, s);
+  }
+  if (!newest.size) return [`hosts: ${NR} (no start recorded its host)`];
+  return ['hosts, each as its newest start recorded it:', ...[...newest.values()].sort((a, b) => a.host.name.localeCompare(b.host.name)).map(({ host: h, at, desk_commit: c }) => {
+    const e = checkEligibility(h, { rights, now });
+    return `  ${h.name}: worker policy ${h.policy_revision ?? NR} on desk ${c ? short(c) : NR}, ${h.cli ?? 'cli'} ${h.cli_version ?? NR}, sign-in ${h.sign_in ?? NR}, `
+      + `model ${h.model_selection ?? NR}, started ${at}; unverified: ${h.unverified?.length ? h.unverified.join(', ') : 'none'}; now ${e.eligible ? 'eligible' : `held (${e.held.join(', ')})`}`;
+  })];
+}
+
 // The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
 // days: what desk recorded as each worker session ended, counted from when the log began, and each
 // session it lacks read from its worker log.
@@ -678,6 +695,7 @@ export function report({
   installed = readInstalled(), levers = E.levers(), answered = readJson(join(digestDir(), 'answered.json')),
   usageFiles = [], tokenLog = tokenLogPath(), contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
   memoryIndex = (() => { try { return join(E.memoryDir(), 'MEMORY.md'); } catch { return null; } })(),
+  rights = readRights(),
 } = {}) {
   const since = now - days * DAY_MS;
   const out = [`PHASE 0 BASELINE: ${slug}, the ${days} day(s) from ${new Date(since).toISOString()} to ${new Date(now).toISOString()}. Read-only: nothing is fetched, reset, checked out or written.`];
@@ -720,6 +738,7 @@ export function report({
   });
   out.push('', ...reworkLines(reworkSummary(admitted)));
   out.push('', ...pinMismatchLines(batches, since));
+  out.push('', ...hostLines(total.spawns, { rights, now }));
   out.push('', 'Usage readings name no login, so a 7-day window stands for the login it belongs to. Needs-you raised counts AUTOPILOT_PARK lines workers printed; answered counts answers recorded through the digest. Starts before workers recorded their desk commit and levers show as not recorded.');
   return out;
 }
@@ -737,10 +756,15 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
-      console.log(spawnLine({ ticket, ...start, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
+      // A Codex start's sign-in is its own login folder's, never the default ~/.codex.
+      const codex = opt('--runner') === 'codex';
+      let host = null;
+      try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); } catch { /* recorded as not read */ }
+      const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
+      console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
         finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';

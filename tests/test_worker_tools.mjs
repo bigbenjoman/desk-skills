@@ -152,13 +152,14 @@ const project = join(T, 'home', '.claude', 'projects', '-test-repo');
 mkdirSync(project, { recursive: true });
 writeFileSync(join(project, `${SID}.jsonl`), JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
 // `claude agents --json` reports the session, so spawn-worker finds its pid at once; `claude --version`
-// (each start's spawn line) answers without being counted as a call; any other call
+// and `claude --help` (each start's spawn line) answer without being counted as a call; any other call
 // writes its argv, NUL-separated, to the next free $STUB_LOG.<n>, moved into place whole: a large
 // system prompt takes more than one write, and argv() below reads the file as soon as it is there.
 const stub = join(T, 'stub', 'claude');
 writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; exit 0; fi
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+if [ "$1" = --help ]; then exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 args=(); while [ "$#" -gt 0 ]; do
   if [ "$1" = --settings ]; then args+=("$1" "$(cat "$2")"); shift 2
