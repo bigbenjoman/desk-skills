@@ -6703,11 +6703,11 @@ function leversCommand(argv, { now, opener, rebuild, say }) {
 
 // The repo `desk-q <repo> …` loads alone (loadRepos), else null for every repo. Costs, ships, days and
 // levers read every repo, and so does a workers change, which is weighed against every live batch's
-// workers and every repo's ports. Of the --json views, whose first word is the view, only repo and
-// ticket name a repo, in their second word.
+// workers and every repo's ports. Of the --json views, whose first word is the view, only repo, ticket
+// and unblock name a repo, in their second word.
 function scopeWord(argv) {
   const [first, verb] = argv.filter((a) => !a.startsWith('--'));
-  if (argv.includes('--json')) return ['repo', 'ticket'].includes(first?.toLowerCase()) && verb ? verb : null;
+  if (argv.includes('--json')) return ['repo', 'ticket', 'unblock'].includes(first?.toLowerCase()) && verb ? verb : null;
   if (first?.toLowerCase() === 'resolve') return verb ?? null;
   return first && !['costs', ...SHIPS, 'days', 'levers', 'parks', 'machine'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
 }
@@ -6754,7 +6754,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> supervisor [on|off|install] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q <repo> claim <item> <session id or person> | desk-q <repo> set <row> <value>... | desk-q machine set <key>=<value>...\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
-    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
+    + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>] | unblock <repo>\n'
     + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
     + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...\n'
     + 'On the screen, ? lists every action and its key.';
