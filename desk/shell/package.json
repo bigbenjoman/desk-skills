@@ -15,9 +15,10 @@
     "productName": "Desk",
     "directories": { "output": "dist" },
     "protocols": [{ "name": "Desk link", "schemes": ["desk"] }],
-    "files": ["main.mjs", "app.mjs", "preload.cjs", "status.html", "status.js", "desk-paths.json"],
+    "files": ["main.mjs", "app.mjs", "preload.cjs", "status.html", "status.js", "desk-paths.json", "brand/*.png"],
     "mac": {
       "target": "dir",
+      "icon": "brand/Desk.icns",
       "category": "public.app-category.developer-tools",
       "identity": null
     }

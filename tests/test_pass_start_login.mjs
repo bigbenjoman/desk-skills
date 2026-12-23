@@ -1,22 +1,28 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
+import { signInCommand } from '../desk/bin/logins.mjs';
+import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  freshPick,
+  goResumeHitLimit,
+  limitPreflight,
   noLogin,
   preflight,
   preflightHitLimit,
   repoLogin,
-  limitPreflight,
   reviewOf,
   reviewPick,
   reviewVars,
-  freshPick,
   startPick,
   subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
-import { signInCommand } from '../desk/bin/logins.mjs';
-import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
-import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
+import {
+  limitModel,
+  limitName,
+  usageLimit,
+} from '../desk/bin/usage-limit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -204,8 +210,9 @@ const reviewCtx = (limited) => {
   t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
     `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
   t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
-  const room = goCtx({});
-  room.ctx.goFullWhy = () => null;
+  const check = { state: "accepted", usage: { seven_day: { used: 40 } } };
+  const room = goCtx({ check });
+  room.ctx.goFullWhy = (go, carried) => { t("DS-1855 AC1 the start receives the gate check", carried, check); return null; };
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
 
@@ -314,6 +321,29 @@ const reviewCtx = (limited) => {
   const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...spare, seq: 1 }], go: [] };
   const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, { subs });
   t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
+}
+
+{
+  const { ctx } = fakeCtx({}, { logPreflight: () => {}, sayWait: () => {} });
+  const go = { label: '#4 Go' };
+  preflightHitLimit(ctx, { key: 'DS-1855' }, {}, repo, null, go, 'seven-day limit');
+  t('DS-1855 a base try Go refused names Go', ctx.loginHeld.includes('#4 Go'), true);
+  t('DS-1855 a Go refusal does not stop Claude work', !!ctx.usageStop, false);
+}
+// A Go resume refused at its limit, then a ticket whose Claude login is signed out: the sign-out is still
+// said to the person, and only the resume is among the tickets the hold refused.
+{
+  const p = passCtx({ env: {}, state: '/nowhere', writer: () => ({}), run: () => null, flushLines: () => [] });
+  const waits = [];
+  const { ctx, stalls } = fakeCtx({ work: signedOutState }, { logPreflight: () => {}, sayWait: (kind, line) => waits.push([kind, line]),
+    loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+  goResumeHitLimit(ctx, { key: 'ABC-6' }, {}, { label: '#4 Go' }, 'seven-day limit');
+  t('DS-1855 a refused Go resume waits, naming Go', j(waits), j([['usage-reset', 'ABC-6: waits for #4 Go, whose preflight was refused at its usage limit (seven-day limit)']]));
+  t('DS-1855 it leaves new work free to start', ctx.noLoginWhy, null);
+  repoLogin(ctx);
+  ctx.loginRefused.push('ABC-7');
+  t('DS-1855 a signed-out Claude login after it is still said to the person', stalls.length, 1);
+  t('DS-1855 and the ticket it stopped is not recorded as held on purpose', j(ctx.loginHeldRec().tickets), j(['ABC-6']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
