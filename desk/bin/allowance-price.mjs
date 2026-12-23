@@ -10,6 +10,7 @@
 //
 // The rule is adapted from `decide` in Auto Model Router's auto_router/quota.py (MIT; no code copied):
 // https://github.com/fstandhartinger/auto-model-router/blob/80a09591e4da97c5ee141c976d10b4afbefe36aa/auto_router/quota.py
+import { only } from './model-router-classify.mjs';
 import { WEEK_MS, WINDOWS } from './usage-pace.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -23,7 +24,7 @@ export const ALLOWANCE_DEFAULTS = Object.freeze({
 });
 // The settings with every one not given at its default, or null where they are not sound.
 export function allowanceSettings(given = {}) {
-  if (!given || typeof given !== 'object' || Array.isArray(given) || Object.keys(given).some((k) => !Object.hasOwn(ALLOWANCE_DEFAULTS, k))) return null;
+  if (!only(given, Object.keys(ALLOWANCE_DEFAULTS))) return null;
   const s = { ...ALLOWANCE_DEFAULTS, ...given };
   if (!Object.values(s).every((v) => Number.isFinite(v) && v > 0)) return null;
   return s.band <= s.reserve && s.reserve <= s.late_reserve && s.late_reserve <= 1 ? s : null;

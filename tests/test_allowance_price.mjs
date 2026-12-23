@@ -3,10 +3,11 @@
 // covers: desk/bin/allowance-price.mjs desk/bin/model-router.mjs
 // Synthetic readings on a fixed clock, priced alone and through the router's snapshot. Nothing is read
 // from this computer's logins and nothing is sent.
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALLOWANCE_DEFAULTS, allowancePrice, allowanceSettings, codexAllowance } from '../desk/bin/allowance-price.mjs';
+import { importClosure } from '../desk/bin/import-closure.mjs';
 import { checkPolicy, recommend, takeSnapshot } from '../desk/bin/model-router.mjs';
 
 let fails = 0;
@@ -94,10 +95,12 @@ t('a policy with none given takes the defaults', loaded.policy.allowance, { ...A
 // --- AC7 -------------------------------------------------------------------------------------------
 const picks = (s) => { const { eligibility, control, jev } = recommend({ policy: loaded, snapshot: s, fallback: OPUS, work: 'build' }); return { eligibility, control, jev }; };
 t('AC7 a dear plan and a free one get the same eligibility and recommendations', picks(dear), picks(cheap));
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-const importers = (name) => readdirSync(BIN, { recursive: true }).filter((f) => /\.m?js$/.test(f) && readFileSync(join(BIN, f), 'utf8').includes(`/${name}'`)).sort();
-t('AC7 only the shadow router reads a price', importers('allowance-price.mjs'), ['model-router.mjs']);
-t('AC7 and only its own tools read the shadow router: no pass, worker start or usage hold does', importers('model-router.mjs').filter((f) => !f.startsWith('model-router-')), []);
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const passLoads = importClosure('desk/bin/pass.mjs', (p) => (existsSync(join(ROOT, p)) ? readFileSync(join(ROOT, p), 'utf8') : ''));
+const inPass = (names) => names.filter((n) => passLoads.includes(`desk/bin/${n}`));
+const STARTS = ['pass/start-local.mjs', 'pass/start-cloud.mjs', 'pass/start-basefix.mjs', 'usage-pace.mjs'];
+t('AC7 a pass loads its worker starts and usage holds', inPass(STARTS), STARTS);
+t('AC7 and nothing a pass loads, at any depth, loads the shadow router or a price', inPass(['model-router.mjs', 'allowance-price.mjs']), []);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
