@@ -3114,8 +3114,8 @@ function itemOf(r, x, reads = null, finds = reads) {
       why_you: 'admitting a ticket is yours: no pass admits one, so only you drop it and admit it again with /desk-admit',
       actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh and admits it behind its blockers`], ['not-now']] };
   }
-  // Its questions as the digest page words them, so a put-off entry keys to the same text.
-  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
+  // Its questions as the digest page words them, so a put-off entry keys to the same text. `r.register`: a caller's own read-only register; unset, it is read there with writes on.
+  const need = one(openQuestions({ ...digestList(r)[0], triage: (k) => triageOf(r, k) }, {}, r.register).find((q) => q.ticket === t.key && q.kind === 'triage')?.text) || `${t.open_questions} triage question(s) open`;
   return { kind: 'triage', need, actions: [['answer', 'answering clears its questions, so the next pass can start it'], ['not-now']] };
 }
 
@@ -3178,6 +3178,14 @@ function lookupItem(register, key) {
   if (l.status !== 'changed' || l.expired || !key.legacy) return l;
   const was = key.legacy(l.entry.inputs ?? {});
   return inputsHash(was) === inputsHash(key.inputs) ? { status: l.entry.dismissed ? 'dismissed' : 'put_off', entry: l.entry } : { ...l, line: changedLine(l.entry, changes(was, key.inputs)) };
+}
+
+// The put-off entry in `register` of ticket or PR row `x` of batch `r`, keyed as its item is whatever its
+// kind, while it is put off with the inputs it has now, else null. It asks GitHub nothing and writes
+// nothing, its item being built from `register` too: the wait graph reads who owns each row's put-off through it (wait-graph.mjs offOf).
+export function rowPutOff(r, x, register) {
+  const l = lookupItem(register, putOffKey(r, x.t, itemOf(r.register ? r : { ...r, register }, x)));
+  return l.status === 'put_off' ? l.entry : null;
 }
 
 // A needs row as an item, and what the not-now register says of it: the one rule desk-q's count and

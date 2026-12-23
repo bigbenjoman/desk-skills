@@ -455,6 +455,8 @@ config yes
 for k in M-1 M-2 M-3 M-4; do rec "$k" A; done
 search M-1 M-2 M-3 M-4; out=$(intake)
 check "at most three are triaged a run, and the report names the rest" '[ "$(qget tickets.M-3.state)" = triaged ] && [ "$(qget tickets.M-4)" = undefined ] && grep -q "1 more ticket(s) wait for the next intake (M-4)" <<< "$out"'
+check "DS-1806 AC5: the register names what the run found and did not admit, with why, and nothing it admitted" \
+  '[ "$(jget "$T/state/intake.json" refused.tickets.M-4.text)" = "waits for the next intake: 3 are triaged a run" ] && [ "$(jget "$T/state/intake.json" refused.tickets.M-3)" = undefined ] && [ "$(jget "$T/state/intake.json" refused.at)" = "$(jget "$T/state/intake.json" last_run)" ]'
 out=$(intake)
 check "the rest are taken next run" '[ "$(qget tickets.M-4.state)" = triaged ]'
 rec F-1 A; touch "$T/recs/F-1.fails"; search F-1
@@ -2361,6 +2363,8 @@ search RR-1 RH-1 RA-1 RT-1 RN-1 RN-2
 out=$(intake)
 check "DS-1136 AC5: a held ticket's typed condition is checked in code, and it is not triaged while it holds" \
   '[ "$(grep -cx RH-1 "$T/triage.calls")" = "$n" ] && [ "$(jget "$T/state/intake.json" tickets.RH-1.outcome)" = held ] && grep -q "intake: RH-1 still held: X-9 is not done; no triage, no model call" <<< "$out"'
+check "DS-1806 AC5: a ticket still held, and one handed on by an earlier run, are named with why among what the run refused" \
+  '[ "$(jget "$T/state/intake.json" refused.tickets.RH-1.text)" = "still held: X-9 is not done" ] && [ "$(jget "$T/state/intake.json" refused.tickets.RR-1.outcome)" = handed ] && [ "$(jget "$T/state/intake.json" refused.tickets.RA-1)" = undefined ]'
 check "DS-1136 AC5: a ticket still held takes none of the run's triages" \
   'grep -qx RN-1 "$T/triage.calls" && grep -qx RN-2 "$T/triage.calls" && ! grep -q "more ticket(s) wait for the next intake" <<< "$out"'
 check "DS-1136 AC1: a route whose repo cannot take it is handed on naming the command that admits it there" \
