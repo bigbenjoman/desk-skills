@@ -829,11 +829,11 @@ import {
 } from './pass/liveness.mjs';
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
+import { runStalls } from './pass/merge-stall-run.mjs';
 import {
   mergeStalls,
   syncWaits,
 } from './pass/merge-stall.mjs';
-import { runStalls } from './pass/merge-stall-run.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
 import {
   decideClaimRelease,

@@ -29,8 +29,8 @@ import {
   stallLine,
   stallSent,
 } from './merge-stall.mjs';
-import { mergeExtra } from './shared.mjs';
 import { statusOfView } from './pr-status.mjs';
+import { mergeExtra } from './shared.mjs';
 
 const VIEW = 'state,isDraft,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup';
 // GitHub's merge states a stalled PR can hold: those mergeStalls reads as ready, BEHIND, whose base is
