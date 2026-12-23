@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Read the selected native subscription's model and the configuration layers safely."""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tomllib
+
+home = pathlib.Path(sys.argv[1])
+cwd = pathlib.Path(sys.argv[2]).resolve(strict=True)
+user = home / 'config.toml'
+# Only these known settings are compatible with the existing Desk worker sandbox.
+# Additional policy/profile/endpoint settings require qualification before a start.
+allowed = {'model', 'model_provider', 'model_reasoning_effort', 'approvals_reviewer',
+           'notify', 'marketplaces', 'plugins', 'mcp_servers', 'desktop', 'tui', 'projects',
+           'features', 'approval_policy', 'sandbox_mode'}
+paths = [user, pathlib.Path('/etc/codex/config.toml')]
+root = cwd
+try:
+    git_root = pathlib.Path(subprocess.check_output(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'], stderr=subprocess.DEVNULL, text=True, timeout=2).strip()).resolve(strict=True)
+    if cwd.is_relative_to(git_root):
+        root = git_root
+except (OSError, subprocess.SubprocessError):
+    pass
+project_dirs = [p for p in [cwd, *cwd.parents] if p.is_relative_to(root)]
+paths += [directory / '.codex/config.toml' for directory in project_dirs]
+servers = set()
+model = None
+model_pattern = re.compile(sys.argv[3])
+review_model = sys.argv[4] if len(sys.argv) > 4 else None
+for path in dict.fromkeys(paths):
+    if not path.exists():
+        continue
+    config = tomllib.loads(path.read_text())
+    if set(config) - allowed:
+        raise ValueError('unqualified configuration field')
+    if config.get('model_provider', 'openai') != 'openai':
+        raise ValueError('non-native provider')
+    if config.get('approval_policy', 'never') != 'never':
+        raise ValueError('custom approval policy')
+    if config.get('sandbox_mode', 'workspace-write') != 'workspace-write':
+        raise ValueError('custom sandbox policy')
+    if config.get('features'):
+        raise ValueError('custom feature policy')
+    if path == user:
+        model = config.get('model')
+    elif 'model' in config and config['model'] != model and not review_model:
+        raise ValueError('conflicting model configuration')
+    if 'model' in config and (not isinstance(config['model'], str) or not model_pattern.fullmatch(config['model'])):
+        raise ValueError('unqualified model configuration')
+    if any(not isinstance(key, str) for key in config.get('mcp_servers', {})):
+        raise ValueError('invalid server name')
+    servers.update(config.get('mcp_servers', {}))
+# Do not change or bypass execpolicy rules or hooks. An explicit hook file requires review.
+for file in [home / 'hooks.json', *[p / '.codex/hooks.json' for p in project_dirs]]:
+    if file.exists():
+        raise ValueError('unqualified hook definition')
+auth = json.loads((home / 'auth.json').read_text())
+if auth.get('auth_mode') != 'chatgpt':
+    raise ValueError('not subscription authentication')
+print(json.dumps({'model': review_model or model, 'servers': sorted(servers)}))

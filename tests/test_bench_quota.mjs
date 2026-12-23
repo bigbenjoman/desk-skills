@@ -77,6 +77,9 @@ t('no Codex logs is no reading', Q.codexWeekly(readCodexUsage({ login: { dir: jo
 const staleHome = join(T, 'codex-stale');
 const staleDay = join(staleHome, 'sessions', '2026', '11', '07');
 mkdirSync(staleDay, { recursive: true });
+writeFileSync(join(staleHome, 'auth.json'), '{"auth_mode":"chatgpt"}');
+writeFileSync(join(staleHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+writeFileSync(join(staleHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
 const rlAt = (at, used) => JSON.stringify({ timestamp: new Date(at).toISOString(), type: 'event_msg', payload: { type: 'token_count', rate_limits: {
   primary: { used_percent: 5, window_minutes: 300, resets_at: reset }, secondary: { used_percent: used, window_minutes: 10080, resets_at: reset }, plan_type: 'pro', rate_limit_reached_type: null } } });
 writeFileSync(join(staleDay, 'rollout-old.jsonl'), `${rlAt(now - 45 * 60000, 40)}\n`);
@@ -92,6 +95,9 @@ t('a Codex call that writes nothing leaves the reading stale, saying why', Q.rea
 writeFileSync(join(stubBin, 'codex'), `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + a[a.indexOf('-m') + 1]);
+console.error('provider: openai');
 const d = path.join(process.env.CODEX_HOME, 'sessions', '2026', '11', '07');
 fs.mkdirSync(d, { recursive: true });
 fs.writeFileSync(path.join(d, 'rollout-stub.jsonl'), ${JSON.stringify(rlAt(0, 51)).replace('1970-01-01T00:00:00.000Z', '__AT__')}.replace('__AT__', new Date().toISOString()) + '\\n');
@@ -99,6 +105,7 @@ fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], 'ok');
 `);
 chmodSync(join(stubBin, 'codex'), 0o755);
 t('codexProbeNow runs codex on the login it is given', Q.readWeekly(staleAccount, { env: probeEnv }).used, 51);
+t('DS-1856 the native quota probe refuses an account without a verified model', Q.codexProbeNow({ env: probeEnv, login: { dir: codexHome } }), ': the Codex usage probe has no verified model');
 t('an arm on a GPT model spends Codex', Q.armVendor({ model: 'gpt-5-codex' }), 'codex');
 t('an arm on an Opus model spends Claude', Q.armVendor({ model: 'opus' }), 'claude');
 t('an arm with no model spends Claude', Q.armVendor({ model: null }), 'claude');
@@ -412,7 +419,7 @@ Q.record({ id: "overcount", account: "opencode-go:" + subA.model, keyFile: subA.
   at: new Date(now).toISOString(), ended: new Date(now).toISOString(), allowance: 200 }, disagreementLedger);
 const gateOpts = { subs: [subA], ledger: disagreementLedger, rows: [], now };
 const openGate = await G.goStartGate(subA, { ...gateOpts, check: async () => withUsage });
-t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now }) != null, true);
+t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: null }) != null, true);
 t("DS-1855 AC1 the gate accepts OpenCode figures", openGate.why, null);
 t("DS-1855 AC1 its retained check lets the start through", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: openGate.check }), null);
 const { walkChain } = await import("../desk/bin/pass/limit-chain.mjs");

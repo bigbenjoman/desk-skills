@@ -559,6 +559,7 @@ const vsnap = (tickets, fields = {}) => {
     j([holdOf({ spawned: 0, eligible: 2, machine: { room: 0, line: 'm' }, slotted: ['A', 'B', 'A'], repo: { room: 1 }, concurrency: 2 }).tickets, capped.tickets, holdOf({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 0, line: 'r' }, slotted: ['A'], concurrency: 2 }).tickets]), j([['A', 'B'], [], []]));
   t('DS-1647 AC2 with no cap set by hand the line is as it was', whyIdle({ ...base, hold: capped, handCap: null }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass');
+  t('DS-1856 idle reporting names the model cap', whyIdle({ ...base, usage: { type: 'seven_day_opus' } }).line.includes('the Opus weekly limit was met this pass'), true);
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
   t('a spawn loop stopped at the pass\'s soft deadline is the reason, so no ticket is logged as unexplained', j(whyIdle({ ...base, soft: true })),
     j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does', unexplained: [] }));
