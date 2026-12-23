@@ -44,18 +44,19 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
 // ---- Claude subscriptions with no owner while an owner rule is set (login-owners.mjs): one item -----
 // A subscription with no owner is never permitted for pooling, so one item names every one, with the
 // command that sets it. It is the machine's: needs-you.mjs lists and counts it under the machine's home
-// row `r` and puts it off in `dir`, desk's home. done records nothing: the first read that finds each
-// with an owner, or no rule set, drops it.
+// row, which `home` finds, and puts it off in `dir`, desk's home. Finding that row can read every repo,
+// so it is found only when a subscription has no owner. done records nothing: the first read that finds
+// each with an owner, or no rule set, drops it.
 export const OWNER_UNSET = 'login-owner';
-export function loginOwnerItems(r, dir, now = Date.now()) {
-  if (!r) return [];
+export function loginOwnerItems(home, dir, now = Date.now()) {
   let list;
   try {
     const pool = ownerRule(now);
     if (!pool || pool.problem) return [];
     list = unowned(readSubscriptions(subscriptionsPath()));
   } catch { return []; }
-  return list.length ? [loginOwnerItem(r, list, dir)] : [];
+  const r = list.length ? home() : null;
+  return r ? [loginOwnerItem(r, list, dir)] : [];
 }
 // The item, under row `r` and put off in `dir`, for the Claude subscriptions `list` (login-owners.mjs
 // unowned's) with no owner.

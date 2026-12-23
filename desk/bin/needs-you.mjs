@@ -2460,8 +2460,7 @@ export const leaseTrialCount = (repos, now = Date.now()) => machineCount(leaseTr
 // The subscriptions with no owner (needs-you-logins.mjs loginOwnerItems): the machine's item, listed and
 // counted as the lease trial's is (machineHome), and put off in desk's home.
 function ownerUnsetItems(repos, named, now) {
-  const r = machineHome(repos, now);
-  return !r || (named && named.slug !== r.slug) ? [] : loginOwnerItems(r, deskHome(), now);
+  return loginOwnerItems(() => machineHome(repos, now), deskHome(), now).filter((s) => !named || named.slug === s.r.slug);
 }
 export const loginOwnerCount = (repos, now = Date.now()) => machineCount(ownerUnsetItems(repos, null, now)[0]);
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.

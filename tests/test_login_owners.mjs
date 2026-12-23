@@ -114,10 +114,13 @@ t('AC4 and no subscription is left with no owner', O.unowned(subs).length, 0);
 const NY = await import(join(BIN, 'needs-you.mjs'));
 const batch = { slug, name: slug, repo: slug, stateDir: join(T, 'state'), q: { tickets: {} }, rows: [], prs: [] };
 profile(RULE);
-t('AC3 with every subscription owned there is no item', NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2)).length, 0);
+// Finding the machine's home row can read every repo, so a list with nothing to say never looks for it.
+let looked = 0;
+const home = () => { looked++; return batch; };
+t('AC3 with every subscription owned there is no item, and no home row is looked for', `${NY.loginOwnerItems(home, env.DESK_HOME, at(2027, 1, 2)).length} ${looked}`, '0 0');
 t('AC3 and desk-q counts none', NY.loginOwnerCount([batch], at(2027, 1, 2)), null);
 deskEnv('subscription', 'owner', '3', '-');
-let items = NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2));
+let items = NY.loginOwnerItems(home,env.DESK_HOME, at(2027, 1, 2));
 t('AC3 one item names the subscription with no owner', items.length, 1);
 t('AC3 it is the machine\'s, put off in desk\'s home', items[0]?.dir, env.DESK_HOME);
 t('AC3 desk-q counts it once, under the machine\'s home row', JSON.stringify(NY.loginOwnerCount([batch], at(2027, 1, 2))), JSON.stringify({ slug, shown: 1, putOff: 0 }));
@@ -128,7 +131,7 @@ t('AC3 done is taken, and the item stays while one has no owner', `${said.ok} ${
 said = answer('not-now');
 t('AC3 not-now puts it off in desk\'s home, and desk-q counts it as put off', `${said.ok} ${said.line.includes(env.DESK_HOME)} ${JSON.stringify(NY.loginOwnerCount([batch], at(2027, 1, 2)))}`, `true true ${JSON.stringify({ slug, shown: 0, putOff: 1 })}`);
 profile(null);
-t('AC3 with no rule set there is no item',NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2)).length, 0);
+t('AC3 with no rule set there is no item', NY.loginOwnerItems(home, env.DESK_HOME, at(2027, 1, 2)).length, 0);
 profile(RULE);
 r = deskEnv('subscription', 'list');
 t('AC3 subscription list names it as not permitted', r.stdout.includes('No owner, so not permitted for pooling: #3 (me@example.test).'), true);
