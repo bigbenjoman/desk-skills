@@ -1662,7 +1662,7 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 const KEPT_IN = TICKED ? changesDir(E.cacheDir(), GH_REPO) : null;
 const PR_CHANGES = KEPT_IN ? prChanges({ repo: GH_REPO, path: join(KEPT_IN, 'newest.json') }) : null;
 const KEPT = KEPT_IN ? keptReads({ repo: GH_REPO, path: join(KEPT_IN, 'reads.json'), changes: PR_CHANGES }) : null;
-const answered = (cmd, args, opts, keep) => {
+const heldAnswer = (cmd, args, opts, keep) => {
   const tick = () => PRR.tickAnswer(PR_TICK, GH_REPO, cmd, args, opts);
   const had = PR_READS.before(cmd, args) ?? tick();
   if (had !== undefined || !KEPT || !keep || cmd !== 'gh') return had;
@@ -1686,7 +1686,7 @@ const beforeRun = (cmd, args, { fresh, proven, keep }, opts) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
   if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) { PRR.dropWritten(PR_TICK, cmd, args); prListsNow().wrote(cmd, args); KEPT?.wrote(cmd, args); }
   if (proven) return KEPT?.before(args, { proven });
-  return fresh ? undefined : answered(cmd, args, opts, keep);
+  return fresh ? undefined : heldAnswer(cmd, args, opts, keep);
 };
 const afterRun = (cmd, args, out, proven) => { PR_READS.after(cmd, args, out); if (cmd === 'gh') KEPT?.after(args, out, { proven }); };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
