@@ -71,7 +71,12 @@ check "AC1 a conflict try gone at b's limit, the default with room, waits on b r
 logins default b; stopped m1review review; pass
 check "AC1 review: a review try gone at b's limit, the default with room, waits on b rather than ending" \
   '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"epic PR review try 1 of 2 in "*" exited at the 5-hour usage limit until "*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"which new work has moved off"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
-: > "$LIM"; limit_event "$(( $(date +%s) - 60 ))"; age_log; pass
+# Opus's weekly limit on b stands behind the 5-hour one: the try waits for that too, not resumed and refused each pass.
+: > "$LIM"; limit_event "$(( $(date +%s) - 60 ))"; age_log
+node "$B/queue.mjs" set-batch "model_limits=[{\"type\":\"seven_day_opus\",\"resetsAt\":$(( $(date +%s) + 86400 )),\"login_dir\":\"$LB\"}]" >/dev/null; pass
+check "AC1 review: b's 5-hour limit lifted with Opus at its weekly limit there, the try still waits on b" \
+  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [[ "$out" == *"Opus"*" on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
+node "$B/queue.mjs" set-batch 'model_limits=[]' >/dev/null; age_log; pass
 check "AC1 review: once b's limit lifts, the try's own session resumes on b" \
   'grep -q "^base-feat-x .*RESUME session=sid-old" "$T/spawns" && [[ "$out" == *"base-feat-x resumed"*"login=b"* ]]'
 for kind in conflict review; do

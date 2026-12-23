@@ -6490,7 +6490,9 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
-      'login-limit': (a) => loginLimit({ login: a.login }),
+      // The login's own limit, or Opus's weekly one where that leaves the try's model nothing to run on.
+      'login-limit': (a) => loginLimit({ login: a.login })
+        ?? (WM.workerModel(bf?.model, CTX.modelLimits, a.login) ? null : WM.modelCap('opus', CTX.modelLimits, a.login)),
       'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = a.hold; },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
