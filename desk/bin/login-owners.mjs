@@ -2,6 +2,7 @@
 // owners' subscriptions its repos may draw on (the machine profile's login-owners row): what desk-env
 // subscription list, desk-q's Usage and needs-you show of them. No start picks a login by either.
 import { clipText } from './cut-text.mjs';
+import { dayText } from './day-keys.mjs';
 import { machineValue } from './desk-env.mjs';
 import {
   accountOf,
@@ -39,23 +40,15 @@ export function unowned(subs) {
   });
 }
 
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// A YYYY-MM-DD day as "Mon 4 Jan 2027".
-export function dayText(day) {
-  const [y, m, d] = day.split('-').map(Number);
-  return `${DAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]} ${y}`;
-}
-
 // What the rule says, in one line, or null with none: its problem, that pooling ended, or what it permits.
 export function ruleLine(pool) {
   if (!pool) return null;
   if (pool.problem) return `${pool.problem}; no owner rule is read`;
   const own = `only on ${pool.owner} subscriptions, this computer's own`;
-  if (pool.ended) return `Pooling ended on ${dayText(pool.until)}: this computer's repos may draw ${own}.`;
+  if (pool.ended) return `Pooling ended on ${dayText(pool.until, true)}: this computer's repos may draw ${own}.`;
   if (pool.owners.length === 1) return `This computer's repos may draw ${own}.`;
   const all = `${andList(pool.owners)} subscriptions`;
-  return pool.until ? `Pooled until ${dayText(pool.until)}: this computer's repos may draw on ${all}; from then, ${own}.`
+  return pool.until ? `Pooled until ${dayText(pool.until, true)}: this computer's repos may draw on ${all}; from then, ${own}.`
     : `This computer's repos may draw on ${all}.`;
 }
 

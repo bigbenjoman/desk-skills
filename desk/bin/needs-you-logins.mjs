@@ -43,22 +43,23 @@ export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `
 
 // ---- Claude subscriptions with no owner while an owner rule is set (login-owners.mjs): one item -----
 // A subscription with no owner is never permitted for pooling, so one item names every one, with the
-// command that sets it. It is listed in the first readable batch; done records nothing: the first read
-// that finds each with an owner, or no rule set, drops it.
+// command that sets it. It is the machine's: needs-you.mjs lists and counts it under the machine's home
+// row `r` and puts it off in `dir`, desk's home. done records nothing: the first read that finds each
+// with an owner, or no rule set, drops it.
 export const OWNER_UNSET = 'login-owner';
-export function loginOwnerItems(batches, now = Date.now()) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
+export function loginOwnerItems(r, dir, now = Date.now()) {
+  if (!r) return [];
   let list;
   try {
     const pool = ownerRule(now);
     if (!pool || pool.problem) return [];
     list = unowned(readSubscriptions(subscriptionsPath()));
   } catch { return []; }
-  return list.length ? [loginOwnerItem(live[0], list)] : [];
+  return list.length ? [loginOwnerItem(r, list, dir)] : [];
 }
-// The item, in batch `r`, for the Claude subscriptions `list` (login-owners.mjs unowned's) with no owner.
-export const loginOwnerItem = (r, list) => ({ r, dir: r.stateDir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
+// The item, under row `r` and put off in `dir`, for the Claude subscriptions `list` (login-owners.mjs
+// unowned's) with no owner.
+export const loginOwnerItem = (r, list, dir = r.stateDir) => ({ r, dir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
   need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule ${list.length === 1 ? 'does not permit it' : 'permits none of them'} for pooling. Only you know whose each account is: run ${ownerCommand()} for each`,
   actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
   since: null } });

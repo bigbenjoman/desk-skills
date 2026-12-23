@@ -160,6 +160,7 @@ import {
   readCosts,
 } from './costs.mjs';
 import * as CT from './cut-text.mjs';
+import { dayText } from './day-keys.mjs';
 import { tookForPerson } from './decisions.mjs';
 import {
   availableGiB,
@@ -383,6 +384,7 @@ import {
   itemKey,
   leaseTrialCount,
   liveClaim,
+  loginOwnerCount,
   macosWaitCount,
   needsCount,
   parkClaim,
@@ -3053,9 +3055,6 @@ const AWS_SERVICE = {
   'AWS Cost Explorer': ['Cost reports', 'Cost Explorer'],
   Tax: ['Tax', 'Tax'],
 };
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// "2027-03-31" -> "31 Mar 2027"; anything else as it is.
-const ymdText = (s) => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s ?? ''); return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : String(s ?? ''); };
 
 // A name's AWS lines for `period`, its profiles' merged by service, largest use first and tax last.
 const awsLinesOf = (cache, name, period) => [...(awsByName(cache?.aws, period)[name]?.lines ?? [])]
@@ -3090,7 +3089,7 @@ function awsParts(lines, mine) {
     ? `Credits cover all ${used} of this month's use so far. It becomes a charge when they run out.`
     : `Credits covered ${credits} of ${used} of this month's use so far. The rest was charged.`)];
   const saved = mine.filter((e) => e.credit?.usd != null);
-  notes.push(...(saved.length ? saved.map((e) => ({ tag: '◌ balance', sgr: GREY, text: [[`Credit left was ${usd(e.credit.usd)} on ${ymdText(e.credit.entered)}, ending ${ymdText(e.credit.ends)}.`, null]] }))
+  notes.push(...(saved.length ? saved.map((e) => ({ tag: '◌ balance', sgr: GREY, text: [[`Credit left was ${usd(e.credit.usd)} on ${dayText(e.credit.entered)}, ending ${dayText(e.credit.ends)}.`, null]] }))
     : [{ tag: '◌ balance', sgr: GREY, text: [["Credit left is unknown: AWS doesn't report it. Add the balance and end date in desk-setup.", null]] }]));
   return { lines: out, notes };
 }
@@ -3609,7 +3608,7 @@ export function usageTable(repos, now, checked = null, keep = []) {
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) Object.assign(x, { limit: limitOf(x, now), fullUntil: Full.untilOf(x.login, now) });
-  const pool = Owners.tagRows(claude, listedSubs(), (x) => rowAccount(x).email, now);
+  const pool = Owners.tagRows(claude, listedSubs(), (x) => x.login.account ?? rowAccount(x).email, now);
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
@@ -4305,7 +4304,7 @@ function accountLines(t, rows, selected, w) {
   let gone = null;
   try { gone = readSubscriptions(subscriptionsPath()).removed.find((r) => r.tool === 'claude' && r.dir === defaultLogin('claude').dir) ?? null; } catch { /* unreadable: said as not added */ }
   const said = !gone ? `${unpinned} isn't one of desk's accounts yet. Press `
-    : `${unpinned} was removed from desk's accounts ${gone.at ? `on ${ymdText(gone.at)}` : '(the date was not recorded)'}, when accounts were pinned. Press `;
+    : `${unpinned} was removed from desk's accounts ${gone.at ? `on ${dayText(gone.at)}` : '(the date was not recorded)'}, when accounts were pinned. Press `;
   return [...leadLines('  ', [['Desk keeps its own sign-ins, so switching account in your own Claude Code changes nothing here.', GREY]], w),
     ...(x?.login?.tool === 'claude' && x.login.account ? leadLines('  ', [[`${x.login.account} signs in for desk through ${x.login.folder}.`, GREY]], w) : []),
     ...(unpinned ? leadLines('  ', [[said, GREY], ['a', BOLD], [gone ? ' to add it again.' : ' to add it.', GREY]], w) : [])];
@@ -4770,12 +4769,12 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
-// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question and the wait on
-// macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, the wait on
+// macOS and the subscriptions with no owner, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 export function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now), loginOwnerCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {

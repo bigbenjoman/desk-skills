@@ -1,6 +1,6 @@
 // suite: each Claude account's owner and this computer's owner rule (DS-1837)
 // layer: L2
-// covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs
+// covers: desk/bin/login-owners.mjs desk/bin/logins.mjs desk/bin/machine.mjs desk/bin/desk-env-cli.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/day-keys.mjs
 // The Owners table in subscriptions.md, the machine profile's login-owners row, and what desk-env
 // subscription list, desk-q's Usage and needs-you show of them, on a fixed clock, under a throwaway HOME,
 // DESK_CONFIG_ROOT, DESK_MACHINE and DESK_SUBSCRIPTIONS. One check or more per acceptance criterion.
@@ -112,15 +112,18 @@ t('AC4 and no subscription is left with no owner', O.unowned(subs).length, 0);
 
 // ---- AC3 again, with a rule: the needs-you item --------------------------------------------------
 const NY = await import(join(BIN, 'needs-you.mjs'));
-const batch = { slug, stateDir: join(T, 'state'), q: { tickets: {} } };
+const batch = { slug, name: slug, repo: slug, stateDir: join(T, 'state'), q: { tickets: {} }, rows: [], prs: [] };
 profile(RULE);
-t('AC3 with every subscription owned there is no item', NY.loginOwnerItems([batch], at(2027, 1, 2)).length, 0);
+t('AC3 with every subscription owned there is no item', NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2)).length, 0);
+t('AC3 and desk-q counts none', NY.loginOwnerCount([batch], at(2027, 1, 2)), null);
 deskEnv('subscription', 'owner', '3', '-');
-let items = NY.loginOwnerItems([batch], at(2027, 1, 2));
+let items = NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2));
 t('AC3 one item names the subscription with no owner', items.length, 1);
+t('AC3 it is the machine\'s, put off in desk\'s home', items[0]?.dir, env.DESK_HOME);
+t('AC3 desk-q counts it once, under the machine\'s home row', JSON.stringify(NY.loginOwnerCount([batch], at(2027, 1, 2))), JSON.stringify({ slug, shown: 1, putOff: 0 }));
 t('AC3 it names it and the command', /^#3 \(me@example\.test\) has no owner, so this computer's login-owners rule does not permit it for pooling\. .*desk-env subscription owner <n> work\|personal for each$/.test(items[0]?.item.need ?? ''), true);
 profile(null);
-t('AC3 with no rule set there is no item', NY.loginOwnerItems([batch], at(2027, 1, 2)).length, 0);
+t('AC3 with no rule set there is no item', NY.loginOwnerItems(batch, env.DESK_HOME, at(2027, 1, 2)).length, 0);
 profile(RULE);
 r = deskEnv('subscription', 'list');
 t('AC3 subscription list names it as not permitted', r.stdout.includes('No owner, so not permitted for pooling: #3 (me@example.test).'), true);

@@ -2455,6 +2455,13 @@ function machineCount(s) {
   return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
 }
 export const leaseTrialCount = (repos, now = Date.now()) => machineCount(leaseTrialItems(repos, null, now)[0]);
+// The subscriptions with no owner (needs-you-logins.mjs loginOwnerItems): the machine's item, listed and
+// counted as the lease trial's is (machineHome), and put off in desk's home.
+function ownerUnsetItems(repos, named, now) {
+  const r = machineHome(repos, now);
+  return !r || (named && named.slug !== r.slug) ? [] : loginOwnerItems(r, deskHome(), now);
+}
+export const loginOwnerCount = (repos, now = Date.now()) => machineCount(ownerUnsetItems(repos, null, now)[0]);
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);
@@ -3486,7 +3493,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of loginOwnerItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of ownerUnsetItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

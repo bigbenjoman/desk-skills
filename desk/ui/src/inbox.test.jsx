@@ -1018,10 +1018,10 @@ describe('items that answer differently', () => {
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'], 'login-owner': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'], 'dead-root': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
       'approve-batch': ['approve'], 'others-prs': ['done', 'not-now'], unadmitted: ['drop', 'not-now'], 'repo-stalled': ['done', 'not-now'] };
-    // Every kind needs-you.mjs and needs-you-uploads.mjs set, as a literal or through its named constant,
+    // Every kind needs-you.mjs, needs-you-logins.mjs and needs-you-uploads.mjs set, as a literal or through its named constant,
     // has a fixture here, except a usage hold's: the list carries it as a `usage` note, never an item.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
-    const src = ['needs-you.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
+    const src = ['needs-you.mjs', 'needs-you-logins.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
     const named = Object.fromEntries([...src.matchAll(/^(?:export )?const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
     const emitted = new Set([...src.matchAll(/\bkind: (?:'([a-z-]+)'|([A-Z_]+)\b)/g)].map((m) => m[1] ?? named[m[2]]).filter(Boolean));
     expect(emitted.size).toBeGreaterThan(25);
