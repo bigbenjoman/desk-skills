@@ -277,7 +277,7 @@ const offPin = (t, s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbac
 const liveReworked = (q, t) => Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t);
 
 // One batch's figures for the window from `since` (epoch ms). `answered` is the digest's answered
-// record ({ "<slug>/<ticket>/<hash>": ISO time }). `spend` is the batch's rounds
+// record ({ "<slug>/<ticket>/<hash>": ISO time }). `spend` is what the batch spent
 // (windowSpend `of`), queue row or none. A queue that cannot be read is { unreadable }.
 export function batchFigures({ queue, state, slug, since, answered = {}, spend }) {
   let q;
@@ -333,23 +333,23 @@ export function batchFigures({ queue, state, slug, since, answered = {}, spend }
   return f;
 }
 
-// `f`'s spend figures from windowSpend's { rounds, leftOut }.
-function setSpend(f, { rounds, leftOut }) {
-  const t = roundTotal(rounds);
-  f.input = t.total - t.tokens.output;
-  f.output = t.tokens.output;
-  f.cost = t.usd;
-  f.runs = t.rounds;
-  f.unknownRuns = t.unknown;
-  const l = roundTotal(leftOut);
-  f.leftInput = l.total - l.tokens.output;
-  f.leftOutput = l.tokens.output;
-  f.leftCost = l.usd;
+// `f`'s spend figures from windowSpend's { spent, leftOut }.
+function setSpend(f, { spent, leftOut }) {
+  f.input = spent.total - spent.tokens.output;
+  f.output = spent.tokens.output;
+  f.cost = spent.usd;
+  f.runs = spent.rounds;
+  f.unknownRuns = spent.unknown;
+  f.leftInput = leftOut.total - leftOut.tokens.output;
+  f.leftOutput = leftOut.tokens.output;
+  f.leftCost = leftOut.usd;
 }
 
-// Every round of repo `slug` in [since, now], each given to the one batch it ran in: `all` of them, those
-// of no known batch included, and `of(batch)`, each as { rounds, leftOut }. `leftOut` are the rounds no per
-// accepted ticket figure counts: the ticket has no row in that batch, or joined it after the round ended.
+// What repo `slug` spent in [since, now]: every round, and every preflight that started no worker, each
+// given to the one batch it ran in. `all` of it, that of no known batch included, and `of(batch)`, each as
+// { spent, leftOut }, token-log.mjs totals whose `usd` includes those preflights' cost, `preflights`.
+// `leftOut` is what no per accepted ticket figure counts: the ticket has no row in that batch, or joined
+// it after the round or preflight ended.
 export function windowSpend({ slug, batches, since, now, tokenLog }) {
   const rows = batches.map((b) => {
     let tickets = {};
@@ -360,9 +360,15 @@ export function windowSpend({ slug, batches, since, now, tokenLog }) {
   const sessionKey = (r) => `${r.repo}\0${r.ticket}\0${r.session}`;
   // Resuming after a batch move records cumulative usage for the same session again.
   let every = [...new Map(readTokenLog(tokenLog).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((r) => [sessionKey(r), r])).values()];
+  const place = (x, ticket, at) => {
+    const t = x?.tickets[ticket];
+    return { b: x?.b, left: !t || at < Date.parse(t.added_at) };
+  };
+  const refused = [];
   for (const x of rows) {
     every = withUnrecorded(every, {
       repos: [slug], statesOf: () => [x.b.state], since, until: now + 1, onSession: (r) => sources.set(sessionKey(r), x),
+      onPreflights: (p) => refused.push({ usd: p.usd, ...place(x, p.ticket, p.at) }),
     });
   }
   const owner = (r) => {
@@ -377,13 +383,14 @@ export function windowSpend({ slug, batches, since, now, tokenLog }) {
     const dated = candidates.filter((x) => x.created <= Date.parse(r.at)).sort((a, b) => b.created - a.created);
     return dated[0] ?? candidates.find((x) => !Number.isFinite(x.created));
   };
-  const placed = roundsInWindow(every, { repo: slug, since, until: now + 1 }).map((r) => {
-    const x = owner(r);
-    const t = x?.tickets[r.ticket];
-    return { r, b: x?.b, left: !t || Date.parse(r.at) < Date.parse(t.added_at) };
-  });
-  const spendOf = (list) => ({ rounds: list.map((p) => p.r), leftOut: list.filter((p) => p.left).map((p) => p.r) });
-  return { all: spendOf(placed), of: (b) => spendOf(placed.filter((p) => p.b === b)) };
+  const ran = roundsInWindow(every, { repo: slug, since, until: now + 1 }).map((r) => ({ r, ...place(owner(r), r.ticket, Date.parse(r.at)) }));
+  const sum = (keep) => {
+    const t = roundTotal(ran.filter(keep).map((p) => p.r));
+    const preflights = refused.filter(keep).reduce((n, p) => n + p.usd, 0);
+    return { ...t, usd: t.usd + preflights, preflights };
+  };
+  const spendOf = (mine) => ({ spent: sum(mine), leftOut: sum((p) => mine(p) && p.left) });
+  return { all: spendOf(() => true), of: (b) => spendOf((p) => p.b === b) };
 }
 
 // The batches' figures added up, but for their spend, which the report sets from every round (setSpend).
@@ -732,12 +739,14 @@ function hostLines(spawns, { rights, now }) {
 
 // The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
 // days: what desk recorded as each worker session ended, counted from when the log began, and each
-// session it lacks read from its worker log.
+// session it lacks read from its worker log. The report's own total also has the preflights that started
+// no worker (windowSpend `preflights`), which are no round, so the line says how much they are.
 export function tokenLogLine(t) {
-  if (!t.rounds) return 'token log, rounds recorded in the window: none';
+  if (!t.rounds && !t.preflights) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
   const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
-  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional, over ${t.rounds} round(s)${unknown}`;
+  const refused = t.preflights ? ` (${usd(t.preflights)} of it preflights that started no worker)` : '';
+  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional${refused}, over ${t.rounds} round(s)${unknown}`;
 }
 
 export { archivedBatches, allBatches };
@@ -771,7 +780,7 @@ export function report({
     return { b, f };
   });
   for (const { b, f } of figures) {
-    if (!f.unreadable && !f.tickets && !f.runs) continue;
+    if (!f.unreadable && !f.tickets && !f.runs && !f.cost) continue;
     out.push('', `batch ${b.name ?? '(standing)'}:`);
     out.push(...figureLines(f, { ci: ciNote, quotaMissing: `unreadable: ${NR} in this batch's logs`, perStart: true }).map((l) => `  ${l}`));
   }
@@ -788,7 +797,7 @@ export function report({
     : `unreadable: no 7-day usage reading in any worker log or usage probe output since ${new Date(since).toISOString()}`;
   out.push('', `total${ciRuns ? ' (red CI counts every failed run in the repo, not only batch branches)' : ''}:`);
   out.push(...figureLines(total, { ci: ciNote, quotaMissing: missing }).map((l) => `  ${l}`));
-  out.push(`  ${tokenLogLine(roundTotal(spend.all.rounds))}`);
+  out.push(`  ${tokenLogLine(spend.all.spent)}`);
   const admitted = batches.flatMap((b) => {
     const got = existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until: now }) : { rows: [] };
     return got.rows ?? [];

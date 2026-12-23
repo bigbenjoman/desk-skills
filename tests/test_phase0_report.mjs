@@ -10,9 +10,9 @@ import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, windowSpend, pinMismatches } from '../desk/bin/phase0-report.mjs';
-import { roundLine } from '../desk/bin/token-log.mjs';
+import { roundLine, totalOf as roundTotal } from '../desk/bin/token-log.mjs';
 import { logPreflight, preflightLine } from '../desk/bin/worker-cost.mjs';
-import { parseLevers, LEVERS, HOME } from '../desk/bin/desk-env.mjs';
+import { parseLevers, LEVERS, HOME, rotateRound } from '../desk/bin/desk-env.mjs';
 import { REGISTRY, leverFingerprints, installedPath, isValued } from '../desk/bin/lever-registry.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -367,15 +367,38 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
     batches: [{ name: 'readmitted-log', state, queue }], ci: false };
   has('a preflight without a start leaves old spend excluded', report(opts),
     /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/);
+  // The next pass's start moves the refused preflight's log aside as a round of its own (pass.mjs).
+  rotateRound('SAME', { state });
+  logPreflight(state, 'SAME', { usd: 0.5, turns: 1 }, { addedAt });
   appendFileSync(log, `${result(5, 500, 50)}\n`);
   run('set', 'SAME', `merged_at=${new Date().toISOString()}`);
   const lines = report({ ...opts, now: Date.now() + 1000 });
-  has('readmitted worker average includes only its new session and preflight', lines,
-    /per accepted ticket: 500 input tokens · 50 output tokens · \$5.25/);
+  has('readmitted worker average includes its new session and both its preflights', lines,
+    /per accepted ticket: 500 input tokens · 50 output tokens · \$5.75/);
   t('old worker spend stays excluded in batch and total after merge', lines.filter((l) =>
     /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
-  has('both worker sessions remain in total spend', lines,
-    /spent in the window: 700 input tokens · 70 output tokens · \$7.25/);
+  t('spend less what is left out is the accepted ticket\'s, a refused preflight included, in batch and total', lines.filter((l) =>
+    /spent in the window: 700 input tokens · 70 output tokens · \$7.75 API-equivalent$/.test(l)).length, 2);
+  has('the token log line agrees with the spend and names the refused preflight', lines,
+    /token log, rounds recorded in the window: 770 tokens .* · \$7.75 notional \(\$0.25 of it preflights that started no worker\), over 2 round\(s\)$/);
+
+  // A refused preflight is left out like a round: with no queue row, or from before the ticket joined.
+  run('drop', 'SAME');
+  t('a dropped ticket\'s refused preflight is left out with its rounds', report({ ...opts, now: Date.now() + 1000 }).filter((l) =>
+    /left out of per accepted ticket figures .* · \$7.75 API-equivalent$/.test(l)).length, 2);
+  const alone = join(T, 'batches', 'preflight-alone');
+  mkdirSync(join(alone, 'logs'), { recursive: true });
+  writeFileSync(join(alone, 'queue.json'), JSON.stringify({ tickets: { EARLY: { key: 'EARLY', added_at: iso(DAY_MS) } } }));
+  for (const [key, usd, at] of [['EARLY', 0.1, NOW - 2 * DAY_MS], ['GONE', 0.2, NOW - DAY_MS], ['OLD', 0.4, NOW - 8 * DAY_MS]]) {
+    logPreflight(alone, key, { usd, turns: 1 });
+    utimesSync(join(alone, 'logs', `${key}.log`), at / 1000, at / 1000);
+  }
+  const only = report({ ...base, batches: [{ name: 'preflight-alone', state: alone, queue: join(alone, 'queue.json') }], ci: false });
+  t('a batch of only refused preflights shows its spend, one from before the window not counted', only.filter((l) =>
+    /spent in the window: 0 input tokens · 0 output tokens · \$0.30 API-equivalent$/.test(l)).length, 2);
+  t('all of it is left out: one before its ticket joined, one with no queue row', only.filter((l) =>
+    /left out of per accepted ticket figures .*: 0 input tokens · 0 output tokens · \$0.30/.test(l)).length, 2);
+  has('and is on the token log line with no round', only, /token log, .* · \$0.30 notional \(\$0.30 of it preflights that started no worker\), over 0 round\(s\)$/);
 
   // A log is moved aside only when it is an earlier admission's and nothing still writes it.
   const rounds = (key, cost, opts) => {
@@ -576,7 +599,7 @@ const aggregateOf = () => {
   const spend = windowSpend({ slug: 'o__r', batches: ptBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
   return ptBatches.map((b) => batchFigures({ queue: b.queue, state: b.state, slug: 'o__r', since: SINCE, spend: spend.of(b) })).reduce((n, f) => n + f.cost, 0);
 };
-const noSpend = { rounds: [], leftOut: [] };
+const noSpend = { spent: roundTotal([]), leftOut: roundTotal([]) };
 const printedTotal = () => {
   const printed = report({ ...base, batches: ptBatches, ci: false });
   return printed.slice(printed.findIndex((l) => l.startsWith('total'))).find((l) => /spent in the window/.test(l)).match(/\$([\d,.]+) API-equivalent/)?.[1];

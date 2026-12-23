@@ -137,8 +137,9 @@ const spentMore = (a, b) => (a.tokens && !b.tokens) || (Boolean(a.tokens) === Bo
 // written, at that last write. A session still running reads as it stands, until its own line replaces
 // it; a log holding only preflights, or naming no session, is left out. A session `rounds` holds whose
 // log was written after its line (a resume whose exit recorded nothing) is read again too, and kept
-// where the log shows more spent than the line.
-export function unrecorded(rounds, { repo, states = [], since = -Infinity, until = Infinity, ticket = null, onSession = null }) {
+// where the log shows more spent than the line. `onPreflights` is given each log holding only preflights,
+// as { ticket, at (epoch ms), usd }: no round has their cost.
+export function unrecorded(rounds, { repo, states = [], since = -Infinity, until = Infinity, ticket = null, onSession = null, onPreflights = null }) {
   const have = new Map(rounds.filter((r) => r.repo === repo).map((r) => [sessionKey(r), r]));
   const out = new Map();
   for (const state of new Set(states)) {
@@ -158,6 +159,11 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
       if (!(st.mtimeMs >= since && st.mtimeMs < until) || !st.size) continue;
       const read = logRead(path, st);
       const { session } = read;
+      if (!session && onPreflights) {
+        let text = null;
+        try { text = readLogFile(path); } catch { /* unreadable: no cost to give */ }
+        if (text != null && preflightOnly(text)) onPreflights({ ticket: m[1], at: st.mtimeMs, usd: preflightUsage(text).cost });
+      }
       const key = sessionKey({ repo, ticket: m[1], session });
       const got = have.get(key);
       if (!session || (got && Date.parse(got.at) >= st.mtimeMs)) continue;
@@ -179,8 +185,8 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
 
 // `rounds` with what each of `repos`' worker logs add (unrecorded), a session read again from its log
 // in place of its line, oldest first; `statesOf(slug)` gives a repo's batch state folders.
-export function withUnrecorded(rounds, { repos, statesOf, since, until, ticket = null, onSession = null }) {
-  const extra = repos.flatMap((slug) => unrecorded(rounds, { repo: slug, states: statesOf(slug), since, until, ticket, onSession }));
+export function withUnrecorded(rounds, { repos, statesOf, since, until, ticket = null, onSession = null, onPreflights = null }) {
+  const extra = repos.flatMap((slug) => unrecorded(rounds, { repo: slug, states: statesOf(slug), since, until, ticket, onSession, onPreflights }));
   if (!extra.length) return rounds;
   const again = new Set(extra.map(sessionKey));
   return [...rounds.filter((r) => !again.has(sessionKey(r))), ...extra].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
