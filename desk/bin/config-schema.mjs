@@ -282,21 +282,24 @@ function workerLocationOf(raw) {
 
 // Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
 // what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
-// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// environment's `env_…` id, which `claude --cloud --environment` takes, or several separated by commas,
+// one per Subscription login, as each claude.ai account holds its own copy of the environment (the
+// start uses the one the login saved as its default, cloud-worker.mjs environmentArgs). Each provided thing is `db`,
 // `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
 // or unset is no environment: placement keeps every ticket that needs any of them local, and with no
 // id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
-//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+//   -> { name, id, ids, db, browser, services: [name] } | null (id the first of ids, null and [] where the row names none), or throws DeskConfigError
 export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
   const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
   const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
-  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const ids = withId ? withId[2].split(',').map((x) => x.trim()) : [];
+  if (withId && (!ids.length || !ids.every((x) => CLOUD_ENV_ID.test(x)))) throw bad(`\`(${withId[2]})\` is not an environment id, or ids separated by commas`);
   const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: ids[0] ?? null, ids: [...new Set(ids)], db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;

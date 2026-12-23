@@ -804,9 +804,9 @@ try {
   share = location === 'cloud' ? workerLocalShare() : 0;
 } catch (e) { refuse(e.message); }
 // Each repo's cloud sessions run in its own environment, so two repos at `cloud` naming one id refuse
-// the plan: each would read the other's variables.
-const sharers = cloudEnv?.id ? cloudEnvSharers(cloudEnv.id, { self: ghRepo() }) : [];
-if (sharers.length) refuse(`desk: config §3b "Cloud environment": ${[ghRepo(), ...sharers].join(' and ')} ${sharers.length === 1 ? 'both' : 'all'} name environment ${cloudEnv.id}, so each repo's cloud sessions would read the others' variables. Give each repo an environment of its own (desk-setup's Cloud environment step) and put its id in that repo's row. Refusing to plan.`);
+// the plan, whichever of a row's ids (one per login) they share: each would read the other's variables.
+const sharers = cloudEnv?.id ? cloudEnvSharers(cloudEnv.ids ?? cloudEnv.id, { self: ghRepo() }) : [];
+if (sharers.length) refuse(`desk: config §3b "Cloud environment": ${[ghRepo(), ...sharers].join(' and ')} ${sharers.length === 1 ? 'both' : 'all'} name environment ${(cloudEnv.ids?.length ? cloudEnv.ids : [cloudEnv.id]).join(' or ')}, so each repo's cloud sessions would read the others' variables. Give each repo an environment of its own (desk-setup's Cloud environment step) and put its id in that repo's row. Refusing to plan.`);
 // Whether the installed CLI can name the environment (`claude --help` lists --environment): read once.
 const cliEnv = location === 'cloud' && cloudEnv?.id ? cliNamesEnvironment() : null;
 const featureBatch = feature?.on ? { spine: feature.spine, owners: feature.plan?.owners } : null;

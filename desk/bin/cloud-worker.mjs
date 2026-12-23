@@ -16,6 +16,7 @@ import { claudeHold } from './worker-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
@@ -23,7 +24,7 @@ import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, parseCommandItem, parseServicePort, CLOUD_ENV_ID, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, formatScope, upheldLines } from './fix-tries.mjs';
@@ -533,6 +534,40 @@ function modeRefusal(out) {
     .find((l) => /\berror\b/i.test(l) && /--permission-mode|permission[ -]mode|\bauto mode\b/i.test(l)) ?? null;
 }
 
+// The environment id a settings.json's text saves as `remote.defaultEnvironmentId`, or null.
+export const defaultEnvironmentOf = (settingsText) => {
+  let s;
+  try { s = JSON.parse(settingsText ?? 'null'); } catch { return null; }
+  const id = s?.remote?.defaultEnvironmentId;
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+};
+const defaultIn = (file) => { try { return defaultEnvironmentOf(readFileSync(file, 'utf8')); } catch { return null; } };
+// The environment `claude --cloud` starts in with no --environment, for login `env` in checkout `cwd`: the
+// one saved with /remote-env, in the settings.json of its CLAUDE_CONFIG_DIR, else ~/.claude. Null where
+// it saved none, the file does not read, or the project's own settings name another, as those outrank the
+// login's. Claude Code reads the local file at the main checkout's root, so that one is read too.
+export function savedEnvironment(env = process.env, cwd = process.cwd()) {
+  const saved = defaultIn(join(env?.CLAUDE_CONFIG_DIR || join(env?.HOME || homedir(), '.claude'), 'settings.json'));
+  if (!saved) return null;
+  const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8' });
+  const roots = [cwd, ...(common.status === 0 ? [dirname(common.stdout.trim())] : [])];
+  const project = roots.flatMap((d) => ['settings.local.json', 'settings.json'].map((f) => defaultIn(join(d, '.claude', f))));
+  return project.some((id) => id && id !== saved) ? null : saved;
+}
+// The arguments that keep a cloud start to `environment`, the repo's own environment id (config §3b
+// "Cloud environment") or its ids, one per login, under login `env` in checkout `cwd`. Claude Code takes
+// only a self-hosted `ccpool_…` id on --environment and refuses a hosted `env_…` one, which a session
+// reaches only as the saved default: an `env_…` id that is that default starts with no flag. Any other is
+// passed, so it is refused rather than started in another environment. With several ids and none of them
+// saved, the first is passed.
+//   -> [] | ['--environment', id]
+export function environmentArgs(environment, env = process.env, cwd = process.cwd()) {
+  const ids = [environment].flat().map((x) => String(x ?? '').trim()).filter(Boolean);
+  if (!ids.length) return [];
+  const saved = ids.some((id) => CLOUD_ENV_ID.test(id)) ? savedEnvironment(env, cwd) : null;
+  return ids.includes(saved) && CLOUD_ENV_ID.test(saved) ? [] : ['--environment', ids[0]];
+}
+
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a
 // terminal: BSD script takes the command as arguments, util-linux script a shell string, which
 // reads the prompt from the environment rather than quoting it in. `name` is the session's display
@@ -551,11 +586,13 @@ function modeRefusal(out) {
 // environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
 // dropped: a session without it would run in whatever environment the login saved, which may hold
 // another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
-// true`, and is never made again without it. A start whose `flags` name no `--model` runs on Opus: the
+// true`, and is never made again without it. The one start without the flag is in an `env_…` environment
+// that is already the login's saved default (environmentArgs). A start whose `flags` name no `--model` runs on Opus: the
 // login's own default may be Fable, which workers may not use, so a refusal of that `--model` returns too.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const envArg = environment ? [{ flag: '--environment', value: String(environment) }] : [];
+  const [envFlag, envId] = environmentArgs(environment, env, cwd);
+  const envArg = envFlag ? [{ flag: envFlag, value: envId }] : [];
   const modeArg = mode ? [{ flag: '--permission-mode', value: mode }] : [];
   let extra = flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) }));
   const modelArg = extra.some((x) => x.flag === '--model') ? [] : [{ flag: '--model', value: 'opus' }];

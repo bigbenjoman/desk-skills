@@ -20,7 +20,7 @@ import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, deskTarget, DESK_NOT_BUILT, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
-import { NO_OWN_ENV, environmentListed } from '../desk/bin/cloud-worker.mjs';
+import { NO_OWN_ENV, environmentArgs, environmentListed, savedEnvironment } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -113,13 +113,16 @@ t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalS
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };
 t('issue-1550 AC1 the row reads as the environment and what it provides', envOf('widgets: db browser services:redis,mailpit'),
-  JSON.stringify({ name: 'widgets', id: null, db: true, browser: true, services: ['redis', 'mailpit'] }));
-t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: null, ids: [], db: true, browser: true, services: ['redis', 'mailpit'] }));
+t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, ids: [], db: false, browser: false, services: [] }));
 t('issue-1550 AC3 unset, none and TODO are no environment', [envOf(''), envOf('none'), envOf('TODO'), envOf(null)].join(), 'null,null,null,null');
 t('issue-1550 a word it does not know refuses the row', envOf('widgets: db gpu'), 'refused: true');
 t('DS-1480 AC1 the row reads the environment id beside its name', envOf('widgets (env_01AbC-d_9): db services:redis'),
-  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', db: true, browser: false, services: ['redis'] }));
-t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', ids: ['env_01AbC-d_9'], db: true, browser: false, services: ['redis'] }));
+t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
+t('the row reads several ids, one per login, the first as id', envOf('widgets (env_01W, env_01X): db'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W', 'env_01X'], db: true, browser: false, services: [] }));
+t('an id repeated is read once', envOf('widgets (env_01W,env_01W)'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
+t('a list with an empty or non-env_ entry refuses the row', [envOf('widgets (env_01W,)'), envOf('widgets (env_01W, staging)'), envOf('widgets (,env_01W)')].join(), 'refused: true,refused: true,refused: true');
 t('DS-1480 AC1 parentheses that hold no env_ id refuse the row, as does an id after the colon', [envOf('widgets (staging): db'), envOf('widgets ()'), envOf('widgets: db (env_01W)')].join(), 'refused: true,refused: true,refused: true');
 const dbAndBrowser = rec({ renders: true, needs_db: true });
 const atEnv = (o, raw) => { const p = placement(o, 'cloud', { env: parseCloudEnv(raw) }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
@@ -375,6 +378,61 @@ for (const opts of [
 ]) {
   const result = startCloud(prompt, { claude: deniedStart, timeout: 1000, ...opts });
   t('DS-1856 an unqualified cloud start is held before invoking its executable', [result.error, result.session ?? null, existsSync(invoked)].join('|'), [HOLD, null, false].join('|'));
+}
+// DS-1916: Claude Code refuses an env_ id on --environment, so one that is the login's saved default starts
+// with no flag; any other id is still passed, so it is refused, never started elsewhere.
+{
+  const js = JSON.stringify;
+  const saves = (id) => ({ remote: { defaultEnvironmentId: id } });
+  const settings = (dir, name, body) => { mkdirSync(dir, { recursive: true }); if (body !== undefined) writeFileSync(join(dir, name), typeof body === 'string' ? body : js(body)); };
+  const login = (name, body) => { const d = join(S, `login-${name}`); settings(d, 'settings.json', body); return { ...process.env, CLAUDE_CONFIG_DIR: d }; };
+  const checkout = (name, file, body) => { const d = join(S, `checkout-${name}`); mkdirSync(d, { recursive: true }); execFileSync('git', ['init', '-q', d]); if (file) settings(join(d, '.claude'), file, body); return d; };
+  const bare = checkout('bare');
+  const savedW = login('w', { theme: 'auto', ...saves('env_01W') });
+  const savedX = login('x', saves('env_01X'));
+  const none = login('none', { theme: 'auto' });
+  const noFile = login('nofile');
+  const broken = login('broken', '{ not json');
+  const pool = login('pool', saves('ccpool_01W'));
+  const passed = (id) => ['--environment', id];
+  t('DS-1916 savedEnvironment reads the login\'s default, and null with none, no file or one that does not parse', js([savedW, none, noFile, broken].map((e) => savedEnvironment(e, bare))), js(['env_01W', null, null, null]));
+  t('DS-1916 with no CLAUDE_CONFIG_DIR it is ~/.claude\'s', (() => { settings(join(S, 'home', '.claude'), 'settings.json', saves('env_01H')); return savedEnvironment({ HOME: join(S, 'home') }, bare); })(), 'env_01H');
+  t('DS-1916 AC1 the saved env_ default starts with no --environment', js(environmentArgs('env_01W', savedW, bare)), js([]));
+  t('DS-1916 AC2 a different default, none, or unreadable settings passes it', js([savedX, none, noFile, broken].map((e) => environmentArgs('env_01W', e, bare))), js([1, 2, 3, 4].map(() => passed('env_01W'))));
+  t('DS-1916 AC2 a ccpool_ id is passed even where it is the saved default', js(environmentArgs('ccpool_01W', pool, bare)), js(passed('ccpool_01W')));
+  for (const file of ['settings.json', 'settings.local.json']) {
+    t(`DS-1916 AC2 a checkout whose .claude/${file} names another default, which outranks the login's, passes it`, js(environmentArgs('env_01W', savedW, checkout(`other-${file}`, file, saves('env_01X')))), js(passed('env_01W')));
+    t(`DS-1916 AC1 one whose .claude/${file} names the same, or nothing, does not`, js([saves('env_01W'), { model: 'opus' }].map((b, i) => environmentArgs('env_01W', savedW, checkout(`same-${i}-${file}`, file, b)))), js([[], []]));
+  }
+  const sub = join(checkout('sub', 'settings.local.json', saves('env_01X')), 'apps', 'web');
+  mkdirSync(sub, { recursive: true });
+  t('DS-1916 AC2 the local file at the checkout\'s root counts from a subfolder', js(environmentArgs('env_01W', savedW, sub)), js(passed('env_01W')));
+  t('DS-1916 no environment, no arguments', js([environmentArgs(null, savedW, bare), environmentArgs('', savedW, bare)]), js([[], []]));
+  t('DS-1916 of several ids, the saved one starts with no flag wherever it is in the list', js([environmentArgs(['env_01X', 'env_01W'], savedW, bare), environmentArgs(['env_01W', 'env_01X'], savedW, bare)]), js([[], []]));
+  t('DS-1916 with none of several saved, the first is passed', js(environmentArgs(['env_01Y', 'env_01Z'], savedW, bare)), js(passed('env_01Y')));
+
+  // Real starts of an offline stub, with the policy hold lifted for them alone (cloud-fixture-hook.mjs).
+  const at = (p) => new URL(p, import.meta.url).href;
+  const bin = join(S, 'env-start');
+  const [stub, argv, count] = ['claude', 'argv', 'count'].map((f) => join(bin, f));
+  mkdirSync(bin, { recursive: true });
+  const start = (env, body, opts = {}) => {
+    for (const f of [argv, count]) rmSync(f, { force: true });
+    writeFileSync(stub, `#!/bin/sh\nprintf x >> "${count}"\nshift 2\nprintf '%s|' "$@" > "${argv}"\n${body}\n`, { mode: 0o755 });
+    const o = { claude: stub, name: 'n', mode: 'auto', environment: 'env_01W', timeout: 30_000, cwd: bare, ...opts };
+    const code = `import { startCloud } from ${js(at('../desk/bin/cloud-worker.mjs'))}; console.log(JSON.stringify(startCloud('go', ${js(o)})));`;
+    const got = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60_000,
+      env: { ...env, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_CLOUD_STUB: stub, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${at('./cloud-fixture-hook.mjs')}` } }));
+    return { got, argv: readFileSync(argv, 'utf8'), starts: readFileSync(count, 'utf8').length };
+  };
+  const created = `cat "${join(FIX, 'created.txt')}"`;
+  const refuses = `for a in "$@"; do [ "$a" = --environment ] && { echo 'Error: --environment expects a self-hosted environment id (ccpool_...), got "env_01W"' >&2; exit 1; }; done\n${created}`;
+  const matched = start(savedW, refuses);
+  t('DS-1916 AC1 a start in the saved env_ default carries no --environment and still --model opus', `${matched.got.session} ${matched.argv}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|n|--model|opus|--permission-mode|auto|');
+  t('DS-1916 AC2 a start under a login that saved another carries it', start(savedX, created).argv, '--name|n|--model|opus|--environment|env_01W|--permission-mode|auto|');
+  t('DS-1916 AC2 so does one in a ccpool_ environment', start(pool, created, { environment: 'ccpool_01W' }).argv, '--name|n|--model|opus|--environment|ccpool_01W|--permission-mode|auto|');
+  const no = start(savedX, refuses, { flags: [['--effort', 'high']] });
+  t('DS-1916 AC3 a refused --environment is one start, marked, never made again without the flag', js([no.starts, no.got.environmentRefused, no.got.session ?? null, no.argv.includes('--environment|env_01W|')]), js([1, true, null, true]));
 }
 t('the name is <repo>-ticket-<KEY>, from the repo part of owner/name', cloudName('acme/widgets', 'K-1'), 'widgets-ticket-K-1');
 t('the configured cloud start mode still reads independently', [cloudStartMode('on'), cloudStartMode('off'), cloudStartMode(null)].join('|'), 'auto||auto');

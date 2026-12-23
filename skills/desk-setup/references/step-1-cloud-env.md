@@ -13,8 +13,7 @@ held (`local` for a new config), and you say so.
 
 **One environment per repo, never shared.** Every variable set in an environment reaches every session
 started in it, so an environment that served two desk repos let each repo's sessions read the other's
-secrets. desk starts each session with `claude --cloud --environment <id>`, the id from §3b Cloud
-environment, so this repo's environment holds this repo's script and variables alone. A plan refuses
+secrets. desk starts each session only in the environment whose id §3b Cloud environment names, so this repo's environment holds this repo's script and variables alone. A plan refuses
 where two repos at `cloud` name the same id, and with no id every ticket stays local.
 
 1. **The setup script.** Run `$CE script --write`. It writes `$CREDS/cloud-setup.sh` (this repo's config
@@ -39,7 +38,8 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    ref. Another person who also starts this repo's sessions adds their own block to its environment,
    after this one, and a re-run by either of you leaves the other's block in place.
 1a. **The environment's id.** §3b Cloud environment records it as `<name> (<env_… id>): <provides>`,
-   and every cloud start passes it as `--environment`. Have the person run, in their own terminal, the
+   or `(<id>, <id>)` where several logins each hold a copy. Claude Code refuses an `env_…` id on
+   `--environment`, so a start works only where it is the login's saved default. Have the person run, in their own terminal, the
    command `$CE default-env` names for the repo's Subscription login, type `/remote-env` and pick this
    repo's new environment; `$CE default-env` then prints `OK … cloud sessions start in environment
    <id>`. That `env_…` id goes in the row at step 5. Check `claude --help` lists `--environment`:
