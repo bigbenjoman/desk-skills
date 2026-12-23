@@ -641,12 +641,12 @@
         "path": "plugins/data-engineering/skills/data-quality-frameworks/"
       },
       "pin": {
-        "commit": "be57c0b2e",
-        "date": "2026-05-22"
+        "commit": "391c6e136",
+        "date": "2026-12-21"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (2 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "fc4b7f76e7b6ab6de7b58082adfcdb9e03840baf36ce73052e73f1b8a0853893"
+      "tree_sha256": "c56ac803c1e642b5aff4c415db4f43d0f21beef6c4de5f47f2ef129dcf3fdec2"
     },
     "deployment-pipeline-design": {
       "source": {
