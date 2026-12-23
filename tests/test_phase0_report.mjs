@@ -412,6 +412,7 @@ t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c
   t('a dropped worker still running keeps its log', rounds('BUSY', paid, { addedAt, busy: () => true }), 'BUSY.log');
   t('a log written since admission keeps its place', rounds('LATER', paid, { addedAt: new Date(NOW - 3 * DAY_MS).toISOString() }), 'LATER.log');
   t('a key with no queue row keeps its log', rounds('base-x', paid), 'base-x.log');
+  t('a resumed session keeps the log it carries on', rounds('RESUMED', paid, { addedAt, resume: true }), 'RESUMED.log');
   t('a skipped preflight moves nothing', rounds('SKIPPED', { skipped: true }, { addedAt }), 'SKIPPED.log');
 }
 

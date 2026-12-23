@@ -168,17 +168,17 @@ export async function resumeKilled(ctx, t) {
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails);
+    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, { resume: true });
     return undefined;
   }
   if (pre.failure) {
-    logPreflight(t.key, pre.cost);
+    logPreflight(t.key, pre.cost, { resume: true });
     // An environment outage (pass/env-outage.mjs): it keeps its resume for the pass a probe start succeeds.
     if (ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return undefined;
     return fail(`preflight failed —\n${pre.failure}`);
   }
   const memWhy = memHeld(t.key);
-  if (memWhy) { logPreflight(t.key, pre.cost); sayWait('slot', `${t.key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
+  if (memWhy) { logPreflight(t.key, pre.cost, { resume: true }); sayWait('slot', `${t.key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
   const port = await freePort(t);
   const briefPath = join(STATE, 'briefings', `${t.key}.md`);
   const fixtures = fixturesBrief(ctx, t.key, t.worktree, { heading: false });
@@ -199,7 +199,7 @@ export async function resumeKilled(ctx, t) {
     // Fixtures saved since its briefing was written reach it here: a resumed session keeps its briefing.
     `${fixtures ? ` ${fixtures.trimEnd()}` : ''}`;
   const log = join(STATE, 'logs', `${t.key}.log`);
-  logPreflight(t.key, pre.cost);
+  logPreflight(t.key, pre.cost, { resume: true });
   // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
   // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
   const logBytes = existsSync(log) ? statSync(log).size : 0;

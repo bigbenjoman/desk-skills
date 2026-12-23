@@ -6960,8 +6960,8 @@ function startFinder(t) {
 }
 // A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has
 // no queue row, so its log is never an earlier admission's.
-const logPreflight = (key, cost) => logPreflightIn(STATE, key, cost, {
-  addedAt: E.readQueueOrNull()?.tickets?.[key]?.added_at, busy: () => userHold(join(WORKTREES, key), { fresh: true }) != null,
+const logPreflight = (key, cost, { resume = false } = {}) => logPreflightIn(STATE, key, cost, {
+  resume, addedAt: E.readQueueOrNull()?.tickets?.[key]?.added_at, busy: () => userHold(join(WORKTREES, key), { fresh: true }) != null,
 });
 const spawnRefusal = (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out.split('\n').slice(-3).join(' ')}`);
 

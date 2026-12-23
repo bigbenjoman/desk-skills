@@ -194,6 +194,25 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
 }
 
+// Each way a resume ends logs its preflight as a resume's, so the log of the session it carries on is
+// never moved aside (worker-cost.mjs logPreflight).
+for (const [what, out, extra] of [
+  ['that starts', null, {}],
+  ['held for memory', null, { memHeld: () => 'memory is short' }],
+  ['whose preflight fails', '[preflight] cost=0.01 turns=1\n  W_IN   ?        FAIL (wanted OK)', {}],
+  ['refused at the usage limit', '[preflight] cost=0.01 turns=1\n[preflight] usage-limit: weekly', { onRepoLogin: () => false }],
+]) {
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const how = [];
+  const { ctx } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+    logPreflight: (key, cost, opts) => { how.push([key, opts]); return 0; }, ...extra });
+  const shOut = ctx.shOut;
+  if (out) ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out } : shOut(cmd, args, opts));
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'fix/DS-9', session_id: 'sid-9', model: 'opus', resume: 'killed', resumes: 0 });
+  t(`a resume ${what} logs its preflight as a resume's`, j(how), j([['DS-9', { resume: true }]]));
+}
+
 // A session paused on Fable resumes on Opus without changing its session or login.
 {
   const { state, wt } = dirs();

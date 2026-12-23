@@ -63,13 +63,14 @@ export const preflightLine = ({ usd, turns }, at = new Date()) =>
 // joined this queue (`addedAt`) is an earlier admission's, and is moved aside first: a log is dated by its
 // last write (workerLogs, token-log.mjs unrecorded), so a line added to it would date that spend as this
 // admission's. Where that admission's worker still runs (`busy()`), it is left to that worker, whose later
-// writes would go to the moved file and be lost. Returns the log's size, the stall check's starting
-// point: the line is not the worker's output.
-export function logPreflight(state, key, cost, { addedAt = null, busy = () => false } = {}) {
+// writes would go to the moved file and be lost. A `resume` carries on the session the log holds, so its
+// log is never moved. Returns the log's size, the stall check's starting point: the line is not the
+// worker's output.
+export function logPreflight(state, key, cost, { addedAt = null, busy = () => false, resume = false } = {}) {
   const log = join(state, 'logs', `${key}.log`);
   mkdirSync(join(state, 'logs'), { recursive: true });
   if (!cost.skipped) {
-    if (existsSync(log) && statSync(log).mtimeMs < Date.parse(addedAt ?? '') && !busy()) E.rotateRound(key, { state });
+    if (!resume && existsSync(log) && statSync(log).mtimeMs < Date.parse(addedAt ?? '') && !busy()) E.rotateRound(key, { state });
     appendFileSync(log, preflightLine(cost));
   }
   return existsSync(log) ? statSync(log).size : 0;
