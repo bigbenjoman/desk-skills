@@ -216,6 +216,20 @@ describe('shared loading states', () => {
     expect(old.isConnected).toBe(false);
   });
 
+  it.each([[true, /^◌ As of \d\d:\d\d · Desk did not answer$/, ' · Try again'], [false, /^Desk did not answer\.$/, ' Try again']])(
+    'DS-1851: a stamp in a short row cuts its words, whole in a tooltip, and never its Try again (a value kept: %s)', (has, words, button) => {
+      const retry = vi.fn();
+      render(<ReadStamp cut has={has} at={Date.now() - 120000} error="Desk did not answer." source="Desk" retry={retry} />);
+      const [said, again] = document.querySelector('.desk-read-stamp > span').children;
+      expect(said.title).toMatch(words);
+      expect(said.textContent).toBe(said.title);
+      expect(said.className).toBe('min-w-0 truncate');
+      expect(again.textContent).toBe(button);
+      expect(again.className).toContain('shrink-0');
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(retry).toHaveBeenCalledOnce();
+    });
+
   it('a stamp given its screen\'s own read calls that, not a query the screen never made', async () => {
     const url = '/api/inbox-own';
     const retry = vi.fn();

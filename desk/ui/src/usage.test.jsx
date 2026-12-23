@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
@@ -507,6 +507,31 @@ describe('the Subscriptions tab', () => {
     expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
     expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+  });
+
+  it('DS-1851 AC2: with no snapshot yet, the tables wait for the parts it draws over them, and are drawn afresh if one comes later', async () => {
+    const s = serveSubs();
+    const at = (snapshot, sized) => <Usage snapshot={snapshot} sized={sized} path="/usage/subscriptions" get={s.get} />;
+    const body = () => document.querySelector('[data-subs-body]');
+    const { rerender } = render(at(null, false));
+    await act(async () => { await Promise.all(s.get.mock.results.map((r) => r.value.catch(() => {}))); });
+    expect(s.get.mock.calls.some(([url]) => url === '/api/subscriptions')).toBe(true);
+    expect(body()).toBeNull();
+    // The server answered without a snapshot, or is down: nothing is left to wait for.
+    rerender(at(null, true));
+    await screen.findByRole('heading', { name: 'Repos' });
+    const early = body();
+    rerender(at({ ...snapshotOf(tabSubs()), fallback_chain: CHAIN() }, true));
+    await screen.findByRole('heading', { name: 'When Claude is full' });
+    expect(early.isConnected).toBe(false);
+    const drawn = body();
+    rerender(at({ ...snapshotOf(tabSubs()), fallback_chain: CHAIN() }, true));
+    expect(body()).toBe(drawn);
+  });
+
+  it('DS-1851 AC2: a tab whose list cannot be read says so without waiting for the snapshot', async () => {
+    render(<Usage snapshot={null} sized={false} path="/usage/subscriptions" get={serveSubs({ down: true }).get} />);
+    await waitFor(() => expect(document.querySelector('[data-server-down]')).toBeTruthy());
   });
 
   it('DS-1851 the line of defaults stays on one line as the worker count joins it: the read stamp takes only the room it leaves', async () => {

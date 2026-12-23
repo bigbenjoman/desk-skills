@@ -334,9 +334,10 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
   return (
     <main className="flex flex-col">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-5">
-        {/* In a narrow window the read stamp's empty room gives way to the probe's stamp, never the title. How much
-            it gives turns on the probe's words, so new words draw both afresh. */}
-        <h1 className="shrink-0 text-lg font-semibold tracking-tight whitespace-nowrap">Usage &amp; costs</h1><ResourceStamp key={`read ${stamp?.text}`} className="shrink!" url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
+        {/* In a narrow window the read stamp's room gives way to the probe's stamp, never the title, and its own words
+            are cut to what is left, so they move nothing. How much it gives turns on the probe's words, so new words
+            draw both afresh. */}
+        <h1 className="shrink-0 text-lg font-semibold tracking-tight whitespace-nowrap">Usage &amp; costs</h1><ResourceStamp key={`read ${stamp?.text}`} cut className="min-w-0 shrink!" url={`/api/costs?days=${days}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`} />
         {stamp && tab === 'usage' && <span key={stamp.text} className={`shrink-0 text-[13px] whitespace-nowrap tabular-nums ${stamp.stale ? 'text-needs' : 'text-muted-fg'}`} data-stamp="">{stamp.text}</span>}
         <nav aria-label="Usage & costs" className="ml-auto flex shrink-0 gap-1 rounded-md bg-muted p-0.5 text-[13px]">
           {TABS.map(([id, label, to]) => (
@@ -345,7 +346,7 @@ export function Usage({ snapshot, sized = snapshot != null, path = '/usage', go 
           ))}
         </nav>
       </div>
-      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} />
+      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} sized={sized} now={now} />
         : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p key="waiting" className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (

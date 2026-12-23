@@ -269,7 +269,9 @@ function codesOnOf(snapshot, repo, rows) {
 // A refused read keeps desk's text; no answer at all is the server down.
 const failed = (message) => (message === null ? { down: true } : { why: message || 'See the server log.' });
 
-export function SubscriptionsTab({ get, snapshot, now }) {
+// `sized` is whether the snapshot is in, or known not to be coming (App.jsx). The limit banner, the fallback
+// card and When Claude is full are drawn from it, so what sits under them waits for it.
+export function SubscriptionsTab({ get, snapshot, sized = snapshot != null, now }) {
   const subs = snapshot?.subscriptions ?? null;
   // Read again when the server's usage reading moves, and on the screen's 30 s tick, once the read before
   // has answered: a read slower than those would otherwise be replaced each time and never shown.
@@ -337,10 +339,10 @@ export function SubscriptionsTab({ get, snapshot, now }) {
       </div>
     );
   }
-  if (!read) {
+  if (!read || !sized) {
     return (
       <div className="max-w-[1180px] p-5">
-        {answer ? <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>
+        {answer && !read ? <span data-subs-error=""><Unanswered error={`desk couldn't read this computer's subscriptions: ${answer.why ?? 'See the server log.'}`} retry={reload} /></span>
           : <Hold className="h-9 w-full" />}
       </div>
     );
@@ -353,7 +355,8 @@ export function SubscriptionsTab({ get, snapshot, now }) {
     <>
       <LimitBanner rows={rows} subs={subs} chain={chain} now={now} use={use}
         onPin={() => document.getElementById('repos-pins')?.scrollIntoView?.({ block: 'start' })} />
-      <div className="flex max-w-[1180px] flex-col gap-6 p-5">
+      {/* Drawn with no snapshot to go by, it is drawn afresh once one brings the parts above. */}
+      <div key={snapshot ? 'under' : 'early'} data-subs-body="" className="flex max-w-[1180px] flex-col gap-6 p-5">
         {read.errors?.length > 0 && (
           <p role="alert" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">{`desk couldn't read all of the subscriptions file: ${read.errors.join('; ')}`}</p>
         )}

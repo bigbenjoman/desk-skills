@@ -39,7 +39,17 @@ export function Hold({ pending = true, className = '', style, children }) {
   </span>;
 }
 
-export function FieldError({ source = 'The source', error, retry, role = 'alert' }) {
+// A stamp's words and its Try again in a row that may be short of room: the words are cut, whole in a tooltip,
+// and Try again never is.
+function CutWords({ text, between, retry }) {
+  return <>
+    <span className="min-w-0 truncate" title={text}>{text}</span>
+    {retry && <span className="shrink-0 whitespace-pre">{between}<button type="button" className="underline" onClick={retry}>Try again</button></span>}
+  </>;
+}
+
+export function FieldError({ source = 'The source', error, retry, role = 'alert', cut = false }) {
+  if (cut) return <span role={role} className="inline-flex min-w-0 text-[12.5px] text-fail"><CutWords text={error || `${source} did not answer.`} between=" " retry={retry} /></span>;
   return <span role={role} className="text-[12.5px] text-fail">{error || `${source} did not answer.`}{retry && <> <button type="button" className="underline" onClick={retry}>Try again</button></>}</span>;
 }
 
@@ -50,8 +60,11 @@ export function Unanswered({ error, source, retry, role, className = '' }) {
 
 // When a value shown was read: "◌ As of hh:mm" once it is older than its freshness window (`stale`),
 // then, where the last read went unanswered, why (`why`, else "<source> did not answer") and Try again.
-// `children` follow it, for a screen's own action (the Inbox's Check now).
-export function AsOf({ at, source = 'The source', failed = false, why, retry, stale = true, children }) {
+// `children` follow it, for a screen's own action (the Inbox's Check now). `cut` lets a short row cut the words.
+export function AsOf({ at, source = 'The source', failed = false, why, retry, stale = true, cut = false, children }) {
+  if (cut) return <span data-as-of="" className="inline-flex min-w-0 font-mono text-xs font-normal text-muted-fg">
+    <CutWords text={`${stale ? '◌ ' : ''}As of ${clock(at)}${failed ? ` · ${why ?? `${source} did not answer`}` : ''}`} between=" · " retry={failed ? retry : null} />{children}
+  </span>;
   return <span data-as-of="" className="inline-flex shrink-0 gap-1.5 font-mono text-xs font-normal whitespace-nowrap text-muted-fg">
     <span>{stale ? '◌ ' : ''}As of {clock(at)}{failed && <> · {why ?? `${source} did not answer`}{retry && <> · <button type="button" className="underline" onClick={retry}>Try again</button></>}</>}</span>{children}
   </span>;
@@ -76,13 +89,14 @@ export function PaneHead({ title, children }) {
 // kept, the inline error with nothing kept (no live-region role: the pane's own error line announces it,
 // once), and "Asking <source>…" after 3 s with nothing kept. With `aged` false the value's age is the
 // screen's own stamp (`children`, drawn whenever this has nothing to say), so the two never show at once.
-export function ReadStamp({ pending = false, has = false, at, error, source = 'The source', retry, aged = true, children = null }) {
+// `cut` keeps it inside the room its row has, cutting its words and never Try again.
+export function ReadStamp({ pending = false, has = false, at, error, source = 'The source', retry, aged = true, cut = false, children = null }) {
   const slow = useDelay(pending && !has, 3000);
   // Moved on every second, so a stamp crosses its freshness window without another read.
   const now = useNow(1000);
-  return <span className="desk-read-stamp">
-    {has && at && (error || (aged && isStale(at, now))) ? <AsOf at={at} source={source} failed={!!error} retry={retry} />
-      : error && !has ? <FieldError source={source} error={error} retry={retry} role={null} />
+  return <span className={`desk-read-stamp ${cut ? 'min-w-0' : ''}`}>
+    {has && at && (error || (aged && isStale(at, now))) ? <AsOf at={at} source={source} failed={!!error} retry={retry} cut={cut} />
+      : error && !has ? <FieldError source={source} error={error} retry={retry} role={null} cut={cut} />
         : slow ? <span role="status" className="text-xs text-muted-fg">Asking {source}…</span> : children}
   </span>;
 }
@@ -100,7 +114,7 @@ export function HeadLine({ line, url, retry, ...data }) {
 // Observe the pane's read without starting another one. A refusal the server gave (its own words) is the
 // pane's to show, so the stamp says nothing over it. `retry` is for a screen that reads `url` itself, which
 // readAgain cannot reach (it has no query of its own here).
-export function ResourceStamp({ url, source = 'Desk', retry, aged, className = '', children = null }) {
+export function ResourceStamp({ url, source = 'Desk', retry, aged, cut = false, className = '', children = null }) {
   const q = usePresented(useQuery({ queryKey: [url], queryFn: skipToken }, client), url);
   const data = q.data;
   if (refusal(data)) return <span className={`desk-resource-stamp ${className}`}>{children}</span>;
@@ -109,5 +123,5 @@ export function ResourceStamp({ url, source = 'Desk', retry, aged, className = '
   // Its words end at the right, so longer ones start further left: each form is drawn afresh, never moved.
   return <span key={`${has} ${failed}`} className={`desk-resource-stamp ${className}`}><ReadStamp has={has} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
     error={failed ? `${source} did not answer.` : null}
-    source={source} retry={retry ?? (() => readAgain(url))} aged={aged}>{children}</ReadStamp></span>;
+    source={source} retry={retry ?? (() => readAgain(url))} aged={aged} cut={cut}>{children}</ReadStamp></span>;
 }
