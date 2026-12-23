@@ -288,6 +288,17 @@ check "base-red DS-1287 an age in seconds a second apart between the trees is no
 cmp "$T/age1" "$T/age3"
 check "base-red DS-1287 an age in seconds a hundred seconds apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "output head: usage: the shared probe, started 254s ago"'
 
+# A usage reading's time, which is its log's mtime: epoch ms with a fraction, or whole where the file
+# system gives it so; and one an hour older on the head.
+readingat(){ fieldtree "$1" "reading: { at: Date.now() - $2 }" 'A-1 running'; }
+readingat mtime1 0.75; readingat mtime2 0.5; readingat mtime3 0; readingat mtime4 3600000.5
+cmp "$T/mtime1" "$T/mtime2"
+check "base-red DS-1829 a file time with a fraction of a ms that differs between the trees is not reported" "$same0"
+cmp "$T/mtime1" "$T/mtime3"
+check "base-red DS-1829 nor is one that is whole on one tree" "$same0"
+cmp "$T/mtime1" "$T/mtime4"
+check "base-red DS-1829 a file time with a fraction an hour apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qE "^  queue A-1 reading.at: base [0-9]{13}\.[0-9]+, head [0-9]{13}\.[0-9]+$"'
+
 # A hold worked out from now as a pass does it, half an hour on, reached 16 seconds into the run on a
 # head slowed as a loaded machine slows it (Atomics.wait sleeps without spending CPU); and one worked
 # out an hour on there.
