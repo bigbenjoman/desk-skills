@@ -238,6 +238,10 @@ import {
 } from './desk-q-eta.mjs';
 import * as FB from './desk-q-fallback.mjs';
 import {
+  homeSubscriptions,
+  usageLines,
+} from './desk-q-home-usage.mjs';
+import {
   jsonCommand,
   limitJson,
   prRepoOf,
@@ -357,7 +361,6 @@ import {
   numbered,
   readSubscriptions,
   repoSubscription,
-  roleDefault,
   signInParts,
   subscriptionRoles,
   toolDefault,
@@ -3422,6 +3425,7 @@ function windowSegs(k, w, now, held, solid) {
 const barSegs = (r, held, now, solid) => [['five_hour', false], ['seven_day', held]].filter(([k]) => !r.none?.includes(k))
   .flatMap(([k, h], i) => [...(i ? [[' · ', GREY]] : []), ...windowSegs(k, r[k], now, h, solid)]);
 // What ends a usage line: an old reading's time while no worker runs, then weekly pace's hold.
+/** @type {(r: any, u: { running?: number | null, held?: boolean, heldBy?: string[] }, now: number) => any[]} */
 const tailSegs = (r, { running, held, heldBy }, now) => [
   ...(running === 0 && r?.at != null && now - r.at > PROBE_EVERY_MS ? [[`  as of ${clock(r.at)}`, GREY]] : []),
   ...(held ? [[`  ${paceNote(heldBy)}`, WARN]] : [])];
@@ -3431,67 +3435,8 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
   return segLine(segs.filter(([s]) => s));
 }
 
-// The usage lines: with no subscriptions file, the usage line alone. With one, a line per role's default
-// (roleLines). Where that file gives no default, a line per tool naming its default (loginsNow), its bars
-// as the usage line's, then "│ default", the Claude line adding how many repos are pinned elsewhere. The
-// Codex line has no "as of" or pace note: its reading changes only when Codex is used, which logs anew.
-// The names take the longest one's width, so the lines' bars line up. Weekly pace is judged on desk-q's
-// own login (usageOf), which need not be the one named, so a hold is the note alone. Of the other Claude
-// logins, only with home-pinned-login-lines on does a login a repo is pinned to (claudeSide's `others`)
-// have a line, under the defaults', saying why it is shown; the Usage tab (view 6) lists every login.
-const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
-function loginLine(tool, s, { now, solid = false, nameW = 0, toolW = 8 }, { held = false, heldBy = [], running = null } = {}, why = null) {
-  const r = s.reading;
-  const segs = [[pad(tool, toolW), GREY], [`${s.name.padEnd(nameW)}  `, null]];
-  if (r?.at == null) segs.push(['no reading yet', GREY]);
-  else segs.push(...barSegs(r, false, now, solid));
-  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${Full.shareText(s)}`}`, GREY]);
-  segs.push(...tailSegs(r, { running, held, heldBy }, now));
-  return segLine(segs.filter(([x]) => x));
-}
-// Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
-const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
-// A line per role's default (homeSubscriptions), then one per other Claude login repos are pinned to. The
-// Claude default's line counts the repos pinned elsewhere while it codes. A login already shown as the
-// reviewer says why it is pinned on its own line, never on a second one. An old Claude reading's time comes
-// straight after its bars, so a narrow screen cuts the reason before it. Weekly pace's hold is a line of its
-// own, last: it is about the repos it names, whichever subscriptions code and review.
-const CODER = 'Default coder', ROLE_W = 15;
-function roleLines(u, opts) {
-  const name = (s) => `${s.provider} ${s.account}`;
-  const claude = u.logins?.claude;
-  const named = (s) => `${KIND_LABEL.claude} ${s.name}`;
-  const pinned = (claude?.others ?? []).map((s) => ({ ...s, name: named(s) }));
-  const others = pinned.filter((p) => !u.defaults.some((s) => name(s) === p.name));
-  const o = { ...opts, toolW: ROLE_W, nameW: Math.max(...u.defaults.map((s) => name(s).length), ...others.map((s) => s.name.length)) };
-  const why = (s) => {
-    const coder = s.role === CODER, isDefault = !!claude && name(s) === named(claude);
-    const pin = coder ? null : pinned.find((p) => p.name === name(s));
-    return [...(s.also_reviewer ? ['also reviewer'] : []), ...(coder && isDefault && claude.pinned ? [repoCount(claude.pinned)] : []),
-      ...(pin ? [otherWhy(pin)] : []), ...(isDefault && claude.fullUntil ? [Full.untilText(claude.fullUntil)] : [])].join(' · ');
-  };
-  const hold = tailSegs(null, { held: u.held, heldBy: u.heldBy }, opts.now);
-  return [...u.defaults.map((s) => segLine([
-    [pad(s.role, ROLE_W), GREY], [`${name(s).padEnd(o.nameW)}  `, null],
-    ...Object.entries(s.windows).filter(([, w]) => w).flatMap(([k, w], i) => [
-      ...(i ? [[' · ', GREY]] : []), [`${WINDOW_LABELS[k]} `, GREY],
-      ...barRun(w.pct, usageSgr(w.pct, false), opts.solid),
-      ...(w.resets_at != null ? [[` ${resetText(w.resets_at, opts.now)}`, null]] : [])]),
-    ...(Object.values(s.windows).some(Boolean) ? [] : [['no reading yet', GREY]]),
-    ...tailSegs({ at: s.read_at }, { running: u.running }, opts.now),
-    ...(why(s) ? [[`  │ ${why(s)}`, GREY]] : [])])),
-  ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
-  ...(hold.length ? [segLine(hold)] : [])];
-}
-export function usageLines(u, opts) {
-  if (u.defaults?.length) return roleLines(u, opts);
-  const l = u.logins;
-  const others = (l?.claude?.others ?? []).filter((s) => s.login.dir !== l.claude.login.dir);
-  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex, ...others].map((s) => s?.name.length ?? 0)) };
-  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts),
-    ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
-    ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
-}
+// Every header's usage lines, a line per role's default (desk-q-home-usage.mjs).
+export { usageLines };
 
 // The Claude default at its limit `l` ({ type, at }, from limitOf): which limit, until when, and that its
 // workers start again then: the name bold, its time in the text colour, the rest grey.
@@ -3831,35 +3776,6 @@ function otherLines(x, now) {
   if (x.reading?.at == null || x.refused || unusable(x)) return [];
   return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
-// Home uses the same role resolution and account-keyed readings as the Usage table. That table has no row
-// for a listed login whose folder is missing, so a default it leaves out gets one here, with no reading.
-// `read_at` is when a Claude reading was taken (epoch ms), null with none and for the other tools, whose
-// readings carry no "as of" time.
-export function homeSubscriptions(repos, now) {
-  let rows;
-  try {
-    if (!readSubscriptions(subscriptionsPath()).exists) return [];
-    rows = usageTable(repos, now).all.filter((x) => x.codes || x.reviews);
-    const subs = listedSubs();
-    for (const [role, has] of [['coding', 'codes'], ['reviews', 'reviews']]) {
-      const s = subs && !rows.some((x) => x[has]) ? roleDefault(subs, role) : null;
-      if (s?.source !== 'file') continue;
-      let x = rows.find((r) => r.tool === s.tool && r.login.dir === s.dir);
-      if (!x) rows.push(x = { n: numberOf(s.tool, s.dir), tool: s.tool, login: s, reading: null, codes: false, reviews: false });
-      x[has] = true;
-    }
-  } catch { return []; }
-  return rows
-    .sort((a, b) => Number(a.codes) - Number(b.codes))
-    .map((x) => ({ n: x.n, provider: KIND_LABEL[x.tool] ?? 'OpenCode Go', account: loginLabel(x.login),
-      role: x.codes ? CODER : 'Reviewer', also_reviewer: !!(x.codes && x.reviews),
-      read_at: x.tool === 'claude' ? x.reading?.at ?? null : null,
-      windows: Object.fromEntries(['five_hour', 'seven_day', 'monthly'].map((k) => {
-        const w = x.reading?.[k] && hasWindow(x, k) ? windowRead(x, k, now) : null;
-        return [k, w ? { pct: w.pct, resets_at: w.at } : null];
-      })) }));
-}
-
 // Each numbered subscription's usage as desk-ui's subscription routes serve it, by the number `desk-env
 // subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
 // with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
@@ -6912,4 +6828,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, barRun, barSegs, hasWindow, listedSubs, tailSegs, usageSgr, windowRead };
