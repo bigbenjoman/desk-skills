@@ -121,6 +121,18 @@ writeStopRow(file, 's4', { class: 'done' });
 t('an unreadable exit file is replaced', j(read()), j({ session: 's4', stop: { class: 'done' } }));
 t('the history keeps every session\'s row, which the next spawn\'s fresh exit file does not',
   history().map((r) => `${r.session}:${r.class}`).join(' '), 's1:killed s2:done s3:failed s4:done');
+{
+  // The stop history names the host each attempt started on and the worker policy installed there, from its
+  // own start line, so two hosts on different releases stay apart in it.
+  const hdir = scratch('worker-stop-hosts-');
+  const hfile = join(hdir, 'H.exit.json');
+  const start = (session, name, rev) => JSON.stringify({ ticket: 'H', session, desk_commit: null, runner: 'claude', host: { name, policy_revision: rev } });
+  writeFileSync(join(hdir, 'H.runs.jsonl'), `${start('h1', 'm5-pro', 'aaaa000011112222')}\n${start('h2', 'm4-pro', null)}\n${JSON.stringify({ ticket: 'H', session: 'h3', desk_commit: null })}\n`);
+  for (const s of ['h1', 'h2', 'h3']) writeStopRow(hfile, s, { class: 'done' });
+  t('DS-1866 AC1 each stop row names its attempt\'s host and policy revision, and none where its start recorded none',
+    readFileSync(stopsFile(hfile), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((r) => `${r.session}:${r.host ?? '-'}:${r.policy_revision ?? '-'}`).join(' '),
+    'h1:m5-pro:aaaa000011112222 h2:m4-pro:- h3:-:-');
+}
 
 // The command spawn-worker.sh's wrapper runs.
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'worker-stop.mjs');

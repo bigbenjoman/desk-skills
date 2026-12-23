@@ -171,15 +171,24 @@ printf '{"providers":{"opencode-go":{"base_url":"https://opencode.ai/inference/g
 printf '{"plans":[{"provider":"OpenCode","plan":"Go","price":10,"currency":"USD","read":"2026-11-20","url":"https://opencode.ai/docs/console/go","windows":[{"name":"monthly","hours":720,"size":60,"unit":"usd"}],"serves":[{"model":"%s"}]}]}' "$GOEP" > "$U/plans.json"
 printf '{"at":"%s","report":"/bench/report.md","plans":"%s","arms":[{"arm":"go-kimi","model":"%s"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$U/plans.json" "$GOEP" > "$U/bench-results.jsonl"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `unused` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `%s` |\n' "$U/keys/plus.key" "$GOEP" > "$U/subscriptions.md"
+# The authoritative Go usage meter must accept the fixture key before it starts a worker.
+# Serve the recorded response on a loopback port rather than querying OpenCode with a fake key.
+node "$S/go-usage-fixture.mjs" "$T/go-port" "$S/fixtures/opencode-go-usage.json" &
+GO_METER_PID=$!
+trap 'kill "$GO_METER_PID" 2>/dev/null || true; wait "$GO_METER_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
+for ((i=0; i<100; i++)); do [ -s "$T/go-port" ] && break; sleep 0.05; done
+[ -s "$T/go-port" ] || { echo 'FAIL Go fixture usage server did not start'; exit 1; }
+DESK_OPENCODE_USAGE_URL="http://127.0.0.1:$(cat "$T/go-port")/v1/usage"
+export DESK_OPENCODE_USAGE_URL
 age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1274 a Go try resumes on its subscription's key file and model, as the same try" \
   'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window; session $sid port="*" on #1 Go Plus (conflict fix try 1 of 2"* ]] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ]'
 # A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,
 # and the pass records go and model on base_fix itself, so a maintenance stop resumes it there with no
-# hand-written record. The key check goes to a closed local port: a key not checked stops nothing.
+# hand-written record. The meter fixture accepts the same key for starts and resumes.
 : > "$T/spawns"; fresh bgostart; feature; fixrow yes; gorow
 sed 's/| `unused` |$/| `default` |/' "$U/subscriptions.md" > "$T/bgostart-subs.md"
-gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?; }
+gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" node "$B/pass.mjs" 2>&1); rc=$?; }
 conflict; gopass; sid=$(jq -r .base_fix.running "$DESK_QUEUE")
 check "DS-1274 a base fix try on the Go repo starts on the subscription's key file and model" \
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x.* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x port="*" on #1 Go Plus"* ]]'
@@ -188,6 +197,9 @@ check "DS-1274 and the pass records go and model on base_fix itself" \
 age_log; node "$B/queue.mjs" set-batch "base_fix=$(jq -c '.base_fix + {resume: "maintenance"}' "$DESK_QUEUE")" >/dev/null; : > "$T/spawns"; gopass
 check "DS-1274 a maintenance stop resumes it on Go from what the pass recorded" \
   'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns"'
+kill "$GO_METER_PID"; wait "$GO_METER_PID" 2>/dev/null || true
+trap 'rm -rf "$T"' EXIT
+unset DESK_OPENCODE_USAGE_URL
 # The retired autopilot-usage-resume row stops nothing: a worker at the limit is paused whatever it says.
 : > "$T/kills"; fresh bnoresume; feature; fixrow yes; echo '| `autopilot-usage-resume` | Resume across the usage limit | `no` | `no` |' >> "$C/config.md"
 conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"; pass

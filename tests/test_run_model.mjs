@@ -20,7 +20,7 @@ const env = { ...process.env, DESK_SUBSCRIPTION: '' };
 const raw = RM.runModel('p', { claude: bin, env, raw: true, model: null });
 const got = typeof raw === 'string' ? JSON.parse(raw) : {};
 t('issue-1592 runModel raw gives the whole JSON output, cost included', got.total_cost_usd, 0.02);
-t('issue-1592 runModel with model null passes no --model', (got.argv ?? ['--model']).includes('--model'), false);
+t('issue-1592 runModel with model null passes opus', (got.argv ?? []).join(' ').includes('--model opus'), true);
 const named = JSON.parse(RM.runModel('p', { claude: bin, env, raw: true, model: 'sonnet' }) ?? '{}');
 t('issue-1592 runModel with a model passes it', (named.argv ?? []).join(' ').includes('--model sonnet'), true);
 t('runModel by default gives the reply text', RM.runModel('p', { claude: bin, env }), 'ok');

@@ -56,7 +56,7 @@ const baseCtx = (state, extra = {}) => {
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
     BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
-    models: { off: false, deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
+    models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     memHeld: () => null,
     sayWait: (cause, line) => rec.waits.push([cause, line]),
@@ -88,7 +88,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   writeFileSync(handoffPath(state, KEY), '{}');
   await spawnBaseFix(ctx, { wt, fix: mergeFix });
   t('AC2 its try is recorded running, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j({
-    tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0 })}`]]));
+    tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0, model: 'opus' })}`]]));
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} port=3240 model=opus (conflict fix try 1 of 3 on feature/x); ${PRE}`]));
   t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.baseOut.length}`, '0 0 0');
   t('AC2 the ticket file is the base fix ticket', readFileSync(join(state, 'tickets', `${KEY}.md`), 'utf8'),
@@ -170,7 +170,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   writeFileSync(join(state, 'briefings', `${KEY}.md`), '# brief\n');
   const ended = 'stopped at the usage limit';
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: { stopped: null } });
-  const after = { ...bf, port: 3240, log_bytes: 0, idle_passes: 0, stopped: null };
+  const after = { ...bf, port: 3240, log_bytes: 0, idle_passes: 0, model: 'opus', stopped: null };
   t('AC3 its record takes the new port and clears what the resume settles, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j(after)}`]]));
   t('AC3 and the context carries it', j(ctx.bf), j(after));
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} resumed — ${ended}; session sid-old port=3240 (conflict fix try 2 of ${FIX_TRIES_MAX} on feature/x); ${PRE}`]));
