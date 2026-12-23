@@ -22,11 +22,9 @@ const BIN = join(ROOT, 'desk', 'bin', 'desk-ui.mjs');
 const SHELL = join(ROOT, 'desk', 'shell');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// The approved vectors and all raster sizes are local, including the 1x and 2x native templates.
+// All raster sizes are checked in, including the 1x and 2x native templates.
 const brand = (name) => readFileSync(join(SHELL, 'brand', name));
 const pngSize = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
-t('DS-1878 the renderer and Dock use the same vector',
-  brand('dispatch.svg').equals(readFileSync(join(ROOT, 'desk', 'ui', 'src', 'dispatch.svg'))), true);
 for (const size of [16, 18, 24, 32, 36, 64, 128, 256, 512, 1024]) {
   t(`DS-1878 Dispatch PNG at ${size}px`, pngSize(brand(`dispatch-${size}.png`)), [size, size]);
 }

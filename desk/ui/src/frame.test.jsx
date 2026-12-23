@@ -43,6 +43,27 @@ const nav = () => screen.getByRole('navigation', { name: 'Desk' });
 const banners = () => [...document.querySelectorAll('[data-banner]')];
 const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true }); });
 
+const THEME_CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'theme.css'), 'utf8');
+// theme.css in the document until the test ends, so getComputedStyle answers from its rules.
+const sheets = [];
+const addSheet = (text) => {
+  const el = document.createElement('style');
+  el.textContent = text;
+  document.head.append(el);
+  sheets.push(el);
+  return el.sheet;
+};
+// A colour as [r, g, b], from '#rrggbb' or the 'rgb(r, g, b)' getComputedStyle gives.
+const rgb = (c) => (c.startsWith('#') ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : c.match(/\d+/g).slice(0, 3).map(Number));
+const lum = (colour) => {
+  const [r, g, b] = rgb(colour).map((v) => v / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const INK = rgb('#220A0F');
+const LEMON = rgb('#FFFDD3');
+
+afterEach(() => { for (const el of sheets.splice(0)) el.remove(); });
 beforeEach(() => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
@@ -110,6 +131,10 @@ describe('the title bar, sidebar and status bar', () => {
       await open({ width, snapshot });
       expect(document.documentElement.dataset.theme).toBe(dark ? 'dark' : 'light');
       const brand = nav().querySelector('.desk-brand');
+      addSheet(THEME_CSS);
+      const { color } = getComputedStyle(brand);
+      expect(rgb(color)).toEqual(dark ? LEMON : INK);
+      expect(contrast(color, getComputedStyle(document.documentElement).getPropertyValue('--sidebar').trim())).toBeGreaterThanOrEqual(4.5);
       const mark = brand.querySelector('img');
       expect(mark.getAttribute('src')).toMatch(/dispatch\.svg$/);
       expect([mark.width, mark.height, mark.alt]).toEqual([28, 28, '']);
@@ -127,6 +152,19 @@ describe('the title bar, sidebar and status bar', () => {
       expect(document.activeElement).toBe(items[0]);
     }
   );
+
+  it('DS-1878 on a dark Mac the wordmark is lemon before the theme is set, and ink once light is chosen', async () => {
+    await open();
+    const brand = nav().querySelector('.desk-brand');
+    const sheet = addSheet(THEME_CSS);
+    // jsdom never matches prefers-color-scheme, so the dark media rules are added as a dark Mac applies them.
+    const darkRules = [...sheet.cssRules].filter((r) => r.media?.mediaText.includes('prefers-color-scheme: dark'));
+    addSheet(darkRules.flatMap((r) => [...r.cssRules]).map((r) => r.cssText).join('\n'));
+    delete document.documentElement.dataset.theme;
+    expect(rgb(getComputedStyle(brand).color)).toEqual(LEMON);
+    document.documentElement.dataset.theme = 'light';
+    expect(rgb(getComputedStyle(brand).color)).toEqual(INK);
+  });
 
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();
@@ -473,20 +511,11 @@ describe('the title bar, sidebar and status bar', () => {
     const item = within(nav()).getByRole('button', { name: /Inbox/ });
     item.focus();
     expect(document.activeElement).toBe(item);
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'theme.css'), 'utf8');
+    const css = THEME_CSS;
     const vars = (block) => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
     const light = vars(css.match(/:root\{([\s\S]*?)\n\}/)[1]);
     const dark = vars(css.match(/:root\[data-theme="dark"\]\{([\s\S]*?)\n\}/)[1]);
-    const lum = (hex) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     for (const t of [light, dark]) for (const surface of ['sidebar', 'sidebar-accent']) expect(contrast(t.focus, t[surface])).toBeGreaterThanOrEqual(3);
-    const brandColors = [...css.matchAll(/\.desk-brand \{ color:(#[0-9A-F]{6})/g)].map((m) => m[1]);
-    expect(brandColors).toEqual(['#220A0F', '#FFFDD3', '#FFFDD3']);
-    expect(contrast(brandColors[0], light.sidebar)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(brandColors[2], dark.sidebar)).toBeGreaterThanOrEqual(4.5);
   });
 });
 

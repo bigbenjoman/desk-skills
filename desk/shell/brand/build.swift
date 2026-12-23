@@ -1,5 +1,5 @@
 // Rebuild the checked-in PNGs and Dock icon with `swift build.swift` from this directory (macOS).
-// The separately staged web UI uses the same vector in desk/ui/src/dispatch.svg.
+// The mark's one vector is the web UI's, desk/ui/src/dispatch.svg.
 import AppKit
 
 func render(_ image: NSImage, size: Int, inset: Double = 0) -> Data {
@@ -14,7 +14,7 @@ func render(_ image: NSImage, size: Int, inset: Double = 0) -> Data {
     return canvas.representation(using: .png, properties: [:])!
 }
 
-let mark = NSImage(contentsOfFile: "dispatch.svg")!
+let mark = NSImage(contentsOfFile: "../../ui/src/dispatch.svg")!
 let template = NSImage(contentsOfFile: "template.svg")!
 for size in [16, 18, 24, 32, 36, 64, 128, 256, 512, 1024] {
     try render(mark, size: size).write(to: URL(fileURLWithPath: "dispatch-\(size).png"))
