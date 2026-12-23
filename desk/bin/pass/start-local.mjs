@@ -67,7 +67,7 @@ import {
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
 import { limitName } from '../usage-limit.mjs';
-import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
 import {
   BUDGET_RESUME_USD,
@@ -77,6 +77,7 @@ import {
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
 import {
+  goResumeHitLimit,
   limitPreflight,
   loginVars,
   onSubscription,
@@ -153,10 +154,11 @@ export async function resumeKilled(ctx, t) {
   let model = safeWorkerModel(t.model);
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  let goCheck = null;
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
-  const full = endpointWhy && go ? ctx.goFullWhy?.(go) : null;
+  const full = endpointWhy && go && !['refused', 'missing'].includes(goCheck?.state) ? ctx.goFullWhy?.(go, goCheck) : null;
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
@@ -168,7 +170,8 @@ export async function resumeKilled(ctx, t) {
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
   model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, { resume: true });
+    if (go) goResumeHitLimit(ctx, t, pre.cost, go, pre.limitWhy);
+    else preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails, null, null, { resume: true });
     return undefined;
   }
   if (pre.failure) {
