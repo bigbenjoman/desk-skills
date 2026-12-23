@@ -205,7 +205,7 @@ const addQuota = (into, readings) => {
 // `left*` those no per-ticket figure can count (setSpend);
 // `acc*` only the accepted tickets whose every run did, which is what the per-ticket figure divides.
 const emptyFigures = () => ({
-  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, unpriced: 0, input: 0, output: 0, cost: 0, leftInput: 0, leftOutput: 0, leftCost: 0,
+  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, usdOnly: 0, unpriced: 0, input: 0, output: 0, cost: 0, leftInput: 0, leftOutput: 0, leftCost: 0,
   accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, accHours: [], fixTries: 0, repairs: {},
   parks: 0, answered: 0, denials: {}, reviewRounds: 0, quota: {}, badReadings: 0, starts: 0, spawns: [], ci: {},
 });
@@ -345,6 +345,7 @@ function setSpend(f, { spent, leftOut }) {
   f.cost = spent.usd;
   f.runs = spent.rounds;
   f.unknownRuns = spent.unknown;
+  f.usdOnly = spent.usd_only;
   f.unpriced = spent.unpriced;
   f.leftInput = leftOut.total - leftOut.tokens.output;
   f.leftOutput = leftOut.tokens.output;
@@ -690,10 +691,11 @@ function bytesLine(f) {
   return `instructions loaded at start: ${num(avg('system_bytes') + avg('prompt_bytes'))} bytes on average over ${s.length} start(s) (system prompt ${num(avg('system_bytes'))}, first message ${num(avg('prompt_bytes'))})`;
 }
 
+const exceptDollars = (n) => (n ? `, except the cost of ${n} Codex run(s)` : '');
 export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   if (f.unreadable) return [`queue unreadable: ${f.unreadable}`];
   const lines = [`tickets with work or a merge in the window: ${f.tickets}, accepted (PR merged): ${f.accepted}`];
-  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted)` : '';
+  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted${exceptDollars(f.usdOnly)})` : '';
   const unpriced = f.unpriced ? ` (${f.unpriced} Codex run(s) with no known cost)` : '';
   lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}${unpriced}`);
   if (f.leftInput || f.leftOutput || f.leftCost) lines.push(`left out of per accepted ticket figures (no queue row or before current admission): ${num(f.leftInput)} input tokens · ${num(f.leftOutput)} output tokens · ${usd(f.leftCost)} API-equivalent`);
@@ -745,7 +747,7 @@ function hostLines(spawns, { rights, now }) {
 export function tokenLogLine(t) {
   if (!t.rounds && !t.preflights) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
-  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
+  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted${exceptDollars(t.usd_only)}` : '';
   const unpriced = t.unpriced ? `, ${t.unpriced} Codex round(s) with no known cost` : '';
   const refused = t.preflights ? ` (${usd(t.preflights)} of it preflights that started no worker)` : '';
   return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional${refused}, over ${t.rounds} round(s)${unknown}${unpriced}`;

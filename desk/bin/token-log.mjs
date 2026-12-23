@@ -211,13 +211,14 @@ export const cacheHit = (t) => { const i = t.cache_read + t.cache_write + t.inpu
 export const notional = (r) => (r.usd == null ? null : r.usd + (Number(r.preflight_usd) || 0));
 
 // The known rounds added up, how many were unknown, and how many others have no known dollars (a Codex
-// run on a model with no price): { tokens, total, usd, ms, rounds, unknown, unpriced }. `usd` has every
-// dollar known: an unknown round's preflights and its Codex usage event's too, as phase0-report's spend does.
+// run on a model with no price): { tokens, total, usd, ms, rounds, unknown, usd_only, unpriced }. `usd` has
+// every dollar known, as phase0-report's spend does: an unknown round's preflights, and what a Codex run
+// that left a patch cost, `usd_only` counting those of the unknown rounds.
 export function totalOf(rounds) {
-  const out = { tokens: noTokens(), total: 0, usd: 0, ms: 0, rounds: rounds.length, unknown: 0, unpriced: 0 };
+  const out = { tokens: noTokens(), total: 0, usd: 0, ms: 0, rounds: rounds.length, unknown: 0, usd_only: 0, unpriced: 0 };
   for (const r of rounds) {
     out.usd += notional(r) ?? (Number(r.preflight_usd) || 0);
-    if (!r.tokens) { out.unknown += 1; continue; }
+    if (!r.tokens) { out.unknown += 1; if (r.usd != null) out.usd_only += 1; continue; }
     if (r.usd == null) out.unpriced += 1;
     for (const k of KINDS) out.tokens[k] += Number(r.tokens[k]) || 0;
     out.ms += Number(r.ms) || 0;

@@ -805,7 +805,9 @@ const cxBatches = [{ name: 'CX', queue: cxQ, state: CX }];
 const cxSpend = windowSpend({ slug: 'o__r', batches: cxBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
 const cxFig = batchFigures({ queue: cxQ, state: CX, slug: 'o__r', since: SINCE, spend: cxSpend.of(cxBatches[0]) });
 has('the report\'s token log line carries the same Codex dollars, and the run with no known cost', report({ ...base, batches: cxBatches, ci: false }),
-  /token log, .* · \$6\.10 notional, over 7 round\(s\), 1 with no result line not counted, 1 Codex round\(s\) with no known cost$/);
+  /token log, .* · \$6\.10 notional, over 7 round\(s\), 1 with no result line not counted, except the cost of 1 Codex run\(s\), 1 Codex round\(s\) with no known cost$/);
+has('and so does its spend line', report({ ...base, batches: cxBatches, ci: false }),
+  /spent in the window: .* · \$6\.10 API-equivalent \(1 run\(s\) with no result event not counted, except the cost of 1 Codex run\(s\)\) \(1 Codex run\(s\) with no known cost\)$/);
 t('a ticket with a Codex round of no known cost has no notional in the top tickets, never a part sum',
   JSON.stringify(tokensView({ rounds: [], repo: 'o__r', days: 7, now: NOW, statesOf: () => [CX] }).top.map((x) => [x.ticket, x.usd == null ? null : +x.usd.toFixed(2)]).sort()),
   '[["CX-1",0.85],["CX-2",2.5],["CX-3",null],["CX-4",null]]');
