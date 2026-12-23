@@ -5813,6 +5813,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     && items()[0].t.key === 'merge-stall:M-1' && items()[0].need.includes('#1798 green at aaaaaaaaa — confirming'), true);
   const standing = () => loadRepos(Date.now(), 'mergestall1798').find((r) => r.slug === 'acme__mergestall1798' && r.batch == null);
   t('DS-1798 AC3 desk-q counts the same Needs-you root', N.needsCount(standing()).items.some((i) => i.item?.kind === 'merge-stall' || i.kind === 'merge-stall'), true);
+  const answer = (action) => N.record({ word: 'mergestall1798', ticket: 'merge-stall:M-1', action });
+  const done = answer('done');
+  t('DS-1798 AC3 done on it is answered as its own item\'s, and it stays until the PR moves', done.ok && done.line.includes('done records nothing') && items().length === 1, true);
+  t('DS-1798 AC3 not-now puts it off', answer('not-now').ok && items().length === 0, true);
 }
 
 // ---- DS-839: a park on a write awaiting approval shows its exact text under the question.

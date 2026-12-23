@@ -435,6 +435,31 @@ function stallContext(...tickets) {
   t('DS-1798 AC4 a day on, a worker that cannot be queued leaves it in Needs you', j([seen[x.pr].outcome?.kind, ticket.merge_stall?.why.includes('no worker could be queued')]), j(['needs-you', true]));
 }
 
+// What was settled of a stall goes when the driver accounts for the PR or its worker ends, and not when
+// GitHub is only working out the merge state.
+{
+  const x = stalled(2612, { wakes: 1, stalled_at: NOW - STALL_LIMIT_MS });
+  const ticket = stallTicket(x);
+  const was = { [x.pr]: { head: x.head, since: x.since, wakes: 1, stalled_at: x.stalled_at, outcome: { kind: 'needs-you', why: 'w', at: '' } } };
+  const said = (line) => ({ [x.pr]: { at: NOW - 30_000, lines: [line] } });
+  const pass = (over = {}) => mergeStalls({ tickets: [ticket], seen: was, now: NOW, green, ...over });
+  const cleared = j({ head: x.head, since: x.since });
+  const held = pass({ said: said(`#${x.pr} green at aaaaaaaaa, but its merge hold stands — HELD`) });
+  t('DS-1798 a hold from the driver clears the wakes, the age and the outcome', j([held.stalls.length, held.seen[x.pr]]), j([0, JSON.parse(cleared)]));
+  t('DS-1798 and so does a loop that holds every merge', j(pass({ log: [`${hhmm(NOW)} HOLDING on red main: test failed`] }).seen[x.pr]), cleared);
+  const after = pass({ seen: held.seen, said: said(`#${x.pr} green at aaaaaaaaa — confirming on the next loop before merging`) });
+  t('DS-1798 once the hold lifts, a PR the driver is confirming is only woken for, not listed as a day old', settleStall(after.stalls[0], ticket, { now: NOW, read: () => liveRead() }).act, 'wake');
+  const unknown = { ...ticket, pr_status: { ...ticket.pr_status, mergeState: 'UNKNOWN' } };
+  t('DS-1798 AC4 a pass that reads its merge state as UNKNOWN keeps its clock and outcome', j(pass({ tickets: [unknown] }).seen[x.pr]), j(was[x.pr]));
+  t('DS-1798 AC4 but not at another head', j(pass({ tickets: [{ ...unknown, pr_status: { ...unknown.pr_status, head: 'b'.repeat(40) } }] }).seen), j({}));
+
+  const sent = stalled(2613, { stalled_at: NOW - STALL_LIMIT_MS, outcome: { kind: 'queued', why: 'w', at: '' } });
+  const back = stallTicket(sent), seen = { [sent.pr]: { ...seenOf(sent)[sent.pr], outcome: sent.outcome } };
+  let woken = 0;
+  runStalls({ ...stallContext(back).ctx, state: scratch('merge-stall-state-') }, { stalls: [sent], seen, wake: () => { woken++; }, now: NOW, read: () => { throw new Error('read too soon'); } });
+  t('DS-1798 once its worker has ended at the same head, the driver is woken afresh before any live read', j([woken, seen[sent.pr]]), j([1, { head: sent.head, since: sent.since, wakes: 1, stalled_at: NOW }]));
+}
+
 // A front (DS-1822) is settled the same way, from its own record, with or without a ticket.
 {
   const waiting = stallTicket({ key: 'W-1', pr: 2701, head: HEAD });

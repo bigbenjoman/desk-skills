@@ -235,7 +235,7 @@ function readyToMerge(st, n, s) {
 const URGENT_RANKS = 2;
 const orderIn = (r) => { try { return priorityOf(repoConfigValues(r.slug, 'jira-priority')).order; } catch { return priorityOf([]).order; } };
 const urgent = (rec, order) => priorityRank(rec, order) < Math.min(URGENT_RANKS, order.length);
-const minute = (ms) => new Date(ms).toISOString().replace(/:\d\d\.\d{3}Z$/, 'Z');
+export const minute = (ms) => new Date(ms).toISOString().replace(/:\d\d\.\d{3}Z$/, 'Z');
 const stateOf = (st) => (prInConflict(st) ? `${st.mergeState ?? st.mergeable}, in conflict with its base,` : st.red_why ?? 'red on its gate');
 // The status needs-you reads for ticket `t`: its recorded PR's while done on one, else stuck_pr.
 const stuckStatusOf = (t) => (t.state === 'done' && t.result?.pr != null ? prStatusOf(t) : t.stuck_pr ?? null);

@@ -4,7 +4,6 @@
 import {
   prBaseLag,
   prRecheck,
-  recheckRow,
 } from '../base-sync.mjs';
 import {
   addFindings,
@@ -22,6 +21,7 @@ import {
   readFeedback,
 } from './fix-tries-run.mjs';
 import {
+  MERGEABLE,
   seenKey,
   settleStall,
   stallFinding,
@@ -35,7 +35,7 @@ import { mergeExtra } from './shared.mjs';
 const VIEW = 'state,isDraft,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup';
 // GitHub's merge states a stalled PR can hold: those mergeStalls reads as ready, BEHIND, whose base is
 // checked, and UNKNOWN, which GitHub gives while it works the state out.
-const STILL_READY = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE', 'BEHIND', 'UNKNOWN']);
+const STILL_READY = new Set([...MERGEABLE, 'BEHIND', 'UNKNOWN']);
 
 // Stalled PR `x` of ticket `t`, read from GitHub and origin, never the mirror or a kept copy: { error } where
 // a read failed, { changed } where it is no longer the ready PR the stall is about, else what
@@ -62,9 +62,9 @@ export function readStalled(ctx, t, x) {
   const at = { repo: ctx.main, base, pr: x.pr, head };
   const lag = prBaseLag(at);
   if (lag.result === 'error') return { error: lag.why };
-  // Only the files both sides change (`behind`), and never §4 Re-check on a newer base's own command, which
-  // the driver runs.
-  const recheck = lag.result === 'behind' && recheckRow() !== null ? prRecheck({ ...at, scope: 'any', behind: true }) : null;
+  // Only the files both sides change (`behind`), whatever §4 Re-check on a newer base says, `none` included:
+  // that row is what the driver re-checks before a merge, and this PR's merge has stalled.
+  const recheck = lag.result === 'behind' ?prRecheck({ ...at, scope: 'any', behind: true }) : null;
   if (recheck?.result === 'error') return { error: recheck.why };
   // The driver reads the review of a PR by its ticket, so one with no ticket has none to read here.
   const review = t ? reviewAt(ctx, t, { pr: x.pr, head }, checks) : {};
@@ -120,7 +120,9 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
       if (!listed.has(holder.key)) listed.set(holder.key, { pr: x.pr, head: x.head, why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at, ...(x.blocking ? { blocking: x.blocking } : {}), ...(t ? {} : { ticketless: true }) });
       lines.push(`${head}: listed in Needs you, as ${rec.outcome.why}; the driver last logged of it: ${x.said ?? 'nothing'}`);
     }
-    seen[seenKey(x)] = { ...seen[seenKey(x)], ...rec };
+    // An outcome `rec` no longer holds is not kept from the last pass.
+    const { head: at = null, since = x.since } = seen[seenKey(x)] ?? {};
+    seen[seenKey(x)] = { head: at, since, ...rec };
   }
   for (const t of Object.values(ctx.queue().tickets)) {
     const want = listed.get(t.key) ?? null;

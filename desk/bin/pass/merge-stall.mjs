@@ -29,6 +29,7 @@ import { prNames } from '../recoveries.mjs';
 import { finishingTry, syncTryNext } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
 import { readyToStart } from './shared.mjs';
+import { minute } from './stuck-prs.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
 // How long ready PRs may wait behind one PR first in order before that PR is the stall: the driver's pass-over
@@ -57,8 +58,9 @@ const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.pars
 
 // GitHub's mergeStateStatus values a green PR merges from: CLEAN, and HAS_HOOKS and UNSTABLE (a check no
 // branch rule requires is failing or pending), which GitHub merges too. BEHIND, BLOCKED, DIRTY, DRAFT and
-// UNKNOWN are not ready, and are left to the driver's own holds.
-const MERGEABLE = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']);
+// UNKNOWN are not ready, and are left to the driver's own holds; but UNKNOWN, which GitHub gives while it
+// works the state out, keeps a PR already in `seen` at that head ready, so one such read restarts no clock.
+export const MERGEABLE = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']);
 
 // The ticket an open PR of the driver's list is, as merge-driver.sh prs gives it: one recording its
 // number or on its branch; else one with no branch that its title or head names, or one none of whose
@@ -76,7 +78,8 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
   const next = {}, stalls = [];
   const lines = log.filter(Boolean);
   const holdingAll = lines.slice(-LOOP_TAIL).some((l) => LOOP_HOLD.test(l));
-  const ready = (s) => s && s.state === 'OPEN' && s.isDraft === false && MERGEABLE.has(s.mergeState) && !!s.head && green(s);
+  const mergeable = (s) => MERGEABLE.has(s.mergeState) || (s.mergeState === 'UNKNOWN' && seen[s.pr]?.head === s.head);
+  const ready = (s) => s && s.state === 'OPEN' && s.isDraft === false && !!s.head && mergeable(s) && green(s);
   const found = new Map();
   for (const t of tickets) {
     const s = prStatusOf(t);
@@ -97,8 +100,6 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
   for (const [pr, { t, s }] of found) {
     const was = seen[pr];
     const since = was?.head === s.head && Number.isFinite(was.since) ? was.since : now;
-    const kept = settledAt(was, s.head);
-    next[pr] = { head: s.head, since, ...kept };
     const named = new RegExp(`#${pr}(?![0-9])`);
     const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
     const rec = said?.[pr];
@@ -106,8 +107,11 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const read = (said == null ? [logged].filter(Boolean) : fresh).filter((l) => ofHead(l, s.head));
     const front = Number(read.map((l) => FRONT.exec(l)?.[1]).find(Boolean));
     if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, key: t.key, line: read.find((l) => FRONT.test(l)) }]);
-    if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
-    if (accounts(read, s.head)) continue;
+    // A PR the driver accounts for is no stall, so what was settled of it goes: it starts afresh once the hold lifts.
+    const held = holdingAll || syncing(t, s.head, now) || accounts(read, s.head);
+    const kept = held ? {} : settledAt(was, s.head);
+    next[pr] = { head: s.head, since, ...kept };
+    if (held || now - since < STALL_MS) continue;
     // `said`: the driver's own last word on this PR, null where it has said nothing of it; `last` falls
     // back to the log's last line, whatever it is about.
     const own = rec?.lines?.at(-1) ?? logged ?? null;
@@ -118,7 +122,7 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const head = s?.head ?? null;
     const was = seen[`front:${pr}`];
     const since = was?.head === head && Number.isFinite(was.since) ? was.since : now;
-    const kept = settledAt(was, head);
+    const kept = holdingAll ? {} : settledAt(was, head);
     next[`front:${pr}`] = { head, since, ...kept };
     if (now - since < TURN_MS || holdingAll || stalls.some((x) => x.pr === pr)) continue;
     stalls.push({ key: t?.key ?? null, pr, head: head ?? '', since, last: behind[0].line, blocking: behind.map((b) => b.pr),
@@ -128,7 +132,8 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
 }
 // The record of stall `x` in `seen`: a front's is apart from the PR's own as a ready one.
 export const seenKey = (x) => (x.blocking ? `front:${x.pr}` : String(x.pr));
-// What settleStall kept of a stall (its wakes and outcome), which stands while the head does.
+// What settleStall kept of a stall (its wakes and outcome), which stands while the head does and the driver
+// gives no hold.
 const settledAt = (was, head) => (was?.head === head && was.stalled_at != null
   ? { wakes: was.wakes ?? 0, stalled_at: was.stalled_at, ...(was.outcome ? { outcome: was.outcome } : {}) } : {});
 
@@ -205,13 +210,17 @@ export function stallFix(t, { pr, head, base }, failed) {
 // `read()` gives the live read, called only when it is due: { error }, { changed: what differs } or
 // failedClaims's `live`.
 export function settleStall(x, t, { now = Date.now(), read }) {
-  const rec = { wakes: x.wakes ?? 0, stalled_at: x.stalled_at ?? now, ...(x.outcome ? { outcome: x.outcome } : {}) };
+  const busy = finishingTry(t) || ['running', 'triaged', 'queued'].includes(t?.state);
+  // The worker a stall was sent has ended and the head is where it was (a review try changes no code): the
+  // driver has not looked since, so it is a new stall, woken before it is read again.
+  const ended = x.outcome?.kind === 'queued' && !busy;
+  const rec = ended ? { wakes: 0, stalled_at: now } : { wakes: x.wakes ?? 0, stalled_at: x.stalled_at ?? now, ...(x.outcome ? { outcome: x.outcome } : {}) };
   const at = new Date(now).toISOString();
   const list = (why) => ({ act: 'listed', rec: { ...rec, outcome: { kind: 'needs-you', why, at } } });
   const late = now - rec.stalled_at >= STALL_LIMIT_MS;
   if (rec.outcome?.kind === 'needs-you') return { act: 'listed', rec };
   if (rec.wakes < WAKES_MAX && !late) return { act: 'wake', rec: { ...rec, wakes: rec.wakes + 1 } };
-  if (finishingTry(t) || ['running', 'triaged', 'queued'].includes(t?.state)) {
+  if (busy) {
     const why = finishingTry(t) ? t.fix.what ?? t.fix.kind : `its ticket is ${t.state}`;
     return { act: 'queued', why, rec: { ...rec, outcome: { kind: 'queued', why, at: rec.outcome?.at ?? at } } };
   }
@@ -237,14 +246,13 @@ export const stallSent = (r, queued, now = Date.now()) => ({ ...r.rec, ...(queue
 // when the PR merges, closes or gets a new head. A front no ticket has is kept on the first ticket waiting
 // behind it (`ticketless`). done records nothing.
 export const MERGE_STALL = 'merge-stall';
-const minuteOf = (ms) => new Date(ms).toISOString().replace(/:\d\d\.\d{3}Z$/, 'Z');
 export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
   const m = t.merge_stall;
   const s = Number(t.pr_status?.pr) === Number(m?.pr) ? t.pr_status : null;
   if (!m?.pr || t.merged_at || (!m.ticketless && finishingTry(t)) || (s && (s.state !== 'OPEN' || (s.head && m.head && s.head !== m.head)))) return [];
   const said = m.said ? `the driver's own last word on it: ${m.said}` : 'the driver has logged nothing about it';
   const whose = m.ticketless ? `PR #${m.pr}, which no ticket of this batch has,` : `${t.key}'s PR #${m.pr}`;
-  const stands = m.blocking?.length ? `has been first in the merge order since ${minuteOf(m.since)} with ${m.blocking.map((n) => `#${n}`).join(', ')} waiting behind it` : `has been ready to merge since ${minuteOf(m.since)}`;
+  const stands = m.blocking?.length ? `has been first in the merge order since ${minute(m.since)} with ${m.blocking.map((n) => `#${n}`).join(', ')} waiting behind it` : `has been ready to merge since ${minute(m.since)}`;
   return [{ r, dir: r.stateDir, t: { key: `${MERGE_STALL}:${t.key}` }, item: { kind: MERGE_STALL, repoLevel: true, ticket: t.key, pr: Number(m.pr),
     need: `${whose} ${stands} and the merge driver has not merged it: ${m.why}; ${said}. Merge it yourself, or ${m.ticketless ? 'close it' : `send it to a worker: queue.mjs handback ${t.key} "<what to fix>"`}`,
     actions: [['done', null, 'records nothing: this item goes once the PR merges, gets a new head, or the driver gives a hold for it'], ['not-now']],
