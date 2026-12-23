@@ -208,7 +208,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // the reset. One that filled since is refused at the preflight, or as its worker starts (pass/batch-base.mjs).
   if (goWaitWhy(ctx, pick)) { launch.end('usage_limit', { preflight: null, pick }); unstart(); return; }
   const pre = preflight(ctx, key, wt, workerEnv);
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session, reservation: ctx.memLeaseOf?.(key) });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails, pick.go, pre.limitWhy); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.

@@ -513,7 +513,7 @@ export async function spawnHandoff(ctx, t, pick) {
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: ctx.memLeaseOf?.(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);

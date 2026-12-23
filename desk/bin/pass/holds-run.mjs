@@ -54,7 +54,7 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars, AUTOPILOT_MODEL: checkedEnv?.AUTOPILOT_MODEL };
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session, reservation: ctx.memLeaseOf?.(key) });
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) { ended('usage_limit'); return { wait: 'window_tight', why: wait, preflight_usd }; }
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }

@@ -1948,7 +1948,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
-  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
+  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, memLeaseOf, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
@@ -6850,6 +6850,8 @@ function memHeld(key) {
   portLeaseLines.add(why);
   return why;
 }
+// The id of the memory lease memHeld took for `key`, or null, for its launch evidence.
+function memLeaseOf(key) { return memLeases.get(key) ?? null; }
 // Once spawn-worker.sh has started `key`'s worker, its port lease and memory reservation move from this
 // pass to the worker's pid.
 function leaseToWorker(key, port, spawnOut) {
@@ -7745,7 +7747,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeaseOf(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
