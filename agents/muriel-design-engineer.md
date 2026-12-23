@@ -1,7 +1,7 @@
 ---
 name: muriel-design-engineer
 description: "Use this agent to turn a Figma design or a Claude Design canvas into production React in this repo's frontend app: pixel-perfect implementation, token mapping, asset export, responsive behaviour, and the screenshot-diff verification loop. Trigger on a figma.com link, a claude.ai Design artifact link, \"implement this design\", \"build this screen\", \"match the Figma\", \"make it pixel perfect\", \"the designer has finished X\", or any handoff where a visual comp is the specification. With no design to work from, use Suki instead."
-model: sonnet
+model: opus
 color: pink
 memory: user
 ---

@@ -41,7 +41,8 @@ assert.equal(writes.length, 1);
 assert.equal(JSON.parse(writes[0][1].slice('model_limits='.length))[0].type, 'seven_day_fable');
 assert.equal(workerModel('default', ctx.modelLimits, login, now), 'opus');
 rememberModelLimit(ctx, { type: 'seven_day_opus', resetsAt: reset }, login);
-assert.equal(workerModel('claude-opus-5-5', ctx.modelLimits, login, now), 'sonnet');
+assert.equal(workerModel('claude-opus-5-5', ctx.modelLimits, login, now), null);
+assert.equal(workerModel('sonnet', ctx.modelLimits, login, now), 'sonnet');
 assert.equal(workerModel('opus', ctx.modelLimits, { dir: '/another-login' }, now), 'opus');
 rememberModelLimit(ctx, { type: 'seven_day_sonnet', resetsAt: reset }, login);
 assert.equal(workerModel('opus', ctx.modelLimits, login, now), null);
@@ -60,7 +61,7 @@ assert.ok(resumed[0].includes('resume=usage'));
 assert.ok(resumed[0].includes(`usage_paused=${JSON.stringify({ type: 'seven_day_fable', resets_at: reset })}`));
 assert.equal(paused.session_id, 'same-session');
 
-// A preflight rejected on Opus retries Sonnet on the very same login, with both calls charged.
+// A preflight rejected on Opus waits for Opus: it is not tried again on Sonnet, nor is the next one started.
 const calls = [];
 const cap = { type: 'seven_day_opus', resetsAt: reset };
 const preCtx = { models: {}, ownLogin: login, bin: '/bin', main: '/main', modelLimits: [],
@@ -71,18 +72,26 @@ const preCtx = { models: {}, ownLogin: login, bin: '/bin', main: '/main', modelL
 };
 const env = { AUTOPILOT_MODEL: 'default', AUTOPILOT_LOGIN_DIR: login.dir };
 const pre = preflight(preCtx, 'DS-1856', '/wt', env);
-assert.equal(pre.failure, null);
-assert.equal(env.AUTOPILOT_MODEL, 'sonnet');
-assert.deepEqual(calls.map((e) => [e.AUTOPILOT_MODEL, e.AUTOPILOT_LOGIN_DIR]), [['opus', login.dir], ['sonnet', login.dir]]);
-assert.deepEqual(pre.cost, { usd: 0.03, turns: 2, skipped: false });
-preCtx.modelLimits.push({ type: 'seven_day_sonnet', resetsAt: reset, login_dir: login.dir });
+assert.equal(pre.limitDetails.type, 'seven_day_opus');
+assert.equal(env.AUTOPILOT_MODEL, 'opus');
+assert.deepEqual(calls.map((e) => [e.AUTOPILOT_MODEL, e.AUTOPILOT_LOGIN_DIR]), [['opus', login.dir]]);
+assert.deepEqual(pre.cost, { usd: 0.01, turns: 1, skipped: false });
 const full = preflight(preCtx, 'DS-1856', '/wt', env);
 assert.equal(full.limit, true);
-assert.equal(full.limitDetails.type, 'seven_day_sonnet');
-assert.equal(calls.length, 2);
+assert.equal(full.limitDetails.type, 'seven_day_opus');
+assert.equal(calls.length, 1);
+// One a config row puts on Sonnet moves up to Opus at Sonnet's limit, on the same login, with both calls charged.
+calls.length = 0;
+cap.type = 'seven_day_sonnet';
+const upCtx = { ...preCtx, modelLimits: [] };
+const upEnv = { AUTOPILOT_MODEL: 'sonnet', AUTOPILOT_LOGIN_DIR: login.dir };
+const up = preflight(upCtx, 'DS-1907', '/wt', upEnv);
+assert.equal(up.failure, null);
+assert.deepEqual(calls.map((e) => [e.AUTOPILOT_MODEL, e.AUTOPILOT_LOGIN_DIR]), [['sonnet', login.dir], ['opus', login.dir]]);
+assert.deepEqual(up.cost, { usd: 0.03, turns: 2, skipped: false });
 const unknownReset = { modelLimits: [] };
 rememberModelLimit(unknownReset, { type: 'seven_day_opus', resetsAt: null }, login);
-assert.equal(workerModel('opus', unknownReset.modelLimits, login), 'sonnet');
+assert.equal(workerModel('opus', unknownReset.modelLimits, login), null);
 assert.equal(workerModel('opus', unknownReset.modelLimits, login, Date.now() + 301_000), 'opus');
 const knownReset = { modelLimits: [{ type: 'seven_day_opus', resetsAt: reset, login_dir: login.dir }] };
 rememberModelLimit(knownReset, { type: 'seven_day_opus', resetsAt: null }, login);

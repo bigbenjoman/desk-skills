@@ -213,7 +213,7 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
   const login = Object.hasOwn(workerEnv, 'AUTOPILOT_LOGIN_DIR') ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR || join(homedir(), '.claude') } : ctx.ownLogin;
   const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
-  if (!model) return { failure: 'all allowed worker models are at their weekly limits', limit: true,
+  if (!model) return { failure: 'Opus is at its weekly limit', limit: true,
     limitDetails: modelCap(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login),
     cost: { usd: null, turns: null, skipped: true } };
   workerEnv.AUTOPILOT_MODEL = model;

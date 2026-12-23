@@ -1,4 +1,5 @@
-// Workers stay on their login. A model cap walks the fixed family order, with Fable excluded.
+// Workers stay on their login and run on Opus. At Opus's own weekly limit a worker waits: it never drops to
+// a smaller model. One a config row puts on another family moves up to Opus at that family's limit.
 //
 //   node worker-model.mjs < stream-json log   prints the log's latest limit as JSON, or null
 //   node worker-model.mjs safe <model>        prints the model a worker asked for <model> runs on
@@ -12,7 +13,6 @@ import {
 import { fileURLToPath } from 'node:url';
 
 export const safeWorkerModel = (model) => !model || /^default$/i.test(model) || workerFamily(model) === 'fable' ? 'opus' : model;
-const ORDER = ['fable', 'opus', 'sonnet'];
 const active = (limit, now) => limit.resetsAt != null && limit.resetsAt * 1000 > now;
 
 // The limit in `limits` that caps `model` on `login` now, or null.
@@ -21,12 +21,12 @@ export const modelCap = (model, limits = [], login = null, now = Date.now()) => 
   return (family && limits.find((l) => limitModel(l.type) === family && (!l.login_dir || l.login_dir === login?.dir) && active(l, now))) || null;
 };
 
+// The model a worker asked for `model` runs on now, or null where it waits for its limit to reset.
 export function workerModel(model, limits = [], login = null, now = Date.now()) {
   const base = safeWorkerModel(model);
   const capped = (name) => modelCap(name, limits, login, now) != null;
   if (!capped(base)) return base;
-  const start = ORDER.indexOf(workerFamily(base));
-  return [...ORDER.slice(start + 1), ...ORDER.slice(0, start)].find((name) => name !== 'fable' && !capped(name)) ?? null;
+  return capped('opus') ? null : 'opus';
 }
 
 // A limit with no reset time is kept for five minutes, then tried again; it never replaces one that is
