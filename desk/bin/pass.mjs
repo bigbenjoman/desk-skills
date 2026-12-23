@@ -641,10 +641,6 @@ import {
   untrustedRepos,
 } from './logins.mjs';
 import {
-  loadReading,
-  loadUnknownLine,
-} from './machine-load.mjs';
-import {
   SPEND_CEILING_KEY,
 } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
@@ -753,6 +749,10 @@ import {
   cloudEtaOf,
 } from './pass/cloud-advance.mjs';
 import { checksBox } from './pass/codex-checks.mjs';
+import {
+  loadNow,
+  personNow,
+} from './pass/computer-run.mjs';
 import {
   decideCrashedUploads,
   withCrashedBodies,
@@ -1091,17 +1091,7 @@ import {
 } from './pass/undraft.mjs';
 import * as LEFT from './pass/unfinished.mjs';
 import { applyCap } from './pass/worker-cap-run.mjs';
-import {
-  baselineFormulaLine,
-  modeHolds,
-  modeLine as personModeLine,
-  nextMode,
-  othersHold,
-  personUseRows,
-  readIdle,
-  readProcs,
-  useCap,
-} from './person-use.mjs';
+import { modeLine as personModeLine } from './person-use.mjs';
 import { passClaims } from './port-claims.mjs';
 import {
   handToWorker,
@@ -5998,64 +5988,11 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
 const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
-// The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
-// person-idle-min, or, where no idle time can be read, while processes that are not desk's hold more
-// than the machine profile's baseline by its threshold, the local cap drops to person-use-floor and
-// cloud-able tickets go only to the cloud; running workers are left running. Read only where the machine
-// profile's person-use row is `on` (unset is off: a machine opts in), and never with
-// AUTOPILOT_PERSON_USE=off (every test suite but the one that tests it). Off, the batch keeps no
-// person_use record and the pass says nothing of it. A reading that cannot be taken keeps the mode the
-// last pass left. Held past person-use-max-h, the mode is recorded as on and lifted: the cap returns, and
-// needs-you names the hold, until the mode goes off. `on` is the floor held; `inUse` the person still
-// using the computer, lifted or not, which keeps worker-cap-adjust from raising the cap.
-const PERSON = (() => {
-  const prev = fresh.person_use ?? null;
-  if (process.env.AUTOPILOT_PERSON_USE === 'off' || E.machineProfile() == null) return { on: false, rows: null, prev, next: null };
-  const rows = personUseRows((k) => E.machineValue(k));
-  for (const p of rows.problems) sayWait('rerun', `person in use: ${p} (machine profile)`);
-  if (!rows.on) return { on: false, rows, prev, next: null };
-  // A baseline still the formula is said once a batch, when it is first seen.
-  const formula = baselineFormulaLine((k) => E.machineValue(k));
-  if (formula && !fresh.person_baseline_told) {
-    sayWait('rerun', formula);
-    if (!DRY) q('set-batch', `person_baseline_told=${PASS_AT}`);
-  }
-  const idle = readIdle(process.env, { wsl: (() => { try { return E.isWSL(); } catch { return false; } })() });
-  // Read whether or not idle time decides the mode: the local cap is sized from it (useCap).
-  const procs = readProcs();
-  const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
-  const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
-  const { floor, inUse } = modeHolds(next);
-  const num = (k) => { const v = E.machineValue(k); return v == null || String(v).trim() === '' ? NaN : Number(v); };
-  const cap = floor ? useCap(rows, { workerCap: MACHINE_CAP ?? LIMITS.cap, memGb: num('memory-gb'), cores: num('cpu-cores'), held }) : null;
-  return { on: floor, inUse, rows, prev, next, cap };
-})();
-{
-  const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
-  // desk-q says the mode from this record, the floor with it; needs-you the hold, from a lifted one.
-  const was = PERSON.prev;
-  // A lift kept for the episode keeps the max it passed.
-  const maxH = was?.lifted && was.since === since ? (was.max_h ?? PERSON.rows?.maxH) : PERSON.rows?.maxH;
-  const fit = PERSON.cap?.fit ?? null;
-  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, fit, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
-  // A fit that drops is written at once; one that rises by a single worker is not, so a reading at a
-  // boundary does not rewrite the record every pass.
-  const fitMoved = Number.isInteger(was?.fit) && Number.isInteger(fit) ? fit < was.fit || fit >= was.fit + 2 : (was?.fit ?? null) !== fit;
-  // Written when the mode, when it went calm, its lift, its floor or what fits beside the person changes:
-  // not every pass's reading.
-  const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
-    || (was?.lifted ?? false) !== (lifted ?? false) || (on && ((was?.floor ?? null) !== stored.floor || fitMoved));
-  if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
-  // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
-  if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
-  else if (lifted && !was?.lifted) report.recovered.push(`person in use: on since ${since}, past person-use-max-h ${PERSON.rows.maxH}, so the local cap is back; /desk-needs-you says why`);
-}
-// The computer's load against the machine profile's load-limit-per-core (machine-load.mjs): held, no local
-// worker of any kind starts while one runs here (decideSlots takes it into the machine's room), and cloud
-// starts and running workers carry on. Off with the row unset, unknown with no sample to go by.
-const LOAD = E.machineProfile() == null ? { state: 'off', problem: null } : loadReading({ get: (k) => E.machineValue(k), now: Date.parse(PASS_AT) });
-if (LOAD.problem) sayWait('rerun', `load limit: ${LOAD.problem} (machine profile)`);
-if (LOAD.state === 'unknown') sayWait('rerun', loadUnknownLine(LOAD));
+// Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
+// cloud-able tickets only to the cloud, and its load against the machine profile's load-limit-per-core,
+// which holds every new local worker while one runs here (pass/computer-run.mjs).
+const PERSON = personNow(CTX, { workerCap: MACHINE_CAP ?? LIMITS.cap, marks: [SHOWN_BIN, BIN, WORKTREES] });
+const LOAD = loadNow(CTX);
 // Whether every worker on the computer is counted: against the machine's cap, or for the load limit's room.
 const COUNT_MACHINE = MACHINE_CAP != null || LOAD.state === 'held';
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass

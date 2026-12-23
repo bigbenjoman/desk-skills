@@ -67,7 +67,6 @@ import {
   loopFrom,
   machineCap,
   machineCeiling,
-  memoryRoom,
   otherBatches,
   otherQueues,
   repoPriority,
@@ -173,7 +172,6 @@ import {
   lockDir,
   machineProfilePath,
   machineValue,
-  machineWhy,
   mergeDriverHolder,
   mergeGrant,
   otherRepoEnv,
@@ -199,7 +197,6 @@ import {
   shownNames,
   skillsDir,
   slugOf,
-  spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -250,6 +247,14 @@ import {
   couldNotOpen,
   systemOpener,
 } from './desk-q-open.mjs';
+import {
+  gateGiB,
+  headroom,
+  heldLoad,
+  machinePaused,
+  weightedRoom,
+  workerGB,
+} from './desk-q-room.mjs';
 import {
   passLineSeen,
   readBatchQueue,
@@ -367,14 +372,12 @@ import {
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
-  loadReading,
   loadRoom,
   loadWords,
 } from './machine-load.mjs';
 import {
   HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
-  RULES,
   homePinnedLinesOn,
 } from './machine.mjs';
 import {
@@ -416,7 +419,6 @@ import {
   cloudArchiveWait,
   cloudFixRoute,
   keysOf,
-  pausedOnLimit,
   placedFront,
   runsInCloud,
   startsInCloud,
@@ -1761,10 +1763,6 @@ export const withOthers = (repos) => [...repos, ...(repos.find((r) => r.machine)
 const workersOf = (r) => (r.error ? r.cap ?? 0 : workersRunning(r));
 /** @type {(repos: any[]) => number} */
 export const machineRunning = (repos) => withOthers(repos).reduce((a, r) => a + workersOf(r), 0);
-// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
-// holds its slot, and resumes by itself when the limit lifts.
-/** @type {(repos: any[]) => number} */
-export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
 // The same workers weighed against the machine profile's memory ceiling, each at its repo's config §3b
 // "Worker memory weight (GB)" (borrow.mjs repoWeights). `weightOf` gives a repo's raw row by slug.
 //   -> { used, ceiling, light, heavy } in GB (light and heavy the least and most a repo's worker weighs),
@@ -3148,17 +3146,6 @@ const parkedBadge = (checkin) => (checkin ? 'Tickets that need your answer dated
 
 // ---- screens ---------------------------------------------------------------------------------
 
-// The memory one worker takes at its heaviest: the profile writes it into the cap's reason
-// (machine.mjs propose), else the rule the profile is sized by.
-export function workerGB() {
-  const m = /(\d+(?:\.\d+)?) GB per worker/.exec(machineWhy('autopilot-concurrency') ?? '');
-  return m ? Number(m[1]) : RULES.workerHeavyGB;
-}
-
-// Each pass gates on its own repo's §3b "Spawn gate", so the machine's is the highest of them; a repo
-// with no row counts as the default, and so does a machine with no repos.
-export const gateGiB = (repos) => (repos.length ? Math.max(...repos.map((r) => spawnGate(repoConfigValue(r.slug, 'spawn-gate')).start)) : spawnGate(null).start);
-
 // LAST PASS: who runs the batch while passes run on time, "● supervisor · 4m ago" or "● session ·
 // 4m ago" in green, amber when a session runs a batch the repo sets to the supervisor; red at once
 // when the batch was handed to a supervisor that is not loaded; stopped, how long since the last
@@ -3192,28 +3179,8 @@ export function lastPass(r, now) {
 const allowedBy = (r) => Math.min(r.workers, r.cap);
 const liveAllowed = (repos) => repos.filter((r) => r.live && r.q).reduce((a, r) => a + allowedBy(r), 0);
 
-// How many more workers this machine could start: the smaller of the machine cap less the running
-// workers, and the free memory above the spawn gate at `perWorker` GB each; no more than the load limit
-// leaves while it holds (`load`, heldLoad's), which counts none of the running workers that are `paused`.
-export function headroom({ running, paused = 0, cap, avail, gate, perWorker, load = null }) {
-  const byMemory = Math.max(0, Math.floor((avail - gate) / perWorker));
-  const room = cap == null ? byMemory : Math.max(0, Math.min(cap - running, byMemory));
-  return load ? Math.min(room, loadRoom(running - paused)) : room;
-}
-// This computer's load reading while it holds new local workers (machine-load.mjs), else null.
-export function heldLoad(now = Date.now()) {
-  const r = loadReading({ get: (k) => machineValue(k), now });
-  return r.state === 'held' ? r : null;
-}
-// headroom's `room` under the memory ceiling as well (machineMemory's `mem`): how many of the heaviest
-// repo's workers fit in the GB the running workers' weights leave, else, where only a lighter repo's
-// fit, how many of the lightest's, `light` true.   -> { room, light }
-export function weightedRoom(room, mem) {
-  if (!mem) return { room, light: false };
-  const heavy = Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.heavy));
-  if (heavy > 0 || mem.light === mem.heavy) return { room: heavy, light: false };
-  return { room: Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.light)), light: true };
-}
+// How many more workers this computer has room for (desk-q-room.mjs).
+export { gateGiB, headroom, heldLoad, machinePaused, weightedRoom, workerGB };
 
 export const { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
 
