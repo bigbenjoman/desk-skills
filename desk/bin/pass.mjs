@@ -829,9 +829,9 @@ import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
-  stallFinding,
   syncWaits,
 } from './pass/merge-stall.mjs';
+import { runStalls } from './pass/merge-stall-run.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
 import {
   decideClaimRelease,
@@ -10477,7 +10477,7 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
   if (l) lines.push(l);
 }
 // A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
-// desk finding, naming what the driver last said of it, and the driver is woken to look again.
+// desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
 if (!DRY) {
   const seenFile = join(DRIVER_DIR, 'ready-seen.json');
   let seen = {};
@@ -10506,9 +10506,6 @@ if (!DRY) {
     }
   } catch { /* what was read stands */ }
   let r = { seen, stalls: [] };
-  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
-  catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
-  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
     // The hold kept on the ticket, re-checked this pass even where the full slots kept the loop from it.
@@ -10516,16 +10513,15 @@ if (!DRY) {
     // the repo's cap can keep the spawn loop from reaching the sync try, which then has no hold kept.
     heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => t.worktree_busy?.why ?? busyWorktree(t)?.why ?? null });
   for (const w of waits) lines.push(w.line);
-  for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
-    const mins = Math.floor((Date.now() - x.since) / 60000);
-    let logged;
-    try {
-      const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE);
-      logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
-    } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
-    E.wakeMergeDriver(STATE);
-    lines.push(`merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`);
-  }
+  try {
+    const now = Date.now();
+    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
+    lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
+  } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
+  // runStalls adds each wake and outcome to what mergeStalls kept, so the next pass continues that head's
+  // settlement rather than waking forever or listing a PR whose worker is already queued.
+  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
 }
 
 PASS_CLOCK.mark('ledger difference'); // ---------------------------------------------------------

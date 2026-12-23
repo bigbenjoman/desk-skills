@@ -1,11 +1,18 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
 import {
+  STALL_LIMIT_MS,
   STALL_MS,
+  STALE_BASE_MS,
+  WAKES_MAX,
+  failedClaims,
+  mergeStallItems,
   mergeStalls,
+  settleStall,
   stallFinding,
   syncWaits,
 } from '../desk/bin/pass/merge-stall.mjs';
+import { runStalls } from '../desk/bin/pass/merge-stall-run.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 import { readFileSync } from 'node:fs';
 let fails = 0;
@@ -271,6 +278,84 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const notDone = { key: 'DS-6', state: 'running', cloud: { pr: 3 }, result: null };
   applySet(notDone, ['state=triaged']);
   t('AC2 a ticket not done is left alone', notDone.result, null);
+}
+
+// ---- DS-1798: repeated wakes give way to a live read and a recorded outcome ------------------------
+const liveRead = (fields = {}) => ({ base: 'main', mergeState: 'CLEAN', lag: { result: 'current' }, recheck: null, skipped: [], review: null, reviewed: false, ...fields });
+const stalled = (pr, fields = {}) => ({ key: `DS-${pr}`, pr, head: HEAD, since: NOW - 4 * STALL_MS, said: `#${pr} green at aaaaaaaaa — confirming`, last: `#${pr} green at aaaaaaaaa — confirming`, wakes: WAKES_MAX, stalled_at: NOW - 4 * STALL_MS, outcome: null, ...fields });
+const stallTicket = (x) => ({ key: x.key, state: 'done', result: { pr: x.pr }, fix_tries: [], pr_status: { pr: x.pr, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head: x.head, checks: [{ name: 'tests', conclusion: 'success' }] } });
+function stallContext(ticket) {
+  const writes = [], requeues = [], waits = [];
+  const ctx = {
+    E: { adoptedTicketless: () => false }, out: [], state: '/unused', dry: false,
+    queue: () => ({ tickets: { [ticket.key]: ticket } }),
+    q: (...args) => {
+      writes.push(args);
+      if (args[0] !== 'set') return;
+      for (const field of args.slice(2)) if (field.startsWith('merge_stall=')) ticket.merge_stall = JSON.parse(field.slice('merge_stall='.length));
+    },
+    qRun: (args) => { requeues.push(args); return { ok: true }; },
+    PASS_AT: new Date(NOW).toISOString(), DEFAULT_BRANCH: 'main', hostFullNow: () => null,
+    leverFor: () => false, frozen: { prs: [], why: null }, report: { recovered: [] },
+    sayWait: (...args) => waits.push(args),
+  };
+  return { ctx, writes, requeues, waits };
+}
+
+{
+  let x = stalled(2598, { key: 'DS-1', wakes: 0, stalled_at: null });
+  const ticket = stallTicket(x);
+  let reads = 0, r;
+  const read = () => { reads++; return liveRead({ skipped: ['tests'] }); };
+  for (let wake = 1; wake <= WAKES_MAX; wake++) {
+    r = settleStall(x, ticket, { now: NOW, read });
+    t(`DS-1798 AC1 wake ${wake} only wakes the driver and counts itself`, j([r.act, r.rec.wakes, reads]), j(['wake', wake, 0]));
+    x = { ...x, ...r.rec };
+  }
+  r = settleStall(x, ticket, { now: NOW, read });
+  t('DS-1798 AC1 the fourth would-be wake reads the PR live instead', j([r.act, r.call?.call, reads]), j(['fix', 'requeue', 1]));
+  const kept = mergeStalls({ tickets: [ticket], seen: { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } }, now: NOW, green });
+  t('DS-1798 AC1 the detector carries the wake count into the next pass', j([kept.stalls[0]?.wakes, kept.seen[x.pr]?.wakes, kept.seen[x.pr]?.stalled_at]), j([WAKES_MAX, WAKES_MAX, x.stalled_at]));
+}
+
+{
+  const cases = [
+    ['GitHub reads the base BEHIND', liveRead({ mergeState: 'BEHIND' }), 'GitHub reads it as behind main', 'base'],
+    ['the base changed a file the PR changes', liveRead({ lag: { result: 'behind', commits: 1, since: NOW - 86_400_000 }, recheck: { result: 'stale', overlap: ['desk/bin/pass.mjs'] } }), 'changed desk/bin/pass.mjs', 'base'],
+    ['the head lacks a base commit three days old', liveRead({ lag: { result: 'behind', commits: 2, since: NOW - STALE_BASE_MS } }), 'the oldest from 3 days ago', 'base'],
+    ['a required check was skipped', liveRead({ skipped: ['tests'] }), 'required check "tests" was skipped at its head', 'skipped'],
+    ['no review stands at the head', liveRead({ review: 'its last verdict is at an earlier head' }), 'no review stands at its head', 'review'],
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const [name, live, reason, kind] = cases[i];
+    const x = stalled(2600 + i);
+    const ticket = stallTicket(x);
+    t(`DS-1798 AC2 the live read detects ${name}`, failedClaims(live, NOW).some((f) => f.kind === kind && f.text.includes(reason)), true);
+    const { ctx, requeues } = stallContext(ticket);
+    const seen = { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } };
+    const lines = runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => live });
+    t(`DS-1798 AC2 ${name} queues a worker naming that reason`, j([requeues, seen[x.pr]?.outcome?.kind, lines.join('\n').includes(reason)]), j([[['requeue', x.key]], 'queued', true]));
+  }
+}
+
+{
+  const x = stalled(2610);
+  const ticket = stallTicket(x);
+  const { ctx, requeues } = stallContext(ticket);
+  const seen = { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } };
+  const lines = runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => liveRead({ reviewed: true }) });
+  t('DS-1798 AC3 a clean live read sends no worker and records Needs you with the driver\'s reason', j([requeues.length, seen[x.pr]?.outcome?.kind, ticket.merge_stall?.said, lines.join('\n').includes(x.said)]), j([0, 'needs-you', x.said, true]));
+  const items = mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
+  t('DS-1798 AC3 Needs you lists the stalled PR and the driver\'s own last word', j([items.length, items[0]?.t.key, items[0]?.item.kind, items[0]?.item.need.includes(x.said)]), j([1, `merge-stall:${x.key}`, 'merge-stall', true]));
+  ticket.pr_status.head = 'b'.repeat(40);
+  t('DS-1798 AC3 a new head clears the stale Needs-you item', mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]).length, 0);
+}
+
+{
+  const x = stalled(2611, { wakes: 0, stalled_at: NOW - STALL_LIMIT_MS });
+  let reads = 0;
+  const r = settleStall(x, stallTicket(x), { now: NOW, read: () => { reads++; return { error: 'GitHub did not answer' }; } });
+  t('DS-1798 AC4 a stall logged for 24 hours gets a recorded Needs-you outcome even when the live read fails', j([reads, r.act, r.rec.outcome?.kind, r.rec.outcome?.why.includes('for a day')]), j([1, 'listed', 'needs-you', true]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

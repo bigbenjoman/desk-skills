@@ -3204,7 +3204,7 @@ export function fixBrief(t, review = null) {
     const sent = f.from === 'review' ? `${f.by ?? 'another reviewer'} posted these findings on it after desk's clean verdict, which never read them:`
       : f.from === 'redraft' ? `${f.by ?? 'someone'} put it back to draft${f.redraft_at ? ` at ${f.redraft_at}` : ''} and posted why:`
         : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:'
-          : f.from === 'stall' ? 'the pass sent it back to you because its merge has stalled:' :'the person sent it back to you with this instruction:';
+          : f.from === 'stall' ? 'the pass sent it back to you because its merge has stalled:' : 'the person sent it back to you with this instruction:';
     const close = f.from === 'review'
       ? 'Fix each finding, or dispute one you are sure is wrong with a PR comment naming it and why, and nothing else.'
       : 'Carry out that instruction, and nothing else.';

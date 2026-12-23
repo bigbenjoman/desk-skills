@@ -14,7 +14,6 @@ import { adoptedCall } from '../fix-tries.mjs';
 import {
   evaluateGate,
   externalPassed,
-  statusChecks,
 } from '../gate.mjs';
 import { localReviewSet } from '../review-threads.mjs';
 import {
@@ -28,6 +27,7 @@ import {
   stallSent,
 } from './merge-stall.mjs';
 import { mergeExtra } from './shared.mjs';
+import { statusOfView } from './pr-status.mjs';
 
 const VIEW = 'state,isDraft,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup';
 // GitHub's merge states a stalled PR can hold: those mergeStalls reads as ready, BEHIND, whose base is
@@ -40,13 +40,13 @@ const STILL_READY = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE', 'BEHIND', 'UNKNOW
 export function readStalled(ctx, t, x) {
   const r = ctx.shOut('gh', ['pr', 'view', String(x.pr), '--repo', ctx.GH_REPO, '--json', VIEW], { fresh: true });
   let v = null;
-  if (r.ok) { try { v = JSON.parse(r.out); } catch { /* unread below */ } }
-  if (!v?.headRefOid) return { error: r.ok ? 'gh pr view gave no PR' : ctx.lastLine(r.out) };
+  if (r.ok) { try { v = statusOfView(JSON.parse(r.out), x.pr); } catch { /* unread below */ } }
+  if (!v?.head) return { error: r.ok ? 'gh pr view gave no PR' : ctx.lastLine(r.out) };
   if (v.state !== 'OPEN') return { changed: `it is ${String(v.state).toLowerCase()}` };
   if (v.isDraft) return { changed: 'it is a draft' };
-  if (v.headRefOid !== x.head) return { changed: `its head is ${v.headRefOid.slice(0, 9)}` };
-  if (!STILL_READY.has(v.mergeStateStatus)) return { changed: `GitHub reads its merge state as ${v.mergeStateStatus}` };
-  const checks = statusChecks(v.statusCheckRollup);
+  if (v.head !== x.head) return { changed: `its head is ${v.head.slice(0, 9)}` };
+  if (!STILL_READY.has(v.mergeState)) return { changed: `GitHub reads its merge state as ${v.mergeState}` };
+  const checks = v.checks;
   const lists = ctx.gateLists();
   const gate = evaluateGate(checks, lists);
   if (gate.state !== 'pass') return { changed: `its checks read ${gate.state} (${gate.reasons[0]})` };
@@ -54,7 +54,7 @@ export function readStalled(ctx, t, x) {
   // stalled, a check that never ran is the first thing to doubt.
   const needed = new Set([...(lists.required ?? []), ...mergeExtra()]);
   const skipped = [...new Set(checks.filter((c) => needed.has(c.name) && c.conclusion === 'skipped').map((c) => c.name))];
-  const base = v.baseRefName;
+  const base = v.base;
   const at = { repo: ctx.main, base, pr: x.pr, head: x.head };
   const lag = prBaseLag(at);
   if (lag.result === 'error') return { error: lag.why };
@@ -64,7 +64,7 @@ export function readStalled(ctx, t, x) {
   if (recheck?.result === 'error') return { error: recheck.why };
   const review = reviewAt(ctx, t, x, checks);
   if (review.error) return { error: review.error };
-  return { base, mergeState: v.mergeStateStatus, lag, recheck, skipped, review: review.missing ?? null, reviewed: !!review.stands, note: review.note ?? null };
+  return { base, mergeState: v.mergeState, lag, recheck, skipped, review: review.missing ?? null, reviewed: !!review.stands, note: review.note ?? null };
 }
 
 // Whether a review stands at the head, where §4 Local review command has a merge wait on one: { stands },
@@ -83,8 +83,9 @@ function reviewAt(ctx, t, x, checks) {
 }
 
 // Each stall of `stalls` settled (merge-stall.mjs settleStall), the record of each kept in `seen`, and each
-// ticket's `merge_stall` set or cleared to match. `wake()` wakes the merge driver. -> the report's lines.
-export function runStalls(ctx, { stalls, seen, wake, now = Date.now() }) {
+// ticket's `merge_stall` set or cleared to match. `wake()` wakes the merge driver; `read` is readStalled,
+// replaced by fixture tests. -> the report's lines.
+export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = readStalled }) {
   const lines = [], listed = new Map();
   for (const x of stalls) {
     const mins = Math.floor((now - x.since) / 60000);
@@ -92,7 +93,7 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now() }) {
     const t = ctx.queue().tickets[x.key];
     if (!t) continue;
     let r;
-    try { r = settleStall(x, t, { now, read: () => readStalled(ctx, t, x) }); }
+    try { r = settleStall(x, t, { now, read: () => read(ctx, t, x) }); }
     catch (e) { lines.push(`${head}: it could not be settled (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); continue; }
     let rec = r.rec;
     if (r.act === 'fix') {

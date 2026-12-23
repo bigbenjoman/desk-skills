@@ -5737,6 +5737,21 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1462 once the check passes, it goes', items('hold1462').length, 0);
 }
 
+// ---- DS-1798: a stalled clean PR the driver still holds is a Needs-you root, with its own reason.
+{
+  const head = 'a'.repeat(40);
+  put('mergestall1798', { port: 4971, beat: 1, tickets: { 'M-1': {
+    state: 'done', result: { pr: 1798 },
+    pr_status: { pr: 1798, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head, checks: [{ name: 'tests', conclusion: 'success' }] },
+    merge_stall: { pr: 1798, head, why: 'read live it is clean and green, with its base current and a review at its head, and the merge driver still does not merge it', said: '#1798 green at aaaaaaaaa — confirming', since: minsAgo(240), at: minsAgo(1) },
+  } } });
+  const items = () => N.collect({ word: 'mergestall1798' }).items.filter((i) => i.kind === 'merge-stall');
+  t('DS-1798 AC3 the clean stalled PR is listed in Needs you with the driver\'s own reason', items().length === 1
+    && items()[0].key === 'merge-stall:M-1' && items()[0].need.includes('#1798 green at aaaaaaaaa — confirming'), true);
+  const standing = () => loadRepos(Date.now(), 'mergestall1798').find((r) => r.slug === 'acme__mergestall1798' && r.batch == null);
+  t('DS-1798 AC3 desk-q counts the same Needs-you root', N.needsCount(standing()).items.some((i) => i.item?.kind === 'merge-stall' || i.kind === 'merge-stall'), true);
+}
+
 // ---- DS-839: a park on a write awaiting approval shows its exact text under the question.
 {
   const body = 'Fixed in PR #12: the park file carries the text.\n\n* AC1 met\n(AP-1/desk-ticket)';
@@ -6805,6 +6820,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'dead-root': 'deciding what waits on a post-launch or put-off root',
     stalled: 'restarting the passes',
     'repo-stalled': 'clearing what stopped the batch',
+    'merge-stall': 'reviewing or merging a stalled PR the driver still holds',
     'person-use-hold': 'turning the person-use mode off',
     'offline-runner': 'bringing a self-hosted runner back online',
     'base-no-ci': 'starting CI on the base head',
@@ -6858,7 +6874,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
       'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
-      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
+      'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'merge-stall', 'person-use-hold', 'lease-trial', 'macos-wait'],
   };
   // login-trust is built from its builder above, in either part.
   BUILT[PART].push('login-trust');
