@@ -346,18 +346,20 @@ export function cloudUnfinished(ctx, t, c, pr, view, mark, where) {
   const last = (view.commits ?? []).at(-1);
   const head = view.headRefOid ?? last?.oid ?? null;
   const pushedAt = last?.committedDate ?? last?.authoredDate ?? pr.createdAt ?? null;
-  // A session held at its login's limit (`unfinished.held_until`, below) could not answer its last
-  // follow-up. Once that limit has lifted, the follow-up is counted unsent, so it is sent again and the
-  // session has its full wait on its own login before it is moved.
+  // A session whose login is at its limit could not answer its last follow-up: the reset is kept
+  // (`unfinished.held_until`) whenever a pass finds it so, within the follow-up's wait or past it. Once
+  // that limit has lifted, the follow-up is counted unsent, so it is sent again and the session has its
+  // full wait on its own login before it is moved.
   const hold = ctx.cloudLoginHold(c);
   const { held_until: heldUntil, ...was } = c.unfinished ?? {};
   const prior = !c.unfinished ? null : heldUntil && !hold ? { ...was, sent: Math.max(0, (Number(was.sent) || 0) - 1) } : c.unfinished;
   const d = cloudIdle({ prior, pr: pr.number, head, pushedAt, checks });
+  if (hold) d.record.held_until = hold.until;
   const keep = (record) => q('set', t.key, 'stage=cloud', `branch=${pr.headRefName}`, `cloud=${JSON.stringify({ ...c, unfinished: record })}`);
   const idle = `idle since ${d.record.pushed_at ?? 'its PR opened'}`;
   if (hold && d.act === 'park') {
     // Idle at its login's limit: it waits for that reset, since a local worker would run on another login.
-    if (!DRY && d.record.held_until !== hold.until) keep({ ...d.record, held_until: hold.until });
+    if (!DRY && c.unfinished?.held_until !== hold.until) keep(d.record);
     sayWait('usage-reset', `${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}) and is ${idle}, but its ${hold.why}, so it waits for that reset rather than moving to this computer`);
     return;
   }

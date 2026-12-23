@@ -689,6 +689,14 @@ check "DS-1838 AC1 an idle unfinished session at its login's limit waits for tha
 b_usage 0.1
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC1 once that limit lifts its last follow-up is sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 3 ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ] && echo "$out" | grep -qF "sent follow-up 2 of 2 with the check results"'
+# The limit comes and goes within the last follow-up's wait: the pass that sees it keeps the reset, so the
+# session is not moved once that wait is up.
+b_usage 1
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 a limit seen within the last follow-up's wait is kept, and nothing is sent" '[ "$(field CW-13 cloud.unfinished.held_until)" != null ] && [ "$(wc -l < "$T/cloud-sent")" -eq 3 ]'
+b_usage 0.1; cl_quiet CW-13
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC1 lifted before that wait was up, its last follow-up is still sent again, and it is not moved" '[ "$(field CW-13 state)" = "\"running\"" ] && [ "$(field CW-13 location)" != "\"local\"" ] && [ "$(wc -l < "$T/cloud-sent")" -eq 4 ] && [ "$(field CW-13 cloud.unfinished.held_until)" = null ]'
 q set CW-13 "cloud=$(field CW-13 cloud | jq -c --argjson l "$cw13_login" '.login = $l')"
 head -2 "$T/cloud-sent" > "$T/cloud-sent.2"; mv "$T/cloud-sent.2" "$T/cloud-sent"
 rm -rf "$HOME/.claude-logins/b" "$HOME/.claude-logins/c" "$T/usage-fb"
