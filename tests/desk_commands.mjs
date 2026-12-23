@@ -179,7 +179,7 @@ export const COMMANDS = Object.freeze({
   'model-router-report.mjs': { '': R },
   'model-router-trial.mjs': { prepare: W, run: W, report: W },
   'model-router.mjs': { '': W },
-  'models-store.mjs': { check: R, publish: W, show: R, migrate: W, reverse: W },
+  'models-store.mjs': { check: R, publish: W, show: R, migrate: W, reverse: W, cost: R },
   'move-batch.mjs': { '': W },
   'needs-you.mjs': { list: W, left: R, queued: R, record: W, move: W, ask: W, 'ask-status': R, claim: W },
   'no-progress-report.mjs': { '': R },
