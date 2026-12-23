@@ -92,7 +92,7 @@ import { jsonEvents } from './jsonl-rows.mjs';
 import { modelStep } from './launched-model.mjs';
 import { fingerprintOf, fingerprintPath, logMemo } from './log-fingerprints.mjs';
 import { codexReviews, codexSeat, resultsIn } from './log-tool-calls.mjs';
-import { GO, lineAccount } from './logins.mjs';
+import { GO, lineAccount, onClaude } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { ticketStarts, ticketTries } from './rework.mjs';
 import {
@@ -693,9 +693,6 @@ export function accountsOf(lines) {
   for (const o of lines ?? []) if (o?.login && typeof o.account === 'string' && o.account.trim()) m.set(o.login, o.account.trim().toLowerCase());
   return (name) => m.get(name) ?? null;
 }
-// Whether a run spends its Claude login's allowance: a Codex or endpoint run spends another subscription,
-// though its line names the Claude login it was given.
-export const onClaude = (l) => (l?.runner ?? 'claude') === 'claude';
 // The other Claude runs among ledger lines `lines` live on run `l`'s account (lineAccount, a login-only line
 // taking its login's account) while it ran: each repo, ticket and run once, its own left out. A line with
 // no times, or naming neither login nor account, overlaps none.
