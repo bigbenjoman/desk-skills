@@ -460,7 +460,9 @@ const ALWAYS_COUNTED = ['input', 'cache_read', 'output'];
 export const CACHE_SHARES = Object.freeze([0, 50, 95]);
 
 const whole = (v) => Number.isSafeInteger(v) && v >= 0;
-const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+// A time in UTC, as `2026-12-23T11:00:00Z`: one with no zone would mean another moment on each computer.
+const UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
+export const isUtcTime = (v) => typeof v === 'string' && UTC.test(v) && Number.isFinite(Date.parse(v));
 const DECIMAL = /^\d+(?:\.\d+)?$/;
 const isDecimal = (v) => typeof v === 'string' && DECIMAL.test(v);
 // An exact decimal: n / 10^d.
@@ -476,17 +478,19 @@ function decimalText({ n, d }) {
 const PRICED_KINDS = new Set(CHARGED_KINDS);
 const pricesOk = (p) => !!p && Object.entries(p).every(([k, v]) => PRICED_KINDS.has(k) && whole(v));
 const termsOk = (t) => /^[A-Z]{3}$/.test(t.currency ?? '') && ['exclusive', 'inclusive', null].includes(t.tax) && (t.tax_rate == null || isDecimal(t.tax_rate));
-const intervalOk = (r) => isTime(r.from) && (r.to === null || (isTime(r.to) && Date.parse(r.to) > Date.parse(r.from)));
+const intervalOk = (r) => isUtcTime(r.from) && (r.to === null || (isUtcTime(r.to) && Date.parse(r.to) > Date.parse(r.from)));
 function checked(what, list, ok) {
   for (const r of list) if (!ok(r)) throw new Error(`costs: not a sound ${what}: ${JSON.stringify(r)}`);
 }
 const tariffOk = (t) => !!t.route && termsOk(t) && intervalOk(t) && pricesOk(t.prices) && (t.over == null || (whole(t.over.above) && pricesOk(t.over.prices)));
 const fxOk = (r) => /^[A-Z]{3}$/.test(r.currency ?? '') && isDecimal(r.gbp) && decimal(r.gbp).n > 0n && intervalOk(r);
+// A kind of token nobody charges for would be left out of the bill unsaid, so it is refused.
+const usageOk = (u) => !!u.route && !!u.tokens && Object.keys(u.tokens).every((k) => PRICED_KINDS.has(k) || k === 'reasoning_in_output');
 
 // The one record of `list` in force for all of `at` to `until`, or why there is none: a span two records
 // share is not split between them.  -> { record } | { why }
 function inForce(list, { at, until }, what) {
-  if (!isTime(at) || (until != null && !isTime(until))) return { why: 'time_unknown' };
+  if (!isUtcTime(at) || (until != null && !isUtcTime(until))) return { why: 'time_unknown' };
   const start = Date.parse(at), end = until == null ? start : Date.parse(until);
   const ends = (r) => (r.to === null ? Infinity : Date.parse(r.to));
   const hit = list.filter((r) => Date.parse(r.from) <= end && ends(r) > start);
@@ -515,7 +519,11 @@ function chargedTokens(t, prices) {
   const out = {};
   for (const k of CHARGED_KINDS) if (t[k] !== undefined || ALWAYS_COUNTED.includes(k)) out[k] = whole(t[k]) ? { n: t[k] } : { why: 'tokens_unknown' };
   const both = (why) => { out.reasoning = { why }; out.output = { why }; };
-  if (!out.reasoning) { if (prices?.reasoning != null && out.output.n !== 0) out.output = { why: 'reasoning_unknown' }; return out; }
+  if (!out.reasoning) {
+    if (t.reasoning_in_output === false) out.reasoning = { why: 'tokens_unknown' };
+    else if (prices?.reasoning != null && out.output.n !== 0) out.output = { why: 'reasoning_unknown' };
+    return out;
+  }
   if (out.reasoning.n === 0 || t.reasoning_in_output === false) return out;
   if (t.reasoning_in_output !== true) both('reasoning_basis_unknown');
   else if (out.reasoning.why || out.output.why) both('tokens_unknown');
@@ -577,6 +585,7 @@ function summed(rows) {
 //   -> { v, lines, fees, by_kind: { <kind>: { gbp, gbp_with_tax } }, total: { gbp, gbp_with_tax }, unknown: [reason] },
 //      each sum { known, total }, `gbp` on the tariffs' own tax basis and null where they differ
 export function costBill({ usage = [], fees = [], tariffs = [], fx = [] }) {
+  checked('usage', usage, usageOk);
   checked('tariff', [...tariffs, ...usage.map((u) => u.basis?.tariff).filter(Boolean)], tariffOk);
   checked('exchange rate', [...fx, ...[...usage, ...fees].map((u) => u.basis?.fx).filter(Boolean)], fxOk);
   checked('fee', fees, (f) => !!f.name && termsOk(f));
@@ -595,7 +604,7 @@ export function atCacheShare(t, share) {
   const prompt = promptOf(t);
   const read = prompt == null ? null : Number(BigInt(prompt) * BigInt(share) / 100n);
   const { output, reasoning, reasoning_in_output } = t;
-  return { input: prompt == null ? null : prompt - read, cache_read: read, output, ...(reasoning === undefined ? {} : { reasoning, reasoning_in_output }) };
+  return { input: prompt == null ? null : prompt - read, cache_read: read, output, reasoning, reasoning_in_output };
 }
 // costBill for the usage as measured and at each of CACHE_SHARES.  -> { measured, cache_0, cache_50, cache_95 }
 export function cacheScenarios({ usage = [], ...rest }) {

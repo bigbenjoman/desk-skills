@@ -61,8 +61,11 @@ t('GBP a Claude model\'s prices in millionths, each cache lifetime its own', JSO
   '{"currency":"USD","prices":{"input":4000000,"cache_read":200000,"cache_write_5m":5000000,"cache_write_1h":8000000,"output":20000000},"over":null}');
 t('GBP a Codex model\'s, with its long-context ones and no cache-write price', JSON.stringify(W.listPrices('gpt-6.1-sol-high')),
   '{"currency":"USD","prices":{"input":2000000,"cache_read":100000,"output":10000000},"over":{"above":272000,"prices":{"input":4000000,"cache_read":200000,"output":15000000}}}');
-t('GBP every listed price is a whole number of millionths', [...Object.keys(W.MODEL_PRICES), ...Object.keys(W.CODEX_PRICES)].every((m) => { const p = W.listPrices(m); return [p.prices, p.over?.prices ?? {}].every((x) => Object.values(x).every((v) => Number.isSafeInteger(v) && v > 0)); }), true);
-t('GBP a model with no list price has none, Fable among them', JSON.stringify([W.listPrices('gpt-4o'), W.listPrices('claude-fable-5')]), '[null,null]');
+const listed = [...Object.values(W.MODEL_PRICES), ...Object.values(W.CODEX_PRICES)].flatMap((p) => [p, p.over ?? p.long ?? {}]).flatMap((p) => Object.values(p).filter((v) => typeof v === 'number'));
+t('GBP every listed price is a whole number of millionths, so rounding to one loses nothing', listed.filter((v) => !(v > 0) || Math.abs(v * 1e6 - Math.round(v * 1e6)) > 1e-6).join(), '');
+t('GBP a dated id of a priced version has its prices', W.listPrices('claude-haiku-5-5-20261101')?.over?.prices.input, 500000);
+t('GBP a model with no list price has none: Fable, another version of a priced family, a bare family',
+  ['gpt-4o', 'claude-fable-5', 'claude-opus-5-6', 'claude-opus-5', 'claude-haiku-4-5-20251001', 'opus', undefined].filter((m) => W.listPrices(m) !== null).join(), '');
 
 // ---- AC2: this month's use, by repo and by login
 const NOW = Date.UTC(2026, 10, 20, 12);

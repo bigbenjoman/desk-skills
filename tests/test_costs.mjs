@@ -188,7 +188,8 @@ is('GBP AC3 a span its tariff only partly covers has none', bill(across, { tarif
 const saved = JSON.parse(JSON.stringify(bill(used(), { fees: [{ name: 'plan', at: JAN, amount: 20000000, currency: 'USD', tax: 'exclusive', tax_rate: '0.2' }] })));
 const rewritten = { tariffs: [tariff({ prices: { ...PRICES, input: 9000000 } })], fx: [rate({ gbp: '0.9' })] };
 is('GBP AC3 a saved bill costed again after its tables were rewritten is the bill it was', costBill({ usage: saved.lines, fees: saved.fees, ...rewritten }), saved);
-is('GBP AC3 the same usage with no saved basis is not', bill(used(), rewritten).total.gbp.total === saved.lines[0].charges[0].gbp, false);
+// $0.90 + $0.16 + $0.30 + $0.32 + $1 = $2.68, at 0.9.
+is('GBP AC3 the same usage with no saved basis is costed at the rewritten ones', bill(used(), rewritten).total.gbp.total, '2.412');
 const unpriced = JSON.parse(JSON.stringify(noFx));
 is('GBP AC3 a line saved with no rate stays unknown until there is one, then keeps its tariff', [costBill({ usage: unpriced.lines, ...rewritten, fx: [] }).unknown, costBill({ usage: unpriced.lines, ...rewritten, fx: [rate()] }).total.gbp.total], [['no_fx'], '1.644374']);
 
@@ -202,6 +203,11 @@ const tiered = { tariffs: [tariff({ over: { above: 999999, prices: { ...PRICES, 
 is('GBP a long prompt\'s prices are for one request past the threshold', [amounts(bill(used({ requests: 1 }), tiered)).input, whyOf(bill(used(), tiered), 'input'), amounts(bill(used({ tokens: { ...MIX, input: 99999 } }), tiered)).input], ['0.8', 'tier_unknown', '0.399996']);
 is('GBP a tariff that is not sound is refused', [{ tax: undefined }, { prices: { input: 0.5 } }, { prices: { inputs: 1 } }, { to: JAN }].map((x) => /not a sound tariff/.test(threw(() => bill(used(), { tariffs: [tariff(x)] })))), [true, true, true, true]);
 is('GBP and so is a rate', ['0', '7e-1', 0.75].map((gbp) => /not a sound exchange rate/.test(threw(() => bill(used(), { fx: [rate({ gbp })] })))), [true, true, true]);
+is('GBP and usage with a kind of token no tariff has, or no route', [{ tokens: { ...MIX, cache_write_5min: 5 } }, { route: undefined }].map((x) => /not a sound usage/.test(threw(() => bill(used(x))))), [true, true]);
+const NO_ZONE = '2026-01-10T00:00:00';
+is('GBP a time with no zone is not a time', [bill(used({ at: NO_ZONE })).unknown, /not a sound tariff/.test(threw(() => bill(used(), { tariffs: [tariff({ from: NO_ZONE })] })))], [['time_unknown'], true]);
+const beside = cacheScenarios({ usage: [used({ tokens: { input: 1, cache_read: 0, output: 1, reasoning_in_output: false } })], tariffs: [tariff()], fx: [rate()] });
+is('GBP reasoning said to be beside the output but not counted is unknown, at every cache share', Object.values(beside).map((b) => [whyOf(b, 'reasoning'), whyOf(b, 'output'), b.total.gbp.total]), Array(4).fill(['tokens_unknown', null, null]));
 
 // ---- the CLI, end to end (AC1, AC2, AC6, AC8, AC9)
 const T = scratch('desk-costs-');

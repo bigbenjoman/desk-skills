@@ -50,12 +50,15 @@ export const codexPrices = (model) => {
   return k ? CODEX_PRICES[k] : null;
 };
 
+// The Claude ids MODEL_PRICES states its prices for, dated or not. Another version of a family has its own.
+const PRICED_CLAUDE = /^claude-(opus|sonnet|haiku)-5-5(?:-\d{8})?$/;
+
 // The list prices above as a costs.mjs tariff holds them, whole millionths of a dollar per million tokens
 // by kind, or null for a model with none. They carry no date and no tax basis: the caller, who knows when
 // they stood and whether tax is on top, adds those.
 //   -> { currency, prices, over: { above, prices } | null } | null
 export function listPrices(model) {
-  const p = MODEL_PRICES[modelFamily(model)] ?? codexPrices(model);
+  const p = MODEL_PRICES[PRICED_CLAUDE.exec(model ?? '')?.[1]] ?? codexPrices(model);
   if (!p) return null;
   const kinds = { input: 'input', cache_read: 'read', cache_write_5m: 'write5m', cache_write_1h: 'write1h', output: 'output' };
   const micros = (at) => Object.fromEntries(Object.entries(kinds).filter(([, k]) => at[k] != null).map(([kind, k]) => [kind, Math.round(at[k] * 1e6)]));
