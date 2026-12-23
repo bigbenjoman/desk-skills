@@ -45,7 +45,7 @@ import { everyTicket } from './queue-store.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
-import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalOf as roundTotal, batchOf } from './token-log.mjs';
+import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalWithPreflights, batchOf } from './token-log.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
@@ -347,7 +347,7 @@ function setSpend(f, { spent, leftOut }) {
 
 // What repo `slug` spent in [since, now]: every round, and every preflight that started no worker, each
 // given to the one batch it ran in. `all` of it, that of no known batch included, and `of(batch)`, each as
-// { spent, leftOut }, token-log.mjs totals whose `usd` includes those preflights' cost, `preflights`.
+// { spent, leftOut }, each a token-log.mjs totalWithPreflights.
 // `leftOut` is what no per accepted ticket figure counts: the ticket has no row in that batch, or joined
 // it after the round or preflight ended.
 export function windowSpend({ slug, batches, since, now, tokenLog }) {
@@ -384,11 +384,7 @@ export function windowSpend({ slug, batches, since, now, tokenLog }) {
     return dated[0] ?? candidates.find((x) => !Number.isFinite(x.created));
   };
   const ran = roundsInWindow(every, { repo: slug, since, until: now + 1 }).map((r) => ({ r, ...place(owner(r), r.ticket, Date.parse(r.at)) }));
-  const sum = (keep) => {
-    const t = roundTotal(ran.filter(keep).map((p) => p.r));
-    const preflights = refused.filter(keep).reduce((n, p) => n + p.usd, 0);
-    return { ...t, usd: t.usd + preflights, preflights };
-  };
+  const sum = (keep) => totalWithPreflights(ran.filter(keep).map((p) => p.r), refused.filter(keep));
   const spendOf = (mine) => ({ spent: sum(mine), leftOut: sum((p) => mine(p) && p.left) });
   return { all: spendOf(() => true), of: (b) => spendOf((p) => p.b === b) };
 }
@@ -739,8 +735,8 @@ function hostLines(spawns, { rights, now }) {
 
 // The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
 // days: what desk recorded as each worker session ended, counted from when the log began, and each
-// session it lacks read from its worker log. The report's own total also has the preflights that started
-// no worker (windowSpend `preflights`), which are no round, so the line says how much they are.
+// session it lacks read from its worker log. Its notional has the preflights that started no worker too
+// (totalWithPreflights), which are no round, so the line says how much they are.
 export function tokenLogLine(t) {
   if (!t.rounds && !t.preflights) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;

@@ -116,13 +116,14 @@ t('AC4 worker-cost counts it unknown too', WC.ticketCost(STATE, { key: 'AIA-219'
 const NOW = Date.now() + 1000;
 // A fixed late morning, for the checks that count or read local days: near a real midnight they differ.
 const FIXED = new Date(2026, 9, 27, 11, 5).getTime();
-const view = TL.tokensView({ rounds, repo: SLUG, days: 7, now: NOW });
+const statesOf = (slug) => (slug === SLUG ? [STATE] : []);
+const view = TL.tokensView({ rounds, repo: SLUG, days: 7, now: NOW, statesOf });
 const out = P0.report({ slug: SLUG, batches: [{ name: 'DS-691', queue: QUEUE, state: STATE }], days: 7, now: NOW, ci: false, root: null, repo: null,
   installed: null, levers: { on: [], unknown: [] }, answered: {}, contract: null, memoryIndex: null, tokenLog: LOG });
 const p0 = out.find((l) => l.trim().startsWith('token log,'))?.trim();
 t('AC2 phase0-report\'s token log line is the Usage tab\'s 7-day total', p0, P0.tokenLogLine(view.total));
-t('AC2 which reads its tokens, notional and rounds', p0,
-  'token log, rounds recorded in the window: 4,774,000 tokens (4,100,000 cache read · 370,000 cache write · 215,000 input · 89,000 output) · $12.90 notional, over 4 round(s), 1 with no result line not counted');
+t('AC2 which reads its tokens, notional and rounds, X-1\'s refused preflight in the notional and named', p0,
+  'token log, rounds recorded in the window: 4,774,000 tokens (4,100,000 cache read · 370,000 cache write · 215,000 input · 89,000 output) · $13.00 notional ($0.10 of it preflights that started no worker), over 4 round(s), 1 with no result line not counted');
 const spent = out.find((l) => l.trim().startsWith('spent in the window:'))?.trim();
 t('AC2 and agrees with what phase0-report reads from the logs themselves',
   spent?.startsWith(`spent in the window: ${(view.total.total - view.total.tokens.output).toLocaleString('en-US')} input tokens · ${view.total.tokens.output.toLocaleString('en-US')} output tokens · $${view.total.usd.toFixed(2)} API-equivalent`), true);
@@ -146,7 +147,6 @@ writeFileSync(join(STATE, 'logs', 'DS-702.log.round1.gz'), 'not gzip');
 writeFileSync(QUEUE, JSON.stringify({ ...JSON.parse(readFileSync(QUEUE, 'utf8')), tickets: { ...JSON.parse(readFileSync(QUEUE, 'utf8')).tickets,
   'DS-700': { key: 'DS-700', state: 'running', added_at: ADDED }, 'DS-701': { key: 'DS-701', state: 'failed', added_at: ADDED },
   'DS-703': { key: 'DS-703', state: 'running', added_at: ADDED } } }));
-const statesOf = (slug) => (slug === SLUG ? [STATE] : []);
 const NOW2 = Date.now() + 1000;
 const filled = TL.tokensView({ rounds: TL.readTokenLog(), repo: SLUG, days: 7, now: NOW2, statesOf });
 const out2 = P0.report({ slug: SLUG, batches: [{ name: 'DS-691', queue: QUEUE, state: STATE }], days: 7, now: NOW2, ci: false, root: null, repo: null,

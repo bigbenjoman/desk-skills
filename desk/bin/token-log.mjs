@@ -104,8 +104,9 @@ export function readTokenLog(path = tokenLogPath()) {
 }
 
 // What one worker log was read as, kept while its size and time stay the same: `session`, the session
-// it ran (its last start's desk_spawn line, else its last result event's, else null), and `line`, its
-// round once read for `repo` (null for only preflights).
+// it ran (its last start's desk_spawn line, else its last result event's, else null), `line`, its
+// round once read for `repo` (null for only preflights), and `refused`, the cost of one holding only
+// preflights once read for it (null for any other).
 const readLogs = new Map();
 function logRead(path, st) {
   const seen = readLogs.get(path);
@@ -160,9 +161,12 @@ export function unrecorded(rounds, { repo, states = [], since = -Infinity, until
       const read = logRead(path, st);
       const { session } = read;
       if (!session && onPreflights) {
-        let text = null;
-        try { text = readLogFile(path); } catch { /* unreadable: no cost to give */ }
-        if (text != null && preflightOnly(text)) onPreflights({ ticket: m[1], at: st.mtimeMs, usd: preflightUsage(text).cost });
+        if (read.refused === undefined) {
+          let text = null;
+          try { text = readLogFile(path); } catch { /* unreadable: no cost to give */ }
+          read.refused = text != null && preflightOnly(text) ? preflightUsage(text).cost : null;
+        }
+        if (read.refused != null) onPreflights({ ticket: m[1], at: st.mtimeMs, usd: read.refused });
       }
       const key = sessionKey({ repo, ticket: m[1], session });
       const got = have.get(key);
@@ -212,6 +216,14 @@ export function totalOf(rounds) {
   }
   out.total = tokenSum(out.tokens);
   return out;
+}
+
+// The rounds' total with the cost of the logs holding only preflights (unrecorded `onPreflights`) in its
+// `usd`, and apart as `preflights`: no worker ran in them, so they are no round.
+export function totalWithPreflights(rounds, refused) {
+  const t = totalOf(rounds);
+  const preflights = refused.reduce((n, p) => n + p.usd, 0);
+  return { ...t, usd: t.usd + preflights, preflights };
 }
 
 // The rounds of one repo (every repo with none) recorded in [since, until) (epoch ms).
@@ -277,18 +289,20 @@ export function topTickets(rounds, { limit = 10 } = {}) {
 // What Usage & costs draws for the `days` 24-hour days to `now`, the window phase0-report --days
 // reads, for one repo or every one: the window's total, its tokens by local day (which add up to the
 // total), its top tickets, and `empty` while it has no round at all. `statesOf(slug)` gives a repo's
-// batch state folders, whose worker logs fill in the rounds the token log lacks (unrecorded); with
+// batch state folders, whose worker logs fill in the rounds the token log lacks (unrecorded) and, in the
+// window's total, the preflights that started no worker; with
 // none, the token log alone. With no `repo`, the logs read are those of every repo the token log
 // names and of `repos`, so a repo it has no line for is counted too.
 export function tokensView({ rounds = readTokenLog(), repo = null, days = 14, now = Date.now(), statesOf = null, repos = [] } = {}) {
   const since = now - days * DAY_MS;
   const until = now + 1;
   const slugs = repo ? [repo] : [...new Set([...rounds.map((r) => r.repo), ...repos])];
-  const all = statesOf ? withUnrecorded(rounds, { repos: slugs, statesOf, since, until }) : rounds;
+  const refused = [];
+  const all = statesOf ? withUnrecorded(rounds, { repos: slugs, statesOf, since, until, onPreflights: (p) => refused.push(p) }) : rounds;
   const shown = inWindow(all, { repo, since, until });
   return {
     empty: all.length === 0, repo, days, since: new Date(since).toISOString(), until: new Date(now).toISOString(),
-    total: totalOf(shown), by_day: byDay(shown, { since, now }), top: topTickets(shown),
+    total: totalWithPreflights(shown, refused), by_day: byDay(shown, { since, now }), top: topTickets(shown),
   };
 }
 
