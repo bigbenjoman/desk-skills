@@ -204,7 +204,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, { key }, { kind: 'fix', path: 'base_fix', configured: model, drawn: model, on: !DRY });
-  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  // On the repo's Go subscription, at its limit by the pass's own check: no try is spent, and it waits for
+  // the reset. One that filled since is refused at the preflight, or as its worker starts (pass/batch-base.mjs).
   if (goWaitWhy(ctx, pick)) { launch.end('usage_limit', { preflight: null, pick }); unstart(); return; }
   const pre = preflight(ctx, key, wt, workerEnv);
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
@@ -289,18 +290,22 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (signedOutWhy) return fail(signedOutWhy);
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
+  // Where new work starts on a Claude login instead, a Go try's wait would hold the base worktree, and every
+  // spawn the base sync holds, until the Go subscription's next reset, or a person mends its key. The try
+  // ends now, spending none (usage_moved), as the base sync ends one paused on a login new work has moved
+  // off (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
   const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy && go && ctx.REPO_LOGIN) {
+    endUnspent(`${ended}, but its resume was refused on ${go.label} (${endpointWhy}), which new work has moved off, so it ends`);
+    return undefined;
+  }
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit. A Claude try, on the login a new base try starts on (one on any other
   // ended above), stays running, paused, and the batch holds, as a ticket's does (preflightHitLimit). A
-  // Go try waits for its own subscription, while new work has no Claude login to start on (REPO_LOGIN null).
-  //
-  // Where new work starts on a Claude login instead, waiting would hold the base worktree, and every
-  // spawn the base sync holds, until the Go subscription's next reset. The try ends now, spending none
-  // (usage_moved), as the base sync ends one paused on a login new work has moved off
-  // (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
+  // Go try, filled since the check above, waits for its own subscription while new work has no Claude login
+  // to start on (REPO_LOGIN null), and otherwise ends, as above.
   if (pre.limit) {
     if (!go) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
     if (!ctx.REPO_LOGIN) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }

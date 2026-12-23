@@ -325,6 +325,18 @@ for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['
     j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
   t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
 }
+// The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
+// key file, so the start is refused with no call to OpenCode.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: join(state, 'none.key'), model: 'opencode-go/kimi-k3.1-pro', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: go.model, go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`a Go try its endpoint refuses, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with no preflight`,
+    j([rec.ended.map((e) => [/its resume was refused on #1 Go Plus \(.+\), which new work has moved off/.test(e[0]), e[2]]), rec.waits.length, rec.calls.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 0]));
+}
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.
 {

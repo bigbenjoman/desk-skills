@@ -430,6 +430,21 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
     const rvOwn = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
     t(`DS-1127 AC6 a ${kind} try on the repo's own login waits for its limit`, j([types(rvOwn).includes('end-try'), state(rvOwn).baseFixLive, lines(rvOwn).some((l) => l.includes(', and no other login takes new work'))]), '[false,true,true]');
   }
+  // A try whose start its Go subscription refused after the pass recorded it running: no worker ran, so it
+  // ends spending none, on the first pass that reads it, however new its log is. Any other refusal counts.
+  const pre = '[preflight] BASE-feat-x cost=0\n';
+  const refusedStart = (why) => { const text = `${pre}${JSON.stringify({ type: 'desk_launch' })}\nworker-endpoint: refusing to start BASE-feat-x on opencode-go/kimi-k3.1-pro: ${why}\n`; return { raw: Buffer.from(text), text, bytes: text.length }; };
+  for (const kind of [null, 'review', 'checks']) {
+    const goTry = { ...running, log_bytes: pre.length, tries: [{ ...(kind ? { kind, pr: 300 } : {}), try: 1, head: HEAD, source: SRC }] };
+    const endOf = (why, recent) => {
+      const as = sync(snap({ base_fix: goTry }), { 'fix-log': { ...refusedStart(why), recent }, 'end-try': { ...goTry, tries: [{ ...goTry.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null } });
+      return [as.find((a) => a.type === 'end-try')?.extra ?? null, state(as).baseFixLive];
+    };
+    for (const why of ['usage_limit_reached: #4 Go is at its 7-day limit', 'key_unusable: #4 Go: the key is not valid']) {
+      t(`a ${kind ?? 'merge'} try refused its start by Go (${why.split(':')[0]}) spends none`, j([endOf(why, true), endOf(why, false)]), j([[{ usage_moved: true }, false], [{ usage_moved: true }, false]]));
+    }
+    t(`a ${kind ?? 'merge'} try refused its start for any other reason is spent`, j(endOf('its config folder is gone', false)), j([{}, false]));
+  }
   // Once its limit has lifted it resumes its own session, wherever new work starts.
   const upMoved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true });
   t('one whose limit lifted resumes rather than ending', j([types(upMoved).includes('end-try'), !!state(upMoved).baseFixResume]), '[false,true]');
