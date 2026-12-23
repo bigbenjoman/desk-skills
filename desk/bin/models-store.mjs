@@ -29,8 +29,8 @@
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cacheScenarios, isUtcTime as time } from './costs.mjs';
 import * as E from './desk-env.mjs';
@@ -43,6 +43,7 @@ import {
   readSubscriptions,
   subscriptionPools,
 } from './logins.mjs';
+import { OWNER, POINTER } from './models-owner.mjs';
 import { same } from './queue-store.mjs';
 import { modelsDir } from './usage-files.mjs';
 import { usageLogPath } from './usage-ledger.mjs';
@@ -50,7 +51,6 @@ import { listPrices } from './worker-cost.mjs';
 
 // ---- the schema --------------------------------------------------------------------------------------
 const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_licensed', 'unreadable', 'unresolved'];
-const OWNER = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
@@ -200,7 +200,7 @@ function poolProblems(entitlements, subs, was, say) {
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const iso = (now) => new Date(now).toISOString();
 const PRIVATE = { mode: 0o600, sync: true };
-const REVISIONS = { sub: 'revisions', pointer: 'current.json' };
+const REVISIONS = { sub: 'revisions', pointer: POINTER };
 const SIDECARS = { sub: 'crosswalk', pointer: 'crosswalk.json' };
 
 function checkedDir(owner, usage) {
@@ -247,28 +247,6 @@ function revisionNow(dir, owner) {
   if (got.body?.v !== 1 || !Array.isArray(got.body.retired) || !isObject(got.body.accounts)) return { state: 'unreadable', why: `${got.pin.file} is no revision` };
   const problems = snapshotProblems(got.body.snapshot, owner);
   return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
-}
-
-// The owner this computer's reads are for: the one named on the only line of <config root>/models-owner,
-// else the one owner with a revision here. `owner_unset` where that file names none, or where two have one.
-//   -> { owner, state: 'named' | 'only' | 'absent' | 'owner_unset' }, owner null for the last two
-export function sessionOwner({ usage } = {}) {
-  const unset = { owner: null, state: 'owner_unset' };
-  try {
-    const named = readFileSync(join(E.deskConfigRoot(), 'models-owner'), 'utf8').trim();
-    return OWNER.test(named) ? { owner: named, state: 'named' } : unset;
-  } catch (e) { if (e.code !== 'ENOENT') return unset; }
-  let owners = [];
-  const root = dirname(modelsDir('any', usage));
-  try { owners = readdirSync(root).filter((o) => OWNER.test(o) && existsSync(join(root, o, REVISIONS.pointer))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
-  return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
-}
-// The number of `owner`'s revision in force, from its pointer alone, or null: enough to say it changed.
-export function revisionOf(owner, { usage } = {}) {
-  try {
-    const pin = JSON.parse(readFileSync(join(checkedDir(owner, usage), REVISIONS.pointer), 'utf8'));
-    return pin?.owner === owner && Number.isSafeInteger(pin.rev) ? pin.rev : null;
-  } catch { return null; }
 }
 
 // What keeps `snapshot` from being `owner`'s next revision: its own problems, else those it has beside the

@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
@@ -89,7 +89,7 @@ const names = (r) => r.items.map((i) => i.release);
 
 const empty = await read('/api/models');
 t('with no snapshot the catalogue is empty and says so', [empty.state, empty.rev, empty.stale, empty.items, empty.next], ['absent', null, true, [], null]);
-const { subs } = { subs: (await import('../desk/bin/logins.mjs')).readSubscriptions(join(CONFIG, 'subscriptions.md')) };
+const subs = (await import('../desk/bin/logins.mjs')).readSubscriptions(join(CONFIG, 'subscriptions.md'));
 t('the made-up snapshots are sound', [publish('acme', snapshot, { subs, now }), publish('employer', other, { subs, now })], [{ rev: 1, problems: [] }, { rev: 1, problems: [] }]);
 const unset = await read('/api/models');
 t('with two owners and none named, neither is read', [unset.state, unset.items], ['owner_unset', []]);

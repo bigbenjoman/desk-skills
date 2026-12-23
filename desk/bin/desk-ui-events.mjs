@@ -31,6 +31,7 @@ import * as E from './desk-env.mjs';
 import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
+import { revisionOf, sessionOwner } from './models-owner.mjs';
 import { watch } from 'node:fs';
 import {
   join,
@@ -90,10 +91,9 @@ export async function buildModel(now, memory = null) {
   // it from that read (codex-worker.mjs readWorkersFresh). One that fails leaves the build to read it,
   // and to say why it could not where it reads it.
   try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
-  const M = await import('./models-store.mjs');
-  return newBuild(() => readAll(Q, H, M, now, memory));
+  return newBuild(() => readAll(Q, H, now, memory));
 }
-function readAll(Q, H, M, now, memory) {
+function readAll(Q, H, now, memory) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -111,8 +111,8 @@ function readAll(Q, H, M, now, memory) {
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
   try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
-  const { owner } = M.sessionOwner();
-  body.models = { v: 1, rev: owner && M.revisionOf(owner), scope: owner };
+  const { owner } = sessionOwner();
+  body.models = { v: 1, rev: owner && revisionOf(owner), scope: owner };
   const slugs = repos.map((r) => r.slug).filter(Boolean);
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
   return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };

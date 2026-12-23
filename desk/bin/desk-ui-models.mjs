@@ -26,7 +26,8 @@
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
 import { createHash } from 'node:crypto';
-import { readCrosswalk, readModels, sessionOwner } from './models-store.mjs';
+import { sessionOwner } from './models-owner.mjs';
+import { readCrosswalk, readModels } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
 
 const V = 1;
