@@ -16,7 +16,6 @@
 // row's plan the newest report's plan table names sets the monthly limit. DESK_OPENCODE_USAGE_URL
 // names another endpoint (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
 import { realpathSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { benchGoKeyFile, readSubs, subscriptionsPath } from './desk-env.mjs';
@@ -150,13 +149,6 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.
   return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
 }
 
-// Synchronous callers use the same live usage endpoint, with the key read by this child.
-export function readGoCheck(keyFile, { timeout = 20000 } = {}) {
-  const run = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'check', keyFile], { encoding: 'utf8', timeout });
-  try { if (run.status === 0) return JSON.parse(run.stdout); } catch { /* no readable check */ }
-  return { state: 'error', why: 'OpenCode usage could not be checked' };
-}
-
 // A key check's monthly window, as bench-quota.mjs readGoMeter takes it.  -> { monthly, resetsAt } | { why }
 export function meterOf(c) {
   if (c.state !== 'accepted') return { why: c.why };
@@ -187,14 +179,14 @@ export function goFullWindow(reading, now = Date.now()) {
 // (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
 // (`resetsAt`, epoch seconds, or null) and which it is (`window`), and `claude` the reading it judged, in
 // a Claude reading's shape. A key that could not be checked stops nothing.
-//   -> { sub, why, kind, resetsAt, window, claude }
+//   -> { sub, check, why, kind, resetsAt, window, claude }
 export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now() } = {}) {
   const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
   if (!sub.model) return { sub, why: null, kind: null };
   const c = await check(sub);
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
   const { why, ...standing } = goStanding(reading, now);
-  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
+  return { sub, check: c, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
 }
 // How a Go reading stands at a start: why none may start on it now (goStartWhy), the window at its limit
 // with its reset (epoch seconds), each null with none, and `claude`, the reading in a Claude reading's
@@ -230,9 +222,8 @@ export function goReadingsText(rows, now = Date.now()) {
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain && ['meter', 'check'].includes(process.argv[2]) && process.argv[3]) {
-  const check = await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] });
-  console.log(JSON.stringify(process.argv[2] === 'meter' ? meterOf(check) : check));
+if (isMain && process.argv[2] === 'meter' && process.argv[3]) {
+  console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] }))));
 } else if (isMain) {
   if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); }
   const subs = goSubscriptions();

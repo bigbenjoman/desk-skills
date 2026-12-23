@@ -1,23 +1,29 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
+import { signInCommand } from '../desk/bin/logins.mjs';
+import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  freshPick,
+  goResumeHitLimit,
+  limitPreflight,
   noLogin,
   preflight,
   preflightHitLimit,
   repoLogin,
-  limitPreflight,
   reviewOf,
   reviewPick,
   reviewVars,
-  freshPick,
   startPick,
   subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
-import { signInCommand } from '../desk/bin/logins.mjs';
-import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
-import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
+import {
+  limitModel,
+  limitName,
+  usageLimit,
+} from '../desk/bin/usage-limit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -232,8 +238,12 @@ const reviewCtx = (limited) => {
   const goHeld = (c) => { const { reading_age_s: age, ...rest } = holdUsage(c.subscriptionHold); return j([rest, age < 60]); };
   t('DS-1829 AC1 the record names the window filled mid-pass, from the check that found it full, not the start gate\'s',
     goHeld(late.ctx), j([{ login: 'plus', vendor: 'go', window: 'five_hour', pct: 100, resets_at: new Date(monthReset * 1000).toISOString() }, true]));
-  const room = goCtx({});
-  room.ctx.goStanding = () => ({ why: null, window: null, resetsAt: null, claude: goRead(0.98, 0.4, Date.now() - 2000) });
+  const check = { state: "accepted", usage: { seven_day: { used: 40 } } };
+  const room = goCtx({ check });
+  room.ctx.goStanding = (go, carried) => {
+    t("DS-1855 AC1 the start receives the gate check", carried, check);
+    return { why: null, window: null, resetsAt: null, claude: goRead(0.98, 0.4, Date.now() - 2000) };
+  };
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
   t('DS-1829 with room there is no hold to record', room.ctx.subscriptionHold ?? null, null);
@@ -361,6 +371,31 @@ const reviewCtx = (limited) => {
   const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...spare, seq: 1 }], go: [] };
   const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, { subs });
   t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
+}
+
+{
+  const { ctx } = fakeCtx({}, { logPreflight: () => {}, sayWait: () => {} });
+  const go = { label: '#4 Go' };
+  preflightHitLimit(ctx, { key: 'DS-1855' }, {}, repo, null, go, 'seven-day limit');
+  t('DS-1855 a base try Go refused names Go', ctx.loginHeld.includes('#4 Go'), true);
+  t('DS-1855 a Go refusal does not stop Claude work', !!ctx.usageStop, false);
+  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHold?.vendor, 'go');
+}
+// A Go resume refused at its limit, then a ticket whose Claude login is signed out: the sign-out is still
+// said to the person, and only the resume is among the tickets the hold refused.
+{
+  const p = passCtx({ env: {}, state: '/nowhere', writer: () => ({}), run: () => null, flushLines: () => [] });
+  const waits = [];
+  const { ctx, stalls } = fakeCtx({ work: signedOutState }, { logPreflight: () => {}, sayWait: (kind, line) => waits.push([kind, line]),
+    loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+  goResumeHitLimit(ctx, { key: 'ABC-6' }, {}, { label: '#4 Go' }, 'seven-day limit');
+  t('DS-1855 a refused Go resume waits, naming Go', j(waits), j([['usage-reset', 'ABC-6: waits for #4 Go, whose preflight was refused at its usage limit (seven-day limit)']]));
+  t('DS-1829 AC1 and its hold is recorded on Go', ctx.subscriptionHold?.vendor, 'go');
+  t('DS-1855 it leaves new work free to start', ctx.noLoginWhy, null);
+  repoLogin(ctx);
+  ctx.loginRefused.push('ABC-7');
+  t('DS-1855 a signed-out Claude login after it is still said to the person', stalls.length, 1);
+  t('DS-1855 and the ticket it stopped is not recorded as held on purpose', j(ctx.loginHeldRec().tickets), j(['ABC-6']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

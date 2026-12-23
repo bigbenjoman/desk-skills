@@ -1858,7 +1858,7 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS, {});
 // A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
-// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+// goPick): its key and windows are checked with OpenCode once a pass (the ledger's windows where that gives none).
 const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
@@ -1935,7 +1935,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
-  goStanding: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit); },
+  goStanding: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, loginReading,
   get health() { return HEALTH; },
   get main() { return MAIN; },
@@ -7736,7 +7736,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10429,7 +10429,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.idleLogin(), priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
