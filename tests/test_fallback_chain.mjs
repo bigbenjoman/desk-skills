@@ -48,6 +48,9 @@ const quiet = { go: () => null, codex: () => undefined, goLimit: () => ({ limit:
 const fresh = { ...EMPTY, skipped: [], updated_at: new Date(NOW - 60_000).toISOString() };
 const on = { on: true, order: ['go', 'codex'], problem: null };
 const brief = (c) => c.vendors.map((v) => [v.vendor, v.label, v.usable, v.why]);
+const goLive = new Map([[join(keys, 'go7.key'), { state: 'accepted', usage: { seven_day: { used: 40, resetsAt: NOW / 1000 + 3600, limited: false } } }]]);
+const liveChain = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: 'old 7-day hold' }] }, now: NOW, read: quiet, goChecks: goLive });
+t('the live Go meter supersedes an old recorded skip', [liveChain.vendors[0].usable, liveChain.vendors[0].why], [true, null]);
 
 // ---- fallbackChain: each vendor of the order with its subscription and whether it can take work
 let c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });

@@ -242,6 +242,7 @@ import {
   isSpineOf,
   notDeskPr,
   ownsSpecsOf,
+  pausedOnLimit,
   runsInCloud,
 } from './pass/shared.mjs';
 import {
@@ -557,9 +558,6 @@ function refuseLeft(t, key, what) {
   throw new Error(`${key} was left in finished batch ${name} (${t.park.question}), so it is not ${what} there: move it (node queue.mjs --batch ${name} transfer ${key} standing) or drop it`);
 }
 
-// Whether ticket `t` is recorded running, paused at a usage limit in a local session (a local worker
-// on a cloud-origin PR included, as the pass reads it: runsInCloud).
-const pausedOnLimit = (t) => t.state === 'running' && !!t.usage_paused && !!t.session_id && !runsInCloud(t);
 // Whether running ticket `t` is paused at a usage limit with no worker left: a session recorded, no live
 // recorded pid, and no process running that session (sessionProcs). A ps that cannot be read is never
 // taken as the worker being gone.

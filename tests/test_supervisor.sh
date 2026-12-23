@@ -1641,6 +1641,14 @@ check "AC10: the agent is booted out" 'grep -q "^bootout gui/[0-9]*/com.desk-ski
 check "AC10: the agent's plist is removed" '[ ! -f "$PL" ]'
 out=$(sup status); rc=$?
 check "status says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
+# Desk's Turn off then Turn on is uninstall then an install naming no interval.
+out=$(sup install --interval 600); out=$(sup uninstall); out=$(sup uninstall); out=$(sup install); rc=$?
+check "DS-1843 AC1: turned off and on, the agent runs at the interval it ran at before, not the default" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>600</integer>"'
+rm -f "$T/state/supervisor.interval"; out=$(sup install); rc=$?
+check "DS-1843: an install naming no interval keeps the installed agent's, with none recorded" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>600</integer>"'
+out=$(sup uninstall); rm -f "$T/state/supervisor.interval"; out=$(sup install); rc=$?
+check "DS-1843 AC2: with no interval recorded, turning it on uses the default" '[ $rc -eq 0 ] && grep -A1 "<key>StartInterval</key>" "$PL" | grep -q "<integer>180</integer>"'
+out=$(sup uninstall); rm -f "$T/state/supervisor.interval"
 
 # ---- #735: the systemd backend, as on Linux and WSL ---------------------------------------------
 # A fake systemctl keeps the timer's state in $T/active and the service's last run in $T/result, and a
@@ -1753,6 +1761,9 @@ out=$(sup uninstall); rc=$?
 check "#735 AC4: uninstall disables the timer and removes the units" '[ $rc -eq 0 ] && grep -qx -- "--user disable --now com.desk-skills.supervisor.acme__widgets.timer com.desk-skills.supervisor.acme__widgets.path" "$T/systemctl.calls" && [ ! -f "$SV" ] && [ ! -f "$TM" ] && [ ! -f "$PU" ] && [ ! -f "$T/active" ]'
 out=$(sup status); rc=$?
 check "#735 AC4: status then says not installed" '[ $rc -eq 1 ] && grep -q "not installed" <<< "$out"'
+out=$(sup install); rc=$?
+check "DS-1843 AC1: on systemd too, turned off and on, the timer runs at the interval it ran at before" '[ $rc -eq 0 ] && grep -qx "OnUnitActiveSec=300s" "$TM"'
+out=$(sup uninstall); rm -f "$T/lstate/supervisor.interval"
 unset XDG_CONFIG_HOME; export DESK_PLATFORM=darwin
 
 # ---- a tick loaded from an older release starts the installed release's driver ----

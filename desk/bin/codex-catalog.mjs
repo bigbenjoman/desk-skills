@@ -4,13 +4,12 @@
 // refused before any call, naming where it was configured and the models the login offers.
 //
 //   node codex-catalog.mjs check     config §3b Codex review's models against its review login's catalog
-//   node codex-catalog.mjs default   the reviews login's catalog default (its first by priority), for /desk-setup
+//   node codex-catalog.mjs default   the first qualified native model in the reviews catalog, for /desk-setup
 //
 // `check` prints one preflight line (spawn-worker.sh): `CODEXCAT ok`, `skipped` where there is nothing to
 // check (the reviews run on claude, no Codex login can take them, or the row cannot be read) or the
-// catalog is unreadable, in which case desk-codex runs every role at the login's own default model; or
-// `FAIL` naming each role's unlisted model, exit 78 (desk-codex itself runs such a role at
-// fallbackModel's model). `default` prints nothing where the catalog is unreadable.
+// `FAIL` when the catalog is unreadable or a role's model is not qualified or not listed, exit 78.
+// `default` prints nothing where the catalog has no qualified native model.
 // Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -76,12 +75,18 @@ async function check() {
   try { cfg = E.codexReview(); } catch (e) { console.log(`  CODEXCAT skipped  (the row could not be read: ${e.message})`); process.exit(2); }
   const pick = await reviewPick(E);
   if (pick.dead) { console.log(`  CODEXCAT skipped  (${pick.dead}, so no Codex model runs)`); return; }
-  if (pick.runner !== 'codex') { console.log(`  CODEXCAT skipped  (the reviews run on ${pick.sub?.tool ?? 'claude'}, so no Codex model runs)`); return; }
+  if (pick.runner !== 'codex') { console.log('  CODEXCAT skipped  (the configured review adapter is unqualified, so the review waits)'); return; }
   // desk-codex waits (exit 76) before its own catalog check, so a waiting login is checked once it runs.
   if (pick.wait) { console.log(`  CODEXCAT skipped  (${pick.wait.why}, so the review waits and no Codex model runs yet)`); return; }
   const cat = readCatalog(pick.env);
-  if (cat.unreadable) { console.log(`  CODEXCAT skipped  (${unreadableLine(cat)}, so the Codex seat runs at the login's own default model)`); return; }
-  const faults = reviewFaults(cat, cfg, ['finder', 'refuter']);
+  if (cat.unreadable) { console.log(`  CODEXCAT FAIL     (${unreadableLine(cat)}; review held)`); process.exit(78); }
+  const { isFixedNativeModel, nativeModel } = await import('./worker-policy.mjs');
+  const roles = ['finder', 'refuter'];
+  const faults = reviewFaults(cat, cfg, roles);
+  for (const role of roles) {
+    const model = cfg[role].model;
+    if (model ? !isFixedNativeModel(model) : !nativeModel(codexHome(pick.env))) faults.push(`${REVIEW_ROW} ${role} model ${model ?? 'default'} cannot be verified`);
+  }
   if (!faults.length) { console.log(`  CODEXCAT ok       (finder ${cfg.finder.model ?? 'default'}, refuter ${cfg.refuter.model ?? 'default'})`); return; }
   for (const f of faults) console.log(`  CODEXCAT FAIL     (${f})`);
   process.exit(78);
@@ -93,7 +98,9 @@ async function printDefault() {
   const { loginEnv } = await import('./logins.mjs');
   const env = pick.dead || pick.runner !== 'codex' ? process.env : pick.wait && pick.sub ? loginEnv(pick.sub, pick.env) : pick.env;
   const cat = readCatalog(env);
-  if (!cat.unreadable) console.log(cat.models[0]);
+  const { isFixedNativeModel } = await import('./worker-policy.mjs');
+  const model = cat.models?.find(isFixedNativeModel);
+  if (model) console.log(model);
 }
 
 if (isMain) {

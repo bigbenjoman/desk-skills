@@ -46,10 +46,14 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   const launch = launchAttempt(STATE, { key }, { kind: 'fresh', path: 'hold_release', configured: baseEnv.AUTOPILOT_MODEL, drawn: baseEnv.AUTOPILOT_MODEL, on: !ctx.dry });
   // On the login new work starts on: refused at the usage limit, it holds the batch as a ticket's start
   // does (limitPreflight), and the audit waits untried, naming the login that holds it.
-  const limited = limitPreflight(ctx, key, first, (vars) => preflight(ctx, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  let checkedEnv;
+  const limited = limitPreflight(ctx, key, first, (vars) => {
+    checkedEnv = { ...baseEnv, ...reviewVars(vars) };
+    return preflight(ctx, key, wt, checkedEnv);
+  });
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);
-  const workerEnv = { ...baseEnv, ...pick.vars };
+  const workerEnv = { ...baseEnv, ...pick.vars, AUTOPILOT_MODEL: checkedEnv?.AUTOPILOT_MODEL };
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) { ended('usage_limit'); return { wait: 'window_tight', why: wait, preflight_usd }; }
