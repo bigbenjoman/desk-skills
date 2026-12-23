@@ -18,7 +18,7 @@
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { fixedExec, FIXED_MODEL, HOLD, nativeModel, routeGuard } from './worker-policy.mjs';
-import { fixedClaude } from './claude-policy.mjs';
+import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -231,7 +231,7 @@ export async function claudeReviewCall({ prompt, cd = null, model = null, effort
     const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
-    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(m));
+    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(claudeModel(m)));
     if (drift) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, limit: false, refused: HOLD };
     const failed = j?.is_error === true;
     return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
