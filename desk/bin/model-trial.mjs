@@ -37,7 +37,7 @@ import * as Q from './bench-quota.mjs';
 import { loadPlans, meanScore, readJoined } from './bench-report.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { readCatalog } from './codex-catalog.mjs';
-import { configuredRepos, goModelWhy, parseConfigFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
+import { configuredRepos, goModelWhy, parseConfigFile, queueFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
 import { grounded, namedSuite } from './diagnose.mjs';
 import { SUITE_LIST, failingSuites } from './failure-class.mjs';
 import { outcomes } from './log-tool-calls.mjs';
@@ -318,8 +318,8 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
   const settings = Q.quotaSettings();
   log(Q.settingsLine(settings));
   const guard = spendGuard({ settings, ledger: Q.ledgerPath(), budget: Number(opts.budget), total: Number(opts.total), log, plans: loadPlans(resolve(opts.plans ?? join(o.out, 'plans.json'))) });
-  // Where a recorded answer can be read: the inputs file, in any checkout, and desk's own triage and review records.
-  const secrets = [root, join(HERE, '..', '..'), worktreesDir(), stateDir(), o.out, ...arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []))].filter(existsSync).flatMap(both);
+  // Where a recorded answer can be read: the inputs file, in any checkout, and desk's own triage, review and queue records.
+  const secrets = [root, join(HERE, '..', '..'), worktreesDir(), stateDir(), dirname(queueFile()), o.out, ...arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []))].filter(existsSync).flatMap(both);
   const out = [];
   for (const { activity, dir: base, tasks } of sets) {
     const report = tasks.map((task) => {
