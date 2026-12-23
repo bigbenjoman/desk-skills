@@ -28,7 +28,9 @@ set -euo pipefail
 # Check the release beside this script before loading settings, probing or resuming.
 export AUTOPILOT_MODEL="${AUTOPILOT_MODEL:-opus}"
 PINNED_MODEL="$(node "$(dirname "${BASH_SOURCE[0]}")/worker-policy.mjs" </dev/null)" || exit 1
-[ -n "$PINNED_MODEL" ] && [ "$PINNED_MODEL" = "${AUTOPILOT_MODEL:-}" ] || exit 1
+[ -n "$PINNED_MODEL" ] || exit 1
+if [ -n "${AUTOPILOT_CODEX_HOME:-}${AUTOPILOT_GO_KEY:-}" ]; then [ "$PINNED_MODEL" = "$AUTOPILOT_MODEL" ] || exit 1; fi
+AUTOPILOT_MODEL="$PINNED_MODEL"
 
 # shellcheck source=desk-env.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/desk-env.sh"

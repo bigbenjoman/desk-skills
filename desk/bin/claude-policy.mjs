@@ -1,17 +1,20 @@
-// Local headless Claude calls use explicit model IDs and keep their existing permissions.
+// Local headless Claude calls name a model family, never a version: the Claude CLI runs the newest
+// model of it, so a new Opus needs no change here. Fable, and any family not listed, is refused.
+// Calls keep their existing permissions.
 // Cloud sessions and arbitrary model overrides are held by worker-policy.mjs.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 
-export const CLAUDE_MODELS = Object.freeze({
-  opus: 'claude-opus-5-5',
-  sonnet: 'claude-sonnet-5-5',
-  haiku: 'claude-haiku-5-5',
-});
-const allowed = new Set(Object.values(CLAUDE_MODELS));
-export const claudeModel = (name = 'opus') => CLAUDE_MODELS[name === 'default' ? 'opus' : name] ?? (allowed.has(name) ? name : null);
+export const CLAUDE_FAMILIES = Object.freeze(['opus', 'sonnet', 'haiku']);
+// The allowed family of a model name: the family itself, or any version of it (`claude-opus-5-6`,
+// `claude-opus-5-6[1m]`, `claude-haiku-4-5-20251001`). Null for Fable and for anything else.
+const VERSION = new RegExp(`^claude-(${CLAUDE_FAMILIES.join('|')})-[0-9]+(?:-[0-9]+)*(?:\\[1m\\])?$`);
+export const claudeModel = (name = 'opus') => (name === 'default' ? 'opus' : CLAUDE_FAMILIES.includes(name) ? name : VERSION.exec(name ?? '')?.[1] ?? null);
+// What Fable's own setting points at: no model has the name, so nothing the name reaches can run on Fable.
+// A subagent that asks for Fable runs on the call's own model, which CLAUDE_CODE_SUBAGENT_MODEL sets.
+const NO_MODEL = 'desk-refuses-fable';
 const competing = /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$)/;
 const settingsOf = (arg) => arg.trim().startsWith('{') ? JSON.parse(arg) : JSON.parse(readFileSync(arg, 'utf8'));
 
@@ -43,7 +46,7 @@ function canResume(session, env) {
       if (event.type !== 'assistant') continue;
       const model = event.message?.model;
       if (model === '<synthetic>') continue;
-      if (!allowed.has(model)) return false;
+      if (!claudeModel(model)) return false;
       seen = true;
     }
     return seen;
@@ -52,7 +55,7 @@ function canResume(session, env) {
 
 export function fixedClaude(args, env = process.env) {
   const out = [];
-  let model = CLAUDE_MODELS.opus;
+  let model = 'opus';
   let settings = {};
   let seenModel = false;
   let seenSettings = false;
@@ -94,19 +97,14 @@ export function fixedClaude(args, env = process.env) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings) || settings.fallbackModel || settings.fallbackModels || settings.modelOverrides) reject();
   const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !competing.test(name)));
   const aliases = {
-    ANTHROPIC_DEFAULT_MODEL: model,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: CLAUDE_MODELS.opus,
-    ANTHROPIC_DEFAULT_SONNET_MODEL: CLAUDE_MODELS.sonnet,
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: CLAUDE_MODELS.haiku,
-    ANTHROPIC_DEFAULT_FABLE_MODEL: CLAUDE_MODELS.opus,
-    ANTHROPIC_SMALL_FAST_MODEL: CLAUDE_MODELS.haiku,
+    ANTHROPIC_DEFAULT_FABLE_MODEL: NO_MODEL,
     CLAUDE_CODE_SUBAGENT_MODEL: model,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_COMPACT: '1',
   };
   const settingsEnv = Object.fromEntries(Object.entries(settings.env ?? {}).filter(([name]) => !competing.test(name) && !['CLAUDE_CONFIG_DIR', 'HOME'].includes(name)));
   const configured = settings.availableModels;
-  const models = configured ? [...allowed].filter((m) => configured.some((name) => claudeModel(name) === m)) : [...allowed];
+  const models = CLAUDE_FAMILIES.filter((m) => !configured || configured.some((name) => claudeModel(name) === m));
   if (!models.includes(model)) reject();
   const config = { ...settings, model, availableModels: models, fastMode: false, env: { ...settingsEnv, ...aliases } };
   // Set the model before the command's prompt delimiter and fully exclude custom settings and MCP.
@@ -139,8 +137,8 @@ function main() {
       ...(event.type === 'assistant' ? [event.message?.model] : []),
       ...(event.type === 'result' ? Object.keys(event.modelUsage ?? {}) : []),
     ];
-    const wrongInit = event.type === 'system' && event.subtype === 'init' && event.model !== call.model;
-    if (wrongInit || names.some((m) => m && m !== '<synthetic>' && !call.models.includes(m))) {
+    const wrongInit = event.type === 'system' && event.subtype === 'init' && claudeModel(event.model) !== call.model;
+    if (wrongInit || names.some((m) => m && m !== '<synthetic>' && !call.models.includes(claudeModel(m)))) {
       violation = true;
       child.kill('SIGKILL');
     }
