@@ -7,6 +7,7 @@ import {
   landedOf,
   mergeMethodOf,
 } from '../merge-landed.mjs';
+import { launchAttempt } from '../model-router-evidence.mjs';
 import {
   limitPreflight,
   preflight,
@@ -41,27 +42,35 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   mkdirSync(join(STATE, 'briefings'), { recursive: true });
   const briefPath = join(STATE, 'briefings', `${key}.md`);
   writeFileSync(briefPath, brief);
+  // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
+  const launch = launchAttempt(STATE, { key }, { kind: 'fresh', path: 'hold_release', configured: baseEnv.AUTOPILOT_MODEL, drawn: baseEnv.AUTOPILOT_MODEL, on: !ctx.dry });
   // On the login new work starts on: refused at the usage limit, it holds the batch as a ticket's start
   // does (limitPreflight), and the audit waits untried, naming the login that holds it.
-  const limited = limitPreflight(ctx, key, first, (vars) => preflight(ctx, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  let checkedEnv;
+  const limited = limitPreflight(ctx, key, first, (vars) => {
+    checkedEnv = { ...baseEnv, ...reviewVars(vars) };
+    return preflight(ctx, key, wt, checkedEnv);
+  });
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);
-  const workerEnv = { ...baseEnv, ...pick.vars };
+  const workerEnv = { ...baseEnv, ...pick.vars, AUTOPILOT_MODEL: checkedEnv?.AUTOPILOT_MODEL };
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
-  if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
-  if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }
-  if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
+  if (wait) { ended('usage_limit'); return { wait: 'window_tight', why: wait, preflight_usd }; }
+  if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }
+  if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = ctx.memHeld(key);
-  if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
+  if (memWhy) { ended('memory_held'); logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
   const sid = E.uuid();
   const port = await ctx.freePort(null, key);
   E.rotateRound(key);
   logPreflight(key, pre.cost);
   const spawned = shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: task },
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: task, AUTOPILOT_ATTEMPT: launch.attempt },
   });
   const refused = ctx.spawnRefusal(spawned.out);
+  ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) return { error: refused, preflight_usd };
   ctx.leaseToWorker(key, port, spawned.out);
   // It takes a slot, as a ticket worker does, so a promotion check try later this pass counts it.

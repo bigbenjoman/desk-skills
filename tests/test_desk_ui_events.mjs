@@ -197,6 +197,21 @@ t('AC4 and never twice within 250 ms', gaps.every((g) => g >= 250), true);
 t('AC4 the last write is in the model', feed.snapshot().tickets.acme__widgets.find((x) => x.key === 'WID-2')?.stage, '4/9');
 t('a running ticket\'s new stage reaches the window as its row', view(w.events).tickets.acme__widgets['WID-2']?.stage, '4/9');
 
+// ---- a worker pausing at a usage limit keeps its slot: the paused count moves and the running count does not
+const pauseFrom = w.events.length;
+const ranBefore = view(w.events).home.machine?.running;
+const BURST_END = [{ key: 'WID-2', state: 'running', stage: '4/9' }, { key: 'WID-3', state: 'queued', n: 19 }];
+writeQueue('acme__widgets', [{ ...WID[1], session_id: 's-1', usage_paused: { type: 'five_hour', resets_at: Math.floor(Date.now() / 1000) + 3600 } }, ...BURST_END]);
+await waitFor(() => w.events.slice(pauseFrom).some((e) => e.event === 'home'), 5000);
+t('a worker pausing at a usage limit reaches the window as the machine\'s paused count, with its running count unchanged',
+  [view(w.events).home.machine?.paused, view(w.events).home.machine?.running], [1, ranBefore]);
+await settled();
+const resumeFrom = w.events.length;
+writeQueue('acme__widgets', [WID[1], ...BURST_END]);
+await waitFor(() => w.events.slice(resumeFrom).some((e) => e.event === 'home'), 5000);
+t('and its resuming reaches the window too', view(w.events).home.machine?.paused, 0);
+await settled();
+
 // ---- AC8: a heartbeat ageing past LIVE_MS is sent on the next clock tick, with no write
 const beat = beatFile(stateOf('acme__widgets'), queueOf('acme__widgets'));
 mkdirSync(dirname(beat), { recursive: true });
@@ -363,6 +378,47 @@ clockAt = 3000 + REREAD_MS;
 const agedWire = await rereads.current({ fresh: true });
 t('an unchanged listing keeps its at only while it is under REREAD_MS old, so a reader is sent it whole again', [youngWire.wire.at, agedWire.wire.at], [3000, 3000 + REREAD_MS]);
 rereads.stop();
+// A rebuild a write in another repo scheduled, while the feed was never idle for the tick to see it, still
+// invalidates every pane when it carries liveness or a check-in the held model did not, before its events.
+let liveNow = true, checkinNow = 'c1';
+const heard = [];
+const clocked = makeFeed({ build: async (at) => ({ ...empty, at, batches: [{ slug: 'y', stateDir: '/y', queuePath: '/y/q.json', live: liveNow }, { slug: 'z', stateDir: '/z', queuePath: '/z/q.json', live: true }], checkin: { id: checkinNow, of: () => checkinNow } }),
+  stale: () => false, roots: () => [], tickMs: 60_000, debounceMs: 0, onChange: (repo) => heard.push(repo) });
+await clocked.current();
+await clocked.current({ fresh: true });
+const unmoved = heard.length;
+liveNow = false;
+await clocked.current({ fresh: true });
+const afterLive = [...heard];
+checkinNow = 'c2';
+await clocked.current({ fresh: true });
+t('DS-1726 a rebuild carrying moved liveness invalidates only that batch\'s repo, a passed check-in every repo, an unchanged one nothing', [unmoved, heard], [0, ['y', null]]);
+t('DS-1726 the liveness invalidation was heard on the rebuild itself, for its own repo alone', afterLive, ['y']);
+clocked.stop();
+// The same on the tick: a stale answer naming repos invalidates those, any other truthy one every repo.
+const { clockMoved, livenessMoved } = await import(join(BINDIR, 'desk-ui-events.mjs'));
+const was = { batches: [{ slug: 'x', stateDir: '/x', queuePath: '/x/q.json', live: false }, { slug: 'y', stateDir: '/y', queuePath: '/y/q.json', live: true }], checkin: { id: 'c1' } };
+t('DS-1726 clockMoved names the repo of each batch whose liveness moved, every repo for a check-in or a batch with no slug',
+  [clockMoved(null, was), clockMoved(was, was), clockMoved(was, { ...was, batches: [{ ...was.batches[0], live: true }, was.batches[1]] }),
+    clockMoved(was, { ...was, checkin: { id: 'c2' } }), clockMoved({ batches: [{ stateDir: '/x', queuePath: '/x/q.json', live: false }] }, { batches: [{ stateDir: '/x', queuePath: '/x/q.json', live: true }] })],
+  [[], [], ['x'], [null], [null]]);
+t('DS-1726 livenessMoved answers false while no batch nor check-in moved', livenessMoved({ batches: [], checkin: { id: 'c', of: () => 'c' } }, Date.now()), false);
+const tickHeard = [];
+let staleAnswer = false;
+const ticked = makeFeed({ build: async (at) => ({ ...empty, at }), stale: () => staleAnswer, roots: () => [], tickMs: 60_000, debounceMs: 0, onChange: (repo) => tickHeard.push(repo) });
+await ticked.current();
+ticked.tick();
+const unstale = tickHeard.length;
+staleAnswer = ['x'];
+ticked.tick();
+staleAnswer = false;
+const tickRepo = [...tickHeard];
+await ticked.current();
+staleAnswer = true;
+ticked.tick();
+staleAnswer = false;
+t('DS-1726 the tick invalidates the repos a stale answer names, every repo for a bare true, nothing for false', [unstale, tickRepo, tickHeard], [0, ['x'], ['x', null]]);
+ticked.stop();
 // A rebuild that takes longer than the debounce leaves the feed as long at rest after it as it took, so a
 // change written while it ran waits for that, and the rebuilds a stream of writes schedules never run back to back.
 const spans = [];
@@ -521,6 +577,12 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const control = spawned.length;
   // A Codex login's sessions folder (codex-usage.mjs rolloutLogs) or a batch's logs (usage-pace.mjs newestReading).
   const sessionsOf = (dirs) => dirs.filter((d) => ['sessions', 'logs'].includes(d.split(sep).pop()));
+  // Home's build above listed the same logs folders through usageOf, and log-listings.mjs keeps an
+  // unchanged folder's listing for the life of the process: add and remove a name in each, so its stamp
+  // moves and the next read lists it again.
+  const logDirs = [...new Set(sessionsOf(listed))];
+  const touchLogDirs = () => { for (const d of logDirs) { const f = join(d, '.desk-test-touch'); writeFileSync(f, ''); fs.unlinkSync(f); } };
+  touchLogDirs();
   listed.length = 0;
   Q.usageViewJson(Q.loadRepos(Date.now()), { now: Date.now() });
   const usageControl = sessionsOf(listed).length;  // The install view's checkout: the clean clone (<DESK_HOME>/src), its origin/main one commit past the
@@ -548,6 +610,8 @@ pause(1500); for (;;) { fs.writeFileSync(process.argv[1], process.argv[2]); paus
   const [repos, queue, none, ticket, queued, noTicket, install] = await Promise.all(['/api/repos', '/api/repos/acme__widgets', '/api/repos/acme__nobody',
     '/api/repos/acme__widgets/tickets/WID-1', '/api/repos/acme__widgets/tickets/WID-3', '/api/repos/acme__widgets/tickets/WID-99', '/api/settings/install']
     .map((p) => callPort(VIEW_PORT, 'GET', p, { headers: heads })));
+  // Empty this thread's folder memo too, so a subscriptions read moved back onto it would list here.
+  touchLogDirs();
   listed.length = 0;
   const subscriptions = await callPort(VIEW_PORT, 'GET', '/api/settings/subscriptions', { headers: heads });
   const walked = sessionsOf(listed);

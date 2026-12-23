@@ -362,7 +362,9 @@ same way where the base changed a §4 Stale-check paths glob since its merge bas
 it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
 (default 3) times per PR per UTC day across every path that updates a branch (once more that day for
 a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; a
-capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it), skips a `DIRTY` PR,
+capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it; one that
+holds the turn at one head for `MERGE_DRIVER_HEAD_TURN_SECS` (default 1800) without merging is logged
+`HELD as blocking` and passed over until it gets a new head or no other PR takes the turn), skips a `DIRTY` PR,
 holds a green one that fails §4 Merged-tree check once merged into the base's head (run last before
 the merge, in a throwaway checkout; recorded on the ticket as `tree_check`, which the pass sends to a
 conflict fix worker under the same §3 conflict rows as a `DIRTY` PR, not to the person; an epic PR's
@@ -470,7 +472,10 @@ forever) and **no preview build starts without its team's preview-build lease** 
   for an older head still holds at the current one when every commit since is a clean merge of the
   base, and the ticket records it as carried from that commit. Otherwise a draft with no verdict
   readable at its head goes to a review worker, two review tries at each head and never one of the
-  fix tries (`fix-tries.mjs` `reviewTry`), and one with a red required check to a fix worker with
+  fix tries (`fix-tries.mjs` `reviewTry`). At §3b "Review tries: only on a change" `on`, the
+  second of them, on a draft or a ready PR, waits until something changes after the first ended: a
+  commit, a new review or a check changing state (`roundUnchanged`); `report`, the default, sends it
+  and logs `would_skip_round` to `review-rounds.jsonl`. A draft with a red required check goes to a fix worker with
   each check's name and run, within the same two tries as a ready PR's fixes (`draftChecksFix`).
   A red §4 State check is never that worker's: its brief names it as one to leave red, and beside
   only checks a person runs it is stuck, naming each and the step it failed at. A fix worker that

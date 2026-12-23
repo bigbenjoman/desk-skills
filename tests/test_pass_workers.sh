@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: workers (screenshots go to the current round's PR; requeue; stalls, ports, memory, limits, decisions)
 # layer: L3
-# budget: 418 DS-1425 (est. 887 CPU s p90 × 95 of 242 pass.mjs runs)
+# budget: 460 DS-1858 (383 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # pass.mjs after a requeue: screenshots go to the PR the current log names, not the one an earlier
 # round stored, and a respawn clears the stored PR and image flags and starts a fresh log and park
 # record. queue.mjs requeue moves a finished round's files aside so it respawns. A worker whose log
@@ -614,7 +614,10 @@ node -e 'import(process.argv[1]).then((m) => m.addPutOff(m.putOffEntry({ questio
 node -e 'import(process.argv[1]).then((m) => m.addPutOff(m.putOffEntry({ ticket: "cloud-archive:n9", cause: "cloud-archive", subject: "", question: "cloud-archive:n9 cloud-archive", inputs: {}, at: "2026-01-01T09:00:00.000Z" }), process.argv[2]))' "$B/not-now.mjs" "$T/state-d"
 # DS-1110 AC4: a legacy entry, migrated by another reader before the pass, is reported by the next pass, once.
 node -e 'import(process.argv[1]).then((m) => { require("fs").appendFileSync(m.notNowPath(process.argv[2]), JSON.stringify({ key: m.questionKey("Old one for N-8?"), question: "Old one for N-8?", ticket: "N-8", at: new Date().toISOString(), inputs: {}, hash: m.inputsHash({}) }) + "\n"); m.readRegister(process.argv[2]); })' "$B/not-now.mjs" "$T/state-d"
+# Duplicate lines, as an older release appends them, are merged by the pass's own read, which says how many.
+node -e 'import(process.argv[1]).then((m) => { const l = JSON.stringify(m.putOffEntry({ question: "Twice for N-88?", ticket: "N-88", inputs: {} })) + "\n"; require("fs").appendFileSync(m.notNowPath(process.argv[2]), l + l + l); })' "$B/not-now.mjs" "$T/state-d"
 out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1802 AC2 the pass reports how many duplicate lines were merged, leaving one" 'echo "$out" | grep -qF "not-now register: 2 duplicate lines merged" && [ "$(grep -c "Twice for N-88" "$reg")" = 1 ]'
 check "DS-1110 AC4 a migration another reader wrote is reported by the next pass" 'echo "$out" | grep -qF "not-now register: 1 entry keyed by question alone moved to keys by ticket, cause and subject"'
 check "DS-1110 an archive item past its deadline is not said to resurface, its sessions being kept off by their own marks" '! echo "$out" | grep -qF "cloud-archive:n9"'
 check "DS-143 AC6 a parked question put off is no longer waiting on the person" '! echo "$out" | grep -q "^NOTIFY: .*N-1"'

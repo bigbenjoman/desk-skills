@@ -252,7 +252,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
     out(ch.map(([s, f, p]) => JSON.stringify([s, f, p ?? ''])).join('\n'));
   } else out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
 } else if (a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'update-branch')) {
-  // recorded in gh.log above
+  // recorded in gh.log above; "update_refused" is the error GitHub gives a PR's update
+  if (a[1] === 'update-branch' && prs[a[2]]?.update_refused) { console.error(prs[a[2]].update_refused); process.exit(1); }
 } else if (a[0] === 'issue' && a[1] === 'view') {
   // An issue's state: issues.json maps a number to OPEN or CLOSED; any other issue is open.
   const f = '$T/issues.json', is = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};

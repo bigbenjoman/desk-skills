@@ -65,9 +65,12 @@
 //                                 running now), room (how many more this machine could start) and next_pass_at
 //   POST /api/repos/<slug>/supervisor {on, confirm?}  supervisor.mjs install (on) or uninstall, in the repo's
 //                                 checkout; turning it off needs confirm, the repo's name as typed
-//   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
+//   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear --key <entry>, in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            not-now.mjs clear --key <entry> for the item the
+//                                 Inbox lists as put off under <KEY> (put_off_items), however long ago: asked
+//                                 again from now on; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -106,9 +109,9 @@
 //                                 'refused', message } } as the command words a refusal; refused (403) in a worker
 //   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
 //                                 body adds its number `n` and `key_file`, where its key goes
-// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
-// and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
-// must list for the repo; for answer it is a ticket key.
+// <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record,
+// undo-not-now and bring-back <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which
+// needs-you must list for the repo (bring-back: among its put_off_items); for answer it is a ticket key.
 // DESK_UI_TEST_BIN names the folder those commands run from, read only under a test HOME.
 //
 // The ticket page: GET /api/repos/<slug>/tickets/<KEY> is desk-q-model.mjs ticketPageJson, from the batch
@@ -118,6 +121,9 @@
 // GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
+// A read with X-Desk-Preload: 1 is the window preloading (desk-ui-preload.mjs): only the ticket, its PR,
+// a job log already held, a Queue, or the Inbox list held (no needs-you run), with no gh; 403 preload_off
+// while desk-ui-cache is off, 429 past its CPU budget.
 //
 // Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra, budgets }: the token log's window
 // (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves), this month's charges (desk-q-model.mjs billsJson),
@@ -142,7 +148,7 @@
 // `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
 // levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
-// does not list.
+// does not list. The items put off are apart from them, in `put_off_items` (bring-back takes one back).
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list, live: at most once a
 // minute, and a request while one runs gets that one's answer.
 // A record (POST …/record) reads the one item it answers again first (needs-you.mjs list --item); one the
@@ -211,10 +217,12 @@
 // is stopped through the stop write above.
 //   GET /api/workers   { workers, ready, next_pass_at }: each worker running here as the queue holds it
 //        (a ticket in a cloud session is not one), and each batch's running base conflict fix
-//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, fix_try,
-//        log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix true and
-//        is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that never
-//        reads the log. `ready` is each repo's ready tickets ({ slug, repo, count }).
+//        ({ slug, repo, key, title, stage, spawned_at, model, effort, subscription, idle_passes, usage_paused,
+//        fix_try, log_at, log, port, base_fix }), longest running first; a base conflict fix has base_fix
+//        true and is no ticket, so nothing stops it here; `log_at` is its log's mtime, from a stat that
+//        never reads the log. `usage_paused` is { type, resets_at } for a worker paused at a usage limit
+//        (resets_at an ISO time, null where the limit gives none), else null. `ready` is each repo's
+//        ready tickets ({ slug, repo, count }).
 //   GET /api/events?watch=<slug>/<KEY>[,…]   that worker log stream in place of the change stream, under
 //        the change stream's Origin rule: at most MAX_WATCH logs, each a ticket a batch of <slug> holds.
 //   GET /api/repos/<slug>/tickets/<KEY>/log?at=<offset>&round=<n>   one tool result's body (capped at
@@ -247,13 +255,15 @@ import * as E from './desk-env.mjs';
 import { frame, loadOffThread, makeFeed, openStream } from './desk-ui-events.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
+import { PANE_TTL_MS, TICK_TTL_MS, makePaneCache, paneAnswer, sendPane } from './desk-ui-cache.mjs';
 import { cached, memoryWatch, timeReads } from './desk-ui-timing.mjs';
 import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { alive, isHeld, tryLock, unlock, writeTextAtomic } from './dir-lock.mjs';
 import { parsePs, runPs } from './ps-rows.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwdsAsync, usersText } from './suite-wait.mjs';
-import { execOut, makePrReader, prQuote } from './desk-ui-ticket.mjs';
+import { execOut, makePrReader, NOT_HELD, prQuote } from './desk-ui-ticket.mjs';
+import { isPreload, makePreloader, OVER_BUDGET, preloadable, preloadOn } from './desk-ui-preload.mjs';
 import { jiraQuote, makeJiraReader } from './desk-ui-jira.mjs';
 import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
@@ -266,7 +276,7 @@ import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { agentLoaded, installArgs, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
+import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -346,7 +356,7 @@ const SIGNIN_EVERY_MS = 60 * 1000;
 // How long queue.mjs stop waits for a running pass (its DESK_STOP_PASS_WAIT_MS) before refusing: well
 // inside WRITE_TIMEOUT_MS, so a stop behind a long pass answers with its own refusal, not a timeout.
 const STOP_PASS_WAIT_MS = 2 * 60 * 1000;
-const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs' };
+const WRITES = { record: 'needs-you.mjs', answer: 'answer.mjs', 'undo-not-now': 'not-now.mjs', 'bring-back': 'not-now.mjs' };
 // The batch-wide approvals the batch route sets (queue.mjs set-batch approved.<grant>=true). Only merge,
 // which mergeGrantState checks first; a base push's grant is needs-you's record, below.
 const GRANTS = new Set(['merge']);
@@ -709,7 +719,10 @@ const openFile = (file) => new Promise((resolve) => {
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
 // `memory` passes options to the server's memory watch (desk-ui-timing.mjs memoryWatch): the tests' `rss()`,
 // and `everyMs` between samples.
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {} } = {}) {
+// `preload` passes options to the preloader (desk-ui-preload.mjs makePreloader): the tests' `loader` in
+// place of the low-priority child, and `budget`. `needsYou.run(file, args, opts, timeout)` stands in for
+// the needs-you list child, for a test that counts them.
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket(), memory = {}, panes = {}, preload = {}, needsYou = {} } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -722,7 +735,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // Health badge counts its warning too, and rebuilds when the warning starts or clears.
   const mem = memoryWatch({ now: clock, ...memory });
   // Each model's needs-you count can start a refresh of the Inbox's held list.
-  const feed = makeFeed({ memory: () => mem.over(), ...events, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
+  const paneCache = makePaneCache({ now: clock, ...panes, inv: (data) => feed.announce('inv', data) });
+  const feed = makeFeed({ memory: () => mem.over(), ...events, onChange: (repo) => { paneCache.invalidate(repo === 'machine' ? null : repo); events.onChange?.(repo); }, onModel: (m) => { events.onModel?.(m); sawNeedsYou(m?.body?.needs_you?.count); } });
   // The warning starts on the clock, between samples, so each sample compares it with the last one's.
   let memWarned = false;
   const sampleMemory = () => { mem.sample(); const warned = !!mem.over(); if (warned !== memWarned) { memWarned = warned; feed.changed(); } };
@@ -736,6 +750,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return page === 'ops' ? l.ops() : l.page(page);
   };
   const prs = makePrReader(pr);
+  const preloader = makePreloader(preload);
   const streams = makeWorkerStreams({ tilde, ...workers });
   const jiras = makeJiraReader(jira);
   const seed = chat.seed ?? ticketSeed;
@@ -761,8 +776,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
 
+  const mutations = new WeakMap();
   const send = (res, status, body, type = 'application/json; charset=utf-8', extra = {}) => {
     const text = Buffer.isBuffer(body) ? body : type.startsWith('application/json') ? JSON.stringify(body) : String(body);
+    // Invalidate before returning a write, independently of when its filesystem event arrives.
+    if (mutations.has(res)) { paneCache.invalidate(mutations.get(res)); mutations.delete(res); }
     res.writeHead(status, { ...BASE_HEADERS, 'X-Desk-Boot': boot, 'Content-Type': type, 'Content-Length': Buffer.byteLength(text), ...extra });
     res.end(text);
   };
@@ -900,25 +918,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       at: { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } } };
   }
 
-  // The newest not-now entry for the key across the registers needs-you puts items off into (the repo's
-  // batches', and desk's own for machine-level items such as the screenshot uploader's page), put off in
-  // the last UNDO_MS: cleared in the register that holds it, by its question as the register keeps it.
+  // The registers needs-you puts a repo's items off into: its batches', and desk's own for machine-level
+  // items such as the screenshot uploader's page.
+  const registerDirs = (batches) => [...new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])];
+  // A not-now entry is cleared in the register that holds it, by the key the register keeps it under.
+  const clearEntry = (entryKey, stateDir) => ({ args: ['clear', '--key', entryKey], shown: ['clear', '--key', entryKey],
+    at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: stateDir } } });
+
+  // The newest not-now entry for the key across those registers, put off in the last UNDO_MS.
   async function planUndo(batches, repo, key) {
-    const { readRegister } = await import('./not-now.mjs');
+    const { readRegister, expired } = await import('./not-now.mjs');
     const now = clock();
     let best = null;
-    for (const dir of new Set([...batches.map((r) => r.stateDir).filter(Boolean), E.deskHome()])) {
+    for (const dir of registerDirs(batches)) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
         const at = Date.parse(e.at);
-        if (e.ticket !== key || e.dismissed || !(now - at <= UNDO_MS) || !e.question) continue;
+        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= UNDO_MS)) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
     }
     if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
-    return { args: ['clear', best.e.question], shown: ['clear', '<redacted>'],
-      at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: best.stateDir } } };
+    return clearEntry(best.e.key, best.stateDir);
+  }
+
+  // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
+  // item), the one put off last where two batches list it: its entry is cleared, however old. An entry
+  // the list no longer counts as put off (ended, dropped, or asked again since its inputs changed) is
+  // not one, so a key with no such item is refused.
+  async function planBringBack(batches, repo, key) {
+    const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let off;
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key); } catch { off = null; }
+    if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
+    const { readRegister } = await import('./not-now.mjs');
+    const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
+    const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
+      .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
+    if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
+    return { ...clearEntry(best.row.entry_key, best.stateDir), relist: true };
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {
@@ -928,7 +967,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); }
     catch { return refuse(res, 400, 'body', 'Send the request as JSON.'); }
     if (!(kind === 'answer' ? KEY : ITEM_KEY).test(key)) return refuse(res, 400, 'ticket', kind === 'answer' ? 'That is not a ticket key.' : 'That is not a needs-you item key.');
-    if (kind === 'undo-not-now' && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if ((kind === 'undo-not-now' || kind === 'bring-back') && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
     const { text } = body;
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
@@ -942,14 +981,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
-      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
-  // extra?, readBack?, changed? } to run `file` with, { refuse }, or { already } for a write already
-  // made, answered as one that took with nothing run. The command's exit is the status; every run is
-  // audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the change
-  // stream at once.
+  // extra?, readBack?, changed?, relist? } to run `file` with, { refuse }, or { already } for a write
+  // already made, answered as one that took with nothing run. The command's exit is the status; every
+  // run is audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the
+  // change stream at once; with `relist`, the next Inbox read answers from a list read after it.
   async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
@@ -967,6 +1006,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
+        if (p.relist && ran.exit === 0) relistInbox();
         return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran, statuses: p.statuses };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
@@ -1423,8 +1463,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // repo's merged row are not the row's totals; null with no batch). Both are built in loadAll's worker
   // thread (desk-ui-events.mjs queueView), as their needs count asks git and their slots ask ps.
   // `home` also gives the Repos screen's part of home at the same time (homeView). -> { all, page, controls, home }
-  const queueNow = async (id, now = clock(), { home = false } = {}) => {
-    const got = await loadOffThread(now, { queue: { id, at: now }, home: home ? now : null });
+  const queueNow = async (id, now = clock(), { home = false, load = loadOffThread } = {}) => {
+    const got = await load(now, { queue: { id, at: now }, home: home ? now : null });
     return { all: got.all, page: got.queue?.page ?? null, controls: got.queue?.controls ?? null, home: got.home };
   };
 
@@ -1487,8 +1527,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // POST /api/repos/<slug>/supervisor {on, confirm?}: supervisor.mjs install or uninstall in the repo's
   // checkout, as desk-q's supervisor on and off run it: on reads the agent's status first, so one
-  // installed keeps its interval, one loaded is left as it is, and a failed install from none is taken
-  // away (run-by.mjs installArgs, undoInstall). Off stops every pass, so it needs the repo's name typed,
+  // loaded is left as it is, and a failed install from none is taken away (run-by.mjs undoInstall).
+  // install itself picks the interval. Off stops every pass, so it needs the repo's name typed,
   // checked here against desk's state read in turn.
   async function setSupervisor(req, res, path, slugPart, query) {
     const body = await jsonOnly(req, res, query, SUPERVISOR_FIELDS);
@@ -1512,7 +1552,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const was = supervisorState(() => ({ out: supervisorSaid(st.stdout), err: supervisorSaid(st.stderr).join(' ') || `exited ${st.exit}` }));
       if (!was.state) return { refuse: [409, 'supervisor', `Could not read ${repo}'s supervisor status: ${was.err}. Nothing changed.`] };
       if (was.state === 'loaded') return { already: `The supervisor for ${repo} is already on, a pass every ${was.every}s.` };
-      const args = ['install', ...installArgs(was)];
+      const args = ['install'];
       return { args, shown: args, changed: true, at: spot,
         readBack: async (ran) => {
           if (!undoInstall(was, ran.exit)) return {};
@@ -1565,7 +1605,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return quotes;
   }
 
-  async function ticketRead(res, slugPart, keyPart, sub, job) {
+  // `preload`: a preload's model read (desk-ui-preload.mjs load, in the low-priority child), its PR and
+  // job log only what is held or the mirror's, with no gh.
+  async function ticketRead(res, slugPart, keyPart, sub, job, { preload = false } = {}) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     // Any id a queue admits (desk-env.mjs SAFE_ID), a lowercase base-red- one included.
@@ -1573,14 +1615,14 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let c;
     try {
       const now = Date.now();
-      const { Q, all, ticket } = await loadOffThread(now, { ticket: { slug, key, at: now } });
+      const { Q, all, ticket } = await (preload || loadOffThread)(now, { ticket: { slug, key, at: now } });
       c = await ticketContext(Q, all, slug, key, ticket?.page ?? null);
       if (c.refuse) return refuse(res, ...c.refuse);
-    } catch (e) { console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: ticket: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     const { t, recorded, verdict, repo } = c;
     if (!sub) return send(res, 200, t);
     const out = sub === 'jira' ? await jiras.read(t, repo)
-      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict) : await prs.log(t, job, recorded);
+      : job === undefined ? await prs.pr(t, await checkKinds(slug), recorded, verdict, { preload }) : await prs.log(t, job, recorded, { preload });
     return send(res, out.status, out.body);
   }
 
@@ -1596,7 +1638,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
   // or one of its batches[].id (<slug>:<batch>).
-  async function queueRead(res, idPart) {
+  async function queueRead(res, idPart, { preload = false } = {}) {
     // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
     // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
     const id = queueId(idPart)?.id;
@@ -1604,10 +1646,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
-      const { page, controls } = await queueNow(id, clock());
+      const { page, controls } = await queueNow(id, clock(), { load: preload || loadOffThread });
       if (!page) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
       return send(res, 200, { ...page, controls });
-    } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // Terminal for one folder setup lists as found, sent as {folder: <its name>} and nothing else.
@@ -1629,7 +1671,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   let lists = Promise.resolve();
   async function needsYouList(settle) {
     const args = ['list', '--json', ...(settle ? [] : ['--mirror'])];
-    const ran = lists.then(() => run(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
+    const ran = lists.then(() => (needsYou.run ?? run)(join(HERE, 'needs-you.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS));
     lists = ran.then(() => {}, () => {});
     const listed = await ran;
     if (listed.exit !== 0) throw new Error(`needs-you list exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
@@ -1641,7 +1683,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // INBOX_STALE_MS old. A refresh asked for while one runs is that one; a count that moved while it ran
   // reads once more after it. Each list held is told to the change stream as `inbox` (inboxFigures).
   // `before` is the list held before this one: a window may still show it until it reads the new one.
-  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, count: null, failedAt: -Infinity, retry: null };
+  // `relist` is set from a write the held list predates until a refresh has read the list after it.
+  const inboxState = { settling: null, settledAt: null, lastSettle: -Infinity, github: null, held: undefined, before: null, refreshing: null, again: false, relist: false, count: null, failedAt: -Infinity, retry: null };
+  const behind = (h) => inboxState.relist || (inboxState.count != null && h.count !== inboxState.count);
   function heldInbox() {
     if (inboxState.held === undefined) {
       inboxState.held = null;
@@ -1676,6 +1720,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           const count = inboxState.count;
           holdInbox(await needsYouList(false), count);
         } while (inboxState.again);
+        inboxState.relist = false;
         return inboxState.held.list;
       } catch (e) { inboxState.failedAt = clock(); throw e; }
     })().finally(() => { inboxState.refreshing = null; });
@@ -1683,7 +1728,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
   // A refresh that runs behind the read asking for it, or none while one runs: its failure is logged.
   // Within INBOX_RETRY_MS of a failed one it waits that out on one timer, then reads again only if the
-  // held list is still behind the feed's count (or none is held).
+  // held list is still behind the feed's count or a write (or none is held).
   function refreshBehind() {
     if (inboxState.refreshing) return;
     const wait = inboxState.failedAt + INBOX_RETRY_MS - clock();
@@ -1691,7 +1736,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       inboxState.retry ??= setTimeout(() => {
         inboxState.retry = null;
         const h = heldInbox();
-        if (!h || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+        if (!h || behind(h)) refreshBehind();
       }, wait);
       inboxState.retry.unref?.();
       return;
@@ -1704,6 +1749,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     inboxState.count = count;
     const h = heldInbox();
     if (!h || h.count === count) return;
+    if (inboxState.refreshing) inboxState.again = true;
+    else refreshBehind();
+  }
+  // A write changed what the list says without having to move the feed's count: read it again now.
+  function relistInbox() {
+    inboxState.relist = true;
     if (inboxState.refreshing) inboxState.again = true;
     else refreshBehind();
   }
@@ -1722,21 +1773,29 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     })().finally(() => { inboxState.settling = null; });
     return inboxState.settling;
   }
-  async function inbox(res, query) {
+  // `preload`, a preload's model read (desk-ui-preload.mjs load): only the list already held, starting no
+  // needs-you list; with no list held, or one a write left behind (`relist`), not_held.
+  async function inbox(res, query, { preload = false } = {}) {
     try {
       const want = query.get('settle') === '1';
       let list;
-      if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
+      if (preload) {
+        const h = heldInbox();
+        if (!h || inboxState.relist) return send(res, NOT_HELD.status, NOT_HELD.body);
+        list = { ...h.list, settled: false, settled_lines: [] };
+      } else if (want && (inboxState.settling || clock() - inboxState.lastSettle >= SETTLE_EVERY_MS)) list = await settleInbox();
       else {
+        // A list a write left behind is waited for; one that cannot be read leaves the held one answering.
+        if (inboxState.relist && inboxState.refreshing) await inboxState.refreshing.catch(() => {});
         const h = heldInbox();
         if (!h) list = await refreshInbox();
         else {
           list = { ...h.list, settled: false, settled_lines: [] };
           const old = !(clock() - Date.parse(h.list.generated_at) < INBOX_STALE_MS);
-          if (old || (inboxState.count != null && h.count !== inboxState.count)) refreshBehind();
+          if (old || behind(h)) refreshBehind();
         }
       }
-      const { all } = await loadAll();
+      const { all } = await (preload ? preload(clock()) : loadAll());
       const now = clock();
       const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
       const { readRecords } = await import('./needs-you.mjs');
@@ -1755,7 +1814,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       items.push(...leverItems);
       return send(res, 200, { ...list, items, count: (list.count ?? 0) + leverItems.length, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
-    } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    } catch (e) { if (e.refuse) return refuse(res, ...e.refuse); console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
   // GET /api/health and GET /api/decisions[?since=<ISO>].
@@ -2278,7 +2337,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const ticketPassAt = (batches, key) => nextPassAt(batches.filter((r) => r.q?.tickets?.[key]), clock());
 
   // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
-  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo
+  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), with the
+  // rounds it lacks read from each repo's batches' worker logs, for one repo
   // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
   async function costsRead(res, params) {
     const days = Number(params.get('days') ?? 14);
@@ -2286,12 +2346,21 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const repo = params.get('repo') || null;
     if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
-      const [{ tokensView }, { billsJson }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs')]);
+      const [{ tokensView }, { billsJson }, statesOf] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs'), batchStates()]);
       const now = clock();
-      const tokens = tokensView({ repo, days, now });
+      // Every repo desk holds, so one the token log has no line for is still read from its logs.
+      let repos = [];
+      try { repos = [...new Set((await loadAll()).all.map((r) => r.slug))]; } catch { /* the token log's repos alone */ }
+      const tokens = tokensView({ repo, days, now, statesOf, repos });
       tokens.top = await withPages(tokens.top);
       return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+  // (slug) -> that repo's batch state folders, whose worker logs hold the rounds the token log lacks;
+  // a repo whose batches can't be listed reads from its token log alone.
+  async function batchStates() {
+    const { allBatches } = await import('./batches.mjs');
+    return (slug) => { try { return allBatches(slug).map((b) => b.state); } catch { return []; } };
   }
   // Each repo's budget row (budgetRows), or null when desk's state can't be read.
   async function budgetsRead() {
@@ -2358,22 +2427,29 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     }
   }
 
-  // GET /api/repos/<slug>/tickets/<KEY>/cost: the ticket's Cost tab, its rounds in the token log.
+  // GET /api/repos/<slug>/tickets/<KEY>/cost: the ticket's Cost tab, its rounds in the token log and
+  // those its worker logs add, as Usage & costs counts them.
   async function ticketCostRead(res, slugPart, keyPart) {
     let slug, key;
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
     if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
     try {
-      const { readTokenLog, ticketRounds } = await import('./token-log.mjs');
-      return send(res, 200, { key, ...ticketRounds(readTokenLog(), { repo: slug, ticket: key }) });
+      const [{ readTokenLog, ticketRounds, withUnrecorded }, statesOf] = await Promise.all([import('./token-log.mjs'), batchStates()]);
+      return send(res, 200, { key, ...ticketRounds(withUnrecorded(readTokenLog(), { repos: [slug], statesOf, ticket: key }), { repo: slug, ticket: key }) });
     } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
   }
 
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
-      const { runsInCloud } = await import('./pass/shared.mjs');
+      const { pausedOnLimit, runsInCloud } = await import('./pass/shared.mjs');
       const now = clock();
+      // A worker paused at a usage limit: which limit, and when it lifts where the limit says (epoch seconds).
+      const pauseOf = (t) => {
+        if (!pausedOnLimit(t)) return null;
+        const s = Number(t.usage_paused.resets_at);
+        return { type: t.usage_paused.type ?? null, resets_at: t.usage_paused.resets_at != null && Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : null };
+      };
       const list = [];
       const ready = new Map();
       const logAtOf = (r, key) => { try { return statSync(logOf(r, key)).mtime.toISOString(); } catch { return null; } };
@@ -2389,7 +2465,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           list.push({ slug: r.slug, repo: nameOf(all, r.slug), key, title: Q.triageOf(r, key)?.summary ?? null,
             stage: x.st?.label ? { label: x.st.label, at: Q.isoOrNull(x.st.at) } : null, spawned_at: Q.isoOrNull(t.spawned_at),
             model: t.model && t.model !== 'default' ? t.model : null, effort: t.effort ?? null,
-            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0,
+            subscription: t.login?.email ?? Q.subscriptionEmail(r.slug), idle_passes: Number(t.idle_passes) || 0, usage_paused: pauseOf(t),
             fix_try: fix && Number.isInteger(Number(fix.try)) ? Number(fix.try) : null,
             log_at: logAtOf(r, key), log: tilde(logOf(r, key)), port: t.port ?? null, base_fix: false });
         }
@@ -2489,7 +2565,29 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const s = session(req);
     if (path.startsWith('/api/')) {
       if (!s || !same(String(req.headers[LOAD_HEADER] ?? ''), s.load)) return refuse(res, 401, 'unauthorized', 'Not signed in.');
-      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now)$/);
+      if (!reading) {
+        const repo = path.match(/^\/api\/(?:settings\/)?repos\/([^/]+)/)?.[1];
+        const conversation = path.match(/^\/api\/sessions\/([^/]+)/)?.[1];
+        mutations.set(res, repo ? queueId(repo)?.slug ?? null : broker.find(conversation)?.slug ?? null);
+      }
+      // A preload (desk-ui-preload.mjs) reads only what `preloadable` admits, only while this machine's
+      // desk-ui-cache setting is on and preloads are inside their CPU budget. `pre` is the model read it
+      // makes, dropped once the window closes this request; false for any other request.
+      const pre = isPreload(req) && ((now, opts) => preloader.load(now, opts, () => !res.destroyed));
+      if (pre) {
+        if (!preloadable(path, method, query)) return refuse(res, 403, 'preload', 'A preload reads only a ticket, its PR, a job log already held, a Queue, or the Inbox list held.');
+        if (!preloadOn()) return refuse(res, 403, 'preload_off', "Preloading is off on this computer: its desk-ui-cache setting isn't on.");
+        if (preloader.over()) return refuse(res, ...OVER_BUDGET);
+      }
+      // The CPU this process spends until a preload is answered is charged to that budget too: an upper
+      // bound, as it holds whatever else the server did meanwhile.
+      const cpuFrom = pre ? process.cpuUsage() : null;
+      const charged = (answer) => (pre ? Promise.resolve(answer).finally(() => preloader.charge(cpuFrom)) : answer);
+      // `keep`: a pane asking git about refs, ps, or files outside the watched roots is held only to the
+      // next tick (desk-ui-cache.mjs TICK_TTL_MS); the rest until their clock expiry (PANE_TTL_MS). A
+      // preload's answer is offered to the cache rather than read through it, so no window's read waits on it.
+      const pane = (read, repo = null, keep = PANE_TTL_MS) => (pre ? paneCache.offer : paneCache.read)(path + (query ? `?${query}` : ''), repo, () => paneAnswer(read), { keep }).then((answer) => sendPane(req, res, answer));
+      const w = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/(record|answer|undo-not-now|bring-back)$/);
       if (w) return method === 'POST' ? write(req, res, path, w[3], w[1], w[2]) : refuse(res, 405, 'method', 'POST only.');
       const st = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/stop$/);
       if (st) return method === 'POST' ? stopWorker(req, res, path, st[1], st[2], query) : refuse(res, 405, 'method', 'POST only.');
@@ -2550,16 +2648,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
-      if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
-      if (path === '/api/repos') return reposRead(res);
+      if (tk) return charged(!tk[3] ? pane((out) => ticketRead(out, tk[1], tk[2], undefined, undefined, { preload: pre }), decodeURIComponent(tk[1])) : ticketRead(res, tk[1], tk[2], tk[3], tk[4], { preload: pre }));
+      if (path === '/api/repos') return pane((out) => reposRead(out), null, TICK_TTL_MS); // home's needs count asks git, its slots ps
       const qu = path.match(/^\/api\/repos\/([^/]+)$/);
-      if (qu) return queueRead(res, qu[1]);
-      if (path === '/api/workers') return workersList(res);
+      if (qu) return charged(pane((out) => queueRead(out, qu[1], { preload: pre }), queueId(qu[1])?.slug ?? null));
+      if (path === '/api/workers') return pane((out) => workersList(out), null, TICK_TTL_MS); // the codex registry and ps
       if (path === '/api/setup') {
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
-      if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
-      if (path === '/api/health' || path === '/api/decisions') return healthRead(res, path, new URLSearchParams(query));
+      if (path === '/api/inbox') return charged(inbox(res, new URLSearchParams(query), { preload: pre }));
+      // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
+      // watched roots; Decisions reads only the state roots.
+      if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);
       const lv = path.match(/^\/api\/levers\/([^/]+)$/);
       if (lv) {
         try {
@@ -2615,9 +2715,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     log(`${new Date().toISOString()} UPGRADE ${cutText(String(req.url ?? '').split('?')[0], 200)} ${cutText(status, 3)}`);
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\nX-Desk-Boot: ${boot}\r\n\r\n`);
   });
-  server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); });
+  server.on('close', () => { clearInterval(appWatch); clearInterval(memTimer); feed.stop(); broker.stop(); streams.stop(); terminals.stop(); preloader.stop(); });
   server.headersTimeout = 10_000;
   server.requestTimeout = 10_000;
+  feed.start();
+  server.panes = paneCache;
   server.feed = feed;
   server.sessions = broker;
   server.workers = streams;

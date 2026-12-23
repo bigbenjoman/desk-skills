@@ -4,6 +4,8 @@
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
 //    "carried", "refuter_vendor", "codex", "run", "at"}, and "from" on a line recordCarry wrote; "codex"
 //    is {"runs", "p0_p1", "unique", "confirmed"}, the codex seat's figures, on a line that printed them;
+//    "seats", each finder seat that ran as {"role", "surviving", "read"?, "outside"?, "input", "output"},
+//    on a line that printed them, its tokens added here from the log (seat-usage.mjs), null where not found;
 //    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow; "source"
 //    "verdict" on a line whose counts are a verdict marker's alone, so its fixed, refuter_vendor and
 //    codex are not known; and "backfilled" on a line findings-backfill.mjs wrote
@@ -39,6 +41,7 @@ import { pairs } from './desk-env.mjs';
 import { shellCommands } from './log-tool-calls.mjs';
 import { inputsHash } from './not-now.mjs';
 import { latestReview } from './undraft.mjs';
+import { seatUsage } from './seat-usage.mjs';
 
 const REVIEWERS = ['self', 'pr', 'audit'];
 const COUNTS = ['p0', 'p1', 'p2', 'fixed'];
@@ -46,6 +49,8 @@ const REFUTERS = ['claude', 'codex', 'mixed'];
 // The codex seat's figures on a line (verdict.mjs tally's codexSeat): whether it ran (0 or 1), its
 // confirmed P0 and P1 findings, its confirmed findings no other seat raised, and every confirmed finding.
 const CODEX_SEAT = ['runs', 'p0_p1', 'unique', 'confirmed'];
+// A finder seat's role on a line's `seats` (verdict.mjs tally's finderSeats).
+const SEAT_ROLE = /^[a-z][a-z0-9-]*$/;
 // The verdict marker desk-review posts; its own fields are fixed by verdict.mjs render.
 const VERDICT = /<!-- desk-review:verdict v=1 sha=([0-9a-f]{40}) ([^>]*?)\bround=(\d+) -->/g;
 // Whether a review's text marks it targeted (verdict.mjs render): it re-read only what a base move
@@ -103,10 +108,19 @@ export function parseFindings(raw) {
     if (c.runs > 1 || c.unique > c.confirmed || c.p0_p1 > c.confirmed) return { ok: false, why: 'codex counts more than the round ran or confirmed' };
     codex = Object.fromEntries(CODEX_SEAT.map((k) => [k, c[k]]));
   }
+  let seats = null;
+  if (d.seats != null) {
+    const whole = (v) => Number.isInteger(v) && v >= 0;
+    if (!Array.isArray(d.seats) || d.seats.some((s) => !s || typeof s !== 'object' || !SEAT_ROLE.test(String(s.role ?? '')) || !whole(s.surviving)
+      || ('read' in s || 'outside' in s ? !(whole(s.read) && whole(s.outside) && s.outside <= s.read) : false))) {
+      return { ok: false, why: 'seats must list each finder seat as {role, surviving}, with read and outside (no more than read) where known' };
+    }
+    seats = d.seats.map((s) => ({ role: s.role, surviving: s.surviving, ...('read' in s ? { read: s.read, outside: s.outside } : {}) }));
+  }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
   const fingerprint = readFingerprint(d.fingerprint, head);
   const review = /^[A-Za-z0-9-]{1,100}$/.test(String(d.review_run ?? '')) ? d.review_run : null;
-  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}),
+  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}), ...(seats ? { seats } : {}),
     ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}), ...(review ? { review_run: review } : {}), ...(fingerprint ? { fingerprint } : {}) } };
 }
 
@@ -310,7 +324,15 @@ export function latestPrFindings(state, key) {
 // record that cannot be written never stops a pass. Returns {added, missing, unreadable}.
 export function recordFindings(state, key, log, run = null, at = new Date().toISOString()) {
   try {
-    const { lines, unreadable, missing, verdicts } = reviewRounds(readFileSync(log, 'utf8'));
+    const text = readFileSync(log, 'utf8');
+    const { lines, unreadable, missing, verdicts } = reviewRounds(text);
+    const usage = seatUsage(text);
+    // Each finder seat's tokens, from its review's calls in this log; null where none were found there.
+    for (const l of lines) {
+      if (!l.seats) continue;
+      const of = l.review_run ? usage.get(l.review_run) : null;
+      l.seats = l.seats.map((s) => ({ ...s, input: of?.get(s.role)?.input ?? null, output: of?.get(s.role)?.output ?? null }));
+    }
     mkdirSync(join(state, 'workers'), { recursive: true });
     const path = findingsPath(state, key);
     const recorded = readJsonl(path);

@@ -126,6 +126,10 @@ import {
 } from './desk-q-actions.mjs';
 import { fallbackControl } from './desk-q-fallback.mjs';
 import {
+  addingKeys,
+  keyLines,
+} from './desk-q-keys.mjs';
+import {
   ADD_KINDS,
   BAND,
   BOLD,
@@ -134,7 +138,6 @@ import {
   DROP_W,
   FAINT,
   GREY,
-  LABEL,
   LOCAL_KINDS,
   OPT_BOLD,
   OPT_GOOD,
@@ -143,7 +146,6 @@ import {
   REREAD_MS,
   R_ROLE,
   SELECT_BG,
-  STATE_SGR,
   SUPPLIER_BILL,
   SUPPLIER_LABEL,
   UNDERLINE,
@@ -189,6 +191,7 @@ import {
   leversDue,
   loadOrRefuse,
   logPath,
+  logStateSegs,
   loginLabel,
   macosWaitLines,
   needsList,
@@ -218,7 +221,6 @@ import {
   settledRun,
   settles,
   shownRepos,
-  shownState,
   spawnHoldLines,
   staleReleaseLines,
   stateStamp,
@@ -450,28 +452,6 @@ function step(rows, i, d) {
   return null;
 }
 
-// A keys line, each key bold: "↑↓ select · enter open · q quit". One wider than the terminal goes on
-// two, "move" (select, open, view, back, scroll) then "act" (the rest), each breaking between keys
-// rather than losing the last ones.
-const KEY = /^(←→ or 1–7|\+ −|1 2 3|\S+) (.+)$/;
-const MOVES_ON = new RegExp(`^(select|choose|open(?! the bill|${Object.values(SUPPLIER_BILL).map((t) => ` ${t}`).join('|')})|view|back|scroll)\\b`);
-function keyLines(s, w) {
-  const items = s.split(' · ').map((k) => { const m = KEY.exec(k); return m ? [m[1], m[2]] : [k, '']; });
-  const text = (list) => list.map(([k, d]) => (d ? `${k} ${d}` : k)).join(' · ');
-  const line = (lead, list) => segLine([[lead, DIM], ...list.flatMap(([k, d], i) => [...(i ? [[' · ', null]] : []), [k, BOLD], [d ? ` ${d}` : '', null]])]);
-  if (text(items).length <= w) return [line('', items)];
-  return [['move  ', items.filter(([, d]) => MOVES_ON.test(d))], ['act   ', items.filter(([, d]) => !MOVES_ON.test(d))]].flatMap(([lead, list]) => {
-    const out = [];
-    let cur = [];
-    for (const it of list) {
-      if (cur.length && lead.length + text([...cur, it]).length > w) { out.push(line(out.length ? ' '.repeat(lead.length) : lead, cur)); cur = []; }
-      cur.push(it);
-    }
-    if (cur.length) out.push(line(out.length ? ' '.repeat(lead.length) : lead, cur));
-    return out;
-  });
-}
-
 // The ? screen: every action desk-q takes (desk-q-actions.mjs), grouped by what it acts on, each key bold.
 function helpScreen(w) {
   const foot = helpLines(w).map((l) => (l.blank ? '' : l.heading ? segLine([[l.heading, BOLD]])
@@ -642,7 +622,7 @@ export function interactive({
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
   // The vendor fallback's chain and the order editor o opens on Usage (desk-q-fallback.mjs; fb.order while it is open).
-  const fb = fallbackControl({ repos: () => repos, clock, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
+  const fb = fallbackControl({ repos: () => repos, clock, goChecks, say: (m) => { msg = m; }, busy: () => saving, save: saveLogin, ends: endsReread, newer: () => !!newer });
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -712,8 +692,7 @@ export function interactive({
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId, fallback: fb.chain(now), order: adding || picking ? null : fb.order });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
-      if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
-      if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
+      if (adding) return { badge: '', ...s, keys: addingKeys(adding, selId, s.rows, GO) };
       if (s.menu || fb.order) return { badge: '', ...s, keys: s.menu ? '↑↓ choose · enter code with this model · esc close · q quit' : fb.keys };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
@@ -771,8 +750,7 @@ export function interactive({
       const lines = readFileSync(p, 'utf8').split('\n');
       if (lines.at(-1) === '') lines.pop();
       const last = lines.slice(-LOG_LINES).map(printable);
-      const k = shownState(r.q, r.q.tickets[view.key], r.ctx);
-      return { head: [segLine([[view.key, BOLD], ['  ', null], [LABEL[k], STATE_SGR[k] ?? null]]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
+      return { head: [segLine([[view.key, BOLD], ['  ', null], ...logStateSegs(r, view.key)]), dim(`Last ${last.length} lines of ${p}`), ''], rows: [], foot: last, keys: '↑↓ scroll · esc back · q quit', bottom: true };
     }
     const jira = jiraUrlFor(r.slug, view.key);
     const s = ticketParts(r, view.key, { width: w, jiraUrl: jira, now, checkin, open: unfold });
@@ -1152,15 +1130,22 @@ export function interactive({
   // label. A folder the sign-in began is removed from the rules instead, so it is not found again.
   // An OpenCode Go subscription being added is written only once its key is accepted, so esc writes
   // nothing; a key file saved meanwhile stays on disk, and the line says so.
-  function stopWaiting() {
+  function stopWaiting(after = null) {
     if (saving) { msg = 'Still saving the last change.'; return; }
     const a = adding;
     stopAdding();
-    selId = null;
+    selId = selBeforeAdd;
     const name = addingName(a);
-    if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; return; }
-    if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; return; }
-    saveLogin(['remove', a.tool, a.login.name], `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`, null);
+    if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; after?.(); return; }
+    if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; after?.(); return; }
+    const said = `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`;
+    saveWith(['remove', a.tool, a.login.name], (r) => {
+      if (r.code !== 0) return notSaved(r);
+      undo = null;
+      refused = null;
+      if (after) setImmediate(() => { if (!done) { after(); draw(); } });
+      return said;
+    }, loginsWith);
   }
   // a: a new row, its kind and name chosen under the table (pickKey).
   function addKey() {
@@ -1172,16 +1157,16 @@ export function interactive({
     msg = '';
   }
   // A kind picked: Claude starts at once, as it names itself by its email; Codex and OpenCode Go take a
-  // name first. While an OpenCode Go key is awaited, 1 or 2 drops it for that kind, but not while it saves.
+  // name first. A pending add can be cancelled and switched to another kind.
   function chooseKind(kind, name = '') {
-    if (adding?.tool === GO) {
-      if (kind === GO) return;
-      if (saving) { msg = 'Still saving the last change.'; return; }
-      stopAdding();
+    if (adding) {
+      if (kind === adding.tool) return;
+      return stopWaiting(() => chooseKind(kind, name));
     }
     if (kind === 'claude') { picking = null; return startAdding('claude'); }
     if (name) { picking = null; return kind === GO ? startGo(name) : startAdding('codex', name); }
     picking = { kind, name: '' };
+    selId = 'adding';
     msg = '';
   }
   // The keys while the kind and name are chosen: 1 2 3 pick the kind until one is picked, enter adds,
@@ -1237,7 +1222,7 @@ export function interactive({
     try { subs = goSubscriptions(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
-    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; fb.stale(); if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();
@@ -1466,7 +1451,11 @@ export function interactive({
       catch (e) { msg = `Could not copy the command (${describeCrash(e)}). Run it in another terminal: ${shell}`; }
       return;
     }
-    if (!x?.login) return;
+    if (k === 'x' && adding && x?.id === 'adding') return stopWaiting();
+    if (!x?.login) {
+      if (k === 'x') msg = 'Select a subscription above the repo table, then press x to remove it.';
+      return;
+    }
     const l = x.login, label = loginLabel(l);
     if (k === 'y') {
       if (!x.fix) { msg = `${label} is signed in, so there is no sign-in command to copy.`; return; }
@@ -1912,7 +1901,7 @@ export function interactive({
       return draw(false, true);
     }
     if (picking && usageTab()) return pickKey(str, key);
-    if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
+    if (adding && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label ?? ''); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (actOpen()) { actInput(str, key); return frame(); }
     if (ask) {

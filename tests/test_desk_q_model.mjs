@@ -1,6 +1,6 @@
 // suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
-// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
+// covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs desk/bin/desk-q-health.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
 // throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, and it matches `desk-q --json home` for the same
 // state; and a resolve hook in that process sees every module it loads, through the build too, and
@@ -93,6 +93,17 @@ mkdirSync(stateDir, { recursive: true });
 writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date().toISOString(), results: {}, failing: ['jira', 'gh'] }));
 t('home names each check the batch\'s last health run found failing', run(MODEL, '(() => { const now = Date.now(); return m.homeJson(m.loadRepos(now), { now }).health; })()').out, { failing: ['gh', 'jira'] });
 
+// ---- DS-1800 AC4: a health hold's line names the check holding and how long it has held ----------
+const NOW1800 = Date.parse('2026-12-09T12:00:00Z');
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: ['database'], holding: ['database'],
+  since: { database: new Date(NOW1800 - (2 * 60 + 10) * 60000).toISOString() } }));
+const clock1800 = new Date(NOW1800 - (2 * 60 + 10) * 60000).toTimeString().slice(0, 5);
+const held1800 = (detail) => run(join(DESK_BIN, 'desk-q-health.mjs'), `m.healthHeld({ cause: 'health', scope: 'repo', detail: ${JSON.stringify(detail)} }, (await import(${JSON.stringify(pathToFileURL(MODEL).href)})).loadRepos(${NOW1800})[0], ${NOW1800})`).out;
+t('DS-1800 AC4 the hold names its check, since when and its age', held1800('a failing health check (database) holds every spawn'), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+t('DS-1800 AC4 with no check in its words, the record names it', held1800(''), `the local database health check has held new workers since ${clock1800} (2h 10m)`);
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date(NOW1800).toISOString(), results: {}, failing: [] }));
+t('DS-1800 with no record of it, only that a check is failing', held1800(''), 'a health check is failing');
+
 // ---- The live session read crosses the wire, so a listing read from desk-ui never reads it again ----
 // The batch's read is stubbed (S-1 live); the listing goes through JSON as desk-ui serves it.
 const wired = run(MODEL, `(() => {
@@ -104,5 +115,17 @@ const wired = run(MODEL, `(() => {
 })()`).out;
 t('the batch\'s live session read crosses modelWire, and its workers are judged by it', wired, { read: ['S-1'], live: false, gone: true });
 t('a batch whose sessions were never read carries none', run(MODEL, '"sids" in m.modelWire(m.loadRepos(Date.now()), 0).repos[0]').out, false);
+
+// A review try the pass holds until the PR changes (round_wait, held, for the try that ended
+// at the PR's head) is the ticket's line, naming what it waits for; at another head it is not.
+{
+  const H = 'a'.repeat(40);
+  const tk = (head, more = '') => `{ key: 'K-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', isDraft: false, head: '${head}', checks: []${more} }, fix: { kind: 'rereview', head: '${H}', at: 'A', finished: 'B', seen: { head: '${H}', checks: [], reviews: null } }, fix_tries: [{ kind: 'rereview', at: 'A' }], round_wait: { try_at: 'A', head: '${H}', pr: 7, held: true } }`;
+  t('DS-1834 AC2 a held review round reads as waiting for a change, naming the three things it watches', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H)})`).out,
+    { k: 'waiting', segs: [[`waits for a change before another review try at ${H.slice(0, 12)}: a new commit on its head, a new review on the PR, or a check changing state`, null]] });
+  t('DS-1834 AC2 once its head moves, the held round no longer stands', run(MODEL, `m.prNeed({ tickets: {} }, ${tk('b'.repeat(40))}).k`).out === 'waiting', false);
+  t('DS-1834 AC2 nor once a review lands at that head with no new try', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H, ", review_mark: '1@2026-12-21T10:00:00Z'")}).k`).out === 'waiting', false);
+  t('DS-1834 AC2 nor once a check changes state there', run(MODEL, `m.prNeed({ tickets: {} }, ${tk(H, ", checks: [{ workflow: 'ci', name: 'tests', status: 'completed', conclusion: 'FAILURE' }]")}).k`).out === 'waiting', false);
+}
 
 process.exit(fails ? 1 : 0);

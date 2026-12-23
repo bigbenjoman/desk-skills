@@ -10,8 +10,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Field, Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
+import { focusMatch } from './history.jsx';
 import { useMoved, useRead } from './connection.jsx';
-import { place, readAgain, savedBody, useResource } from './resources.js';
+import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
+import { useHoverPreload } from './preload.js';
 import { queueName, ticketPath } from './routes.js';
 import { STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
@@ -133,14 +135,14 @@ const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting')
 // one included, so a drop on the row at 1 puts the ticket first.
 const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
-function List({ id, q, name, open, known, page, mover }) {
+function List({ id, q, name, open, known, page, mover, hover }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
   // The row focused when this Queue was left is focused again as it opens, where it is still listed.
   const table = useRef(null);
   useLayoutEffect(() => {
     const k = LEFT.get(id)?.focus;
-    if (k) [...(table.current?.querySelectorAll('[data-row]') ?? [])].find((el) => el.dataset.row === k && el.tabIndex >= 0)?.focus({ preventScroll: true });
+    if (k) focusMatch(table.current, 'data-row', k);
   }, [id]);
   const focused = (e) => { const k = e.target.closest?.('[data-row]')?.dataset.row; if (k) leave(id, { focus: k }); };
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
@@ -184,6 +186,7 @@ function List({ id, q, name, open, known, page, mover }) {
     const click = pageOf(x, page);
     return (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
+      data-preload={click && !x.kind ? ticketPath(q.repo, x.key) : undefined}
       onKeyDown={can ? keys(x) : undefined} onDragOver={(e) => { if (dropsOn(x, dragging.current)) e.preventDefault(); }}
       onDrop={drop(x)} onClick={click ?? undefined}
       className={`group border-b border-faint align-top hover:bg-muted ${click ? 'cursor-pointer' : ''} ${moving ? 'border-l-2 border-l-run' : ''}`}>
@@ -204,7 +207,7 @@ function List({ id, q, name, open, known, page, mover }) {
     );
   };
   return (
-    <table ref={table} onFocus={focused} className="w-full border-collapse text-[13px]">
+    <table ref={table} {...hover} onFocus={(e) => { focused(e); hover?.onFocus(e); }} className="w-full border-collapse text-[13px]">
       <thead className="sticky top-0 z-10 bg-background">
         <tr className="border-b border-border text-left text-xs text-muted-fg">
           {COLS.map((c) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${c === '#' ? 'w-10 px-2 text-right' : ''} ${c === 'Title' ? 'w-[34%]' : ''}`}>{c}</th>)}
@@ -304,7 +307,6 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
   );
 }
 
-const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
 const MOVED_FRESH_MS = 2000;
 // How each Queue was left in this window, by id: { view, toggled, focus }, so one opened again is drawn
 // as it was left.
@@ -359,6 +361,8 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   const q = read?.body;
   const name = q?.name ?? queueName(raw);
   const mover = useMove(get, id, q?.rows);
+  // The row the pointer rests on, or focus lands on, has its ticket page preloaded (preload.js).
+  const hover = useHoverPreload(get, snapshot);
   // What a supervisor write that took left it as, until the queue read again says otherwise.
   const [turned, setTurned] = useState(null);
   const readOff = q?.passes?.supervisor_off;
@@ -401,7 +405,7 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List id={id} q={shown} name={name} open={open} known={known} page={page} mover={mover} />}
+      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List id={id} q={shown} name={name} open={open} known={known} page={page} mover={mover} hover={hover} />}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 // suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; DS-1436: the stage sections a task try starts with on each start-text arm; and DS-1599: the chaining section, only with its lever on)
 // layer: L2
+// budget: 100 DS-1858 (79 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs skills/desk-autopilot/references/worker-contract-chaining.md desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
@@ -56,8 +57,13 @@ const stub = join(T, 'stub', 'claude');
 writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; exit 0; fi
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+if [ "$1" = --help ]; then exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+prev=""; for arg in "$@"; do
+  if [ "$prev" = --settings ]; then cp "$arg" "$STUB_LOG.$n.settings"; break; fi
+  prev="$arg"
+done
 printf '%s' "\${DESK_CONTEXT_WINDOW-unset}" > "$STUB_LOG.$n.window"
 printf '%s' "\${FORCE_PROMPT_CACHING_5M-unset}" > "$STUB_LOG.$n.cache"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
@@ -84,7 +90,7 @@ t('AC4 and with --setting-sources "", so the agents reach it only through --agen
 const json = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
 
 // ---- AC1/AC2: the learned-checks step either runs or is skipped with a stated reason
-const perms = json(val('--settings')).permissions ?? {};
+const perms = json(join(T, 'run.0.settings')).permissions ?? {};
 const glob = (s) => new RegExp(`^${s.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
 // A `prefix:*` rule is read both as a bare and a word-bounded prefix, as test_worker_settings.sh does.
 const matches = (rule, cmd, bounded) => {
@@ -118,6 +124,20 @@ t('AC3 desk-review says the agents may come through --agents with no .claude/age
 t('AC3 and that the review runs the same way', /the review runs exactly as it does with the files on disk/.test(flat(review)), true);
 const contract = flat(readFileSync(join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3.md'), 'utf8'));
 t('AC3 the worker contract does not read an absent .claude/agents as a fault', /come through `--agents`, so no `\.claude\/agents\/` is expected/.test(contract), true);
+
+// ---- DS-1801 AC3: the worker's log names each key variable its env files are without, never a value,
+// whether this start took it out or the worktree's setup did.
+{
+  const wt = join(T, 'env-wt');
+  git('worktree', 'add', '-q', '-b', 'fix/env-wt', wt);
+  writeFileSync(join(wt, '.env'), 'PAY_SECRET=not-for-the-log\nMAPS_API_KEY=dummy-maps\n# MAIL_TOKEN left out by desk: workers hold no keys\n');
+  const s = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'env-thing', wt, SID],
+    { cwd: wt, env: { ...env(), AUTOPILOT_BRANCH: 'fix/env-wt', STUB_LOG: join(T, 'env-run') }, encoding: 'utf8', timeout: 60000 });
+  const log = readFileSync(join(T, 'state', 'logs', 'env-thing.log'), 'utf8');
+  const said = log.split('\n').filter((l) => l.startsWith('{"type":"desk_env_left_out"')).map((l) => JSON.parse(l).files);
+  t('DS-1801 AC3 the worker\'s log names the keys left out', [s.status, said], [0, [['.env: MAIL_TOKEN PAY_SECRET']]]);
+  t('DS-1801 AC3 and never a value', `${log}${s.stdout}${s.stderr}`.includes('not-for-the-log'), false);
+}
 
 // ---- DS-1437: the start-text lever. A resumed start on the diet arm is pointed at its stage's file and the
 // Stage 3 command forms alone; on the config arm, or with no value, its prompt is today's. The preflight's
@@ -234,12 +254,14 @@ const windowOf = (extra, log) => {
   return existsSync(`${p}.window`) ? readFileSync(`${p}.window`, 'utf8') : null;
 };
 const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
-t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
-  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
-t('DS-1435 AC5 one on a 200k-window model gets 200000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6' }, 'win-200k'), '200000');
-t('DS-1435 a [1m] model gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), '1000000');
-t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
-  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
+// A Claude worker launches on a family's newest model whatever version its row names, so none is exported
+// and the hook reads the window from the first reply; one read off the row's version could be the wrong one.
+for (const [model, family] of [['claude-opus-5-5', 'opus'], ['claude-sonnet-4-6', 'sonnet'], ['claude-sonnet-4-6[1m]', 'sonnet']]) {
+  const log = `win-${model.replace(/\W/g, '-')}`;
+  const window = windowOf({ AUTOPILOT_MODEL: model }, log);
+  const args = readFileSync(join(T, `${log}.0`), 'utf8').split(/[\0\n]/);
+  t(`DS-1907 a row naming ${model} launches ${family}, with no window exported`, [window, args[args.indexOf('--model') + 1]], ['unset', family]);
+}
 t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');
 t('DS-1435 an alias, which names no version, exports none', windowOf({ AUTOPILOT_MODEL: 'opus' }, 'win-alias'), 'unset');
 

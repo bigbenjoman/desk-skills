@@ -30,6 +30,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import { passCap } from './desk-q-cap.mjs';
+import { parseHoldNote } from './desk-q-merge-holds.mjs';
 import {
   AFTER,
   FAIL,
@@ -75,7 +76,6 @@ import {
   needsGroups,
   oldestNeed,
   overviewParts,
-  parseHoldNote,
   personHeld,
   placeless,
   portLeaseOf,
@@ -142,7 +142,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
-import { keysOf } from './pass/shared.mjs';
+import { keysOf, pausedOnLimit } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
@@ -201,7 +201,7 @@ import {
 /**
  * @typedef {JsonEnvelope<'home', { queues: QueueAge[], usage: InputAge, levers: InputAge, memory: InputAge }> & {
  *   needs_you: { count: number, put_off: number, for_session: number, oldest_at: string | null },
- *   machine: { running: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
+ *   machine: { running: number, paused: number, cap: number | null, room: number, ready_held_test_lock: number, avail_gib: number },
  *   health: { failing: string[] },
  *   levers: LeversFigures, usage: UsageFigures, repos: (RepoFigures | RepoFault)[], no_batch: string[],
  *   fallback_chain: ReturnType<typeof fallbackChain> | null }} HomeView
@@ -337,6 +337,11 @@ const usageJson = (u, now) => {
   return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
 
+// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
+// holds its slot, and resumes by itself when the limit lifts.
+/** @type {(repos: any[]) => number} */
+export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
+
 /**
  * @param {Batch[]} repos
  * @param {{ all?: boolean, now?: number, avail?: number, cap?: number | null, gate?: number, perWorker?: number, checkin?: boolean }} [opts]
@@ -359,7 +364,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     machine: (() => {
       const mem = machineMemory(repos, { cap });
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
-      return { running, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
+      return { running, paused: machinePaused(repos), cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     health: healthJson(ok),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
@@ -400,7 +405,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = 
   const usage = usageOf(repos, now, [r]);
   const nc = r.error ? null : needs ?? needsCount(r);
   const parts = repoParts(r, { now, usage, title: true, needs: nc });
-  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k]));
+  const groupKey = new Map(GROUPS.map(([name, k]) => [name, k === 'behindoff' ? PUT_OFF : k]));
   const all = [...(r.rows ?? []), ...(r.prs ?? [])];
   const tickets = [];
   let group = null;

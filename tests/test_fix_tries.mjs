@@ -8,6 +8,7 @@ import {
   gapName,
 } from '../desk/bin/accept-gaps.mjs';
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
 import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import {
@@ -1868,6 +1869,45 @@ t('DS-433 §4 Local review command: set, none, TODO, empty', [localReviewSet('/d
   t('DS-545 AC5 and today\'s names desk-review Phase 7', fixTask(tk({ fix: tries.rereview })).includes('Review its head with desk-review and post that review on the PR (desk-review Phase 7), and change no code.'), true);
 }
 
+// DS-1799: a red ready PR behind its base gets the base merge before another fix try, outside
+// FIX_TRIES_MAX; a conflict keeps its own route, with the conflicting files named.
+{
+  const stale = pr([red('tests', '901')]);
+  const reads = ctx({ behind: () => 'main', refreshBase: false, formatBase: false, rerunsRun: false });
+  const first = fixCall(tk(), stale, reads);
+  t('DS-1799 AC1 the next try is an extra base sync, not another red-check fix', `${first?.call} | ${first?.fix.kind} | ${first?.fix.extra} | ${first?.fix.what}`,
+    'requeue | sync | true | ready PR behind main, merged by a worker before its red checks are fixed');
+  const brief = fixBrief(tk({ fix: first.fix }));
+  t('DS-1799 AC1 the worker merges the base first, without a force push or an update-branch grant', brief.includes('merge origin/main into your branch (git merge, never a rebase or a force push)') && !brief.includes('Desk would update it with gh pr update-branch'), true);
+  t('DS-1799 AC1 its task carries the same merge authority', fixTask(tk({ fix: first.fix })).includes('merge origin/main into your branch (git merge, never a rebase or a force push)'), true);
+
+  const spent = [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: 'b'.repeat(40), kind: 'checks' }];
+  const after = fixCall(tk({ fix_tries: spent }), stale, reads);
+  t('DS-1799 AC2 tries already spent at this head still get the base merge first', `${after?.call} | ${after?.fix?.kind} | ${after?.fix?.extra} | ${after?.fix?.try}/${after?.fix?.of}`, `requeue | sync | true | 2/${FIX_TRIES_MAX}`);
+  const synced = fixCall(tk({ fix_tries: [...spent, { try: 2, head: HEAD, kind: 'sync', extra: true, red: true }] }), stale, reads);
+  t('DS-1799 AC2 the extra base merge is one per head', synced?.call, 'stuck');
+
+  // A base that moves again under the merged head gets a red-check try before the next base merge.
+  const moved = [{ try: 1, head: 'c'.repeat(40), kind: 'sync', extra: true, red: true }];
+  const between = fixCall(tk({ fix_tries: moved }), stale, reads);
+  t('DS-1799 no two base merges in a row while the base keeps moving', `${between?.call} | ${between?.fix?.kind}`, 'requeue | checks');
+  const again = fixCall(tk({ fix_tries: [...moved, { try: 1, head: 'd'.repeat(40), kind: 'checks' }] }), stale, reads);
+  t('DS-1799 after a red-check try, the next red head behind its base merges it again', `${again?.call} | ${again?.fix?.kind}`, 'requeue | sync');
+  t('DS-1799 a waived flake still needs no worker', fixCall(tk(), stale, { ...reads, waived: () => true }), null);
+  t('DS-1799 the brief says to abort a conflicting merge and name the files', fixBrief(tk({ fix: first.fix })).includes('If the merge conflicts, run git merge --abort, push nothing, and name the conflicting files'), true);
+  t('DS-1799 the brief says the base merge is outside the fix tries', fixBrief(tk({ fix: first.fix })).includes('This sync try comes before the next red-check fix try, so it is not one of the PR\'s fix tries.'), true);
+
+  // A red draft behind its base takes the same base merge first.
+  const draft = draftChecksFix(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }] }), { pr: 702, head: HEAD, failing: [red('tests', '901')] }, reads);
+  t('DS-1799 AC1 AC2 a red draft behind its base merges it first', `${draft?.call} | ${draft?.fix?.kind} | ${draft?.fix?.draft} | ${draft?.fix?.extra}`, 'requeue | sync | true | true');
+  t('DS-1799 the draft brief calls it a draft', fixBrief(tk({ fix: draft.fix })).includes('Your PR #702 is a draft on this branch'), true);
+
+  const conflict = fixCall(tk({ fix_tries: spent }), pr([red('tests', '901')], { mergeable: 'CONFLICTING', mergeState: 'DIRTY' }), reads);
+  t('DS-1799 AC3 a conflict keeps its own try', `${conflict?.call} | ${conflict?.fix.kind}`, 'requeue | conflict');
+  t('DS-1799 AC3 the conflict brief lists its files', fixBrief(tk({ fix: conflict.fix })).includes('Conflicting files: src/a.ts.'), true);
+  t('DS-1799 AC3 the conflict task forbids a force push', fixTask(tk({ fix: conflict.fix })).includes('git merge, never a rebase or a force push'), true);
+}
+
 // DS-548: a ready PR red on a §4 Check builds check gets the draft's host build and sync try, and
 // only a build that failed goes to the person, with its last line.
 {
@@ -2254,7 +2294,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const person = [{ try: 3, head: G, kind: 'gaps', what: 'review gaps: your call' }, { try: 3, head: G, kind: 'instruction' }, { try: 3, head: G, kind: 'review', person: true, findings: [total10] }];
   t('issue-1922 AC3 the person\'s tries are not counted', budgetTries([...five, ...person]).length, 5);
   t('issue-1922 AC3 a person\'s try after a try is what that try is judged against, so it is not credited to it',
-    escalationStep([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], { findings: [] }), 'fable');
+    escalationStep([at(B, [total10]), { try: 2, head: C, kind: 'review', person: true, findings: [total40] }], { findings: [] }), null);
 }
 
 // ---- issue-1924: escalate a stuck ticket by kind, under the progress-budget lever ----
@@ -2304,7 +2344,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const passSrc1924 = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
   t('issue-1924 AC1 the fix-finished step leaves a try whose landing is left to retry unfinished', /if \(landRebuild\(t\)\) return;\n\s+q\('set', a\.key, `fix\.finished=/.test(passSrc1924), true);
   t('issue-1924 AC1 landRebuild says whether to retry by the cause of every early return',
-    [/if \(why\) return said\(why\.startsWith\('config §3'\) \? 'grant' : 'step'/, /if \(slot\.wait\) return said\('slot'/, /return said\(cause, /, /const said = \(cause, line\) => \{ sayWait\(cause, line\); return landingRetries\(cause\); \};/].every((r) => r.test(passSrc1924)), true);
+    [/if \(why\) return said\(why\.startsWith\('config §3'\) \? 'grant' : 'step'/, /if \(slot\.wait\) return said\('slot'/, /return said\(cause, /, /const said = \(cause, line\) => \{ to\.said\(cause, line\); return landingRetries\(cause\); \};/].every((r) => r.test(passSrc1924)), true);
   // AC1: a Stage 7 resume still in conflict at the head its conflict try left gets the rebuild too.
   const resumed = resumeConflict(tk({ ...ON, fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' });
   t('issue-1924 AC1 a Stage 7 resume whose conflict try stalled is followed by the rebuild', `${resumed?.call} ${resumed?.fix?.escalate} ${resumed?.fix?.try}/${resumed?.fix?.of} ${/conflicts with main/.test(resumed?.why)}`, 'requeue rebuild 2/6 true');
@@ -2312,18 +2352,21 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 and once its rebuild is spent it parks naming the step', `${resumedSpent?.call} ${resumedSpent?.why.includes('(escalated: rebuild on the base) made no progress, and no escalation step is left')}`, 'stuck true');
   t('issue-1924 AC1 lever off: the resume keeps today\'s answer', resumeConflict(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'conflict' }] }), dirty, { base: 'main', files: null, notes: '' })?.call, 'stuck');
   t('issue-1924 AC5 and does not merge the base in again', rbBrief.includes('merge origin/main in steps'), false);
-  // AC2: a review-finding or red-check try with no progress is followed by one Fable try.
-  const fCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx());
-  t('issue-1924 AC2 a red-check try with no progress is followed by a Fable try at high effort', `${fCheck?.call} ${fCheck?.fix.escalate} ${fCheck?.fix.model} ${fCheck?.fix.effort} ${fCheck?.fix.try}/${fCheck?.fix.of}`, `requeue fable ${ESCALATE_MODEL} ${ESCALATE_EFFORT} 2/6`);
-  t('issue-1924 AC2 the model is the fable alias, at high effort', `${ESCALATE_MODEL} ${ESCALATE_EFFORT}`, 'fable high');
+  // A stalled try never generates a model escalation.
+  const fCheckStalled = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx());
+  t('DS-1856 a red-check stall parks', fCheckStalled?.call, 'stuck');
   const fSame = fixCall(tk({ ...ON, fix_tries: [chk(HEAD, ['tests', 'lint'])] }), stillRed, cx());
-  t('issue-1924 AC2 even at the head the stalled try left', fSame?.fix.escalate, 'fable');
-  const fReview = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
-  t('issue-1924 AC2 a review-finding try with no progress is followed by a Fable try', `${fReview?.call} ${fReview?.fix.kind} ${fReview?.fix.escalate} ${fReview?.fix.model}`, 'requeue review fable fable');
+  t('DS-1856 a stalled same-head check parks', fSame?.call, 'stuck');
+  const fReviewStalled = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
+  t('DS-1856 a stalled review parks', fReviewStalled?.call, 'stuck');
   const sameHead = reviewFix(tk({ ...ON, fix_tries: [rv(HEAD, [f10])] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
-  t('issue-1924 AC2 a review-finding try that pushed nothing is escalated too, not parked on its finding\'s head', `${sameHead?.call} ${sameHead?.fix?.escalate}`, 'requeue fable');
+  t('DS-1856 a same-head review parks', sameHead?.call, 'stuck');
   const dReview = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['lint'])] }), { pr: 702, head: HEAD, failing: [red('lint', '9')] }, { repo: 'acme/widgets', operator });
-  t('issue-1924 AC2 so is a draft\'s red-check try', dReview?.fix.escalate, 'fable');
+  t('DS-1856 a stalled draft check parks', dReview?.call, 'stuck');
+  // Existing queue records keep their historical fields, including diagnostic evidence.
+  const legacy = (result) => ({ ...result, fix: { ...result.fix, escalate: 'fable', model: ESCALATE_MODEL, effort: ESCALATE_EFFORT, try: 2, of: 6, what: 'escalated: Opus at high effort with a Codex diagnosis; ' + result.fix.what } });
+  const fCheck = legacy(fixCall(tk(ON), stillRed, cx()));
+  const fReview = legacy(reviewFix(tk(ON), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 }));
   const progressing = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint', 'e2e'])] }), stillRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
   t('issue-1924 AC2 a try that made progress is not escalated', `${progressing?.call} ${progressing?.fix.escalate}`, 'requeue undefined');
   t('issue-1924 AC2 lever off: no step, today\'s cap', fixCall(tk({ fix_tries: [chk(B, ['tests', 'lint'])] }), stillRed, cx())?.fix?.escalate, undefined);
@@ -2331,7 +2374,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const dx = { ...fReview.fix, diagnosis: { text: '`cartTotal` sums before filtering empties.\nFix the reducer, not the caller.' } };
   const fb = fixBrief(tk({ fix: dx }));
   t('issue-1924 AC2 the Fable brief carries the Codex diagnosis, quoted', fb.includes('> `cartTotal` sums before filtering empties.\n> Fix the reducer, not the caller.'), true);
-  t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the fable model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
+  t('issue-1924 AC2 and names the model, effort and that the run was diagnose-only', ['runs on the opus model at high effort', 'diagnose-only Codex run (read-only, no edits)'].every((x) => fb.includes(x)), true);
   t('issue-1924 AC2 a diagnosis that failed is said, with why', fixBrief(tk({ fix: { ...fCheck.fix, diagnosis: { why: 'codex did not start' } } })).includes('gave none (codex did not start)'), true);
   const prompt = diagnosisPrompt({ ...fReview.fix, base: 'epic/x' });
   t('issue-1924 AC2 the Codex prompt is diagnose-only, over the finding and the diff', ['Diagnose only: change no file', 'git diff $(git merge-base origin/epic/x HEAD) HEAD', 'The review findings an earlier fix try did not clear:\n- P1: ', '`src/cart.ts:40` `cartTotal` returns NaN'].every((x) => prompt.includes(x)), true);
@@ -2343,16 +2386,16 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // DS-1479: the diagnose run is grounded in the failing steps' error lines, from their failed logs.
   const BIN = 'error: cannot diff binary files: assets/logo.png';
   const logRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }, red('lint', '902')]);
-  const gCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), logRed, cx());
+  const gCheck = legacy(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'], { escalate: 'fable' })] }), logRed, cx()));
   t('DS-1479 AC1 a Fable red-check try carries its failed log\'s error lines', `${gCheck?.fix.escalate} ${JSON.stringify(gCheck?.fix.lines)}`, `fable ${JSON.stringify([{ name: 'tests', line: BIN }])}`);
   const gPrompt = diagnosisPrompt(gCheck.fix);
   t('DS-1479 AC1 the diagnose prompt lists those error lines', gPrompt.includes(`gh run view --log-failed`) && gPrompt.includes(`  tests: ${BIN}`), true);
   t('DS-1479 AC2 and asks for one quoted verbatim', gPrompt.includes('quote at least one of them verbatim'), true);
-  const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
+  const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'], { escalate: 'fable' })] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
   t('DS-1479 AC1 so does a draft\'s Fable red-check try', gDraft?.fix.lines?.[0]?.line, BIN);
-  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
+  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'], { escalate: 'fable' })] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
   t('DS-1479 AC1 a job that annotated its errors still gives its failed log\'s lines', JSON.stringify(annotated?.fix.lines), JSON.stringify([{ name: 'tests', line: BIN }]));
-  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
+  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'], { escalate: 'fable' })] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
   t('DS-1479 AC1 and one whose failed log was not read gives its annotated lines', unread?.fix.lines?.[0]?.line, BIN);
   const said = (out) => diagnose(gCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
   const okText = `The log says \`${BIN}\`: .gitattributes marks png as text.`;
@@ -2366,7 +2409,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // DS-1537: the diagnose run is given the failing suites' lines and must name one of them first.
   const TZ = 'FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)';
   const suiteRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [TZ], log_suites: ['timezone', 'test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] }, red('lint', '902')]);
-  const sCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), suiteRed, cx());
+  const sCheck = legacy(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'], { escalate: 'fable' })] }), suiteRed, cx()));
   // Values holding a FAIL line are compared as booleans: tests/run.sh fails a suite printing one.
   t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'], lineSuites: [] }]), true);
   const sPrompt = diagnosisPrompt(sCheck.fix);
@@ -2390,7 +2433,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const IMP = 'error: import order in desk/bin/pass.mjs';
   const impRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [IMP, TZ], log_suites: ['test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] },
     { ...red('e2e', '902'), jobId: '92', errors: [], log_errors: [], log_suites: ['test_cart.sh'], log_fail_lines: ['failed suites: test_cart.sh'] }]);
-  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'])] }), impRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
+  const iCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'e2e'], { escalate: 'fable' })] }), impRed, ctx({ required: ['tests', 'lint', 'e2e'] }));
   const iSaid = (out) => diagnose(iCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
   t('DS-1669 AC2 the diagnose prompt asks for the failing line of the suite named, quoted', diagnosisPrompt(iCheck.fix).includes('quote that FAIL line verbatim'), true);
   const imp = iSaid(`Failing suite: test_tz.sh\nImports are out of order: ${IMP}`);
@@ -2403,13 +2446,13 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const CART = 'FAIL cart broke: got 0 (want 2)';
   const twoRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: ['test_tz.sh', 'test_cart.sh'],
     log_fail_lines: [TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], log_fail_suites: ['test_tz.sh', 'test_cart.sh', null] }]);
-  const wCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), twoRed, cx());
+  const wCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'], { escalate: 'fable' })] }), twoRed, cx());
   const wSaid = (out) => diagnose(wCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
   t('DS-1669 AC2 the prompt says which suite each failing line is under', diagnosisPrompt(wCheck.fix).includes(`  tests (test_cart.sh): ${CART}`), true);
   t('DS-1669 AC2 a diagnosis quoting another suite\'s line in the same check is dropped', Boolean(wSaid(`Failing suite: test_tz.sh\n${CART}`).why), true);
   t('DS-1669 AC2 and one quoting the named suite\'s own line is kept', Boolean(wSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
   // tests/run.sh heads a suite with its `suite:` label and lists its file: either name holds the quote to its line.
-  const labelled = (lines, suites, files = ['test_tz.sh', 'test_cart.sh']) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+  const labelled = (lines, suites, files = ['test_tz.sh', 'test_cart.sh']) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'], { escalate: 'fable' })] }),
     pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [], log_suites: [...new Set(suites.filter(Boolean)), ...files], log_fail_lines: lines, log_fail_suites: suites }]), cx()));
   const lSaid = labelled([TZ, CART, 'failed suites: test_tz.sh test_cart.sh'], ['timezone', 'cart', null]);
   t('DS-1669 AC2 a diagnosis naming a labelled suite by its file and quoting its line is kept', Boolean(lSaid(`Failing suite: test_cart.sh\n${CART}`).text), true);
@@ -2445,7 +2488,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1669 P1 its closing list is the line that names it, and quoting that is kept', Boolean(xSaid(`Failing suite: test_crash.sh\n${CRASH_LIST}: it exits 2 before a check runs`).text), true);
   t('DS-1669 P1 a heading still holds the quote to its own line', `${Boolean(xSaid('Failing suite: cart\nFAIL cart 0: got 0').text)} ${noQuote(xSaid('Failing suite: cart\nFAIL tz 0: got 23'), 'cart')}`, 'true true');
   // A record kept from before lines had suites does not say whose a line is: only one failing a single suite gives its lines.
-  const unsaid = (suites, lines, errs = []) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }),
+  const unsaid = (suites, lines, errs = []) => ((c) => (out) => diagnose(c.fix, '/wt', { run: () => ({ status: 0, stdout: out }) }))(fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests'], { escalate: 'fable' })] }),
     pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: errs, log_suites: suites, log_fail_lines: lines }]), cx()));
   const oSaid = unsaid(['timezone', 'cart', 'test_tz.sh', 'test_cart.sh'], [TZ, CART, 'failed suites: test_tz.sh test_cart.sh']);
   t('DS-1669 P1 a record that does not say its lines\' suites, failing two: another suite\'s line is dropped', noQuote(oSaid(`Failing suite: test_tz.sh\n${CART}`), 'test_tz.sh'), true);
@@ -2467,7 +2510,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const done3 = [...fabled, chk(HEAD, ['tests', 'lint'], { escalate: 'clean' })];
   const parked = fixCall(tk({ ...ON, fix_tries: done3 }), stillRed, cx());
   t('issue-1924 AC3 a clean rebuild with no progress parks: no step is left', `${parked?.call} ${parked?.why.includes('fix try 3 (escalated: clean rebuild from the ticket) made no progress, and no escalation step is left')}`, 'stuck true');
-  t('issue-1924 AC4 the park report names every step', ['try 2 (checks at cccccccccccc, escalated: Fable at high effort with a Codex diagnosis)', 'try 3 (checks at ' + HEAD.slice(0, 12) + ', escalated: clean rebuild from the ticket)'].every((x) => parked?.why.includes(x)), true);
+  t('issue-1924 AC4 the park report names every step', ['try 2 (checks at cccccccccccc, escalated: Opus at high effort with a Codex diagnosis)', 'try 3 (checks at ' + HEAD.slice(0, 12) + ', escalated: clean rebuild from the ticket)'].every((x) => parked?.why.includes(x)), true);
   t('issue-1924 AC3 each step is made once: a later stall after both goes to the person', escalationStep([...done3.slice(0, 2), chk(C, ['tests', 'lint', 'e2e'], { escalate: 'clean' }), chk(HEAD, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), null);
   t('issue-1924 AC3 a later stall after a Fable try that made progress takes the clean rebuild', escalationStep([chk(B, ['tests', 'lint', 'e2e'], { escalate: 'fable' }), chk(C, ['tests', 'lint'])], { findings: null, failing: ['tests', 'lint'] }), 'clean');
   // AC4: each step counts toward the ceiling of 6, and is named in the pass output.
@@ -2477,19 +2520,18 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC4 escalation tries count toward the ceiling: at 6 no step is made', `${ceil?.call} ${ceil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
   const cCeil = conflictFix(tk({ ...ON, fix_tries: [...five, { try: 6, head: HEAD, kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
   t('issue-1924 AC4 a conflict at the ceiling gets no rebuild', `${cCeil?.call} ${cCeil?.why.includes('its ceiling of 6 fix tries is reached')}`, 'stuck true');
-  t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Fable at high effort with a Codex diagnosis)');
-  t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Fable at high effort with a Codex diagnosis; red: '), true);
+  t('issue-1924 AC4 the pass line names the step', tryLabel(fCheck.fix), 'fix try 2 of 6 (escalated: Opus at high effort with a Codex diagnosis)');
+  t('issue-1924 AC4 and its what says it too', fCheck.fix.what.startsWith('escalated: Opus at high effort with a Codex diagnosis; red: '), true);
   t('issue-1924 AC1 the pass lands a finished rebuild try with that push, before it marks the try finished', [/'fix-finished': \(a\) => \{\n\s+const t = qNow\.tickets\[a\.key\];\n[^\n]*\n\s+if \(landRebuild\(t\)\) return;/,/const p = rebuildPush\(t\);/, /landingRefusal\(f, \{ perm: \(k\) => E\.permission\(k\)/, /const slot = previewSlot\(t, t\.branch\);/, /const push = git\(p\.push\);/, /keepSlot\(slot, f\.pr\)/, /freeSlot\(slot\)/, /const git = \(args\) => shOut\('git'/].every((r) => r.test(readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8'))), true);
-  // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
-  const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
-  t('issue-1924 AC2 the pass imports diagnose and runs it, guarded, for a Fable try', [/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/].every((r) => r.test(passSrc)), true);
+  const legacyActions = [...decideSpawn({ t: { key: 'DS-1', fix: { escalate: 'fable', model: 'fable', try: 2 } }, cloudFix: 'send' })];
+  t('DS-1856 a legacy Fable escalation parks before any worker start or cloud send', legacyActions.map((action) => action.type).join(','), 'park-ask');
   // AC4: a park the budget does not make itself still names every step made, once one is.
   const afterSteps = [chk(B, ['tests'], { escalate: 'fable' })];
   const capPark = conflictFix(tk({ ...ON, fix_tries: [...afterSteps.slice(0, 1), { try: 2, head: C, kind: 'conflict' }, { try: 3, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });
-  t('issue-1924 AC4 a conflict parked on its own caps names the earlier Fable try', `${capPark?.call} ${capPark?.why.includes('progress budget: the tries so far [try 1 (checks at bbbbbbbbbbbb, escalated: Fable at high effort with a Codex diagnosis)')}`, 'stuck true');
+  t('issue-1924 AC4 a conflict parked on its own caps names the earlier Fable try', `${capPark?.call} ${capPark?.why.includes('progress budget: the tries so far [try 1 (checks at bbbbbbbbbbbb, escalated: Opus at high effort with a Codex diagnosis)')}`, 'stuck true');
   t('issue-1924 AC4 with no step made, the conflict park reads as before', conflictFix(tk({ ...ON, fix_tries: [{ try: 1, head: C, kind: 'conflict' }, { try: 2, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null })?.why.includes('progress budget'), false);
   const itemPark = reviewFix(tk({ ...ON, fix_tries: [rv(B, [f10], { escalate: 'fable' }), rv(HEAD, [{ sev: 'P1', text: '- **P1** `src/cart.ts:40` `cartTotal` returns NaN for an empty cart' }], { escalate: 'clean' })] }), { pr: 702, head: HEAD, verdict: { p0: '0', p1: '1' }, body: body1 });
-  t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Fable at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
+  t('issue-1924 AC4 a review parked under the budget names each step before its findings', `${itemPark?.call} ${/escalated: Opus at high effort.*escalated: clean rebuild from the ticket.* — /.test(itemPark?.why ?? '')} ${JSON.stringify(stuckFindings(itemPark?.why).map((x) => x.sev))}`, 'stuck true ["P1"]');
   t('issue-1924 the try\'s record keeps its step', `${fixTryQuote(fCheck.fix).escalate} ${fixTryQuote(cOn.fix).escalate} ${'escalate' in fixTryQuote(progressing.fix)}`, 'fable rebuild false');
 }
 
@@ -2509,11 +2551,11 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1923 an uphold of another try\'s dispute does not free this head', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 1, B)] }), review)?.call, 'stuck');
   t('issue-1923 a finding whose tries are exhausted stays stuck, upheld or not', reviewFix(tk({ fix_tries: [tryAt(1, B), tryAt(2, HEAD)], rulings: [ruling('uphold', 2)] }), review)?.call, 'stuck');
   // A try that made no progress is followed by its escalation step (issue-1924), so the step marks the stall.
-  t('issue-1923 the budget control: a try at this head with no ruling made no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)] }), review)?.fix?.escalate, 'fable');
+  t('issue-1923 the budget control: a try at this head with no ruling made no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)] }), review)?.call, 'stuck');
   const budgeted = reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD)], rulings: [ruling('uphold')] }), review);
   t('issue-1923 AC2 under the budget, a try whose findings were all disputed and upheld is not no progress', `${budgeted?.call} ${budgeted?.fix?.try}/${budgeted?.fix?.of}`, 'requeue 2/6');
   t('issue-1923 under the budget, the try an uphold sends takes no escalation step', 'escalate' in (budgeted?.fix ?? {}), false);
-  t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.fix?.escalate, 'fable');
+  t('issue-1923 under the budget, the try the uphold sent pushing nothing is no progress, so its escalation step follows', reviewFix(tk({ ...ON, fix_tries: [tryAt(1, HEAD), tryAt(2, HEAD)], rulings: [ruling('uphold')] }), review)?.call, 'stuck');
 }
 
 // ---- DS-1777: the brief says which red checks §4 Required checks names; an unlisted one a try did not

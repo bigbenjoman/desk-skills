@@ -107,7 +107,7 @@ const waitingRow = (f) => f.find((l) => l.includes('waiting for you to sign in�
 // The selection moved down onto a Claude row: a on a Codex row adds a Codex login. The rows follow the
 // file's numbers, and codexmain is #1.
 const onClaude = async (u) => { for (let i = 0; i < 6 && !/^› [ \d]{3}\S+@example\.test /.test(u.frame().find((l) => l.startsWith('›')) ?? ''); i++) await u.press(DOWN); };
-const KEYS = '↑↓ select · ←→ or 1–7 view · y copy command · esc stop adding · : command · q quit';
+const KEYS = '↑↓ select · x cancel add · 1 2 3 choose a kind · y copy command · esc stop adding';
 const L = (n) => join(H, '.claude-logins', n);
 const pinRow = (name, email, rule) => new RegExp(`^\\| \`claude\` \\| \`${name}\` \\| \`~/\\.claude-logins/${name}\` \\| \`${email.replace('.', '\\.')}\` \\| \`${rule}\` \\|$`, 'm');
 
@@ -143,6 +143,14 @@ t('AC6 its second step is the new account', stepText(f, 2), '2 Then desk asks fo
 t('AC6 the waiting row is that account, selected', waitingRow(f), row(1, '', 'me@example.test', '—', 'waiting for you to sign in…'));
 t('AC6 the keys', f.at(-1), KEYS);
 t('AC6 desk makes no folder for a Claude login: its sign-in does', existsSync(L('login-1')), false);
+t('while Claude is waiting, every provider is still offered', squash([f.find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? [1 Claude] 2 Codex 3 OpenCode Go');
+await A.press('3');
+t('switching from Claude to Go returns to naming a Go subscription', hasWrapped(A.frame(), 'Which kind? 1 Claude 2 Codex [3 OpenCode Go]'), true);
+t('switching made no new Claude login', existsSync(L('login-1')), false);
+await A.press(ESC);
+await A.until((x) => !has(x, 'Which kind?'));
+await A.press('a', '1');
+f = A.frame();
 await A.press('y');
 t('AC6 y copies the first folder\'s command', A.copied.at(-1), 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-1 claude');
 
@@ -290,7 +298,7 @@ t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
   `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it. Press r on it to review with it.`);
 t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
 t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
-t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
+t('DS-1281 AC2 the keys', f.at(-1), '↑↓ select · x cancel add · 1 2 3 choose a kind · y copy the path · esc stop adding');
 await G.press('y');
 t('DS-1281 AC2 y copies the path', G.copied.at(-1), '~/.config/desk/opencode-logins/work-kimi.key');
 G.noCopy(true);
@@ -344,12 +352,16 @@ t('DS-1281 AC7 the row is removed', rowOf(f, 'work-kimi'), null);
 t('DS-1281 AC7 the line says the key file is kept on disk', hasWrapped(f,`#${goN} Go (work-kimi) is removed from this computer's subscriptions. Its key file ~/.config/desk/opencode-logins/work-kimi.key is kept on disk.`), true);
 t('DS-1281 AC7 and it is', existsSync(KEY), true);
 
-// ---- DS-1281: esc while the key is awaited writes nothing
-await G.press('a', '3', ...'spare-go', '\r');
-await G.until((x) => has(x, 'Add #'));
-await G.press(ESC);
-f = await G.until((x) => has(x, 'Cancelled:'));
-t('DS-1281 esc stops adding and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+// Escape and x both cancel a pending key without writing a subscription.
+const beforeGo = G.frame().find((l) => l.startsWith('›'));
+for (const cancel of [ESC, 'x']) {
+  await G.press('a', '3', ...'spare-go', '\r');
+  await G.until((x) => has(x, 'Add #'));
+  await G.press(cancel);
+  f = await G.until((x) => has(x, 'Cancelled:'));
+  t(`${cancel === ESC ? 'esc' : 'x'} cancels the pending add and writes nothing`, `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+  t('cancelling selects the same subscription as before a', f.find((l) => l.startsWith('›')), beforeGo);
+}
 // A name that is not one is refused before any wait.
 await G.press('a', '3', ...'bad name', '\r');
 t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" is not a name: use letters, digits, dots, dashes or underscores. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
@@ -379,7 +391,9 @@ const held = folderOf(W.frame());
 const BEGUN = L(held ?? 'missing');
 mkdirSync(BEGUN, { recursive: true });
 writeFileSync(join(BEGUN, 'begun'), '');
-await W.press('\x1b[A', 'x', 'y');
+await W.press('\x1b[A');
+t('while another account is selected during an add, Usage offers x remove', W.frame().at(-1).includes('x remove'), true);
+await W.press('x', 'y');
 t('a removal on another row is saving', writes.map((w) => w.args[0]).join(), 'remove');
 await W.press(ESC);
 f = await W.until((x) => has(x, 'Still saving the last change.'));

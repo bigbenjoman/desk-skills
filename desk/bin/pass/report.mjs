@@ -39,6 +39,7 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
+import { limitName } from '../usage-limit.mjs';
 import {
   causeByLine,
   listOf,
@@ -223,6 +224,19 @@ export function decideReportLines(s) {
   if (r.putOff.length) acts.push(out(`put off, so not asked again until their inputs change (the digest lists them):\n  ${r.putOff.join('\n  ')}`));
   if (s.drift.length) acts.push(out(`base drift: ${s.drift.join(', ')}`));
   return acts;
+}
+
+// ---- the "not now" register's migration ----------------------------------------
+// The lines for the `entries` a migration of the register moved and the duplicate lines it `merged`,
+// or, with `dry`, would: a migration's record as readRegister's `unreported` gives it.
+export function migrationLines({ entries, merged, unmerged }, dry = false) {
+  const moved = `${entries} entr${entries === 1 ? 'y' : 'ies'} keyed by question alone`, lines = `${merged} duplicate line${merged === 1 ? '' : 's'}`;
+  const keys = 'to keys by ticket, cause and subject';
+  if (dry) return [...(entries ? [`not-now register (dry run): would move ${moved} ${keys}`] : []), ...(merged ? [`not-now register (dry run): would merge ${lines}`] : [])];
+  return [
+    ...(entries ? [`not-now register: ${moved} moved ${keys}, each put off until a week after it was recorded; the old file is kept as not-now.legacy.json`] : []),
+    ...(merged ? [`not-now register: ${lines} merged, so each put-off has one, with its earliest date and latest inputs; the file from before the first merge is kept as ${unmerged}`] : []),
+  ];
 }
 
 // ---- groups ------------------------------------------------------------------
@@ -627,7 +641,7 @@ export function whyIdle(s) {
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+    ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
     const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;

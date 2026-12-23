@@ -22,6 +22,7 @@
 // listed in result.json's `refusals`; the run is still scored on its hidden tests. A Codex side whose
 // model that login's catalog does not list (codex-catalog.mjs) is stopped before any call, naming the
 // model and the models the login offers, and the other sides run.
+import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -34,8 +35,8 @@ import { cutText } from './cut-text.mjs';
 import { jsonEvents } from './jsonl-rows.mjs';
 import { usageDir } from './usage-probe.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
-import { codexRanAt, sessionLog } from './codex-usage.mjs';
-import { notListed, readCatalog } from './codex-catalog.mjs';
+import { codexRanAt, codexTokens, sessionLog } from './codex-usage.mjs';
+import { notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
@@ -114,17 +115,6 @@ export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), 
     extra: { runner: 'codex', isolation: iso.record, refusals: log ? sandboxRefusals(text) : [], session_log: log } };
 }
 
-// The session's tokens by kind from its last token_count event's running total, in the shape the
-// Claude runs record: input_tokens includes the cached input, so uncached is the rest.
-export function codexTokens(text) {
-  let total = null;
-  for (const e of jsonEvents(text))if (e.payload?.type === 'token_count' && e.payload.info?.total_token_usage) total = e.payload.info.total_token_usage;
-  if (!total) return null;
-  const n = (v) => Number(v) || 0;
-  return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
-    output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
-}
-
 const REFUSED = /operation not permitted|read-only file system|permission denied|sandbox(ed)? (denied|error|violation)|writing outside of the project|rejected by (user|the) approval/i;
 const TOOL_OUT = /_output$|^exec_command_end$|^patch_apply_end$/;
 const strings = (v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(strings) : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
@@ -157,7 +147,7 @@ export function sandboxRefusals(text) {
 // would run on. Null where the catalog lists it or cannot be read.
 export function codexRefusal(arm, env) {
   const cat = readCatalog({ CODEX_HOME: accountFor('codex', env).login.dir });
-  return cat.unreadable ? null : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
+  return cat.unreadable ? unreadableLine(cat) : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
 }
 
 export const ARMS = Object.freeze([
@@ -169,6 +159,7 @@ export const ARMS = Object.freeze([
 
 // The Fable side: a Claude run while usage credits read off, watched for a request that uses them.
 export function runFable(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
+  if (claudeHold()) throw new Error(claudeHold());
   const refused = fableRefusal({ env });
   if (refused) return { ok: false, why: refused, cost: 0, tokens: null, attempts: [], ranAt: null, stopArm: refused };
   const run = runClaude(task, arm, wt, settings, opts, dir, { command: [process.execPath, join(HERE, 'overage-watch.mjs'), 'claude'], killSignal: 'SIGTERM', env: fableEnv(env) });
@@ -199,8 +190,8 @@ const isMain = (() => {
 if (isMain) {
   try {
     const opts = parseArgs(process.argv.slice(2));
-    const refused = opts.fable ? fableRefusal({ env: armEnv() }) : null;
-    if (refused) throw new Error(`${refused}. Nothing ran. Without --fable the other four sides run.`);
+    const refused = opts.fable ? claudeHold() : null;
+    if (refused) throw new Error(`${refused}. Nothing ran. Without --fable qualified sides can run.`);
     printBench(runBench(opts, (m) => console.error(m)));
   } catch (e) {
     console.error(e.message);

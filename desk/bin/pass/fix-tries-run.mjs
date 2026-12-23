@@ -15,6 +15,8 @@ import {
   keptHold,
 } from '../failure-class.mjs';
 import {
+  REPEAT_STOP,
+  ROUND_LOG,
   acceptedGaps,
   adoptedCall,
   awaitsAcceptance,
@@ -22,11 +24,17 @@ import {
   feedbackReply,
   personGapsIn,
   queuedSince,
+  repeatStopMode,
+  roundMode,
+  roundUnchanged,
+  roundWaitText,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
 import { recordWait } from '../levers-trips.mjs';
 import { blockersOf } from '../queue-states.mjs';
+import { ticketStarts, ticketTries } from '../rework.mjs';
+import { workerLogs } from '../worker-cost.mjs';
 import {
   THREADS_QUERY,
   cachedThreads,
@@ -58,6 +66,8 @@ import {
   updateBranch,
 } from './undraft-run.mjs';
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // The files a PR conflicts on, as git works them out against the base; null when it cannot. The
 // merged tree, its conflicting files written with diff3 markers whatever the host's git config, is
@@ -112,7 +122,8 @@ export function recordPosted(ctx, t, s, payload) {
 export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const { E } = ctx;
   const n = s.pr;
-  const { baseMerge, behind } = ctx.baseMoves(t, s.head);
+  const moves = ctx.baseMoves(t, s.head);
+  const { baseMerge, behind } = moves;
   // A clean verdict read at the head this pass is noted (cleanNow), so the manual-merge report puts that head
   // to the person even where a fix try left it owing a review (reviewOwedHold).
   const seenClean = (r) => { if (r?.clean && r.head) ctx.cleanNow.add(`${t.key}@${r.head}`); return r; };
@@ -120,6 +131,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
   const calls = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: ctx.GH_REPO, base: ctx.DEFAULT_BRANCH, ...ctx.gateLists(), mergeExtra: mergeExtra(), ...ctx.clearsRows, stateChecks: ctx.stateRow.checks,
+    behind,
     build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: ctx.buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(ctx.BUILD_DIR, n, head), behind }, n, s.head, t),
     ...ctx.driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
@@ -130,6 +142,9 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     waived: (names) => ctx.waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(ctx, t.branch)),
     baseAt: () => ctx.baseReader.baseAtOf(s.head),
+    // A red-checks try that repeats the last one's failure (fix-tries.mjs repeatOf), under config §3b.
+    repeatStop: repeatStopMode(E.configValue(REPEAT_STOP)),
+    ownOnly: (from) => !!moves.ownOnly?.(from),
     ...ctx.baseReads(s.head),
   };
   return {
@@ -233,6 +248,32 @@ export function refreshBranch(ctx, t, n, head, c) {
   if (r.ok) ctx.out.push(`fix tries: PR #${n} (${t.key}) had its branch updated from ${DEFAULT_BRANCH} (gh pr update-branch): ${c.why}`);
   else ctx.sayWait('rerun', `${t.key}: PR #${n}: ${c.checks.join(', ')} ${c.checks.length === 1 ? 'was' : 'were'} red on ${DEFAULT_BRANCH} where it branched and ${DEFAULT_BRANCH} is green since, but updating its branch was refused (${lastLine(r.out)}), so it goes its usual way from the next pass`);
 }
+// A review try with nothing new since the last one ended (fix-tries.mjs roundUnchanged), under config §3b
+// review-round-change: logged once per round as would_skip_round in ROUND_LOG, and at `on` held, with the
+// round recorded on the ticket (round_wait) for desk-q. -> whether the try is held.
+export function heldRound(ctx, t, n, s) {
+  const mode = roundMode(ctx.E.configValue('review-round-change'));
+  if (mode === 'off') return false;
+  const r = roundUnchanged(t, s);
+  if (!r) return false;
+  const line = `${t.key}: PR #${n} ${roundWaitText(r.head)}; its last review try ended ${r.since} and nothing has changed since`;
+  if (ctx.dry) { ctx.out.push(`review rounds (dry run): ${line}${mode === 'on' ? '' : ', so at on it would wait'}`); return mode === 'on'; }
+  const held = mode === 'on';
+  // One line per round, kept on the ticket: a held round is said again each pass, but logged once.
+  const fresh = t.round_wait?.try_at !== r.try_at;
+  if (fresh) {
+    try { appendFileSync(join(ctx.state, ROUND_LOG), `${JSON.stringify({ event: 'would_skip_round', at: ctx.PASS_AT, ticket: t.key, pr: n, head: r.head, mode, try_at: r.try_at, since: r.since, held })}\n`); }
+    catch (e) { ctx.out.push(`review rounds: ${t.key}'s round could not be logged (${e?.code ?? e?.message ?? e})`); }
+  }
+  if (fresh || t.round_wait.held !== held) {
+    const rec = { try_at: r.try_at, head: r.head, pr: n, at: ctx.PASS_AT, held };
+    ctx.q('set', t.key, `round_wait=${JSON.stringify(rec)}`);
+    t.round_wait = rec;
+  }
+  if (!held) { ctx.out.push(`review rounds (report): ${line}; at on it would wait, so the try goes out as before`); return false; }
+  ctx.sayWait('rerun', line);
+  return true;
+}
 // A fixCall or reviewFix answer, carried out: `stuck` is recorded on the ticket and put to the person,
 // `requeue` sends the ticket back for its fix try and appends the try to `fix_tries`, with its class
 // (failure-class.mjs fixClass) recorded before the worker spawns, and `held` (base red) waits with no
@@ -243,8 +284,9 @@ export function refreshBranch(ctx, t, n, head, c) {
 // -> 'requeued' where the try was written (a dry run writes none). Options, for a try sent in place of a
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
-// put back if its requeue is refused; `instead` names what the try replaces, for the report.
-export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null } = {}) {
+// put back if its requeue is refused; `instead` names what the try replaces, for the report; `status` is
+// the PR as this pass read it, which a review try's round is compared with (heldRound), else pr_status.
+export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null, status = null } = {}) {
   const { E, q, PASS_AT } = ctx;
   // A fix try queued since this pass read the ticket, or one the person sent that has not started, is
   // that try's: no stuck record or other try goes over it, and the spawn starts it.
@@ -296,7 +338,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (c.call === 'stuck') {
     if (c.waiver?.length && ctx.addWaiverLabel(t, n, head, c.waiver)) return;
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
-    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
+    // A stopped repeat keeps its failing lines and tries spent, which desk-q and needs-you say (fix-tries.mjs repeatOf).
+    const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks, ...(c.repeat ? { repeat: c.repeat } : {}) } : {};
     if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
     // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
     const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
@@ -311,6 +354,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     ctx.sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
+  if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
   // PR is named in the step's one line, and the next pass with space back decides it afresh.
   const full = ctx.hostFullNow();
@@ -342,7 +386,25 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   const quoted = fixTryQuote(f);
-  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
+  q('set', t.key, `fix_tries=${JSON.stringify([...withFinish(t.fix_tries, prevFix), { try: f.try, head: f.head, kind: f.kind, what: f.what, ...quoted, ...(f.extra ? { extra: true } : {}), ...(f.red ? { red: true } : {}), ...(f.ready ? { ready: true } : {}), ...(f.class ? { class: f.class } : {}), at: PASS_AT }])}`, 'stuck=null');
   tell(`${tryLabel(f)}: ${t.key} ${requeue ? 'requeued' : 'sent'} for PR #${n} — ${f.what}${insteadOf}`);
   return 'requeued';
+}
+
+// What ticket t's fix tries so far cost, from its worker logs as rework.mjs ticketTries matches a start to a
+// try: each matched start's dollars and those of the starts that carried it on. -> dollars, or null where
+// no try was matched to a start, any of those starts' cost was not recorded (ticketStarts `known`), or the
+// logs cannot be read.
+export function triesUsd(state, t) {
+  try { return matchedUsd(ticketTries(ticketStarts(workerLogs(state, t.key)), t)); } catch { return null; }
+}
+export const matchedUsd = (matched) => {
+  const starts = matched.flatMap((m) => [m.start, ...m.carried]);
+  return starts.length && starts.every((s) => s.known) ? starts.reduce((n, s) => n + s.cost, 0) : null;
+};
+// A repeated fix try (fix-tries.mjs repeatOf), one line each in fix-repeat.jsonl: what the comparison of
+// report mode against on reads.
+export const REPEAT_LOG = 'fix-repeat.jsonl';
+export function logRepeat(state, entry) {
+  try { appendFileSync(join(state, REPEAT_LOG), `${JSON.stringify(entry)}\n`); } catch { /* unwritable: its report line is still said */ }
 }

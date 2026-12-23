@@ -100,7 +100,10 @@ PR is merged, or whose promotion PR is closed, with no ticket running and no tic
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
 close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
 still to delete holds the archive until it is settled. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
-(one mid-merge finishes that merge first) and a later tick archives the batch. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
+(one mid-merge finishes that merge first) and a later tick archives the batch; a batch that has work again first (a ticket running or
+waiting to run, a ticket PR open) loses that stop, and the repo's driver covers it again.
+A batch with ticket PRs still to merge always has a live merge driver: a tick starts the repo's driver whenever none runs,
+whether or not a pass asked for it, desk-q's row for such a PR says when no driver is running, and `desk-env promises` reports the batch by name once it has waited 15 minutes on none. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
 `batch.mjs discard <EPIC>` removes one no ticket has started in. An epic's start that fails discards
 its batch with `--keep-triage`, which keeps the children's triage records, so admitting the epic again
 on the same branch within six hours triages only the children with none; a child whose triage fails is
@@ -141,9 +144,9 @@ unchanged; while a pass or a batch move holds the batch's lock, only the file's 
 it waits between loops.
 
 ```
-node ~/.claude/desk/bin/supervisor.mjs install [--interval <s>]   write and load the agent (default 180s)
+node ~/.claude/desk/bin/supervisor.mjs install [--interval <s>]   write and load the agent (default: the interval it last ran at, else 180s)
 node ~/.claude/desk/bin/supervisor.mjs status                     the agent, then each batch and its log's tail
-node ~/.claude/desk/bin/supervisor.mjs uninstall                  remove it; no further passes for the repo
+node ~/.claude/desk/bin/supervisor.mjs uninstall                  remove it, keeping its interval for the next install; no further passes for the repo
 ```
 
 desk-q does the same for any repo set up here, from anywhere: `desk-q <repo> supervisor on|off`, bare

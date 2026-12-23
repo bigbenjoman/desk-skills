@@ -122,6 +122,16 @@ t('DS-1290 AC10 a config with no cloud-design-fetch row reads unknown', run('get
   t('DS-1290 a set cloud-design-fetch row reads as set', [fetchRow('yes'), fetchRow('no'), fetchRow('unknown')].join(' '), 'yes no unknown');
   t('DS-1290 a cloud-design-fetch value other than yes or no reads unknown', [fetchRow('TODO'), fetchRow('maybe')].join(' '), 'unknown unknown');
 }
+{
+  const roundRow = (v) => {
+    const c = join(T, 'review-round.md');
+    writeFileSync(c, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Review tries: only on a change | \`report\` | \`${v}\` |\n`);
+    return execFileSync('node', [BIN, 'get', 'review-round-change'], { encoding: 'utf8', env: { ...env, DESK_CONFIG: c } }).trim();
+  };
+  t('DS-1834 AC5 a set review-round-change row reads as set', ['off', 'report', 'on'].map(roundRow).join(' '), 'off report on');
+  const tpl = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').find((l) => l.startsWith('| Review tries: only on a change |'));
+  t('DS-1834 AC5 /desk-setup offers report first', tpl?.split('|')[2].trim(), '`report`');
+}
 
 // `none` stands alone: beside another item it is a note in backticks, refused rather than run.
 const tool = join(T, 'tool.md');
@@ -978,6 +988,28 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-1502 AC3 a row desk does not know is refused', `${s.code} ${/no config row "no-such-row"/.test(s.err)}`, '4 true');
   s = set({ DESK_AUTOPILOT_WORKER: '1' }, 'git-push', 'yes');
   t('DS-1502 a worker is refused row set, and nothing is written', `${s.code} ${/refused in an autopilot worker/.test(s.err)} ${perm('git-push')}`, '4 true ask');
+  // DS-1800 AC5: §4 Health fixes, as /desk-setup records it, refuses a fix that raises privileges.
+  const before = readFileSync(f, 'utf8');
+  s = set({}, 'health-fixes', 'database: sudo docker start acme-pg');
+  t('DS-1800 AC5 row set refuses a health fix that needs sudo, and writes nothing',
+    `${s.code} ${/nothing written: §4 Health fixes: .*raises privileges/.test(s.err)} ${readFileSync(f, 'utf8') === before}`, '4 true true');
+}
+
+// DS-1800: §4 Health fixes items, `<check id>: <command>`, each check once, none raising privileges.
+{
+  const row = ROWS.find((e) => e.id === 'health-fixes');
+  t('DS-1800 Health fixes is a §4 list row', `${row?.section} ${row?.kind} ${row?.label}`, '4 list Health fixes');
+  t('DS-1800 AC1 items parse to a check and its command', JSON.stringify(checkRow(row, ['database: orb start', 'disk: ./scripts/free.sh --yes']).value),
+    JSON.stringify([{ check: 'database', command: 'orb start' }, { check: 'disk', command: './scripts/free.sh --yes' }]));
+  t('DS-1800 none is none', JSON.stringify(checkRow(row, ['none']).value), '["none"]');
+  const refused = (items) => checkRow(row, items).errors.length;
+  t('DS-1800 AC5 a fix raising privileges is refused, however it is written',
+    [['database: sudo docker start x'], ['database: /usr/bin/sudo orb start'], ['database: orb start && sudo docker start x'], ['database: doas x'], ['database: su -c x'], ['database: (pkexec x)'], ["database: sh -c 'sudo docker start x'"], ['database: bash -c "/usr/bin/sudo orb start"']].map(refused).join(' '), '1 1 1 1 1 1 1 1');
+  t('DS-1800 a word holding sudo is no sudo', refused(['database: ./scripts/pseudo-start.sh --sudoers-free']), 0);
+  t('DS-1800 an unknown check, a missing command, a check named twice or the browser check (it holds no spawn) is refused',
+    [['network: x'], ['database:'], ['database: a', 'database: b'], ['browser: x']].map(refused).join(' '), '1 1 1 1');
+  const { parseHealthFixes } = await import('../desk/bin/config-schema.mjs');
+  t('DS-1800 a refused item is left out of the fixes the pass runs', JSON.stringify(parseHealthFixes(['database: sudo x', 'disk: df']).fixes), JSON.stringify([{ check: 'disk', command: 'df' }]));
 }
 
 // DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
@@ -1283,7 +1315,9 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   // lost or renamed still fails while a deliberate addition is recorded here.
   const ADDED_ROWS = [
     'test-signin|4|Test sign-in', // DS-804
+    'env-placeholders|4|Env placeholder prefixes', // DS-1801
     'tz-test-cmd|4|Timezone tests', // DS-1605
+    'health-fixes|4|Health fixes', // DS-1800
     'roadmap-page|4|Roadmap page', // DS-1698
     'other-names|0|Other names', // DS-805
     'harm-swap-growth|3b|Swap growth that holds spawns (GB)', // DS-848
@@ -1377,10 +1411,12 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
+    'review-round-change|3b|Review tries: only on a change',
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
     'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
     'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
+    'fix-repeat-stop|3b|Stop a repeated fix try', // DS-1833: the fix tries step reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
@@ -1429,6 +1465,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['yes-no', 'no', 'maybe', false], ['yes-no-unknown', 'unknown', 'maybe', false],['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['full-lint', 'ci', 'remote', false],['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
+    ['off-report-on', 'report', 'shadow', false], // DS-1833
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
@@ -1445,6 +1482,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
     ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
     ['tz-command', 'America/New_York: apps/web: pnpm jest', 'pnpm jest', false],
+    ['health-fix', 'database: orb start', 'database: sudo orb start', false], // DS-1800
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
     JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));

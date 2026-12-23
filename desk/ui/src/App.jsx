@@ -9,6 +9,8 @@ import { AsOf } from './loading.jsx';
 import { copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreachable } from './system.jsx';
 import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
+import { HistoryScreen, useHistory } from './history.jsx';
+import { usePreload } from './preload.js';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -83,7 +85,12 @@ function useAppBanners(c, get, reload) {
 
 function Body({ c, get, routes, reload, desk, Events }) {
   // Kept across a reload for a new app, so the window comes back on the same screen (§2.5).
-  const [path, go] = useKept('path', '/');
+  const [lastPath, setLastPath] = useKept('path', '/');
+  // Cmd-[ and Cmd-] go through `open` too, so a page not loaded stays shut while the server is down.
+  const opener = useRef(null);
+  const { entry, go, peek, restoreKey } = useHistory(lastPath, opener);
+  const path = entry.path;
+  useEffect(() => { setLastPath(path); }, [path]);
   useShell(desk, c.snapshot?.needs_you?.count);
   const banners = useAppBanners(c, get, reload);
   // A desk:// link, a clicked notification, or the popover's row or button opens its screen (Desk.app's
@@ -93,12 +100,14 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const linked = useRef(false);
   const known = useRef(routes);
   known.current = routes;
-  const opener = useRef(go);
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    desk?.onDeepLink?.((route) => opener.current(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => { setJumped({}); opener.current(linkTarget(route, known.current)); });
   }, []);
+  // A new object at each open from a link or the palette, which the sidebar shows even where the window
+  // is already on that page (frame.jsx useFolds).
+  const [jumped, setJumped] = useState(null);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
   const down = c.view === 'unreachable';
@@ -106,7 +115,8 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const [outages, setOutages] = useState(0);
   useEffect(() => (down ? () => setOutages((n) => n + 1) : undefined), [down]);
   const read = useKeptReads(get, outages);
-  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go);
+  useNotifiedPreload(desk, read, path, known, c.snapshot);
+  const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go, peek);
   opener.current = open;
   const asOf = useAsOf(c);
   const card = systemView(c, get);
@@ -116,9 +126,9 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const Screen = screen ? routes[screen.id] : null;
   return (
     <>
-      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} jumped={jumped} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
         banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
-        {down && !browsing ? card : Screen ? <Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /> : (
+        {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
             <h1 className="text-base font-semibold">Desk</h1>
             {/* The live snapshot's time: a copy kept past its window is the title bar's "◌ As of" (useAsOf). */}
@@ -126,9 +136,24 @@ function Body({ c, get, routes, reload, desk, Events }) {
           </main>
         )}
       </Frame>
-      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={(to) => { setJumped({}); open(to); }} recent={recent} />
     </>
   );
+}
+
+// The screen the latest notification shown names (Desk.app's preload sends each route as it shows, checked
+// as a click's is), preloaded until the window goes to any screen, that one included (preload.js). The
+// server's Inbox list may predate the item, so it is preloaded again each time the server holds a new one.
+function useNotifiedPreload(desk, get, path, known, snapshot) {
+  const [notified, setNotified] = useState(null);
+  const heard = useRef(false);
+  useEffect(() => {
+    if (heard.current) return;
+    heard.current = true;
+    desk?.onPreload?.((route) => setNotified(linkTarget(route, known.current)));
+  }, []);
+  useEffect(() => { setNotified(null); }, [path]);
+  usePreload(get, notified ? [notified] : [], snapshot, snapshot?.inbox?.at);
 }
 
 // When the oldest saved copy on screen was read, the snapshot's included, once past its freshness window:
@@ -151,7 +176,7 @@ function useAsOf(c) {
 //   open      go, refusing a page not loaded while the server is down
 //   reach     whether the page at `path` can open, while down (null while the server answers)
 //   server    the server-down banner over a kept screen, or null
-function useServerDown(c, down, routes, path, go) {
+function useServerDown(c, down, routes, path, go, peek) {
   const loaded = useRef(new Set());
   const last = useRef(new Map());
   const [browsing, setBrowsing] = useState(false);
@@ -159,11 +184,18 @@ function useServerDown(c, down, routes, path, go) {
   const shown = screenAt(path, routes);
   if (!down && c.view === 'app' && shown) { loaded.current.add(path); last.current.set(shown.path, path); }
   const reach = down ? (to) => loaded.current.has(to) || last.current.has(to) : null;
-  const open = (to) => {
-    if (!down) return go(to);
+  // `to` may be a step through history (-1 back, 1 forward): that visit's own page must have loaded.
+  const open = (to, options) => {
+    if (!down) return go(to, options);
+    if (typeof to === 'number') {
+      const at = peek(to);
+      if (at == null || (screenAt(at, routes) && !loaded.current.has(at))) return undefined;
+      setBrowsing(true);
+      return go(to, options);
+    }
     if (screenAt(to, routes) && !reach(to)) return undefined;
     setBrowsing(true);
-    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to);
+    return go(loaded.current.has(to) ? to : last.current.get(to) ?? to, options);
   };
   const copy = copyFrom(c.snapshot);
   const server = down && browsing ? {

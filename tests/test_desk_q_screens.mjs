@@ -230,13 +230,41 @@ t('comment 18:44: workers above the batch\'s own number read as borrowing in wor
 t('comment 18:30: the done count is today\'s, an archived ticket merged today counted and yesterday\'s not',
   bh[0].includes('✓ 2 done today, not shown'), true);
 t('comment 19:10: a draft PR under a merge hold says first that only a person merges it, at 175 too',
-  [175, 1000].map((w) => /▸ merging\s+#919 · only a person merges it: \.github\//.test(rowOf(borrow[w].Queue, 'B-9'))), [true, true]);
+  [175, 1000].map((w) => /▸ merging\s+#919 · only a person merges it, no driver running/.test(rowOf(borrow[w].Queue, 'B-9'))), [true, true]);
 t('comment 19:10: and the key no longer promises that every Merging row merges by itself',
   [bq.some((l) => l.includes('▸ merging: merges by itself once green, unless it says only a person merges it')), bq.some((l) => /▸ merging: merges by itself once green(?!,)/.test(l))], [true, false]);
 const bshown = Q.loadRepos(NOW).filter((r) => r.name === 'borrow');
 t('comment 19:10: its ticket page says the merge is the person\'s',
-  Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it: .github/workflows/ci.yml · draft'), true);
+  Q.ticketScreen(bshown[0], 'B-9', { now: NOW, width: 200 }).replace(/\n▌ /g, ' ').includes('Moves without you until its merge, which is yours: PR #919, only a person merges it, no driver running: .github/workflows/ci.yml · draft'), true);
 t('comment 18:44: no header line wraps with the longer workers text at 175', headOf(bq).every((l) => l.length <= 175) && headOf(bq).length === headOf(borrow[1000].Queue).length, true);
+
+// ---- DS-1797 AC3: a merging PR only a person merges, its held files a long list, with a ticket behind it:
+// its queue row, that ticket's blocker row and home's note each say no driver runs, at any width that
+// has room for the words, and say nothing of one while a driver holds the batch's lock.
+{
+  const files = range(6, (i) => `infra/stacks/production/service-${i}.ts`);
+  const state = repo('nodriver', { conc: '2 / 3', tickets: {
+    'N-1': { state: 'done', result: { pr: 2860 }, pr_status: { pr: 2860, state: 'OPEN', isDraft: true, checks: [{ name: 'Review gate', status: 'in_progress', started_at: iso(NOW - 5 * MIN) }] },
+      undraft: { call: 'wait', why: 'checks still running (Review gate)' }, hold_read: { pr: 2860, head: 'abc', files, asked: [], asks: [] } },
+    'N-2': { state: 'parked', held_by: 'N-1', park: { question: 'held by orchestrator: blocked by N-1' } },
+  } });
+  const load = () => Q.loadRepos(NOW).filter((r) => r.name === 'nodriver');
+  const queueRow = async (w) => rowOf((await tabs('acme__nodriver', w)).Queue, 'N-1');
+  const blocker = (w) => plain(Q.ticketScreen(load()[0], 'N-2', { now: NOW, width: w })).split('\n').find((l) => /^\W*▸ N-1 /.test(l)) ?? '';
+  const home = () => plain(Q.overview(load(), { now: NOW, avail: 30 })).split('\n').find((l) => l.includes('wait') && l.includes('N-1')) ?? '';
+  const wide = await queueRow(175);
+  t('DS-1797 AC3 the queue row says both, whole, before the files', /#2860 · only a person merges it, no driver running/.test(wide), true);
+  const rows = [];
+  for (const w of [80, 100, 110, 120, 140, 175, 200]) rows.push([w, /no driver running/.test(await queueRow(w))]);
+  t('DS-1797 AC3 so does it at each width, the cell at its narrowest too', rows.filter(([, ok]) => !ok), []);
+  t('DS-1797 AC3 the blocker row says both before the files', /#2860 · only a person merges it, no driver running/.test(blocker(120)), true);
+  t('DS-1797 AC3 a blocker row too narrow for both puts the driver first', /#2860 · no driver running, only/.test(blocker(66)), true);
+  t('DS-1797 AC3 home\'s note on the one PR every ticket waits on says it', home().includes('1 waits on N-1 (PR #2860, merging, no merge driver is running).'), true);
+  mkdirSync(join(state, 'merge-driver.lock.d'), { recursive: true });
+  writeFileSync(join(state, 'merge-driver.lock.d', 'pid'), String(process.pid));
+  t('DS-1797 AC3 with a live driver none of the three says so, and the files follow the person\'s merge',
+    [/#2860 · only a person merges it: infra/.test(await queueRow(175)), /#2860 · only a person merges it: infra/.test(blocker(120)), home().includes('(PR #2860, merging).')], [true, true, true]);
+}
 
 // ---- AC3, AC8: a cloud-able ready ticket with every cloud session §3b allows busy waits for a cloud
 // session, never a worker, though a local slot is free; and it counts in no "ready with no free slot".
@@ -309,7 +337,7 @@ for (const w of WIDTHS) {
   t(`comment 19:52 at ${w}: no header line wraps`, rh.every((l) => l.length <= w) && rh.length === headOf(red[1000].Queue).length, true);
   t(`comment 19:52 at ${w}: only the PR with its tries spent counts as needing you`, /^◆ 1 ticket needs you/.test(rh[0]), true);
   if (w < 175) continue;
-  t(`comment 19:52 at ${w}: the red PR with a try left is merging, a worker repairs it next`, /▸ merging\s+#501 · 1 check failed · a worker repairs it next/.test(rowOf(rq, 'D-1')), true);
+  t(`comment 19:52 at ${w}: the red PR with a try left is merging, saying no driver runs`, /▸ merging\s+#501 · no merge driver is running · 1 check failed/.test(rowOf(rq, 'D-1')), true);
   t(`comment 19:52 at ${w}: the one with its tries spent needs you to fix or re-run it`, /◆ needs you\s+#502 · 1 check failed · fix or re-run it/.test(rowOf(rq, 'D-2')), true);
 }
 const rshown = Q.loadRepos(NOW).filter((r) => r.name === 'redpr');
@@ -400,6 +428,17 @@ const T2 = home1783(['oneoff']);
 t('issue-1783 AC1 a put-off lease trial is shown beside the cell and never added in',
   [T2.cell('oneoff'), /^◆ 1 ticket needs you\b/.test(T2.header), T2.key, T2.json, T2.audit], ['1 (+2 put off)', true, 'the 1 ticket', 1, '']);
 t('issue-1783 AC1 and the ships tabs\' header leaves it out', /^◆ 1 ticket needs you\b.*│ oneoff 1$/.test(tabNeeds()), true);
+
+// ---- home's machine figures count the workers paused at a usage limit, among its running ones.
+// One paused in a cloud session holds no worker here, so it is in neither count.
+{
+  const limit = { type: 'five_hour', resets_at: null };
+  repo('limited', { conc: '2 / 3', tickets: { 'U-1': { state: 'running', session_id: 's-u1', usage_paused: limit }, 'U-2': { state: 'running' },
+    'U-3': { state: 'running', location: 'cloud', session_id: 's-u3', usage_paused: limit } } });
+  const before = Q.homeJson(Q.loadRepos(NOW).filter((r) => r.name !== 'limited'), { now: NOW, avail: 30 }).machine;
+  const m = Q.homeJson(Q.loadRepos(NOW), { now: NOW, avail: 30 }).machine;
+  t('DS-1850 AC3 home counts a worker paused at a usage limit apart, among the running ones', [before.paused, m.paused, m.running >= 2], [0, 1, true]);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q screens checks passed');
 process.exit(fails ? 1 : 0);

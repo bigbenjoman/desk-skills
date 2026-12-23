@@ -221,17 +221,19 @@ export function parseBudget(raw, label) {
   throw new DeskConfigError(`desk: ${label} is "${raw}" — want a positive number of USD, or none/off/no cap. Refusing to guess.`);
 }
 
-// Config §3b "Worker models": `default` (no --model, the session default) or
+// Config §3b "Worker models": `default` (Opus for both tiers) or
 // `standard=<model> high=<model>`, each a `claude --model` alias or full name. Either may be followed
 // by `finder=<model>` (self-review finders) and `text=<model>` (the Stage 7 handoff session); unset,
 // nothing overrides those. The finder model goes to the Agent tool's model override, which
 // takes an alias (`sonnet`, `haiku`), not a full model name. Anything else is refused rather than read
-// as default, so a typo never silently runs every worker on one model.
-//   -> { off: true } | { standard, high }, plus finder and text where set, or throws DeskConfigError
+// as default, so a typo never silently runs every worker on one model. Workers may not use Fable.
+//   -> { standard, high }, plus finder and text where set, or throws DeskConfigError
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
-/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
+// The family of a model a worker is asked to run on, an alias or a full name, or null for any other.
+export const workerFamily = (model) => /(?:^|[-/])(fable|opus|sonnet)(?:$|[-[.:])/i.exec(model ?? '')?.[1].toLowerCase() ?? null;
+/** @returns {{ standard: string, high: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);
@@ -245,8 +247,9 @@ export function parseWorkerModels(raw) {
     && keys.filter((k) => !EXTRA_MODELS.includes(k)).sort().join() === want.join();
   if (!ok) throw bad('');
   const m = Object.fromEntries(pairs);
+  if (Object.values(m).some((model) => workerFamily(model) === 'fable')) throw bad('workers may not use Fable; ');
   if (m.finder && !ALIAS.test(m.finder)) throw bad(`the finder model \`${m.finder}\` is not an alias the Agent tool takes (\`sonnet\`, \`haiku\`); `);
-  return { ...(off ? { off: true } : { standard: m.standard, high: m.high }),
+  return { ...(off ? { standard: 'opus', high: 'opus' } : { standard: m.standard === 'default' ? 'opus' : m.standard, high: m.high === 'default' ? 'opus' : m.high }),
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 
@@ -629,6 +632,31 @@ export function parseOperatorChecks(items) {
   return { checks, errors };
 }
 
+// §4 Health fixes items: `<check id>: <command>`, split on the first `: `, the check one of health.mjs
+// CHECKS by id that can hold a spawn (HEALTH_FIX_CHECKS, which the health suite holds equal to CHECKS
+// less HOLDS_NO_SPAWN: a browser fix would never run) and each check once. A pass runs the command once per failure streak of that check, in the main checkout, then runs the
+// check again (health.mjs). A command that raises its privileges (sudo, doas, su, pkexec, anywhere in
+// it) is refused: a pass runs unattended and nothing may wait on a password or act as root.
+// -> { fixes: [{ check, command }], errors: [why] }, the refused items left out of fixes.
+export const HEALTH_FIX_CHECKS = Object.freeze(['gh', 'jira', 'claude', 'codex', 'disk', 'database']);
+export const HEALTH_FIX_FORM = `\`<check id>: <command>\`, the check one of ${HEALTH_FIX_CHECKS.join(', ')}, each check once`;
+const ELEVATES = /(?:^|[\s;&|(`'"])(?:[^\s'"]*\/)?(?:sudo|doas|su|pkexec)(?=\s|$|[;&|)`'"])/;
+export function parseHealthFixes(items) {
+  const fixes = [];
+  const errors = [];
+  for (const x of items || []) {
+    if (!x || isNone(x)) continue;
+    const i = x.indexOf(': ');
+    const check = i < 0 ? '' : x.slice(0, i).trim();
+    const command = i < 0 ? '' : x.slice(i + 2).trim();
+    if (!HEALTH_FIX_CHECKS.includes(check) || !command) errors.push(`\`${x}\` is not ${HEALTH_FIX_FORM}`);
+    else if (fixes.some((f) => f.check === check)) errors.push(`\`${x}\` names the ${check} check a second time: one fix a check`);
+    else if (ELEVATES.test(command)) errors.push(`\`${x}\` is refused: it raises privileges (sudo, doas, su or pkexec), and a pass runs it unattended`);
+    else fixes.push({ check, command });
+  }
+  return { fixes, errors };
+}
+
 // §4 Checks a format or codegen run fixes: `<check>: format` or `<check>: codegen`, the check named
 // exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
 // of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
@@ -767,6 +795,7 @@ export const TYPES = Object.freeze({
   'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
   'off-dry-on': oneOf('off', 'dry', 'on'),
+  'off-report-on': oneOf('off', 'report', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
@@ -803,6 +832,8 @@ export const TYPES = Object.freeze({
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'tz-command': matching(`${TZ_ITEM_FORM}, e.g. \`America/New_York: pnpm jest\``, (s) => parseTzItem(s) != null, parseTzItem),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
+  // The whole cell, so a check named twice is refused; a refused item is never run (health.mjs).
+  'health-fix': cell({ parse(items) { const r = parseHealthFixes(items); return r.errors.length ? fail(r.errors.join('; ')) : ok(isNone(items) ? ['none'] : r.fixes); } }),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -1023,6 +1054,8 @@ export const ROWS = Object.freeze([
   v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
+  v('review-round-change', '3b', 'Review tries: only on a change', 'off-report-on', 'report', dflt('report')),
+  v('fix-repeat-stop', '3b', 'Stop a repeated fix try', 'off-report-on', 'report', dflt('report')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
   v('apply-recorded-answers', '3b', 'Apply recorded answers', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
@@ -1124,6 +1157,7 @@ export const ROWS = Object.freeze([
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
   v('triage-semantic-checker', '4', 'Triage semantic checker', 'command', 'node ~/.claude/desk/bin/triage-checker-claude.mjs', dflt('off')),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),
+  l('env-placeholders', '4', 'Env placeholder prefixes', 'text', ['dummy', 'changeme'], dflt(['dummy', 'placeholder', 'test_'])),
   l('test-signin', '4', 'Test sign-in', 'test-signin', ['dev-user@example.test', 'apps/portal: portal-dev@example.test']),
   l('test-signin-permissions', '4', 'Test sign-in permissions', 'signin-permissions', ['apps/portal/apps/web: HELP_ARTICLES, ADMIN'], dflt(['none'])),
   // §4 Environments and services
@@ -1135,6 +1169,7 @@ export const ROWS = Object.freeze([
     'migrate: pnpm db:migrate:preview {db}', 'override: ./scripts/preview-env.sh set {branch} {db}', 'rebuild: ./scripts/preview-env.sh redeploy {branch}',
     'delete: ./scripts/preview-env.sh unset {branch}', 'delete: neonctl branches delete {db}'], dflt(['none'])),
   l('local-services', '4', 'Local services', 'service-port', ['typesense :8108', 'mailpit :8025']),
+  l('health-fixes', '4', 'Health fixes', 'health-fix', ['database: docker start widgets-postgres-1'], dflt(['none'])),
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),

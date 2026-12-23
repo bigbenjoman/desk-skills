@@ -104,7 +104,7 @@ const stateKey = (r) =>`${r.ticket}|${r.pr}|${r.target}`;
 const from = (m) => m.from ?? m.merged_at;
 
 // The records a scan adds for `merges` ([{ticket, pr, merged_at, from?, shas}]), given those already kept.
-// `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
+// `deploys` reads GitHub: environments(), list(name, sinceIso, over), statuses(id, over), and contains(shas, sha),
 // true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread, final }
 // The records are given one merge at a time, so a scan can stop between two: `judge(m)` answers merge m
 // (one of `merges`) on every target, and `done()` gives the records for every merge judged. Once `over()`
@@ -120,7 +120,7 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
   const read = (f) => (...a) => { if (over()) throw new PastBudget(); return f(...a); };
   const memo = new Map();
   const statuses = (id) => {
-    if (!memo.has(id)) memo.set(id, Object.hasOwn(final, id) ? final[id].statuses : read(deploys.statuses)(id));
+    if (!memo.has(id)) memo.set(id, Object.hasOwn(final, id) ? final[id].statuses : read(deploys.statuses)(id, over));
     return memo.get(id);
   };
   const contains = read(deploys.contains);
@@ -220,15 +220,14 @@ export function shipTimes(records, ticket, pr) {
 // A read not started because the scan's time budget had run out.
 export class PastBudget extends Error { constructor() { super('past the time budget'); } }
 
-// Every page of a GitHub list, newest first, until a short page or `enough(rows)`; no page is started
-// once `over()` is true.
-function pages(gh, path, rowsOf, enough = () => false, over = () => false) {
+// Every page of a GitHub list, until a short page; no page after the first is started once `over()` is true.
+function pages(gh, path, rowsOf, over = () => false) {
   const all = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     if (page > 1 && over()) throw new PastBudget();
     const rows = rowsOf(JSON.parse(gh(['api', `${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`])));
     all.push(...rows);
-    if (rows.length < PAGE || enough(rows)) return all;
+    if (rows.length < PAGE) return all;
   }
   throw new Error(`more than ${MAX_PAGES} pages of ${path.split('?')[0]}`);
 }
@@ -248,16 +247,64 @@ function gitContains(cwd, shas, head) {
   return shas.some((s) => git('merge-base', '--is-ancestor', s, head) === 0);
 }
 
+// One page of an environment's deployments, newest first, each with its newest STATUS_PAGE statuses.
+const STATUS_PAGE = 10;
+const DEPLOYS_QUERY = `query($owner: String!, $name: String!, $env: String!, $after: String) { repository(owner: $owner, name: $name) {
+  deployments(environments: [$env], first: ${PAGE}, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+    pageInfo { hasNextPage endCursor }
+    nodes { databaseId createdAt environment commitOid creator { __typename login }
+      statuses(first: ${STATUS_PAGE}) { totalCount nodes { state createdAt logUrl } } } } } }`.replace(/\s+/g, ' ');
+
+// A GraphQL deployment as the REST API gives it. GraphQL names a bot without REST's `[bot]`, and has one
+// link on a status, which REST gives as both log_url and target_url. `statuses` is null where the page
+// did not hold them all. Throws on a node that is not a deployment.
+function restDeploy(repo, n) {
+  const st = n?.statuses;
+  if (!Number.isInteger(n?.databaseId) || !Number.isFinite(Date.parse(n.createdAt)) || !Array.isArray(st?.nodes)
+    || st.nodes.some((s) => typeof s?.state !== 'string' || !Number.isFinite(Date.parse(s.createdAt)))) {
+    throw new Error('a deployment in the answer is not in the shape read');
+  }
+  const login = n.creator?.login ?? null;
+  return {
+    row: { id: n.databaseId, sha: n.commitOid, environment: n.environment, created_at: n.createdAt,
+      url: `https://api.github.com/repos/${repo}/deployments/${n.databaseId}`,
+      creator: login == null ? null : { login: n.creator.__typename === 'Bot' ? `${login}[bot]` : login } },
+    statuses: Number(st.totalCount) > st.nodes.length ? null
+      : st.nodes.map((s) => ({ state: s.state.toLowerCase(), created_at: s.createdAt, log_url: s.logUrl ?? '', target_url: s.logUrl ?? '' }))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
+  };
+}
+
 // The reader shipReader takes, over GitHub's API for `repo` and the checkout at `cwd`, with Vercel's
-// production target read by `production` (vercelProduction) where given.
+// production target read by `production` (vercelProduction) where given. A deployment's statuses come
+// with its listing, a page of deployments a call; only one with more statuses than its listing held
+// has them read on their own.
 export function ghDeploys(repo, cwd, gh = ghRead, { production = null } = {}) {
+  const [owner, name] = String(repo).split('/');
+  const listed = new Map();
   return {
     ...(production ? { production } : {}),
     environments: () => pages(gh, `repos/${repo}/environments`, (r) => r.environments ?? []).map((e) => e.name),
-    list: (name, since, over) => pages(gh, `repos/${repo}/deployments?environment=${encodeURIComponent(name)}`, (r) => r,
-      (rows) => Date.parse(rows.at(-1).created_at) < Date.parse(since), over)
-      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
-    statuses: (id) => JSON.parse(gh(['api', `repos/${repo}/deployments/${id}/statuses?per_page=${PAGE}`]))
+    list: (env, since, over = () => false) => {
+      const all = [];
+      let after = null;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        if (page > 1 && over()) throw new PastBudget();
+        const d = JSON.parse(gh(['api', 'graphql', '-f', `query=${DEPLOYS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `env=${env}`,
+          ...(after ? ['-f', `after=${after}`] : [])]))?.data?.repository?.deployments;
+        if (!Array.isArray(d?.nodes)) throw new Error(`no deployments in the answer for ${env}`);
+        for (const { row, statuses } of d.nodes.map((n) => restDeploy(repo, n))) {
+          all.push(row);
+          if (statuses) listed.set(row.id, statuses); else listed.delete(row.id);
+        }
+        if (!d.pageInfo?.hasNextPage || !d.pageInfo.endCursor || Date.parse(all.at(-1)?.created_at) < Date.parse(since)) {
+          return all.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+        }
+        after = d.pageInfo.endCursor;
+      }
+      throw new Error(`more than ${MAX_PAGES} pages of repos/${repo}/deployments`);
+    },
+    statuses: (id, over) => listed.get(id) ?? pages(gh, `repos/${repo}/deployments/${id}/statuses`, (r) => r, over)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id),
     contains: (shas, head) => gitContains(cwd, shas, head),
   };

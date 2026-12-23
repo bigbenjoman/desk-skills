@@ -6,6 +6,7 @@ import {
   baseFixTicket,
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
+import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   baseFixer,
   noteConflict,
@@ -55,7 +56,7 @@ const baseCtx = (state, extra = {}) => {
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
     BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
-    models: { off: false, deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
+    models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     memHeld: () => null,
     sayWait: (cause, line) => rec.waits.push([cause, line]),
@@ -87,7 +88,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   writeFileSync(handoffPath(state, KEY), '{}');
   await spawnBaseFix(ctx, { wt, fix: mergeFix });
   t('AC2 its try is recorded running, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j({
-    tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0 })}`]]));
+    tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0, model: 'opus' })}`]]));
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} port=3240 model=opus (conflict fix try 1 of 3 on feature/x); ${PRE}`]));
   t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.baseOut.length}`, '0 0 0');
   t('AC2 the ticket file is the base fix ticket', readFileSync(join(state, 'tickets', `${KEY}.md`), 'utf8'),
@@ -99,6 +100,10 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
     ['bash', '/release/bin/spawn-worker.sh', KEY, wt, 'sid-new', join(state, 'briefings', `${KEY}.md`)],
   ]));
   t('AC2 the spawn carries its task and port', `${rec.calls[1].env.AUTOPILOT_TASK === baseFixTask({ base: 'feature/x', source: 'main', epic: null, fix: mergeFix })} ${rec.calls[1].env.AUTOPILOT_PORT} ${rec.calls[1].env.AUTOPILOT_BRANCH}`, 'true 3240 feature/x');
+  const lines = launchLines(state, KEY);
+  t('DS-1831 AC1 a base-fix start records one launch line, naming the base-fix path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
+    j([['base_fix', 'fix', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1831 AC1 and the worker is given its attempt', rec.calls[1].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
 // AC2: a merge try the test lock holds spends no try: it goes on base_fix.start, as at the merge-base.
@@ -119,7 +124,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const { ctx, rec } = baseCtx(state, { dry: true });
   await spawnBaseFix(ctx, { wt, fix: mergeFix });
   t('AC2 a dry run says it', j(ctx.baseOut), j([`base conflict fix (dry run): would start try 1 of 3 on feature/x in ${wt}`]));
-  t('AC2 and writes or runs nothing', `${rec.q.length} ${rec.calls.length}`, '0 0');
+  t('AC2 and writes or runs nothing', `${rec.q.length} ${rec.calls.length} ${launchLines(state, KEY).length}`, '0 0 0');
 }
 
 // AC2: a review try whose spawn is refused is recorded with its outcome, keeping the merge try's start.
@@ -134,6 +139,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
     tries: [{ kind: 'review', try: 1, head: 'abc123', pr: 12, at: AT, outcome: 'could not be spawned' }], running: null, port: null, start })}`]]));
   t('AC2 and reported failed', j(ctx.report.failed), j([`${KEY}: spawn refused — boom`]));
   t('AC2 nothing was spawned', `${ctx.report.spawned.length} ${rec.leases.length}`, '0 0');
+  t('DS-1831 AC1 the refused base-fix start records that outcome', j(launchLines(state, KEY).map((l) => [l.path, l.outcome, l.session])), j([['base_fix', 'spawn_refused', 'sid-new']]));
 }
 
 // AC2: the PR that fixed a red base, from the one commit that touched the repair's files.
@@ -164,7 +170,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   writeFileSync(join(state, 'briefings', `${KEY}.md`), '# brief\n');
   const ended = 'stopped at the usage limit';
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: { stopped: null } });
-  const after = { ...bf, port: 3240, log_bytes: 0, idle_passes: 0, stopped: null };
+  const after = { ...bf, port: 3240, log_bytes: 0, idle_passes: 0, model: 'opus', stopped: null };
   t('AC3 its record takes the new port and clears what the resume settles, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j(after)}`]]));
   t('AC3 and the context carries it', j(ctx.bf), j(after));
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} resumed — ${ended}; session sid-old port=3240 (conflict fix try 2 of ${FIX_TRIES_MAX} on feature/x); ${PRE}`]));

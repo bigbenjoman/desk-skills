@@ -8,6 +8,7 @@
 // repo holds on it) the decider waits for the next one; triage and epic planning still run on it. With
 // the subscription naming an account no login here is signed in to, there is no login to run on: no
 // call runs (`refuse` says why), and none falls back to the caller's login.
+import { claudeHold } from './worker-policy.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -62,13 +63,35 @@ function subscriptionOf(subs, env) {
   return sub.go || sub.codex ? claudeDefaultSubscription(subs) : sub;
 }
 
+// -> { sub, keeps }: the repo's subscription, and whether its new work keeps the caller's own login (no
+// subscriptions file, and the repo following the default).
+function repoWork(env) {
+  const subs = readSubscriptions(subscriptionsPath());
+  const sub = subscriptionOf(subs, env);
+  return { sub, keeps: !subs.exists && sub.source === 'default' };
+}
+
+// The usage limit holding queue `q`'s batch on the login this repo's new work starts on (holdOn), or
+// null: a hold naming another login, left from before the subscription changed, holds nothing.
+export function batchHold(q, { env = process.env, now = Date.now() } = {}) {
+  const { sub, keeps } = repoWork(env);
+  const own = loginOf(env.CLAUDE_CONFIG_DIR);
+  const login = keeps ? own : sub.login;
+  return login ? holdOn([q], login, own, now) : null;
+}
+
 // -> { login, env, wait, refuse }: the login new work starts on (null when the call keeps the caller's
 // environment), the environment the call runs in, why the decider waits (null when it starts), and why
 // no call may run at all (null unless the subscription has no login here).
-export function callLogin({ env = process.env, now = Date.now() } = {}) {
-  const subs = readSubscriptions(subscriptionsPath());
-  const sub = subscriptionOf(subs, env);
-  if (!subs.exists && sub.source === 'default') return { login: null, env, wait: null, refuse: null };
+export function callLogin({ env = process.env, now = Date.now(), fixed = false } = {}) {
+  const refuse = fixed ? null : claudeHold();
+  if (fixed) {
+    const subs = readSubscriptions(subscriptionsPath());
+    const selected = thisRepoSubscription({ repoSubscription }, subs, {});
+    if (selected.go || selected.codex || subs.errors.length) return { login: null, env, wait: claudeHold(), refuse: claudeHold() };
+  }
+  const { sub, keeps } = repoWork(fixed ? { ...env, DESK_SUBSCRIPTION: undefined } : env);
+  if (keeps) return { login: null, env, wait: refuse, refuse };
   if (!sub.login) {
     const why = `the repo's subscription, ${sub.email}, is not signed in to any login here`;
     return { login: null, env, wait: why, refuse: why };
@@ -77,6 +100,7 @@ export function callLogin({ env = process.env, now = Date.now() } = {}) {
   const login = sub.login;
   const hold = holdOn(repoQueues(), login, own, now);
   const wait = hold ? `the repo's subscription, ${login.name}, is held on ${limitName(hold.type)}${hold.resets_at != null ? ` until ${resetText(hold.resets_at)}` : ''}` : null;
+  if (refuse) return { login: null, env, wait: wait ?? refuse, refuse };
   if (login.dir === own.dir) return { login: null, env, wait, refuse: null };
   return { login, env: loginEnv(login, env), wait, refuse: null };
 }
@@ -99,6 +123,6 @@ if (isMain) {
     console.error('usage: call-login.mjs dir');
     process.exit(2);
   }
-  const c = callLogin();
+  const c = callLogin({ fixed: process.argv[3] === '--fixed' });
   console.log(c.refuse ? `none: ${c.refuse}` : !c.login ? 'keep' : c.login.configDir ?? 'default');
 }

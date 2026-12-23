@@ -22,8 +22,11 @@ import {
   readFeedback,
 } from './fix-tries-run.mjs';
 import {
+  seenKey,
   settleStall,
   stallFinding,
+  stallHead,
+  stallLine,
   stallSent,
 } from './merge-stall.mjs';
 import { mergeExtra } from './shared.mjs';
@@ -44,7 +47,8 @@ export function readStalled(ctx, t, x) {
   if (!v?.head) return { error: r.ok ? 'gh pr view gave no PR' : ctx.lastLine(r.out) };
   if (v.state !== 'OPEN') return { changed: `it is ${String(v.state).toLowerCase()}` };
   if (v.isDraft) return { changed: 'it is a draft' };
-  if (v.head !== x.head) return { changed: `its head is ${v.head.slice(0, 9)}` };
+  // A front the driver's list gave no head for is read at the one GitHub gives.
+  if (x.head && v.head !== x.head) return { changed: `its head is ${v.head.slice(0, 9)}` };
   if (!STILL_READY.has(v.mergeState)) return { changed: `GitHub reads its merge state as ${v.mergeState}` };
   const checks = v.checks;
   const lists = ctx.gateLists();
@@ -54,17 +58,18 @@ export function readStalled(ctx, t, x) {
   // stalled, a check that never ran is the first thing to doubt.
   const needed = new Set([...(lists.required ?? []), ...mergeExtra()]);
   const skipped = [...new Set(checks.filter((c) => needed.has(c.name) && c.conclusion === 'skipped').map((c) => c.name))];
-  const base = v.base;
-  const at = { repo: ctx.main, base, pr: x.pr, head: x.head };
+  const { base, head } = v;
+  const at = { repo: ctx.main, base, pr: x.pr, head };
   const lag = prBaseLag(at);
   if (lag.result === 'error') return { error: lag.why };
   // Only the files both sides change (`behind`), and never §4 Re-check on a newer base's own command, which
   // the driver runs.
   const recheck = lag.result === 'behind' && recheckRow() !== null ? prRecheck({ ...at, scope: 'any', behind: true }) : null;
   if (recheck?.result === 'error') return { error: recheck.why };
-  const review = reviewAt(ctx, t, x, checks);
+  // The driver reads the review of a PR by its ticket, so one with no ticket has none to read here.
+  const review = t ? reviewAt(ctx, t, { pr: x.pr, head }, checks) : {};
   if (review.error) return { error: review.error };
-  return { base, mergeState: v.mergeState, lag, recheck, skipped, review: review.missing ?? null, reviewed: !!review.stands, note: review.note ?? null };
+  return { base, head, mergeState: v.mergeState, lag, recheck, skipped, review: review.missing ?? null, reviewed: !!review.stands, note: review.note ?? null };
 }
 
 // Whether a review stands at the head, where §4 Local review command has a merge wait on one: { stands },
@@ -89,9 +94,11 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
   const lines = [], listed = new Map();
   for (const x of stalls) {
     const mins = Math.floor((now - x.since) / 60000);
-    const head = `merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver`;
-    const t = ctx.queue().tickets[x.key];
-    if (!t) continue;
+    const head = stallHead(x, mins);
+    // A front no ticket has is settled with none, and kept on the ticket waiting behind it.
+    const t = ctx.queue().tickets[x.key] ?? null;
+    const holder = t ?? ctx.queue().tickets[x.behind];
+    if (!holder) continue;
     let r;
     try { r = settleStall(x, t, { now, read: () => read(ctx, t, x) }); }
     catch (e) { lines.push(`${head}: it could not be settled (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`); continue; }
@@ -100,20 +107,20 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
       const from = ctx.out.length;
       // An adopted PR with no ticket takes no worker, so it is listed instead.
       const call = adoptedCall(x.pr, r.call, ctx.E.adoptedTicketless(t));
-      const queued = call.call === 'requeue' && applyFix(ctx, t, x.pr, x.head, call) === 'requeued';
+      const queued = call.call === 'requeue' && applyFix(ctx, t, x.pr, call.fix.head, call) === 'requeued';
       // The report's own lines are already laid out by this step, so what applyFix said goes with these.
       lines.push(...ctx.out.splice(from));
       rec = call.call === 'requeue' ? stallSent(r, queued, now) : { ...r.rec, outcome: { kind: 'needs-you', why: call.why, at: new Date(now).toISOString() } };
       if (queued) lines.push(`${head}: read live after ${rec.wakes} wakes, ${r.why}: a worker is queued for it`);
       else if (!rec.outcome) lines.push(`${head}: read live after ${rec.wakes} wakes, ${r.why}, but no worker could be queued for it; the next pass tries again`);
-    } else if (r.act === 'wake') lines.push(wakeLine(ctx, x, mins, head, wake));
+    } else if (r.act === 'wake') lines.push(wakeLine(ctx, x, mins, wake));
     else if (r.act === 'queued') lines.push(`${head}: not woken again, as a worker has it (${r.why})`);
     else if (r.act === 'unread') lines.push(`${head}: ${r.why}; the next pass reads it again`);
     if (rec.outcome?.kind === 'needs-you') {
-      if (!listed.has(x.key)) listed.set(x.key, { pr: x.pr, head: x.head, why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at });
+      if (!listed.has(holder.key)) listed.set(holder.key, { pr: x.pr, head: x.head, why: rec.outcome.why, said: x.said, since: x.since, at: rec.outcome.at, ...(x.blocking ? { blocking: x.blocking } : {}), ...(t ? {} : { ticketless: true }) });
       lines.push(`${head}: listed in Needs you, as ${rec.outcome.why}; the driver last logged of it: ${x.said ?? 'nothing'}`);
     }
-    seen[x.pr] = { ...seen[x.pr], ...rec };
+    seen[seenKey(x)] = { ...seen[seenKey(x)], ...rec };
   }
   for (const t of Object.values(ctx.queue().tickets)) {
     const want = listed.get(t.key) ?? null;
@@ -122,12 +129,12 @@ export function runStalls(ctx, { stalls, seen, wake, now = Date.now(), read = re
   return lines;
 }
 
-function wakeLine(ctx, x, mins, head, wake) {
+function wakeLine(ctx, x, mins, wake) {
   let logged;
   try {
     const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], ctx.state);
     logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
   } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
   wake();
-  return `${head} (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`;
+  return stallLine(x, mins, logged);
 }

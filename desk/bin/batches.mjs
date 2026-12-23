@@ -44,7 +44,9 @@ export function sweepSkip(b, q, grant) {
   if (!grant?.by) return `no merge grant: ${grant?.why}`;
   return null;
 }
-const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The marker `batch.mjs archive` leaves in state folder `state` once it has stopped the batch's driver.
+export const archiveMarker = (state) => join(state, 'archive-driver-stopped.json');
+const beingArchived = (b) => existsSync(archiveMarker(b.state));
 // The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
 // where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
 export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
@@ -322,6 +324,15 @@ const finishedBy = (q, open) => {
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
 export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
+// The PRs of queue `q`'s done tickets still open as far as its record says, asking GitHub nothing: no
+// merge or close recorded on the ticket (recordedState) or in the pass's last read of the PR. -> ['#12', …]
+const unmergedOnRecord = (q) => ownRows(q)
+  .filter((t) => t.state === 'done' && t.result?.pr != null && !recordedState(t) && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state))
+  .map((t) => `#${t.result.pr}`);
+// The PRs of batch `b` (queue `q`, merge grant `grant`) that wait on the repo's merge driver: the unmerged
+// ones on its record, where the driver's sweep covers it (sweepSkip). A batch the sweep leaves out has no
+// driver promised it. -> ['#12', …]
+export const driverOwed = (b, q, grant) => (sweepSkip(b, q, grant) ? [] : unmergedOnRecord(q));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
 export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));

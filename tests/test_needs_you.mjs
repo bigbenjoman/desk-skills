@@ -1,6 +1,6 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
-// budget: 90 DS-1418 (the unsplit suite ran 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 62 s locally where the unsplit one ran 254, so about 72 at p90)
+// budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // covers: desk/bin/needs-you.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
@@ -1333,6 +1333,16 @@ const g897 = N.collect({ word: 'ds897' }).items.find((i) => i.t.key === 'G-1');
 t('#897 a PR item is aged from when it became the person\'s, not from its admit', Math.round((NOW - g897?.since) / 60000), 5);
 
 t('DS-494 AC2 the item quotes the error line', e494['E-1']?.need, `PR #201: "${LINT}" is failing, and desk's own repairs did not fix it. "${LINT}" says: "ReferenceError: React is not defined". Fix it on its branch; desk then merges it once its checks are green.`);
+// DS-1833 AC2: a fix try stopped as a repeat names every failing line and the tries spent, and recommends resume.
+const repeat1833 = { checks: [LINT], lines: [{ name: LINT, line: 'a.test: expected 2 to equal 3' }, { name: LINT, line: 'b.test: timed out' }], try: 3, prev: 2, spent: 2 };
+put('ds1833', { port: 4613, beat: 1, supervised: true, merge: 'yes', tickets: {
+  'R-1': stuckPr(211, [lintRed, ...passed], { ...why375([{ name: LINT, error: 'a.test: expected 2 to equal 3' }]), repeat: repeat1833 }),
+  'R-2': stuckPr(212, [{ ...lintRed, conclusion: 'success' }, { name: 'Other', status: 'completed', conclusion: 'failure' }, ...passed], { ...why375([{ name: LINT, error: 'x' }, { name: 'Other', error: 'y' }]), repeat: repeat1833 }),
+} });
+const r1833 = Object.fromEntries(N.collect({ word: 'ds1833' }).items.map((i) => [i.t.key, i]));
+t('DS-1833 AC2 the stopped repeat names every failing line and the tries spent', r1833['R-1']?.need, `PR #211: "${LINT}" is failing, and desk's own repairs did not fix it. Desk made 2 repairs, and the last was sent at these same failing lines, so another would repeat it and none was sent: "${LINT}": "a.test: expected 2 to equal 3"; "${LINT}": "b.test: timed out". A resume with an instruction sends one more repair carrying it. Fix it on its branch; desk then merges it once its checks are green.`);
+t('DS-1833 AC2 and recommends resume with an instruction', r1833['R-1']?.actions[0][0], 'resume');
+t('DS-1833 a repeat whose check has since gone green is no longer said', /same failing lines/.test(r1833['R-2']?.need ?? ''), false);
 t('DS-494 AC2 and is not worded as a step only the person can do', /only you can/.test(e494['E-1']?.actions[0][1] ?? 'only you can'), false);
 t('DS-494 AC3 with no error line it is as today', `${e494['E-2']?.need} | ${e494['E-2']?.actions[0][1]}`, `PR #202: "${LINT}" is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. | only you can do this step; say done once you have, and the PR is checked on GitHub there and then: unchanged, it stays on your list, noting what GitHub showed`);
 t('DS-375 AC1 a check gone green on the same head is no longer named', sg['S-1']?.need, `PR #101: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green.`);
@@ -3355,6 +3365,30 @@ const kfOnly = () => N.needsCount(repoRow([kfBatch()]));
 t('DS-407 AC2 put off from the feature batch, it is put off in the standing batch\'s register', `${kfOff.ok} ${kfOff.line.includes(join('.desk-autopilot', 'acme__kappa407', 'not-now'))}`, 'true true');
 t('DS-407 AC2 and every count reads it put off: the repo, the feature batch alone, and the list', `${N.needsCount(kRow()).shown} ${N.needsCount(kfBatch()).putOff} ${kfOnly().shown} ${kp().filter((i) => i.kind === 'step').length}`, '0 1 0 0');
 
+// ---- DS-1842: list --json lists each put-off item apart from the shown ones, with its entry's dates.
+if (PART === 1) {
+  const q = (k) => `${k}: start it?`;
+  put('ds1842', { port: 5842, beat: 1, supervised: true, tickets: Object.fromEntries(['P-1', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6'].map((k) => [k, parked('A', 30, q(k))])) });
+  const pState = join(env.HOME, '.desk-autopilot', 'acme__ds1842');
+  const off = (k, at, days) => NN.addPutOff(NN.putOffEntry({ ticket: k, question: q(k), inputs: {}, by: 'Ben', at, days }), pState);
+  const p1 = off('P-1', minsAgo(3 * 1440), 7), p2 = off('P-2', minsAgo(60), 30);
+  off('P-6', minsAgo(10 * 1440), 7);
+  const j = N.listItems({ word: 'ds1842', reads: null });
+  t('DS-1842 AC1 the two put off are listed apart from the shown ones, and put_off is still 2',
+    `${j.put_off} ${j.put_off_items.map((i) => i.key).sort().join()} | ${j.items.map((i) => i.key).sort().join()}`, '2 P-1,P-2 | P-3,P-4,P-5,P-6');
+  t('DS-1842 AC2 each carries its key, kind, question, repo, when it was put off and when that ends',
+    JSON.stringify(j.put_off_items.find((i) => i.key === 'P-1'), ['key', 'kind', 'question', 'repo', 'put_off_at', 'until']),
+    JSON.stringify({ key: 'P-1', kind: j.items.find((i) => i.key === 'P-3')?.kind, question: q('P-1'), repo: j.items[0]?.repo, put_off_at: p1.at, until: p1.deadline }));
+  t('DS-1842 AC2 its until is the deadline its put-off was given', j.put_off_items.find((i) => i.key === 'P-2')?.until, p2.deadline);
+  t('DS-1842 each names the key the register keeps its entry under, which bring-back clears', j.put_off_items.map((i) => i.entry_key).sort().join(), [p1.key, p2.key].sort().join());
+  t('DS-1842 list --item lists only that key\'s put-off item', N.listItems({ word: 'ds1842', reads: null, only: 'P-1' }).put_off_items.map((i) => i.key).join(), 'P-1');
+  t('DS-1842 AC5 one whose put-off has ended is with the shown items, not the put-off ones',
+    `${j.items.some((i) => i.key === 'P-6')} ${j.put_off_items.some((i) => i.key === 'P-6')}`, 'true false');
+  put('ds1842e', { port: 5843, beat: 1, supervised: true, tickets: { 'E-1': parked('A', 30, q('E-1')) } });
+  const e = N.listItems({ word: 'ds1842e', reads: null });
+  t('DS-1842 AC6 with nothing put off the list is empty and put_off is 0', `${JSON.stringify(e.put_off_items)} ${e.put_off}`, '[] 0');
+}
+
 // ---- DS-929 AC1 for part 1: its collects and refreshes started no gh, git, desk-jira or launchctl process.
 // Part 2 checks its own at its end, with DS-929 AC2.
 if (PART === 1) t('DS-929 AC1 (part 1) no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
@@ -3399,13 +3433,42 @@ if (PART === 2) {
   t('DS-685 a step never hides another blocker that needs you: the ticket keeps its own item for it', mu.some((i) => i.t.key === 'H-4' && /#99 was closed unmerged: let it start/.test(i.need)), true);
   t('DS-685 the step item names only the ticket its held_by still holds behind it', mu.find((i) => i.kind === 'step')?.waiting.join(), 'H-4');
   // The ticket the step holds is drawn behind the step: under Waiting while the step needs the person
-  // (DS-1376: Needs you lists the step, counted once), and under Put off once the step is put off with not-now.
+  // (DS-1376: Needs you lists the step, counted once), and behind what was put off once the step is put off with not-now.
   put('xi685', { port: 5688, beat: 1, supervised: true, inputLabels: 'ben-input', tickets: { 'H-6': held('OPS-7') }, triage: { 'H-6': { blockers: [input] } } });
   const xi = () => loadRepos().find((r) => r.name === 'xi685');
-  const xiGroup = () => { let g = null; for (const l of strip(repoScreen(xi())).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}H-6 /.test(l)) return g; } return null; };
+  const xiGroup = () => { let g = null; for (const l of strip(repoScreen(xi())).split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Behind what you put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (/^ +\S+ {2}H-6 /.test(l)) return g; } return null; };
   t('DS-685 AC5 DS-1376 AC3 the held ticket is a step row, drawn under Waiting', `${N.needsCount(xi()).stepRows.map((x) => x.t.key).join()} ${xiGroup()}`, 'H-6 Waiting');
   const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now', text: 'Ben Lavender' });
-  t('DS-685 AC5 the step put off, the ticket it holds is drawn under Put off and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Put off');
+  t('DS-685 AC5 the step put off, the ticket it holds is drawn behind it and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Behind what you put off');
+  // Put off counts one per put-off, however many lines the register held for it, and a ticket held
+  // behind one is headed apart.
+  {
+    const dir = join(env.HOME, '.desk-autopilot', 'acme__xi685');
+    const line = `${JSON.stringify([...NN.readRegister(dir).entries.values()][0])}\n`;
+    writeFileSync(NN.notNowPath(dir), line.repeat(3));
+    const lines = strip(repoScreen(xi())).split('\n');
+    const headed = (name) => Number(lines.find((l) => l.startsWith(`  ${name} · `))?.split(' · ')[1] ?? 0);
+    const unique = NN.readRegister(dir).entries.size;
+    const { repoJson } = await import('../desk/bin/desk-q-json.mjs');
+    t('DS-1802 AC3 desk-q\'s Put off heading and count equal the register\'s unique entries', `${unique} ${headed('Put off')} ${N.needsCount(xi()).putOff}`, '1 1 1');
+    t('DS-1802 AC3 the ticket held behind it is under a heading of its own', headed('Behind what you put off'), 1);
+    t('DS-1802 the ticket\'s group in the JSON is still putoff', repoJson(loadRepos(), xi()).tickets.map((x) => `${x.key} ${x.group}`).join(), 'H-6 putoff');
+    // The entries that hide nothing are not put off: a claim, the step's own entry once the item is
+    // dropped (neither counted nor listed), and one past its deadline or whose inputs changed, which
+    // Needs you lists again.
+    const own = JSON.parse(line);
+    const others = [{ key: NN.questionKey('follow:H-6 claim'), question: 'follow:H-6 claim', ticket: 'H-6', at: own.at, claim: { item: 'follow:H-6', session: 's1' } }];
+    const seen = (e) => {
+      writeFileSync(NN.notNowPath(dir), [e, e, ...others].map((l) => `${JSON.stringify(l)}\n`).join(''));
+      const nc = N.needsCount(xi());
+      return `${NN.readRegister(dir).entries.size} ${nc.putOff} ${nc.shown}`;
+    };
+    t('DS-1802 AC3 of two entries, only the one in force counts as put off', seen(own), '2 1 0');
+    t('DS-1802 AC3 dropped, the step\'s entry is neither counted as put off nor listed', seen({ ...own, dismissed: true }), '2 0 0');
+    t('DS-1802 AC3 past its deadline it is asked again, not counted', seen({ ...own, deadline: '2026-01-08T09:00:00.000Z' }), '2 0 1');
+    t('DS-1802 AC3 and so is one whose inputs changed', seen({ ...own, inputs: { was: 'other' }, hash: NN.inputsHash({ was: 'other' }) }), '2 0 1');
+    writeFileSync(NN.notNowPath(dir), line);
+  }
   // DS-1113 AC1: the digest lists it from putOffItems, with who put it off, when, and what it holds.
   t('DS-1113 AC1 putOffItems lists the put-off step with its key, kind, owner, date and held count',
     N.putOffItems(xi()).map((i) => `${i.key} ${i.kind} ${i.by} ${typeof i.at} ${i.held}`).join(' | '), 'OPS-7 step Ben Lavender string 1');
@@ -5725,7 +5788,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   health('hold1462', 12);
   const h = items('hold1462');
   t('DS-1462 AC2 held 10 minutes: one item, naming the check, what desk tried and the fix', h.length === 1
-    && /^acme__hold1462: the local database health check has failed since \S+ \(docker not found\), so no new worker starts there\. Desk tried: docker did not answer \(docker not found\), and Docker Desktop\.exe was not found under \/win\/c\/ to start it\. Fix: start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers$/.test(h[0].need), true);
+    && /^acme__hold1462: the local database health check has failed since \S+ \(docker not found\), so no new worker has started there for \d+(m|h \d+m)\. Desk tried: docker did not answer \(docker not found\), and Docker Desktop\.exe was not found under \/win\/c\/ to start it\. Fix: start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers$/.test(h[0].need), true);
   t('DS-1462 AC2 its contract recommends the fix', h[0]?.recommendation, 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers');
   t('DS-1462 AC5 another repo\'s listing names it too', N.collect().items.some((i) => i.kind === 'repo-stalled' && i.r.slug === 'acme__hold1462'), true);
   t('DS-1462 a repo with no hold has none', items('calm1462').length, 0);
@@ -5743,7 +5806,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   put('mergestall1798', { port: 4971, beat: 1, tickets: { 'M-1': {
     state: 'done', result: { pr: 1798 },
     pr_status: { pr: 1798, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head, checks: [{ name: 'tests', conclusion: 'success' }] },
-    merge_stall: { pr: 1798, head, why: 'read live it is clean and green, with its base current and a review at its head, and the merge driver still does not merge it', said: '#1798 green at aaaaaaaaa — confirming', since: minsAgo(240), at: minsAgo(1) },
+    merge_stall: { pr: 1798, head, why: 'read live it is clean and green, with its base current and a review at its head, and the merge driver still does not merge it', said: '#1798 green at aaaaaaaaa — confirming', since: Date.parse(minsAgo(240)), at: minsAgo(1) },
   } } });
   const items = () => N.collect({ word: 'mergestall1798' }).items.filter((i) => i.kind === 'merge-stall');
   t('DS-1798 AC3 the clean stalled PR is listed in Needs you with the driver\'s own reason', items().length === 1
@@ -6679,10 +6742,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('issue-1933 AC1 a draft whose conflict a try resolved, its new head mergeable, is no item', 'C-1' in listed, false);
   const cr = loadRepos().find((x) => x.slug === 'acme__c1933');
   const row = (k) => { const x = [...cr.rows, ...cr.prs].find((y) => y.t.key === k); return `${x?.k} ${rowText(cr, x)}`; };
-  t('issue-1933 AC1 desk-q shows it moving, a review try next', row('C-1'), 'merging #191 · draft · conflict resolved at its new head, a review try is next');
-  t('issue-1933 AC1 one whose new head merge-tree read clean onto its base is no item, on merge-tree\'s answer alone', `${'C-8' in listed} ${row('C-8')}`, 'false merging #198 · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC1 desk-q shows it moving, a review try next', row('C-1'), 'merging #191 · no merge driver is running · draft · conflict resolved at its new head, a review try is next');
+  t('issue-1933 AC1 one whose new head merge-tree read clean onto its base is no item, on merge-tree\'s answer alone', `${'C-8' in listed} ${row('C-8')}`, 'false merging #198 · no merge driver is running · draft · conflict resolved at its new head, a review try is next');
   t('issue-1933 AC2 a draft in conflict with a conflict try left and allowed is no item', 'C-2' in listed, false);
-  t('issue-1933 AC2 desk-q shows the try going to a worker', row('C-2').startsWith('merging #192 · merge conflict with') && row('C-2').endsWith('the next pass sends it to a worker, try 1 of 2'), true);
+  t('issue-1933 AC2 desk-q shows the try going to a worker', row('C-2').startsWith('merging #192 · no merge driver is running · merge conflict with') && row('C-2').endsWith('the next pass sends it to a worker, try 1 of 2'), true);
   t('issue-1933 AC2 none of its items says only you can do this step for a conflict while a try is left',
     Object.values(listed).filter((i) => ['C-1', 'C-2'].includes(i.t.key) || (i.actions ?? []).some((a) => /only you can do this step/.test(a[1] ?? ''))).map((i) => i.t.key).sort().join(), 'C-3,C-4,C-5,C-6,C-7');
   t('issue-1933 negative control: one §3 gives no conflict try, or whose tries are spent, is still the person\'s', ['C-3', 'C-5', 'C-7'].map((k) => `${k}:${listed[k]?.kind}`).join(), 'C-3:pr,C-5:pr,C-7:pr');

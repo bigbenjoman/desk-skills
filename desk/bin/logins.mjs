@@ -612,11 +612,13 @@ export const scratchEnding = (dir) => basename(dir).match(/\.(lock|tmp|bak)$/i)?
 export function notALogin(tool, dir) {
   const scratch = scratchEnding(dir);
   if (scratch) return `its name ends in ${scratch}`;
-  const signedIn = tool === 'claude'
-    ? existsSync(join(dir, '.credentials.json')) || !!readJson(join(dir, '.claude.json'))?.oauthAccount
-    : existsSync(join(dir, 'auth.json'));
-  return signedIn ? null : 'it holds no sign-in';
+  return holdsSignIn(tool, dir) ? null : 'it holds no sign-in';
 }
+// Whether login folder `dir` holds a sign-in, as notALogin reads it. `claudeJson` is the Claude login's
+// .claude.json where it is not in the folder (~/.claude.json for the default login).
+export const holdsSignIn = (tool, dir, claudeJson = join(dir, '.claude.json')) => (tool === 'claude'
+  ? existsSync(join(dir, '.credentials.json')) || !!readJson(claudeJson)?.oauthAccount
+  : existsSync(join(dir, 'auth.json')));
 
 // The account a login spends, as grouping reads it: two logins signed in to one account share that
 // account's limits, so readings, holds and the logins check group them by it. Its email is the one its
@@ -630,6 +632,15 @@ const emailKey = (s) => (typeof s === 'string' && s.trim() ? s.trim().toLowerCas
 export function loginAccount(l, email = folderEmail(l)) {
   const e = emailKey(email) ?? (l.tool === 'claude' ? emailKey(l.account) : null);
   return e ? { key: e, email: e, unknown: false, label: e } : { key: `${l.tool}:${l.dir}`, email: null, unknown: true, label: `${l.name} (${ACCOUNT_UNKNOWN})` };
+}
+// The account a usage ledger line's login spends (loginAccount's key): the line's own, else its login's
+// (`accountOfLogin(name)`), else the login standing as its own account.  -> { key, label }
+export function lineAccount(l, accountOfLogin = () => null) {
+  const e = emailKey(l?.account);
+  if (e) return { key: e, label: e };
+  const name = l?.login ?? 'default';
+  const k = l?.login ? accountOfLogin(l.login) : null;
+  return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (${ACCOUNT_UNKNOWN})` };
 }
 // Whether logins `a` and `b` spend one account's limits: one folder, or two loginAccount reads as one
 // account (a login whose account cannot be read shares it with no other folder).

@@ -4,17 +4,24 @@ import {
   STALL_LIMIT_MS,
   STALL_MS,
   STALE_BASE_MS,
+  TURN_MS,
   WAKES_MAX,
   failedClaims,
   mergeStallItems,
   mergeStalls,
+  seenKey,
   settleStall,
+  turnMs,
   stallFinding,
+  stallLine,
   syncWaits,
 } from '../desk/bin/pass/merge-stall.mjs';
-import { runStalls } from '../desk/bin/pass/merge-stall-run.mjs';
+import { readStalled, runStalls } from '../desk/bin/pass/merge-stall-run.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
-import { readFileSync } from 'node:fs';
+import { scratch } from './scratch.mjs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -132,7 +139,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     return [mergeStalls({ tickets, said, seen, now: NOW, green }), mergeStalls({ tickets, seen, log, now: NOW, green })].map((r) => r.stalls.map((s) => s.pr));
   };
   t('DS-1761 six ready PRs held behind the first in order, as the driver says it now, are no stall, from its record or its log', j(pass('HELD, not updated this loop')), j([[], []]));
-  t('DS-1761 as it said it on 11 Dec, with no hold, all six were', j(pass('not updated this loop')), j([SIX.map(([pr]) => pr), SIX.map(([pr]) => pr)]));
+  t('DS-1822 AC3 as it said it on 11 Dec, with no HELD, none is either: each waits behind the PR it names first', j(pass('not updated this loop')), j([[], []]));
 }
 // ---- DS-1784: the thirteen stalls of 11 Dec, each at the time the pass reported it -----------------------
 // Each PR's head, when it went ready, when the stall was reported and what the driver last said of it, from
@@ -161,7 +168,8 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     return mergeStalls({ tickets: [ticket], said: { [pr]: { at: day(at) - 30_000, lines: [`#${pr} ${line.startsWith('re-check') ? '' : `green at ${h}, `}${line}`] } }, seen: { [pr]: { head, since: day(since) } }, now: day(at), green }).stalls.length;
   };
   const turn = cases.filter((c) => !c[6]);
-  t('DS-1784 the eleven held behind the PR first in order or the update cap, as the driver said it then, read as stalls', j(turn.map((c) => stalls(...c.slice(0, 6)))), j(turn.map(() => 1)));
+  t('DS-1822 AC3 of the eleven, as the driver said it then, the nine behind the PR first in order read as held; the two at the update cap, as stalls',
+    j(turn.map((c) => stalls(...c.slice(0, 6)))), j(turn.map((c) => (/ is first\)/.test(c[5]) ? 0 : 1))));
   t('DS-1784 as the driver says it now, HELD, none is', j(turn.map((c) => stalls(...c.slice(0, 5), c[5].replace(/ — not updated this loop$/, ' — HELD, not updated this loop')))), j(turn.map(() => 0)));
   const asked = cases.filter((c) => c[6]);
   t('DS-1784 the two waiting on a sync try asked of the pass read as stalls with no ask recorded on the ticket', j(asked.map((c) => stalls(...c.slice(0, 6)))), j([1, 1]));
@@ -189,8 +197,52 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     const args = { tickets: [ready(key, pr, { head })], seen: { [pr]: { head, since: day(since) } }, now, green };
     return [mergeStalls({ ...args, said: { [pr]: { at: now - 30_000, lines: [line] } } }), mergeStalls({ ...args, log: [`${hhmm(now - 30_000)} ${line}`] })].map((r) => r.stalls.length);
   };
-  t('DS-1791 DS-1792 the eight, as the driver said it then, read as stalls from its record and its log', j(cases.map((c) => reads(c, 'not updated this loop'))), j(cases.map(() => [1, 1])));
+  t('DS-1822 AC3 the eight, as the driver said it then, read as held from its record and its log', j(cases.map((c) => reads(c, 'not updated this loop'))), j(cases.map(() => [0, 0])));
   t('DS-1791 DS-1792 as the driver says it now, HELD, none is', j(cases.map((c) => reads(c, 'HELD, not updated this loop'))), j(cases.map(() => [0, 0])));
+}
+// ---- DS-1822 AC3: the PR first in order that ready PRs wait behind is reported, not them ---------------
+// The shape of 12 Dec 01:18 (merge-driver.log): ready PRs each HELD behind #2529, first in order with its
+// checks running, read pass after pass.
+{
+  const WAIT = [[2539, '838a527c0'], [2562, 'd1d75e094'], [2564, '99ff343bc'], [2570, 'c4e999ba3']];
+  const FRONT = `7c9e24b20${'0'.repeat(31)}`;
+  const line = (pr, h, front = 2529) => `#${pr} green at ${h}, but main changed a.mjs since its checks ran at bbbbbbbbb, and it is not next in order (#${front} is first) — HELD, not updated this loop`;
+  const waiting = WAIT.map(([pr, h]) => ready(`W-${pr}`, pr, { head: h.padEnd(40, '0') }));
+  const front = { key: 'DS-1556', state: 'done', result: { pr: 2529 }, pr_status: { pr: 2529, state: 'OPEN', isDraft: false, mergeState: 'BLOCKED', head: FRONT, checks: [{ name: 'test', conclusion: null }] } };
+  const said = (at, f) => Object.fromEntries(WAIT.map(([pr, h]) => [pr, { at: at - 30_000, lines: [line(pr, h, f)] }]));
+  const read = (at, { tickets = [...waiting, front], seen = {}, f, ...more } = {}) => mergeStalls({ tickets, said: said(at, f), seen, now: at, green, ...more });
+  const first = read(NOW);
+  t('DS-1822 AC3 a first look keeps when the PRs began waiting behind the front, and reports nothing', j([first.seen['front:2529'], first.stalls.length]), j([{ head: FRONT, since: NOW }, 0]));
+  t('DS-1822 AC3 nor while they have waited under TURN_MS, though each is ready past STALL_MS', read(NOW + TURN_MS - 1, { seen: first.seen }).stalls.length, 0);
+  const late = read(NOW + TURN_MS, { seen: first.seen });
+  t('DS-1822 AC3 after TURN_MS the front is the one stall, naming its ticket, head and the PRs behind it',
+    j(late.stalls.map((x) => [x.key, x.pr, x.head, x.since, x.blocking])), j([['DS-1556', 2529, FRONT, NOW, WAIT.map(([pr]) => pr)]]));
+  t('DS-1822 AC3 its last line is a waiting PR\'s, which names it', late.stalls[0]?.last, line(2539, '838a527c0'));
+  const moved = read(NOW + TURN_MS, { seen: first.seen, tickets: [...waiting, { ...front, pr_status: { ...front.pr_status, head: 'c'.repeat(40) } }] });
+  t('DS-1822 AC3 a new head on the front starts its time again', j([moved.stalls.length, moved.seen['front:2529']]), j([0, { head: 'c'.repeat(40), since: NOW + TURN_MS }]));
+  const next = read(NOW + TURN_MS, { seen: first.seen, f: 2540 });
+  t('DS-1822 AC3 a front the driver moved past is no stall, and the one they now wait behind starts afresh', j([next.stalls.length, Object.keys(next.seen).filter((k) => k.startsWith('front:'))]), j([0, ['front:2540']]));
+  const listed = read(NOW + TURN_MS, { seen: { 'front:2529': { head: FRONT, since: NOW } }, tickets: [...waiting, { key: 'DS-1556', state: 'running', branch: 'fix/DS-1556' }],
+    prs: [{ number: 2529, title: 'x', headRefName: 'fix/DS-1556', baseRefName: 'main', isDraft: false, mergeStateStatus: 'BEHIND', headRefOid: FRONT, statusCheckRollup: [] }] });
+  t('DS-1822 AC3 a front only the driver\'s open list shows is read from it', j(listed.stalls.map((x) => [x.key, x.pr, x.head])), j([['DS-1556', 2529, FRONT]]));
+  const unknown = read(NOW + TURN_MS, { seen: { 'front:2529': { head: null, since: NOW } }, tickets: waiting });
+  t('DS-1822 AC3 a front no ticket or list shows is still reported, by its number', j(unknown.stalls.map((x) => [x.key, x.pr, x.head])), j([[null, 2529, '']]));
+  t('DS-1822 AC3 nor while the driver holds every merge', read(NOW + TURN_MS, { seen: first.seen, log: [`${hhmm(NOW)} HOLDING on red main: test failed`] }).stalls.length, 0);
+  const own = read(NOW + TURN_MS, { seen: { ...first.seen, 2529: { head: FRONT, since: NOW } }, tickets: [...waiting, ready('DS-1556', 2529, { head: FRONT })] });
+  t('DS-1822 AC3 a front that is itself a ready stall is reported once, as its own', j(own.stalls.map((x) => [x.pr, x.blocking ?? null])), j([[2529, null]]));
+  const older = mergeStalls({ tickets: [...waiting, front], said: { 2539: { at: NOW - 30_000, lines: [line(2539, 'eeeeeeeee')] } }, now: NOW, green });
+  t('DS-1822 AC3 a wait said of another head of the PR names no front', older.seen['front:2529'], undefined);
+  const x = late.stalls[0];
+  const f = stallFinding(x, 30);
+  t('DS-1822 AC3 the finding names the front, how long it led and what waits behind it', f.what,
+    'serious: PR #2529 (DS-1556) has been first in the merge order for 30 minutes, with ready PRs #2539, #2562, #2564, #2570 waiting behind it, and the merge driver neither merged it nor passed its turn on');
+  t('DS-1822 AC3 and its evidence its head and the line that named it', j(f.evidence.slice(0, 2)), j([`PR #2529 at 7c9e24b20, first in order since ${new Date(NOW).toISOString()}`, `the driver last logged: ${line(2539, '838a527c0')}`]));
+  t('DS-1822 AC3 the pass\'s line says the same', stallLine(x, 30, 'logged as a serious desk finding'),
+    `merge stall: PR #2529 (DS-1556) first in order for 30 minutes with #2539, #2562, #2564, #2570 waiting behind it, and no merge or new head (logged as a serious desk finding); the driver last logged: ${line(2539, '838a527c0')}; woke it to look again`);
+  t('DS-1822 TURN_MS is the driver\'s pass-over age and its longest pause between loops, from its settings or their defaults',
+    j([turnMs({}), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: '3600', MERGE_DRIVER_BUSY_MAX_SECS: '300' }), turnMs({ MERGE_DRIVER_HEAD_TURN_SECS: 'x', MERGE_DRIVER_BUSY_MAX_SECS: '0' })]),
+    j([2_400_000, 3_900_000, 2_400_000]));
+  t('DS-1822 a ready PR\'s line is as before', stallLine({ pr: 1, key: 'K-1', last: null }, 15, 'logged'), 'merge stall: PR #1 (K-1) clean and green for 15 minutes with no merge and no hold from the merge driver (logged); the driver last logged: nothing; woke it to look again');
 }
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
 {
@@ -255,6 +307,15 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const held = '05:50:27Z #4563 green at 7ef9d4cd1, but feat/BASE-1-feature changed docs/a.md, docs/b.md, docs/c.md and 92 more since its checks ran at fe14dfe4b; its sync try asked at 7ef9d4cd1 is queued on SV-1 and has not started in 111 minutes — HELD for the pass to start it';
   t('DS-1685 the driver\'s line for it now is a hold', run([...log, held]), 0);
 }
+// ---- an update that never landed, as the driver logged #2594 ---------------------------------------
+{
+  const head = `7835219c5${'0'.repeat(31)}`;
+  const moved = '#2594 green at 7835219c5, but main changed desk/bin/follow-steps.mjs, desk/bin/follow-tools.mjs, skills/desk-review/references/phase-3-find.md and 2 more since its checks ran at e79785b74';
+  const run = (line) => mergeStalls({ tickets: [ready('DS-1604', 2594, { head })], seen: { 2594: { head, since: NOW - 3 * STALL_MS } }, log: [`${hhmm(NOW - 60_000)} ${line}`], now: NOW, green }).stalls.length;
+  t('DS-1823 the recorded wait on an update that never landed reads as no hold', run(`${moved}; update already requested at 7835219c5 — waiting for it`), 1);
+  t('DS-1823 AC2 the driver\'s hold once the re-ask gave no new head either is one', run(`${moved}; gh pr update-branch was asked twice at 7835219c5 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch`), 0);
+  t('DS-1823 AC2 the driver\'s line for an update GitHub refused is one', run(`${moved} and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it`), 0);
+}
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
   const cloud = { key: 'DS-2', state: 'running', cloud: { pr: 2376 }, result: null };
@@ -282,80 +343,136 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 
 // ---- DS-1798: repeated wakes give way to a live read and a recorded outcome ------------------------
 const liveRead = (fields = {}) => ({ base: 'main', mergeState: 'CLEAN', lag: { result: 'current' }, recheck: null, skipped: [], review: null, reviewed: false, ...fields });
-const stalled = (pr, fields = {}) => ({ key: `DS-${pr}`, pr, head: HEAD, since: NOW - 4 * STALL_MS, said: `#${pr} green at aaaaaaaaa — confirming`, last: `#${pr} green at aaaaaaaaa — confirming`, wakes: WAKES_MAX, stalled_at: NOW - 4 * STALL_MS, outcome: null, ...fields });
+const stalled = (pr, fields = {}) => ({ key: `DS-${pr}`, pr, head: HEAD, since: NOW - 4 * STALL_MS, said: `#${pr} green at aaaaaaaaa — confirming`, last: `#${pr} green at aaaaaaaaa — confirming`, wakes: WAKES_MAX, stalled_at: NOW - 4 * STALL_MS, ...fields });
 const stallTicket = (x) => ({ key: x.key, state: 'done', result: { pr: x.pr }, fix_tries: [], pr_status: { pr: x.pr, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head: x.head, checks: [{ name: 'tests', conclusion: 'success' }] } });
-function stallContext(ticket) {
-  const writes = [], requeues = [], waits = [];
+const seenOf = (x) => ({ [seenKey(x)]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } });
+// A pass context over `tickets`, whose queue writes land on them.
+function stallContext(...tickets) {
+  const requeues = [];
+  const byKey = Object.fromEntries(tickets.map((x) => [x.key, x]));
   const ctx = {
-    E: { adoptedTicketless: () => false }, out: [], state: '/unused', dry: false,
-    queue: () => ({ tickets: { [ticket.key]: ticket } }),
-    q: (...args) => {
-      writes.push(args);
-      if (args[0] !== 'set') return;
-      for (const field of args.slice(2)) if (field.startsWith('merge_stall=')) ticket.merge_stall = JSON.parse(field.slice('merge_stall='.length));
-    },
-    qRun: (args) => { requeues.push(args); return { ok: true }; },
+    E: { adoptedTicketless: () => false, configValue: () => null }, out: [], state: '/unused', dry: false,
+    queue: () => ({ tickets: byKey }),
+    q: (cmd, key, ...pairs) => { if (cmd === 'set') applySet(byKey[key], pairs); },
+    qRun: (args) => { requeues.push(args); return { ok: true, out: '' }; },
     PASS_AT: new Date(NOW).toISOString(), DEFAULT_BRANCH: 'main', hostFullNow: () => null,
-    leverFor: () => false, frozen: { prs: [], why: null }, report: { recovered: [] },
-    sayWait: (...args) => waits.push(args),
+    leverFor: () => false, frozen: { prs: [], why: null }, report: { recovered: [] }, sayWait: () => {},
   };
-  return { ctx, writes, requeues, waits };
+  return { ctx, requeues };
 }
 
 {
-  let x = stalled(2598, { key: 'DS-1', wakes: 0, stalled_at: null });
+  let x = stalled(2598, { wakes: undefined, stalled_at: undefined });
   const ticket = stallTicket(x);
   let reads = 0, r;
   const read = () => { reads++; return liveRead({ skipped: ['tests'] }); };
   for (let wake = 1; wake <= WAKES_MAX; wake++) {
     r = settleStall(x, ticket, { now: NOW, read });
-    t(`DS-1798 AC1 wake ${wake} only wakes the driver and counts itself`, j([r.act, r.rec.wakes, reads]), j(['wake', wake, 0]));
+    t(`DS-1798 AC1 wake ${wake} wakes the driver and counts itself, with no live read`, j([r.act, r.rec.wakes, reads]), j(['wake', wake, 0]));
+    // What the pass keeps is what the next pass's detector hands back.
+    const next = mergeStalls({ tickets: [ticket], seen: { [x.pr]: { head: x.head, since: x.since, ...r.rec } }, now: NOW, green });
+    t(`DS-1798 AC1 the next pass carries wake ${wake} on`, j([next.stalls[0]?.wakes, next.seen[x.pr]?.wakes]), j([wake, wake]));
     x = { ...x, ...r.rec };
   }
   r = settleStall(x, ticket, { now: NOW, read });
   t('DS-1798 AC1 the fourth would-be wake reads the PR live instead', j([r.act, r.call?.call, reads]), j(['fix', 'requeue', 1]));
-  const kept = mergeStalls({ tickets: [ticket], seen: { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } }, now: NOW, green });
-  t('DS-1798 AC1 the detector carries the wake count into the next pass', j([kept.stalls[0]?.wakes, kept.seen[x.pr]?.wakes, kept.seen[x.pr]?.stalled_at]), j([WAKES_MAX, WAKES_MAX, x.stalled_at]));
+  const moved = mergeStalls({ tickets: [{ ...ticket, pr_status: { ...ticket.pr_status, head: 'b'.repeat(40) } }], seen: seenOf(x), now: NOW, green });
+  t('DS-1798 AC1 a new head starts its wakes again', j(moved.seen[x.pr]), j({ head: 'b'.repeat(40), since: NOW }));
 }
 
 {
   const cases = [
-    ['GitHub reads the base BEHIND', liveRead({ mergeState: 'BEHIND' }), 'GitHub reads it as behind main', 'base'],
-    ['the base changed a file the PR changes', liveRead({ lag: { result: 'behind', commits: 1, since: NOW - 86_400_000 }, recheck: { result: 'stale', overlap: ['desk/bin/pass.mjs'] } }), 'changed desk/bin/pass.mjs', 'base'],
-    ['the head lacks a base commit three days old', liveRead({ lag: { result: 'behind', commits: 2, since: NOW - STALE_BASE_MS } }), 'the oldest from 3 days ago', 'base'],
-    ['a required check was skipped', liveRead({ skipped: ['tests'] }), 'required check "tests" was skipped at its head', 'skipped'],
-    ['no review stands at the head', liveRead({ review: 'its last verdict is at an earlier head' }), 'no review stands at its head', 'review'],
+    ['GitHub reads the base BEHIND', { mergeState: 'BEHIND' }, 'GitHub reads it as behind main', 'base'],
+    ['the base changed a file the PR changes', { lag: { result: 'behind', commits: 1, since: NOW - 86_400_000 }, recheck: { result: 'stale', overlap: ['desk/bin/pass.mjs'] } }, 'changed desk/bin/pass.mjs', 'base'],
+    ['the head lacks a base commit three days old', { lag: { result: 'behind', commits: 2, since: NOW - STALE_BASE_MS } }, 'the oldest from 3 days ago', 'base'],
+    ['a required check was skipped', { skipped: ['tests'] }, 'required check "tests" was skipped at its head', 'skipped'],
+    ['no review stands at the head', { review: 'its last verdict is at an earlier head' }, 'no review stands at its head', 'review'],
   ];
-  for (let i = 0; i < cases.length; i++) {
-    const [name, live, reason, kind] = cases[i];
-    const x = stalled(2600 + i);
-    const ticket = stallTicket(x);
-    t(`DS-1798 AC2 the live read detects ${name}`, failedClaims(live, NOW).some((f) => f.kind === kind && f.text.includes(reason)), true);
+  cases.forEach(([name, fields, reason, kind], i) => {
+    const live = liveRead(fields);
+    const x = stalled(2600 + i), ticket = stallTicket(x), seen = seenOf(x);
+    t(`DS-1798 AC2 the live read finds that ${name}`, j(failedClaims(live, NOW).map((f) => [f.kind, f.text.includes(reason)])), j([[kind, true]]));
     const { ctx, requeues } = stallContext(ticket);
-    const seen = { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } };
     const lines = runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => live });
-    t(`DS-1798 AC2 ${name} queues a worker naming that reason`, j([requeues, seen[x.pr]?.outcome?.kind, lines.join('\n').includes(reason)]), j([[['requeue', x.key]], 'queued', true]));
-  }
-}
-
-{
-  const x = stalled(2610);
-  const ticket = stallTicket(x);
+    t(`DS-1798 AC2 ${name}: a worker is queued with that reason`, j([requeues, seen[x.pr].outcome?.kind, ticket.fix.what.includes(reason), lines.join('\n').includes(reason)]), j([[['requeue', x.key]], 'queued', true, true]));
+  });
+  t('DS-1798 AC2 a base a day behind that shares no file with the PR is not stale', failedClaims(liveRead({ lag: { result: 'behind', commits: 1, since: NOW - 86_400_000 }, recheck: { result: 'behind', overlap: [] } }), NOW).length, 0);
+  // The worker ended and the head never moved: the next look goes to the person, not to a second worker.
+  const x = stalled(2609), ticket = { ...stallTicket(x), fix_tries: [{ kind: 'instruction', from: 'stall', head: HEAD }] };
   const { ctx, requeues } = stallContext(ticket);
-  const seen = { [x.pr]: { head: x.head, since: x.since, wakes: x.wakes, stalled_at: x.stalled_at } };
-  const lines = runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => liveRead({ reviewed: true }) });
-  t('DS-1798 AC3 a clean live read sends no worker and records Needs you with the driver\'s reason', j([requeues.length, seen[x.pr]?.outcome?.kind, ticket.merge_stall?.said, lines.join('\n').includes(x.said)]), j([0, 'needs-you', x.said, true]));
-  const items = mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
-  t('DS-1798 AC3 Needs you lists the stalled PR and the driver\'s own last word', j([items.length, items[0]?.t.key, items[0]?.item.kind, items[0]?.item.need.includes(x.said)]), j([1, `merge-stall:${x.key}`, 'merge-stall', true]));
-  ticket.pr_status.head = 'b'.repeat(40);
-  t('DS-1798 AC3 a new head clears the stale Needs-you item', mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]).length, 0);
+  runStalls(ctx, { stalls: [x], seen: seenOf(x), wake: () => {}, now: NOW, read: () => liveRead({ skipped: ['tests'] }) });
+  t('DS-1798 AC2 a second worker is not sent at a head the first left where it was', j([requeues.length, ticket.merge_stall?.why.includes('left its head where it was')]), j([0, true]));
 }
 
 {
-  const x = stalled(2611, { wakes: 0, stalled_at: NOW - STALL_LIMIT_MS });
-  let reads = 0;
-  const r = settleStall(x, stallTicket(x), { now: NOW, read: () => { reads++; return { error: 'GitHub did not answer' }; } });
-  t('DS-1798 AC4 a stall logged for 24 hours gets a recorded Needs-you outcome even when the live read fails', j([reads, r.act, r.rec.outcome?.kind, r.rec.outcome?.why.includes('for a day')]), j([1, 'listed', 'needs-you', true]));
+  const x = stalled(2610), ticket = stallTicket(x), seen = seenOf(x);
+  const { ctx, requeues } = stallContext(ticket);
+  const run = (stalls) => runStalls(ctx, { stalls, seen, wake: () => {}, now: NOW, read: () => liveRead({ reviewed: true }) });
+  const lines = run([x]);
+  t('DS-1798 AC3 a clean live read sends no worker and records Needs you with the driver\'s reason', j([requeues.length, seen[x.pr].outcome?.kind, ticket.merge_stall?.said, lines.join('\n').includes(x.said)]), j([0, 'needs-you', x.said, true]));
+  const items = () => mergeStallItems([{ q: { tickets: { [x.key]: ticket } }, stateDir: '/state' }]);
+  t('DS-1798 AC3 Needs you lists the stalled PR and the driver\'s own last word', j(items().map((i) => [i.t.key, i.item.kind, i.item.need.includes(x.said)])), j([[`merge-stall:${x.key}`, 'merge-stall', true]]));
+  ticket.pr_status.head = 'b'.repeat(40);
+  t('DS-1798 AC3 a new head takes it off', items().length, 0);
+  ticket.pr_status.head = HEAD;
+  run([]);
+  t('DS-1798 AC3 and so does a pass that finds it no stall', j([ticket.merge_stall ?? null, items().length]), j([null, 0]));
+}
+
+{
+  const x = stalled(2611, { wakes: 1, stalled_at: NOW - STALL_LIMIT_MS });
+  const day = (read, ticket = stallTicket(x), over = {}) => { const r = settleStall({ ...x, ...over }, ticket, { now: NOW, read: () => read }); return r.rec.outcome?.kind ?? r.act; };
+  t('DS-1798 AC4 a day on, a failed live read, a changed PR and a clean one are each in Needs you', j([day({ error: 'GitHub did not answer' }), day({ changed: 'its checks read pending' }), day(liveRead())]), j(['needs-you', 'needs-you', 'needs-you']));
+  t('DS-1798 AC4 and one whose ticket a worker has is recorded queued', day(liveRead(), { ...stallTicket(x), state: 'running' }), 'queued');
+  t('DS-1798 AC4 before that, an unread PR is read again next pass', day({ error: 'x' }, stallTicket(x), { wakes: WAKES_MAX, stalled_at: NOW - STALL_LIMIT_MS + 1 }), 'unread');
+  const ticket = stallTicket(x), seen = seenOf(x);
+  const { ctx } = stallContext(ticket);
+  ctx.hostFullNow = () => 'the disk is full';
+  runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => liveRead({ skipped: ['tests'] }) });
+  t('DS-1798 AC4 a day on, a worker that cannot be queued leaves it in Needs you', j([seen[x.pr].outcome?.kind, ticket.merge_stall?.why.includes('no worker could be queued')]), j(['needs-you', true]));
+}
+
+// A front (DS-1822) is settled the same way, from its own record, with or without a ticket.
+{
+  const waiting = stallTicket({ key: 'W-1', pr: 2701, head: HEAD });
+  const line = '#2701 green at aaaaaaaaa, but not next in order (#2700 is first) — HELD, not updated this loop';
+  const x = { key: null, pr: 2700, head: '', since: NOW - TURN_MS, last: line, said: line, blocking: [2701], behind: 'W-1', wakes: WAKES_MAX, stalled_at: NOW - TURN_MS };
+  const kept = mergeStalls({ tickets: [waiting], said: { 2701: { at: NOW - 30_000, lines: [line] } }, seen: { 'front:2700': { head: null, since: x.since, wakes: 2, stalled_at: x.since } }, now: NOW, green });
+  t('DS-1798 a front carries its wakes in its own record', j(kept.stalls.map((s) => [s.pr, s.wakes, s.behind, s.said])), j([[2700, 2, 'W-1', line]]));
+  const { ctx, requeues } = stallContext(waiting);
+  const seen = { 'front:2700': { head: null, since: x.since } };
+  runStalls(ctx, { stalls: [x], seen, wake: () => {}, now: NOW, read: () => liveRead({ mergeState: 'BEHIND', head: HEAD }) });
+  const [item] = mergeStallItems([{ q: { tickets: { 'W-1': waiting } }, stateDir: '/state' }]);
+  t('DS-1798 a front no ticket has is listed under the one waiting behind it, and no worker is sent', j([requeues.length, seen['front:2700'].outcome?.kind, Object.keys(seen), item?.item.pr, /^PR #2700, which no ticket of this batch has, has been first in the merge order since .* with #2701 waiting behind it/.test(item?.item.need)]), j([0, 'needs-you', ['front:2700'], 2700, true]));
+}
+
+// The live read itself, over a real origin and a stubbed gh.
+{
+  const dir = scratch('merge-stall-');
+  const at = (secs) => ({ ...process.env, GIT_AUTHOR_DATE: `${secs} +0000`, GIT_COMMITTER_DATE: `${secs} +0000` });
+  const git = (args, secs = 0) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: at(secs) }).trim();
+  const commit = (file, secs) => { writeFileSync(join(dir, file), String(secs)); git(['add', file]); git(['commit', '-q', '-m', file], secs); return git(['rev-parse', 'HEAD']); };
+  const now = Math.floor(NOW / 1000);
+  git(['init', '-q', '-b', 'main']);
+  git(['remote', 'add', 'origin', dir]);
+  commit('a.txt', now - 9 * 86_400);
+  git(['checkout', '-q', '-b', 'pr']);
+  const head = commit('b.txt', now - 8 * 86_400);
+  git(['checkout', '-q', 'main']);
+  const view = { state: 'OPEN', isDraft: false, headRefOid: head, baseRefName: 'main', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  let args;
+  const read = (fields = {}, x = {}) => readStalled({ E: { configValue: () => null }, GH_REPO: 'acme/widgets', main: dir, gateLists: () => ({ required: ['tests'], advisory: [] }), lastLine: (s) => s, stateRow: { checks: [] },
+    shOut: (cmd, a, opts) => { args = [cmd, a[0], a[1], a[2], opts.fresh]; return { ok: true, out: JSON.stringify({ ...view, ...fields }) }; } }, {}, { pr: 7, head, ...x });
+  const claims = (live) => (live.error || live.changed ? live : failedClaims(live, NOW).map((f) => f.kind));
+  t('DS-1798 AC1 the live read asks GitHub for the PR afresh', j([claims(read()), args]), j([[], ['gh', 'pr', 'view', '7', true]]));
+  t('DS-1798 AC2 a required check skipped at the head is found', j(claims(read({ statusCheckRollup: [{ ...view.statusCheckRollup[0], conclusion: 'SKIPPED' }, { ...view.statusCheckRollup[0], name: 'lint' }] }))), j(['skipped']));
+  t('DS-1798 a head that moved, or a PR closed since, is no longer the stall', j([read({}, { head: HEAD }).changed, read({ state: 'MERGED' }).changed]), j([`its head is ${head.slice(0, 9)}`, 'it is merged']));
+  t('DS-1798 a front with no known head is read at GitHub\'s', read({}, { head: '' }).head, head);
+  commit('c.txt', now - 86_400);
+  t('DS-1798 AC2 a base a day ahead in other files is not stale', j(claims(read())), j([]));
+  commit('b.txt', now - 3600);
+  t('DS-1798 AC2 one that changed the PR\'s file since is', j(claims(read())), j(['base']));
+  t('DS-1798 AC2 and so is one three days ahead', j(failedClaims(read(), NOW + 3 * 86_400_000).map((f) => f.text)), j(['its base is stale: it lacks 2 commit(s) of main, the oldest from 4 days ago']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

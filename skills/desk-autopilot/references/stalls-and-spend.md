@@ -61,6 +61,18 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**Allowance per run, by stage and launch kind** (`allowance-runs.mjs`).
+`node ~/.claude/desk/bin/allowance-runs.mjs [--days <n>]` reads the usage ledger's runs that ended in
+the last 14 days (or n). For each run it takes the rise in its login's 5-hour and 7-day readings and
+splits it evenly with the other Claude runs live on that account (a Codex or endpoint run spends
+another subscription). It prints the points per run and per merged ticket (a ticket requeued since its
+merge does not count as merged), by the stage each run started at and by launch kind (fresh, fix,
+review, resume). Beside each window's figure it prints the list-price dollars of that figure's own
+runs. Two kinds of run count as unknown, never as 0: a run
+with no reading, and a run on an account the machine profile's `shared-accounts` row names
+(`<account>[ until <YYYY-MM-DD>]`, comma-separated) before that date. A figure behind fewer than 20
+runs prints as too few to estimate.
+
 **The weekly score a token cut has to move** (`cohort-score.mjs`).
 `node ~/.claude/desk/bin/cohort-score.mjs [--from <day>] [--to <day>]` takes each UTC week's admitted
 tickets (Sunday to Saturday), per repo, and prints what they cost within 14 days of admission over the
@@ -191,7 +203,9 @@ budget and brake, and each drift check made in the last 24 hours with both figur
 raises a budget, and its own model usage is not counted here.
 
 **Which model each worker runs on is config §3b "Worker models".** At `default` (also when the row
-is absent) no `--model` is passed and every worker runs on the session default. At
+is absent) every worker runs on Opus. No worker runs on Fable: a row naming it is refused. At Opus's
+own weekly limit, workers wait for its reset and the batch is held; none drops to a smaller model. A
+worker a row puts on Sonnet moves up to Opus at Sonnet's limit, on the same login. At
 `standard=<model> high=<model>`, `pass.mjs` picks a tier per ticket at spawn: a lane A or E ticket
 sized XS or S runs on `standard`; lane B, size M and an unsized ticket run on `high`. The preflight
 runs on the same model, so a value the CLI rejects fails that ticket's preflight with a `MODEL` line

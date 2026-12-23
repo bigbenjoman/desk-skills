@@ -23,6 +23,9 @@ const RESTORE_WAIT_MS = 300;
 
 export const SNAPSHOT_KEY = SNAPSHOT;
 export const INBOX_KEY = '/api/inbox';
+// A Queue's url and a ticket's, each the key its answer is held under: a screen and a preload of it share one.
+export const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
+export const ticketUrl = (slug, key) => `${queueUrl(slug)}/tickets/${encodeURIComponent(key)}`;
 const SAVED = [
   /^\/api\/snapshot$/,
   /^\/api\/repos$/,
@@ -160,10 +163,14 @@ export const useSavedShown = (c = client, now = Date.now()) =>
   useSyncExternalStore((fn) => c.getQueryCache().subscribe(fn), () => oldestShown(c, now));
 
 // Where each screen was left in this window (a scroll position, a Queue's view), one Map per `name`, so
-// one opened again is drawn as it was left. Not saved: a new window starts each screen at its top.
+// one opened again is drawn as it was left. History saves these small values across a window reload.
 const places = new Map();
 export const place = (name) => { if (!places.has(name)) places.set(name, new Map()); return places.get(name); };
 export const forgetPlaces = () => { for (const m of places.values()) m.clear(); };
+export const savedPlaces = () => Object.fromEntries([...places].map(([name, m]) => [name, [...m]]));
+export function restorePlaces(saved = {}) {
+  for (const [name, rows] of Object.entries(saved)) for (const [key, value] of rows) place(name).set(key, value);
+}
 
 // ---- the saved copy -----------------------------------------------------------------------------
 
@@ -217,7 +224,16 @@ export function idbStore(name = `desk-resources-v${FORMAT}`, idb = globalThis.in
       const [keys, values] = await Promise.all([keyed(t.getAllKeys()), keyed(t.getAll())]);
       return keys.map((hash, i) => ({ hash, ...values[i] }));
     },
-    put: (rows) => tx('readwrite', (s, m) => { for (const r of rows) { s.put(r.json, r.hash); m.put({ at: r.at, size: r.size }, r.hash); } }),
+    put: (rows) => tx('readwrite', (s, m) => {
+      for (const r of rows) {
+        const current = m.get(r.hash);
+        current.onsuccess = () => {
+          if ((current.result?.at ?? -1) > r.at) return;
+          s.put(r.json, r.hash);
+          m.put({ at: r.at, size: r.size }, r.hash);
+        };
+      }
+    }),
     del: (hashes) => tx('readwrite', (s, m) => { for (const h of hashes) { s.delete(h); m.delete(h); } }),
     clear: () => tx('readwrite', (s, m) => { s.clear(); m.clear(); }),
   };
@@ -227,6 +243,7 @@ export function idbStore(name = `desk-resources-v${FORMAT}`, idb = globalThis.in
 // once a `writeMs`, then drops the oldest past `cap`. A restored answer's `at` is 0 and it is `saved`.
 export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
   const written = new Map(); // hash -> the dataUpdatedAt last written
+  const latest = new Map(); // hash -> the newest query seen, even if a history visit draws an older one
   let next = null, timer = null, busy = Promise.resolve();
   const flush = async () => {
     timer = null;
@@ -235,21 +252,27 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
     if (!held) return;
     const rows = [];
     for (const q of held.clientState.queries) {
-      if (written.get(q.queryHash) === q.state.dataUpdatedAt) continue;
+      if ((written.get(q.queryHash) ?? -1) >= q.state.dataUpdatedAt) continue;
       const json = JSON.stringify({ ...q, state: { ...q.state, data: { ...q.state.data, at: 0 } } });
       rows.push({ hash: q.queryHash, at: q.state.dataUpdatedAt, size: bytes(json), json });
     }
     if (!rows.length) return;
     try {
       await store.put(rows);
-      for (const r of rows) written.set(r.hash, r.at);
+      for (const r of rows) { written.set(r.hash, r.at); latest.delete(r.hash); }
       const drop = overCap(await store.meta(), cap);
-      if (drop.length) { await store.del(drop); for (const h of drop) written.delete(h); }
+      if (drop.length) await store.del(drop);
     } catch { /* a full or refused database only loses the copy */ }
   };
   return {
     persistClient(c) {
-      next = { ...c };
+      for (const q of c.clientState.queries) {
+        // Evicting a disk record must not make an unchanged, older memory answer a new write.
+        if ((written.get(q.queryHash) ?? -1) >= q.state.dataUpdatedAt) continue;
+        const held = latest.get(q.queryHash);
+        if (!held || q.state.dataUpdatedAt >= held.state.dataUpdatedAt) latest.set(q.queryHash, q);
+      }
+      next = { ...c, clientState: { ...c.clientState, queries: [...latest.values()] } };
       if (!timer) timer = setTimeout(() => { busy = busy.then(flush); }, writeMs);
     },
     async restoreClient() {
@@ -266,7 +289,7 @@ export function savedCopy(store, { cap = CAP_BYTES, writeMs = WRITE_MS } = {}) {
       if (!queries.length) return undefined;
       return { timestamp: Date.now(), buster: FORMAT, clientState: { mutations: [], queries } };
     },
-    async removeClient() { written.clear(); try { await store.clear(); } catch { /* nothing to clear */ } },
+    async removeClient() { written.clear(); latest.clear(); try { await store.clear(); } catch { /* nothing to clear */ } },
     flush: () => { if (timer) { clearTimeout(timer); timer = null; busy = busy.then(flush); } return busy; },
   };
 }
@@ -286,4 +309,21 @@ export async function restoreSaved({ c = client, store = idbStore(), waitMs = RE
   clearTimeout(timer);
   persister.stop = persistQueryClientSubscribe(options);
   return persister;
+}
+
+// An evicted history visit reads only its own answers back from disk. A newer answer already in memory
+// stays authoritative; the visit's refresh replaces the restored copy in place.
+export async function restoreSavedKeys(keys, { c = client, store = idbStore() } = {}) {
+  if (!store || !keys.length) return [];
+  const restored = await savedCopy(store).restoreClient();
+  const wanted = new Set(keys.map((key) => JSON.stringify(key)));
+  const reads = [];
+  for (const q of restored?.clientState.queries ?? []) {
+    if (!wanted.has(q.queryHash)) continue;
+    const current = c.getQueryCache().find({ queryKey: q.queryKey, exact: true });
+    if (current?.state.data && current.state.dataUpdatedAt >= q.state.dataUpdatedAt) continue;
+    c.setQueryData(q.queryKey, q.state.data, { updatedAt: q.state.dataUpdatedAt });
+    reads.push({ key: q.queryKey, data: q.state.data, at: q.state.dataUpdatedAt });
+  }
+  return reads;
 }

@@ -6,9 +6,10 @@
 // Run it from inside the repo (or with DESK_REPO_DIR set): the repo decides which config applies.
 //   node supervisor.mjs install [--interval <s>] [--reload]
 //                                                  install or update this repo's launchd agent, or its
-//                                                  systemd service, timer and path unit (default 180s); --reload
-//                                                  reloads it even when unchanged
-//   node supervisor.mjs uninstall                  remove it: no further passes run for this repo
+//                                                  systemd service, timer and path unit (default: the interval it
+//                                                  last ran at, else 180s); --reload reloads it even when unchanged
+//   node supervisor.mjs uninstall                  remove it: no further passes run for this repo; its interval is
+//                                                  kept for the next install
 //   node supervisor.mjs status                     the agent, then each batch: whether it is handed over, its log's tail
 //   node supervisor.mjs tick [--foreground]        one interval; launchd or systemd runs this at login and every interval.
 //                                                  It starts the work detached and returns; --foreground does it here
@@ -115,6 +116,8 @@
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
 // (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
+// Then it records the machine's load (machine-load.mjs): a sample at most every 5 minutes, whichever
+// repo's tick comes first, and an hourly rollup of them.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
@@ -151,9 +154,9 @@ import { effectiveMode } from './ask-gate.mjs';
 import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
-import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
+import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, openTicketPrs, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -165,7 +168,6 @@ import {
   TICK_ENV,
   TICK_FILE,
   mirrorFresh,
-  openTicketPrs,
   readStatuses,
   readTick,
   tickLine,
@@ -193,8 +195,10 @@ import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, u
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { reclaimTick } from './vmmem-reclaim.mjs';
+import { loadTick } from './machine-load.mjs';
 import { treeTick } from './proc-tree.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
+import { batchHold } from './call-login.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, liveRunning, runningIn, PASS_LIMIT_ENV } from './borrow.mjs';
 import { untilMet } from './hold-until.mjs';
 import { findStalls, lastTick, noteTick, pushStalls, readTickLock, tickLockFile, tickLockStuck } from './repo-stall.mjs';
@@ -235,6 +239,20 @@ const WAKE_GAP_MS = Number(process.env.DESK_WAKE_GAP_MS) >= 0 && process.env.DES
 const exitsDir = E.exitsDir;
 const repoFile = (name) => join(E.repoStateOf(E.stateDir()), name);
 const wakeFile = () => repoFile('supervisor.wake');
+// The interval of the agent uninstall last removed, for an install that names none.
+const intervalFile = () => repoFile('supervisor.interval');
+const validInterval = (n) => Number.isInteger(n) && n >= MIN_INTERVAL;
+// The installed agent's interval, else the one recorded when it was removed, else the default.
+function lastInterval() {
+  const installed = Number(installedInterval(E.repoSlug()));
+  if (validInterval(installed)) return installed;
+  try { const n = Number(readFileSync(intervalFile(), 'utf8').trim()); return validInterval(n) ? n : DEFAULT_INTERVAL; } catch { return DEFAULT_INTERVAL; }
+}
+function recordInterval() {
+  const n = Number(installedInterval(E.repoSlug()));
+  if (!validInterval(n)) return;
+  try { mkdirSync(dirname(intervalFile()), { recursive: true }); writeFileSync(intervalFile(), `${n}\n`); } catch { /* the next install uses an older record, else the default */ }
+}
 const sleep = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
 const die = (msg, code = 1) => { console.error(`supervisor: ${msg}`); process.exit(code); };
@@ -962,6 +980,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   const timed = (step, fn) => { const t = Date.now(); try { return fn(); } finally { steps[step] = Date.now() - t; } };
   let firstPass = null;
   driverWanted = false;
+  idleThisRound.clear();
   const batches = timed('batches', () => tickBatches(named));
   tickStates = batches.map((b) => b.state);
   roundBatches = batches;
@@ -985,6 +1004,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   });
   timed('spend', () => spendCheck(batches[0].state));
   timed('reclaim', () => reclaimCheck(batches[0].state));
+  timed('machine_load', () => machineLoad(batches[0].state));
   timed('proc_tree', () => treeCheck(batches));
   timed('graduation', () => graduationDaily(batches[0].state));
   timed('pr_status', () => prStatusTick(batches));
@@ -1243,6 +1263,16 @@ const spendCheck = (standing) => dailyRun(standing, 'spend check', 'spend-check.
 const quotaSnapshot = (standing) => dailyRun(standing, 'quota snapshot', 'quota-snapshot.mjs', 5 * 60 * 1000);
 // The roadmap page's per-ticket measures (§4 Roadmap page), after the levers view they are read from.
 const roadmapSync = (standing) => dailyRun(standing, 'roadmap sync', 'roadmap-sync.mjs', 2 * 60 * 1000);
+
+// The machine's load record (machine-load.mjs loadTick): a sample at most every 5 minutes, shared by every
+// repo's supervisor, and each finished hour rolled up. Only a failure is logged. AUTOPILOT_MACHINE_LOAD=off
+// skips it, as the test suites set.
+function machineLoad(standing) {
+  if (process.env.AUTOPILOT_MACHINE_LOAD === 'off') return;
+  try { loadTick(); } catch (e) {
+    try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} machine load: the sample failed and a later tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
+}
 
 // The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
 // included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
@@ -1771,6 +1801,7 @@ function runPass(state, q, s, log, stamp, intake = [], outside = null) {
   try { qAfter = readQueue(qf); } catch { /* the pass reported it */ }
   out.push(...reaped, ...decide(state, s, v, qAfter));
   s.idle = null;
+  if (v.status === 'idle') idleThisRound.add(state);
   const driver = driverHolder(state);
   // A batch idle on its tickets still wants the driver for a desk PR no ticket owns.
   const ticketless = ticketlessToMerge(qAfter);
@@ -1854,6 +1885,9 @@ const driverLog = (state) => join(state, 'merge-driver.log');
 let driverWanted = false;
 // The repo's driver this tick started, by pid and start time, until it takes the repo's lock (hasWork).
 let driverStarted = null;
+// The state folders of the batches whose pass this round reported idle (owedBatches), recorded idle or
+// not: a pass's verdict read each of their PRs merged or closed.
+const idleThisRound = new Set();
 
 // Once every batch has had its round: the repo's driver, and any batch's own driver (one a session
 // started, or one from before the repo had one driver), on old code is moved to the installed code;
@@ -1878,7 +1912,10 @@ function watchOrStart(state, batches) {
   const was = JSON.stringify(s.driver ?? null);
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
-  if (!holder && (driverWanted || standingWantsDriver(batches))) {
+  // Read every tick, whatever this round's passes asked: a driver that died, or one stopped for a batch's
+  // archive, would otherwise wait on a pass that asks again, which an unchanged batch may not run.
+  const owed = holder || driverWanted ? [] : owedBatches(batches);
+  if (!holder && (driverWanted || standingWantsDriver(batches) || owed.length)) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };
@@ -1892,13 +1929,28 @@ function watchOrStart(state, batches) {
       child.unref();
       if (child.pid) driverStarted = { pid: child.pid, started: startOf(child.pid) };
       s.driver = { failures: 0, notified: false, ...s.driver, pid: child.pid, started: new Date().toISOString(), from };
-      lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches; its log is ${driverLog(state)}`);
+      const why = owed.length ? `, since none ran while ${owed.map((o) => `${o.name ? `batch ${o.name}` : 'the standing batch'} has ${o.prs.join(', ')} to merge`).join(' and ')}` : '';
+      lines.push(`merge driver: started (pid ${child.pid}) for the repo's batches${why}; its log is ${driverLog(state)}`);
     } catch (e) { lines.push(`merge driver: could not start: ${e.message}`); }
     finally { if (fd !== undefined) closeSync(fd); }
   }
   // A running driver ends a run of failed starts, which is kept though nothing is logged.
   if (lines.length || JSON.stringify(s.driver ?? null) !== was) writeState(state, s);
   return lines;
+}
+// The batches whose unmerged PRs wait on the repo's driver as their queues record them (batches.mjs
+// driverOwed), each { name, prs }. A batch its last pass found idle (this round, or recorded) is left out: that pass read each
+// of its PRs merged or closed on GitHub, which its queue may not record yet. An unreadable queue is
+// left to its own tick.
+function owedBatches(batches) {
+  return batches.flatMap((b) => {
+    try {
+      const q = readQueue(b.queue);
+      if (idleThisRound.has(b.state) || restOf(q, readState(b.state)).idle) return [];
+      const prs = driverOwed(b, q, E.mergeGrant(q));
+      return prs.length ? [{ name: b.name ?? null, prs }] : [];
+    } catch { return []; }
+  });
 }
 const logSize = (f) => { try { return statSync(f).size; } catch { return 0; } };
 const STAMP = /^\d\d:\d\d:\d\dZ /;
@@ -1934,11 +1986,13 @@ function watchDriver(state, s, holder) {
   if (!d) return [];
   const lines = [];
   if (holder === 'starting') return lines;
-  if (holder) { d.failures = 0; d.notified = false; return lines; }
+  // `stopped_at`: when a tick first found no driver running after one stopped, kept through failed starts
+  // in a row, so promises.mjs's merge-driver-live row reads how long batches have waited on none.
+  if (holder) { d.failures = 0; d.notified = false; delete d.stopped_at; return lines; }
   if (d.pid) {
     const { code, reason } = driverStop(state, d.from ?? 0);
     lines.push(`merge driver: stopped (pid ${d.pid}, started ${d.started}, ${code == null ? 'no exit code logged' : `exit ${code}`}): ${reason}`);
-    Object.assign(d, { pid: null, code, reason, failures: code === 0 ? 0 : (d.failures ?? 0) + 1 });
+    Object.assign(d, { pid: null, code, reason, failures: code === 0 ? 0 : (d.failures ?? 0) + 1, stopped_at: d.stopped_at ?? new Date().toISOString() });
     if (code === 0) d.notified = false;
   }
   // Retried each tick until it is out, so a notification that failed is not lost.
@@ -2139,7 +2193,7 @@ function decide(state, s, v, q, now = new Date()) {
   if (!fresh.length) return lines;
   if (s.decider) return [...lines, `decider: one is still running (pid ${s.decider.pid}, since ${s.decider.started}), so none starts for ${fresh.map((i) => i.ticket).join(', ')}`];
   // A session started at the limit fails at once; its items wait for the pass that finds it lifted.
-  const hold = q.usage_hold;
+  const hold = batchHold(q, { now: now.getTime() });
   if (hold) return [...lines, `decider: not started, the batch is held on ${limitName(hold.type)}${hold.resets_at != null ? ` until ${resetText(hold.resets_at)}` : ''} (usage_hold); ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider once it lifts`, ...restampRestate(fresh, now)];
   const rules = recoveryRules();
   if (!existsSync(rules)) {
@@ -2195,10 +2249,10 @@ const [cmd, ...rest] = process.argv.slice(2);
 try {
   if (cmd === 'install') {
     const i = rest.indexOf('--interval');
-    const n = i < 0 ? DEFAULT_INTERVAL : Number(rest[i + 1]);
-    if (!Number.isInteger(n) || n < MIN_INTERVAL) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
+    const n = i < 0 ? lastInterval() : Number(rest[i + 1]);
+    if (!validInterval(n)) die(`--interval wants whole seconds, at least ${MIN_INTERVAL}`, 2);
     install(n, rest.includes('--reload'));
-  } else if (cmd === 'uninstall') uninstall();
+  } else if (cmd === 'uninstall') { recordInterval(); uninstall(); }
   else if (cmd === 'status') status();
   else if (cmd === 'tick') { if (rest.includes('--foreground')) { backgroundGh(); interval(); } else tick(); }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);

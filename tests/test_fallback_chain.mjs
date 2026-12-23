@@ -48,6 +48,9 @@ const quiet = { go: () => null, codex: () => undefined, goLimit: () => ({ limit:
 const fresh = { ...EMPTY, skipped: [], updated_at: new Date(NOW - 60_000).toISOString() };
 const on = { on: true, order: ['go', 'codex'], problem: null };
 const brief = (c) => c.vendors.map((v) => [v.vendor, v.label, v.usable, v.why]);
+const goLive = new Map([[join(keys, 'go7.key'), { state: 'accepted', usage: { seven_day: { used: 40, resetsAt: NOW / 1000 + 3600, limited: false } } }]]);
+const liveChain = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: 'old 7-day hold' }] }, now: NOW, read: quiet, goChecks: goLive });
+t('the live Go meter supersedes an old recorded skip', [liveChain.vendors[0].usable, liveChain.vendors[0].why], [true, null]);
 
 // ---- fallbackChain: each vendor of the order with its subscription and whether it can take work
 let c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });
@@ -69,6 +72,17 @@ c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: { .
 t('a Codex limit already lifted holds nothing', c.vendors[1].usable, true);
 c = fallbackChain({ profile: on, subs: subs(), state: { ...EMPTY, skipped: [{ vendor: 'go', why: 'OpenCode refused its key' }] }, now: NOW, read: quiet });
 t('a vendor the pass skipped carries the pass\'s why', brief(c)[0], ['go', 'OpenCode Go', false, 'OpenCode refused its key']);
+const deniedConfig = join(T, 'denied-config.md');
+writeFileSync(deniedConfig, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `no` |\n');
+const parsedDenied = E.parseConfigFile(deniedConfig);
+const rowWhy = E.goModelWhy('opencode-go/kimi-k3.1-pro', parsedDenied);
+c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet, config: parsedDenied });
+t('DS-1819 AC3 a repo-local chain view names the opencode-go row', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
+const atLimit = { ...quiet, go: () => ({ five_hour: { used: 100, resetsAt: until, limited: true } }) };
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: rowWhy, kind: 'config' }] }, now: NOW, read: atLimit });
+t('DS-1819 AC3 a machine-wide chain view shows the pass\'s row skip over its own Go reading', brief(c)[0], ['go', 'OpenCode Go', false, rowWhy]);
+c = fallbackChain({ profile: on, subs: subs(), state: { ...fresh, skipped: [{ vendor: 'go', why: 'OpenCode refused its key' }] }, now: NOW, read: atLimit });
+t('a skip the row did not make still gives way to the Go reading', /until 2026-12-17 13:00 UTC$/.test(brief(c)[0][3]), true);
 
 SUBS(null);
 c = fallbackChain({ profile: on, subs: subs(), state: fresh, now: NOW, read: quiet });

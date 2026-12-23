@@ -62,6 +62,8 @@ export const PROMISE = new RegExp([
 export const NO_ROW = Object.freeze([
   { quote: 'resume it: a capacity hold is released, a park requeued',
     why: "desk-q's `u` key (DS-1501): the person presses it, so nothing runs on its own and there is no flow to watch" },
+  { quote: 'a batch that has work again first (a ticket running or waiting to run, a ticket PR open) loses that stop, and the repo\'s driver covers it again',
+    why: 'a stop left standing beside unmerged PRs reads the same as a finished batch whose queue has yet to record them merged; only the archive check, which asks GitHub, tells the two apart (tests/test_batch.mjs covers the lift)' },
 ]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();

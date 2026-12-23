@@ -40,6 +40,7 @@
 // written only where its marker is in the repo, so a repo with none gets a no-op block. A step that
 // fails says so and the script goes on: a failing setup script stops the session from starting at all,
 // and the smoke session names what is missing.
+import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -695,6 +696,7 @@ async function main(cmd, args) {
     return 0;
   }
   if (cmd === 'first-start') {
+  if (claudeHold()) throw new Error(claudeHold());
     const { E, ghRepo } = await repoContext();
     const { env, who, configDir } = await loginEnv(E);
     const W = await import('./cloud-worker.mjs');
