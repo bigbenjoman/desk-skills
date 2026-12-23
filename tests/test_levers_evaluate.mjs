@@ -1259,6 +1259,17 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     [null, 'pin_mismatch', 'pin_mismatch', 'pin_mismatch']);
   t('DS-1634 an alias is any model of its family, a full name itself or its dated release', [isModel('sonnet', 'claude-sonnet-5-5'), isModel('sonnet', 'claude-opus-5-5'), isModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261001'), isModel('claude-sonnet-5', 'claude-sonnet-5-5'), isModel('opencode-go/kimi-k3.1-pro', 'kimi-k3.1-pro')],
     [true, false, true, false, true]);
+
+  // A recorded name's identity in a Models snapshot is by exact name, never the family match above.
+  const { legacyIdentity } = await import('../desk/bin/launched-model.mjs');
+  const endpoint = CASES.endpoint.starts[0].record;
+  const snap = { models: [{ id: 'm1', release: 'kimi-k3.1-pro' }, { id: 'm2', release: 'claude-sonnet-5-5' }],
+    routes: [{ id: 'r1', model_id: 'm1', provider: 'opencode-go', path: KIMI, effort: 'high' }, { id: 'r2', model_id: 'm1', provider: 'opencode-go', path: KIMI, effort: 'low' }, { id: 'r3', model_id: 'm2', provider: 'anthropic', path: 'claude-sonnet-5-5', effort: 'high' }] };
+  const of = (model, runner, effort = 'high', routes = snap.routes) => { const i = legacyIdentity({ model, runner, effort, at: endpoint.at }, { ...snap, routes }); return [i.status, i.route_id ?? i.reason]; };
+  t('DS-1871 a recorded endpoint start is its exact path at its own effort', of(endpoint.model, endpoint.endpoint.provider, endpoint.effort), ['resolved', 'r1']);
+  t('DS-1871 a family name or a dated release no snapshot names is not guessed at', [of('sonnet', 'claude'), of('claude-sonnet-5-5-20261001', 'claude')], [['unresolved', 'unknown_name'], ['unresolved', 'unknown_name']]);
+  t('DS-1871 a native start is its vendor\'s route, and none of another provider\'s', [of('claude-sonnet-5-5', 'claude'), of('claude-sonnet-5-5', 'opencode-go')], [['resolved', 'r3'], ['model_only', 'unknown_route']]);
+  t('DS-1871 a start two routes fit stays without one', of(KIMI, 'opencode-go', 'high', [...snap.routes, { ...snap.routes[0], id: 'r4' }]), ['model_only', 'ambiguous_route']);
 }
 
 // ---- DS-1633: the effort lever trials low against medium on one model, weighed per worker start --------------

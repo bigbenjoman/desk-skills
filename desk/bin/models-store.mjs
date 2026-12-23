@@ -1,0 +1,400 @@
+#!/usr/bin/env node
+// The Models read model: which releases there are, the exact routes that reach them, what each
+// subscription entitles a route to, and what was observed of them, as one owner's versioned snapshots
+// under <usage dir>/models/v1/<owner>/ (usage-files.mjs modelsDir), readable by that user alone. It
+// launches nothing and grants nothing: a route it cannot vouch for reads as held, with the reasons.
+//
+// The subscriptions file (logins.mjs) stays the authority on subscriptions. An entitlement names one by
+// kind and name and never copies its account or plan; both are read from the file when a snapshot is.
+//
+//   revisions/<rev>-<hash>.json   a published snapshot, never rewritten
+//   current.json                  the revision in force: { v, owner, rev, file, sha256, at }
+//   crosswalk/<n>-<hash>.json     a sidecar giving the usage ledger's recorded model names their identities
+//   crosswalk.json                the sidecar last applied, and whether it is `applied` or `reversed`
+//
+// A snapshot is { v: 1, owner, <table>: [record] }, its tables in TABLES. A record holds `id` (a UUID kept
+// for as long as it is the same thing), `version` (raised when any field changes), `owner` and
+// `captured_at` beside its table's fields. A field that may be null is null only with its reason
+// in the record's `missing`, one of MISSING. A revision with any problem is refused whole.
+//
+//   node models-store.mjs check <snapshot.json> --owner <owner>      each problem, a line each; exit 1 with any
+//   node models-store.mjs publish <snapshot.json> --owner <owner>    checks it, then puts it in force as the next revision
+//   node models-store.mjs show --owner <owner>                       the snapshot in force and the sidecar's state, as JSON
+//   node models-store.mjs migrate --owner <owner> --repo <slug>...   writes and applies the sidecar for those repos'
+//                                                                    ledger lines; the ledger is only read
+//   node models-store.mjs reverse --owner <owner>                    takes the sidecar out of force, keeping its file
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
+import { legacyIdentity } from './launched-model.mjs';
+import {
+  PROVIDER_OF,
+  numbered,
+  planOf,
+  readSubscriptions,
+  subscriptionPools,
+} from './logins.mjs';
+import { modelsDir } from './usage-files.mjs';
+import { usageLogPath } from './usage-ledger.mjs';
+
+// ---- the schema --------------------------------------------------------------------------------------
+const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_licensed', 'unreadable', 'unresolved'];
+const OWNER = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/;
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
+const uuid = (v) => typeof v === 'string' && UUID.test(v);
+const time = (v) => typeof v === 'string' && UTC.test(v) && Number.isFinite(Date.parse(v));
+const amount = (v) => Number.isFinite(v) && v >= 0;
+const oneOf = (...list) => (v) => list.includes(v);
+const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.length;
+const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
+const source = (v) => isObject(v) && Object.keys(v).length === 3 && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence);
+const must = (ok) => ({ ok });
+const may = (ok) => ({ ok, nullable: true });
+const ref = (table) => ({ ok: uuid, table });
+const mayRef = (table) => ({ ok: uuid, table, nullable: true });
+
+const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) && v > 0), owner: must(text), captured_at: must(time) };
+// Each table's fields beside COMMON, and `key`, the fields that make a record the thing it is: two records
+// never share one, and an id never moves to another. A route's path is kept as its provider writes it,
+// slashes and all, and each effort is a route of its own. A window is its pool's, not an entitlement's, so
+// an allowance several routes draw on has one reading.
+const TABLES = {
+  models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf('preview', 'active', 'deprecated', 'retired')) } },
+  aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
+  routes: { key: ['provider', 'path', 'harness', 'harness_version', 'effort', 'context', 'region', 'tools'], fields: {
+    model_id: ref('models'), provider: must(text), path: must(text), harness: must(text), harness_version: may(text), effort: may(text), tools: must(texts), context: may(amount), region: may(text) } },
+  pools: { key: ['id'], fields: { provider: must(text) } },
+  entitlements: { key: ['route_id', 'subscription'], fields: {
+    route_id: ref('routes'), pool_id: ref('pools'), subscription: must(subscription), source: must(text), status: must(oneOf('active', 'held', 'unknown')), observed_at: must(time), expires_at: may(time) } },
+  windows: { key: ['pool_id', 'window'], fields: {
+    pool_id: ref('pools'), window: must(text), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
+  observations: { key: ['id'], fields: {
+    model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
+    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text) } },
+};
+const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null)));
+const tablesOf = (s) => Object.keys(TABLES).map((name) => [name, Array.isArray(s?.[name]) ? s[name].filter(isObject) : []]);
+
+// Every problem that keeps `snapshot` from being `owner`'s, none when it is sound.
+//   opts: subs (the subscriptions file as read, which its entitlements must agree with), was (the snapshot
+//   in force, whose ids it must keep)
+//   -> [{ code, table, id, detail }]
+export function snapshotProblems(snapshot, owner, { subs = null, was = null } = {}) {
+  const out = [];
+  const say = (code, table, r, detail) => out.push({ code, table, id: typeof r?.id === 'string' ? r.id : null, detail });
+  if (!isObject(snapshot) || snapshot.v !== 1) return [{ code: 'unknown_schema', table: null, id: null, detail: 'want { v: 1, owner, … }' }];
+  for (const k of Object.keys(snapshot)) if (!['v', 'owner'].includes(k) && !Object.hasOwn(TABLES, k)) say('unknown_field', null, null, k);
+  if (snapshot.owner !== owner) say('mixed_owner', null, null, `the snapshot is ${JSON.stringify(snapshot.owner)}'s`);
+  for (const name of Object.keys(TABLES)) if (!Array.isArray(snapshot[name]) || !snapshot[name].every(isObject)) say('unknown_schema', name, null, 'want a list of records');
+
+  const tables = Object.fromEntries(tablesOf(snapshot));
+  const seen = new Set();
+  const at = Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, new Map(rows.map((r) => [r.id, r]))]));
+  for (const [name, rows] of Object.entries(tables)) {
+    const fields = { ...COMMON, ...TABLES[name].fields };
+    const keys = new Set();
+    for (const r of rows) {
+      if (seen.has(r.id)) say('duplicate_id', name, r, 'another record has this id');
+      seen.add(r.id);
+      const k = keyOf(name, r);
+      if (keys.has(k)) say('duplicate_record', name, r, `another record is the same ${TABLES[name].key.join(', ')}`);
+      keys.add(k);
+      if (r.owner !== snapshot.owner) say('mixed_owner', name, r, `the record is ${JSON.stringify(r.owner)}'s`);
+      const missing = isObject(r.missing) ? r.missing : {};
+      if (r.missing !== undefined && !isObject(r.missing)) say('invalid_field', name, r, 'missing');
+      for (const f of Object.keys(r)) if (f !== 'missing' && !Object.hasOwn(fields, f)) say('unknown_field', name, r, f);
+      for (const f of Object.keys(missing)) if (!fields[f]?.nullable || r[f] !== null) say('missing_reason', name, r, `${f} has a reason for a value that is not missing`);
+      for (const [f, { ok, nullable, table }] of Object.entries(fields)) {
+        if (r[f] === null && nullable) { if (!MISSING.includes(missing[f])) say('missing_reason', name, r, `${f} is null with no known reason`); }
+        else if (!ok(r[f])) say('invalid_field', name, r, f);
+        else if (table && !at[table].has(r[f])) say('orphan_reference', name, r, `${f} names no record in ${table}`);
+      }
+    }
+  }
+  for (const a of tables.aliases) if (time(a.from) && time(a.to) && Date.parse(a.to) <= Date.parse(a.from)) say('invalid_field', 'aliases', a, 'to is not after from');
+  // No route may reach a Fable model, by its path, its release or a name either goes by.
+  const fable = (v) => /fable/i.test(String(v ?? ''));
+  for (const r of tables.routes) {
+    if (fable(r.path) || fable(at.models.get(r.model_id)?.release) || tables.aliases.some((a) => a.model_id === r.model_id && fable(a.name))) say('prohibited_model', 'routes', r, 'no route may reach a Fable model');
+  }
+  for (const e of tables.entitlements) {
+    const want = PROVIDER_OF[e.subscription?.kind];
+    for (const [f, got] of [['route_id', at.routes.get(e.route_id)], ['pool_id', at.pools.get(e.pool_id)]]) {
+      if (want && got && got.provider !== want) say('provider_mismatch', 'entitlements', e, `${f} is ${got.provider}'s, and a ${e.subscription.kind} subscription is ${want}'s`);
+    }
+  }
+  for (const o of tables.observations) if (at.routes.has(o.route_id) && at.routes.get(o.route_id).model_id !== o.model_id) say('orphan_reference', 'observations', o, 'route_id is another model\'s route');
+  if (subs) poolProblems(tables.entitlements, subs, say);
+  if (was) {
+    for (const [name, rows] of tablesOf(was)) {
+      for (const old of rows) {
+        const now = at[name].get(old.id);
+        if (!now) { if (seen.has(old.id)) say('identity_changed', name, old, 'this id is now in another table'); }
+        else if (keyOf(name, now) !== keyOf(name, old)) say('identity_changed', name, now, `this id was another ${TABLES[name].key.join(', ')}`);
+        else if (now.version < old.version || (now.version === old.version && canonical(now) !== canonical(old))) say('version_not_raised', name, now, `it changed since version ${old.version}`);
+      }
+    }
+  }
+  return out;
+}
+
+// `v` as JSON with every object's keys in order, so two records written in another order read the same.
+const canonical = (v) => JSON.stringify(v, (_, x) => (isObject(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+
+// The entitlements' pools against the subscriptions file: each subscription is listed, and the logins of
+// one account, and no others, share one pool.
+function poolProblems(entitlements, subs, say) {
+  if (subs.errors.length) { say('subscriptions_unreadable', 'entitlements', null, subs.errors[0]); return; }
+  const accounts = subscriptionPools(subs);
+  const poolOf = new Map(), accountOf = new Map();
+  for (const e of entitlements) {
+    const i = accounts.findIndex((a) => a.kind === e.subscription?.kind && a.names.includes(e.subscription.name));
+    if (i < 0) { say('orphan_reference', 'entitlements', e, 'its subscription is not in the subscriptions file'); continue; }
+    if ((poolOf.get(i) ?? e.pool_id) !== e.pool_id) say('split_pool', 'entitlements', e, 'its account already draws on another pool');
+    if ((accountOf.get(e.pool_id) ?? i) !== i) say('mixed_pool', 'entitlements', e, 'its pool is already another account\'s');
+    poolOf.set(i, poolOf.get(i) ?? e.pool_id);
+    accountOf.set(e.pool_id, accountOf.get(e.pool_id) ?? i);
+  }
+}
+
+// ---- the files ----------------------------------------------------------------------------------------
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const iso = (now) => new Date(now).toISOString();
+const PRIVATE = { mode: 0o600, sync: true };
+const REVISIONS = { sub: 'revisions', pointer: 'current.json' };
+const SIDECARS = { sub: 'crosswalk', pointer: 'crosswalk.json' };
+
+function checkedDir(owner, usage) {
+  if (!OWNER.test(owner ?? '')) throw new Error('an owner is lower-case letters, digits and dashes');
+  return modelsDir(owner, usage);
+}
+// fn(dir) with the owner's folder made, private to this user, and its writer lock held.
+function writing(owner, usage, fn) {
+  const dir = checkedDir(owner, usage);
+  for (const d of [dir, join(dir, REVISIONS.sub), join(dir, SIDECARS.sub)]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
+  return withDirLock(join(dir, '.lock'), () => fn(dir));
+}
+// Writes `body` as a file of its own that no later write touches.  -> { file, sha256 }
+function writePinned(dir, { sub }, n, body) {
+  const data = `${JSON.stringify(body)}\n`;
+  const hash = sha256(data);
+  const file = `${sub}/${n}-${hash.slice(0, 16)}.json`;
+  if (!existsSync(join(dir, file))) writeTextAtomic(join(dir, file), data, PRIVATE);
+  return { file, sha256: hash };
+}
+function readPinned(dir, { sub }, pin) {
+  if (typeof pin?.file !== 'string' || pin.file !== `${sub}/${basename(pin.file)}`) throw new Error('its pointer names no file');
+  const data = readFileSync(join(dir, pin.file));
+  if (sha256(data) !== pin.sha256) throw new Error(`${pin.file} is not the file its pointer was written for`);
+  return JSON.parse(data.toString('utf8'));
+}
+const writePointer = (dir, { pointer }, body) => writeTextAtomic(join(dir, pointer), `${JSON.stringify(body)}\n`, PRIVATE);
+// What a kind's pointer names now: { state: 'absent' } with none ever written, `unreadable` with why where
+// it or its file cannot be trusted, else `current` with both.
+function pinnedNow(dir, kind, owner) {
+  const file = join(dir, kind.pointer);
+  if (!existsSync(file)) return { state: 'absent' };
+  try {
+    const pin = JSON.parse(readFileSync(file, 'utf8'));
+    if (pin?.v !== 1 || pin.owner !== owner) throw new Error(`${kind.pointer} is not ${owner}'s`);
+    return { state: 'current', pin, body: readPinned(dir, kind, pin) };
+  } catch (e) { return { state: 'unreadable', why: e.message }; }
+}
+
+// The snapshot in force, checked again as read.
+function snapshotNow(dir, owner) {
+  const got = pinnedNow(dir, REVISIONS, owner);
+  if (got.state !== 'current') return got;
+  const problems = snapshotProblems(got.body, owner);
+  return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
+}
+
+// Puts `snapshot` in force as `owner`'s next revision. With any problem nothing is written, and the
+// revision in force stays.  -> { rev, problems }, rev null when refused
+export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
+  const early = snapshotProblems(snapshot, owner, { subs });
+  if (early.length) return { rev: null, problems: early };
+  return writing(owner, usage, (dir) => {
+    const was = snapshotNow(dir, owner);
+    if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
+    const problems = snapshotProblems(snapshot, owner, { subs, was: was.body ?? null });
+    if (problems.length) return { rev: null, problems };
+    const rev = (was.pin?.rev ?? 0) + 1;
+    writePointer(dir, REVISIONS, { v: 1, owner, rev, ...writePinned(dir, REVISIONS, rev, snapshot), at: iso(now) });
+    return { rev, problems: [] };
+  });
+}
+
+// ---- the read model ------------------------------------------------------------------------------------
+const over = (t, now) => t != null && Date.parse(t) <= now;
+// Why entitlement `e` lets nothing run at `now`. An expiry nobody knows is no proof it still stands.
+function heldBy(e, windows, sub, now) {
+  return [
+    ...(e.status === 'active' ? [] : [`entitlement_${e.status}`]),
+    ...(e.expires_at == null ? ['expiry_unknown'] : over(e.expires_at, now) ? ['entitlement_expired'] : []),
+    ...(!sub ? ['subscription_unlisted'] : sub.rule === 'off' ? ['subscription_off'] : []),
+    ...(!windows.length || windows.some((w) => w.used == null || w.stale) ? ['pool_unread'] : []),
+  ];
+}
+
+// `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
+// pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
+// empty only where one of its entitlements stands. With no snapshot to trust there are no routes at all.
+//   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models, aliases, routes, pools, observations }
+export function readModels(owner, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
+  const got = snapshotNow(checkedDir(owner, usage), owner);
+  const head = { v: 1, owner, state: got.state, ...(got.why ? { why: got.why } : {}), rev: got.pin?.rev ?? null, at: got.pin?.at ?? null };
+  const s = got.body ?? Object.fromEntries(Object.keys(TABLES).map((k) => [k, []]));
+  const listed = subs.errors.length ? [] : numbered(subs);
+  const windows = s.windows.map((w) => ({ ...w, stale: w.expires_at == null || over(w.expires_at, now) || over(w.resets_at, now) }));
+  const entitlements = s.entitlements.map((e) => {
+    const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
+    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, windows.filter((w) => w.pool_id === e.pool_id), sub, now) };
+  });
+  const routes = s.routes.map((r) => {
+    const mine = entitlements.filter((e) => e.route_id === r.id);
+    const held = !mine.length ? ['no_entitlement'] : mine.some((e) => !e.held.length) ? [] : [...new Set(mine.flatMap((e) => e.held))];
+    return { ...r, model: s.models.find((m) => m.id === r.model_id), entitlements: mine, held };
+  });
+  const pools = s.pools.map((p) => {
+    const mine = entitlements.filter((e) => e.pool_id === p.id);
+    return { ...p, subscriptions: [...new Set(mine.map((e) => `${e.subscription.kind} ${e.subscription.name}`))], routes: [...new Set(mine.map((e) => e.route_id))], windows: windows.filter((w) => w.pool_id === p.id) };
+  });
+  return { ...head, counts: { models: s.models.length, routes: routes.length, pools: pools.length }, models: s.models, aliases: s.aliases, routes, pools, observations: s.observations };
+}
+
+// ---- the ledger's recorded names -----------------------------------------------------------------------
+// The usage ledger names a model by whatever string its session gave. The sidecar gives each line an
+// identity beside it; the ledger itself is never written.
+const legacyOf = (l) => ({ model: l.model ?? null, runner: l.runner ?? null, effort: l.effort ?? null, at: l.started_at ?? l.at ?? null });
+const lineKey = (l, raw) => (text(l.id) ? l.id : `sha256:${sha256(raw)}`);
+// The ledger's whole lines, a last one still being written left out.
+function historyOf(file) {
+  const all = readFileSync(file);
+  const data = all.subarray(0, all.lastIndexOf(10) + 1);
+  return { bytes: data.length, sha256: sha256(data), lines: data.toString('utf8').split('\n').filter((l) => l.trim()) };
+}
+const parsed = (raw) => { try { const l = JSON.parse(raw); return isObject(l) ? l : null; } catch { return null; } };
+// Whether the ledger still begins with the bytes `h` was read from: it may have grown, never changed.
+function historyIntact(file, h) {
+  try { const data = readFileSync(file); return data.length >= h.bytes && sha256(data.subarray(0, h.bytes)) === h.sha256; } catch { return false; }
+}
+
+// What ledger line `l` (`raw` as written) ran on, by sidecar reading `cw` (readCrosswalk): its recorded
+// names always, and an identity only while the sidecar is applied and holds these very names. Any line
+// short of a whole identity is held.
+export function identityIn(cw, l, raw = JSON.stringify(l)) {
+  const legacy = legacyOf(l);
+  const e = cw.state === 'applied' ? cw.byKey.get(lineKey(l, raw)) : null;
+  const found = e && canonical(e.legacy) === canonical(legacy) ? e
+    : { status: 'unresolved', model_id: null, route_id: null, reason: cw.state === 'applied' ? 'not_in_crosswalk' : 'no_crosswalk', candidates: [] };
+  const { status, model_id, route_id, reason, candidates } = found;
+  return { legacy, status, model_id, route_id, reason, candidates, held: status !== 'resolved' };
+}
+
+// The sidecar last written: `state` applied, reversed, absent or unreadable; its entries by line; and
+// `unresolved`, every line it could not fully identify, which a reversed one still gives.
+export function readCrosswalk(owner, { usage } = {}) {
+  return crosswalkNow(checkedDir(owner, usage), owner);
+}
+function crosswalkNow(dir, owner) {
+  const got = pinnedNow(dir, SIDECARS, owner);
+  if (got.state !== 'current') return { ...got, byKey: new Map(), unresolved: [] };
+  if (got.body?.v !== 1 || got.body.owner !== owner || !Array.isArray(got.body.entries)) return { state: 'unreadable', why: `${got.pin.file} is no sidecar of ${owner}'s`, byKey: new Map(), unresolved: [] };
+  return { state: got.pin.state === 'applied' ? 'applied' : 'reversed', pin: got.pin, body: got.body,
+    byKey: new Map(got.body.entries.map((e) => [e.key, e])), unresolved: got.body.entries.filter((e) => e.status !== 'resolved') };
+}
+
+// Writes a sidecar for the ledger lines of `repos` against the snapshot in force and applies it, once
+// every line reads back from it with the names it was recorded with. Another repo's lines, and one that
+// does not parse, are counted and nothing of them is kept.  -> the counts
+export function migrateLegacy(owner, { usage, repos, history = usageLogPath(), now = Date.now() }) {
+  if (!repos?.length) throw new Error('name the repos whose lines are this owner\'s');
+  return writing(owner, usage, (dir) => {
+    const snap = snapshotNow(dir, owner);
+    if (snap.state !== 'current') throw new Error(`no snapshot to resolve names against (${snap.why ?? snap.state})`);
+    const was = crosswalkNow(dir, owner);
+    if (was.state === 'applied') throw new Error('a sidecar is already applied: reverse it first');
+    if (was.state === 'unreadable') throw new Error(`the last sidecar cannot be read: ${was.why}`);
+    const h = historyOf(history);
+    const rows = h.lines.map((raw) => ({ raw, l: parsed(raw) }));
+    const mine = rows.filter(({ l }) => repos.includes(l?.repo));
+    const entries = new Map();
+    for (const { raw, l } of mine) {
+      const key = lineKey(l, raw), legacy = legacyOf(l), had = entries.get(key);
+      if (had && canonical(had.legacy) !== canonical(legacy)) throw new Error(`two ledger lines share the id ${key} and name different models`);
+      if (had) had.lines += 1;
+      else entries.set(key, { key, lines: 1, legacy, ...legacyIdentity(legacy, snap.body) });
+    }
+    const of = (status) => [...entries.values()].filter((e) => e.status === status).reduce((n, e) => n + e.lines, 0);
+    const counts = { lines: mine.length, resolved: of('resolved'), model_only: of('model_only'), unresolved: of('unresolved'),
+      other_repos: rows.filter(({ l }) => l && !repos.includes(l.repo)).length, unparsed: rows.filter(({ l }) => !l).length };
+    const n = (was.pin?.n ?? 0) + 1;
+    const pin = { v: 1, owner, n, state: 'applied', ...writePinned(dir, SIDECARS, n, { v: 1, owner, rev: snap.pin.rev, repos, history: { bytes: h.bytes, sha256: h.sha256 }, counts, entries: [...entries.values()] }), at: iso(now) };
+    const back = readPinned(dir, SIDECARS, pin);
+    const cw = { state: 'applied', byKey: new Map(back.entries.map((e) => [e.key, e])) };
+    if (counts.resolved + counts.model_only + counts.unresolved !== counts.lines || mine.some(({ raw, l }) => identityIn(cw, l, raw).reason === 'not_in_crosswalk')) throw new Error('the sidecar does not read back as the ledger does, so it was not applied');
+    if (!historyIntact(history, h)) throw new Error('the ledger changed while it was read, so the sidecar was not applied');
+    writePointer(dir, SIDECARS, pin);
+    return counts;
+  });
+}
+
+// Takes the applied sidecar out of force. Its file stays, unresolved lines and their candidates with it,
+// and every line reads by its recorded names alone, held.
+//   -> { unresolved, history_intact: whether the ledger still begins with what the sidecar was made from }
+export function reverseLegacy(owner, { usage, history = usageLogPath(), now = Date.now() } = {}) {
+  return writing(owner, usage, (dir) => {
+    const cw = crosswalkNow(dir, owner);
+    if (cw.state !== 'applied') throw new Error(`no sidecar is applied (${cw.why ?? cw.state})`);
+    writePointer(dir, SIDECARS, { ...cw.pin, state: 'reversed', reversed_at: iso(now) });
+    return { unresolved: cw.unresolved.length, history_intact: historyIntact(history, cw.body.history) };
+  });
+}
+
+// ---- the command line ----------------------------------------------------------------------------------
+const problemLine = (p) => `${p.code}${p.table ? ` ${p.table}` : ''}${p.id ? ` ${p.id}` : ''}: ${p.detail}`;
+const USAGE = `usage: models-store.mjs check|publish <snapshot.json> --owner <owner>
+       models-store.mjs show|reverse --owner <owner>
+       models-store.mjs migrate --owner <owner> --repo <slug> [--repo <slug>...]`;
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  const words = [], repos = [];
+  let owner = null;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--owner') owner = rest[++i];
+    else if (rest[i] === '--repo') repos.push(rest[++i]);
+    else words.push(rest[i]);
+  }
+  const files = ['check', 'publish'].includes(cmd) ? 1 : 0;
+  if (!['check', 'publish', 'show', 'migrate', 'reverse'].includes(cmd) || !owner || words.length !== files || repos.includes(undefined) || (cmd === 'migrate') !== repos.length > 0) { console.error(USAGE); return 2; }
+  if (files) {
+    const snapshot = JSON.parse(readFileSync(words[0], 'utf8'));
+    const { rev, problems } = cmd === 'publish' ? publish(owner, snapshot) : { rev: null, problems: snapshotProblems(snapshot, owner, { subs: readSubscriptions(E.subscriptionsPath()) }) };
+    for (const p of problems) console.log(problemLine(p));
+    console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
+    return problems.length ? 1 : 0;
+  }
+  if (cmd === 'show') {
+    const { state, why, body, unresolved } = readCrosswalk(owner);
+    console.log(JSON.stringify({ ...readModels(owner), crosswalk: { state, ...(why ? { why } : {}), counts: body?.counts ?? null, unresolved } }, null, 2));
+    return 0;
+  }
+  const got = cmd === 'migrate' ? migrateLegacy(owner, { repos }) : reverseLegacy(owner);
+  console.log(JSON.stringify(got));
+  return got.history_intact === false ? 1 : 0;
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  try { process.exitCode = main(process.argv.slice(2)); } catch (e) { console.error(`models-store: ${e.message}`); process.exitCode = 1; }
+}

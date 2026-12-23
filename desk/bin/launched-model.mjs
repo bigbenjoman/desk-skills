@@ -5,10 +5,12 @@
 //   startModels   what a ticket's start records say of it (phase0-report.mjs startRecords)
 //   armProof      each arm's starts counted over the rows an evaluation weighs (levers-evaluate.mjs)
 //   effortProof   the effort lever's arms' worker starts, each launched on its arm or not (below)
+//   legacyIdentity which model and route of a Models snapshot a recorded name is (models-store.mjs)
 //   modelSelection whether a start's model is fixed by the worker policy (host-eligibility.mjs)
 import { claudeModel } from './claude-policy.mjs';
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
 import { REGISTRY } from './lever-registry.mjs';
+import { PROVIDER_OF } from './logins.mjs';
 import { isFixedGoModel, isFixedNativeModel } from './worker-policy.mjs';
 
 export const WORKER_LEVER = 'worker-model';
@@ -37,6 +39,31 @@ export function isModel(want, launched) {
   const bare = (m) => String(m).toLowerCase().split('/').pop().replace(/\[.*\]$/, '');
   const [w, l] = [bare(want), bare(launched)];
   return l === w || (ALIAS.test(w) ? l.split(/[-.]/).includes(w) : l.startsWith(`${w}-`) && /^\d{8}$/.test(l.slice(w.length + 1)));
+}
+
+// Which model and route of a Models snapshot (models-store.mjs) a start recorded as `{ model, runner, effort,
+// at }` ran on, by exact name only: a release, a route's whole path, or an alias in force at `at`. A name
+// two models answer to, or a start two routes fit, stays unresolved with its candidates: nothing is guessed
+// from a family name, and an effort the record lacks is never assumed.
+//   -> { status: 'resolved' | 'model_only' | 'unresolved', model_id, route_id, reason, candidates }
+export function legacyIdentity({ model, runner, effort, at }, { models = [], aliases = [], routes = [] }) {
+  const none = (reason, candidates = []) => ({ status: 'unresolved', model_id: null, route_id: null, reason, candidates });
+  if (typeof model !== 'string' || !model || model === MODEL_BASELINE) return none('not_recorded');
+  const when = Date.parse(at ?? '');
+  const inForce = (a) => Date.parse(a.from) <= when && (a.to == null || when < Date.parse(a.to));
+  const ids = [...new Set([
+    ...models.filter((m) => m.release === model).map((m) => m.id),
+    ...routes.filter((r) => r.path === model).map((r) => r.model_id),
+    ...aliases.filter((a) => a.name === model && inForce(a)).map((a) => a.model_id),
+  ])].sort();
+  if (ids.length !== 1) return none(ids.length ? 'ambiguous_name' : 'unknown_name', ids);
+  const only = (reason, candidates = []) => ({ status: 'model_only', model_id: ids[0], route_id: null, reason, candidates });
+  const on = routes.filter((r) => r.model_id === ids[0] && r.provider === (PROVIDER_OF[runner] ?? runner));
+  if (!on.length) return only('unknown_route');
+  if (!effort) return only('effort_not_recorded', on.map((r) => r.id).sort());
+  const fit = on.filter((r) => r.effort === effort).map((r) => r.id).sort();
+  if (fit.length !== 1) return only(fit.length ? 'ambiguous_route' : 'unknown_route', fit);
+  return { status: 'resolved', model_id: ids[0], route_id: fit[0], reason: null, candidates: [] };
 }
 
 // The step that chose a start's model in place of the worker-model arm, from its record, or null:
