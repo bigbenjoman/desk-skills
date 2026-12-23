@@ -140,7 +140,7 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
   }
   for (const o of tables.observations) if (at.routes.has(o.route_id) && at.routes.get(o.route_id).model_id !== o.model_id) say('orphan_reference', 'observations', o, 'route_id is another model\'s route');
   for (const o of tables.observations) if (o.currency != null && ((o.value != null && !Number.isSafeInteger(o.value)) || !/^micro(_per_[a-z0-9_]+)?$/.test(o.unit))) say('invalid_field', 'observations', o, 'a price is a whole number of millionths, its unit micro or micro_per_…');
-  if (subs) poolProblems(tables.entitlements, subs, say);
+  if (subs) poolProblems(tables.entitlements, subs, was, say);
   if (was) {
     const idOf = Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, new Map(rows.map((r) => [keyOf(name, r), r.id]))]));
     for (const { table: name, record: old } of everRecorded(was)) {
@@ -168,18 +168,22 @@ function poolAccounts(entitlements, subs) {
 }
 
 // The entitlements' pools against the subscriptions file: each subscription is listed, and the logins of
-// one account, and no others, share one pool.
-function poolProblems(entitlements, subs, say) {
+// one account, and no others, share one pool. A login whose account cannot be read now is taken as still on
+// its pool's recorded account where revision `was` had it on that pool, and as an account of its own elsewhere.
+function poolProblems(entitlements, subs, was, say) {
   if (subs.errors.length) { say('subscriptions_unreadable', 'entitlements', null, subs.errors[0]); return; }
-  const accounts = subscriptionPools(subs);
+  const accounts = subscriptionPools(subs), hashes = accountHashes(subs);
+  const login = (e) => `${e.subscription?.kind} ${e.subscription?.name}`;
+  const recorded = (e) => (was?.snapshot.entitlements.some((o) => o.pool_id === e.pool_id && login(o) === login(e)) ? was.accounts[e.pool_id] : null);
   const poolOf = new Map(), accountOf = new Map();
   for (const e of entitlements) {
     const i = accounts.findIndex((a) => a.kind === e.subscription?.kind && a.names.includes(e.subscription.name));
     if (i < 0) { say('orphan_reference', 'entitlements', e, 'its subscription is not in the subscriptions file'); continue; }
+    const account = hashes.get(login(e)) ?? recorded(e) ?? i;
     if ((poolOf.get(i) ?? e.pool_id) !== e.pool_id) say('split_pool', 'entitlements', e, 'its account already draws on another pool');
-    if ((accountOf.get(e.pool_id) ?? i) !== i) say('mixed_pool', 'entitlements', e, 'its pool is already another account\'s');
+    if ((accountOf.get(e.pool_id) ?? account) !== account) say('mixed_pool', 'entitlements', e, 'its pool is already another account\'s');
     poolOf.set(i, poolOf.get(i) ?? e.pool_id);
-    accountOf.set(e.pool_id, accountOf.get(e.pool_id) ?? i);
+    accountOf.set(e.pool_id, accountOf.get(e.pool_id) ?? account);
   }
 }
 
@@ -236,15 +240,25 @@ function revisionNow(dir, owner) {
   return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
 }
 
+// What keeps `snapshot` from being `owner`'s next revision: its own problems, else those it has beside the
+// subscriptions file and the revision in force (`was`, null when its own were found first). Writes nothing.
+//   -> { was, problems }
+function nextProblems(owner, snapshot, { usage, subs = readSubscriptions(E.subscriptionsPath()) } = {}) {
+  const dir = checkedDir(owner, usage);
+  const own = snapshotProblems(snapshot, owner);
+  if (own.length) return { was: null, problems: own };
+  const was = revisionNow(dir, owner);
+  if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
+  return { was, problems: snapshotProblems(snapshot, owner, { subs, was: was.body ?? null }) };
+}
+
 // Puts `snapshot` in force as `owner`'s next revision. With any problem nothing is written, and the
 // revision in force stays.  -> { rev, problems }, rev null when refused
 export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
-  const early = snapshotProblems(snapshot, owner, { subs });
+  const early = nextProblems(owner, snapshot, { usage, subs }).problems;
   if (early.length) return { rev: null, problems: early };
   return writing(owner, usage, (dir) => {
-    const was = revisionNow(dir, owner);
-    if (was.state === 'unreadable') throw new Error(`the revision in force cannot be read, so its ids cannot be kept: ${was.why}`);
-    const problems = snapshotProblems(snapshot, owner, { subs, was: was.body ?? null });
+    const { was, problems } = nextProblems(owner, snapshot, { usage, subs });
     if (problems.length) return { rev: null, problems };
     const rev = (was.pin?.rev ?? 0) + 1;
     const ids = new Set(tablesOf(snapshot).flatMap(([, rows]) => rows.map((r) => r.id)));
@@ -408,7 +422,7 @@ function main(argv) {
   if (!['check', 'publish', 'show', 'migrate', 'reverse'].includes(cmd) || !owner || words.length !== files || repos.includes(undefined) || (cmd === 'migrate') !== repos.length > 0) { console.error(USAGE); return 2; }
   if (files) {
     const snapshot = JSON.parse(readFileSync(words[0], 'utf8'));
-    const { rev, problems } = cmd === 'publish' ? publish(owner, snapshot) : { rev: null, problems: snapshotProblems(snapshot, owner, { subs: readSubscriptions(E.subscriptionsPath()) }) };
+    const { rev, problems } = cmd === 'publish' ? publish(owner, snapshot) : { rev: null, problems: nextProblems(owner, snapshot).problems };
     for (const p of problems) console.log(problemLine(p));
     console.log(problems.length ? `refused: ${problems.length} problem${problems.length > 1 ? 's' : ''}, nothing written` : rev ? `revision ${rev} is in force` : 'no problem found');
     return problems.length ? 1 : 0;

@@ -160,6 +160,21 @@ const accountStep = (first, then) => {
 };
 t('an account first read after its pool was published is that pool\'s from then on', accountStep('-', 'a@x.io'), [[], 2, ['pool_changed']]);
 t('one that can no longer be read holds its route, refuses no revision and is not forgotten', accountStep('a@x.io', '-'), [['account_unread'], 2, ['pool_changed']]);
+// Two Go logins of one account on one pool in revision 1, then revision 2 with their accounts as given, `-` unread.
+const sharedStep = (one, two, { first = base(), next = base() } = {}) => {
+  const usage = join(T, `shared-${Math.random()}`);
+  const as = (a, b) => parseSubscriptions(subsText(b).replace('| one | a@x.io |', `| one | ${a} |`));
+  publish(OWNER, first, { ...opts, usage, subs: SUBS });
+  const subs = as(one, two), got = publish(OWNER, next, { ...opts, usage, subs });
+  return [got.rev, [...new Set(got.problems.map((p) => p.code))], readModels(OWNER, { ...opts, usage, subs }).routes[1].entitlements.map((e) => e.held)];
+};
+const oneOnly = change((s) => { s.entitlements.splice(2, 1); });
+const twoFirst = change((s) => { s.entitlements.reverse(); });
+t('a login on a shared pool that can no longer be read refuses no revision, and only it is held', sharedStep('a@x.io', '-'), [2, [], [[], ['account_unread']]]);
+t('whichever of the two it is, in either order', [sharedStep('-', 'a@x.io'), sharedStep('a@x.io', '-', { next: twoFirst })].map(([rev, codes]) => [rev, codes]), [[2, []], [2, []]]);
+t('nor do both at once', sharedStep('-', '-'), [2, [], [['account_unread'], ['account_unread']]]);
+t('one that cannot be read is still refused a pool it was not on', sharedStep('a@x.io', '-', { first: oneOnly }).slice(0, 2), [null, ['mixed_pool']]);
+t('and so is another account beside one that cannot be read', sharedStep('-', 'b@x.io').slice(0, 2), [null, ['mixed_pool', 'identity_changed']]);
 
 // ---- AC3: the sidecar for the ledger's recorded names, and its reversal
 const LEDGER = join(T, 'costs', 'usage.jsonl');
