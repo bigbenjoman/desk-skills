@@ -2329,21 +2329,21 @@ function reviewerItems(batches) {
 // ---- the machine's browser sign-ins (health.mjs browserSignins): one item a login, whatever waits ---
 // While a browser profile's GitHub login fails, no repo's screenshot upload with it runs, so it is one
 // item for the machine, not one per repo or PR, naming the sign-in command and the uploads that wait.
-// It is shown in the batch whose pass tells it, else a batch of its repo, else the first; desk-q counts
-// it in its repo's row. done records nothing: the next pass that finds the login passing drops it.
+// It is shown in the batch whose pass tells it, else a batch of its repo, else where `home` says
+// (loginHome); desk-q counts it in its repo's row. It is put off for the machine, in desk's home,
+// whichever batch lists it. done records nothing: the next pass that finds the login passing drops it.
 const SIGNIN = 'browser-signin';
-function signinItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
+function signinItems(batches, home = () => null) {
+  const live = batches.filter(readable);
   let jobs = null;
   return browserSignins().flatMap((s) => {
     const mine = (b) => b.slug === s.slug;
-    if (only && !only.some(mine)) return [];
-    const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? live[0];
+    const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? home(mine);
     if (!r) return [];
     if (!jobs) { try { jobs = readUploadQueue().jobs; } catch { jobs = []; /* named as none waiting */ } }
     const display = findDisplay({ background: true });
     const prs = waitingPrs(jobs.filter((j) => !s.file || !j.profile || sessionFile(j.profile) === s.file));
-    return [{ r, dir: r.stateDir, t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
+    return [{ r, dir: deskHome(), t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
       need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
       note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
       actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
@@ -2354,22 +2354,22 @@ function signinItems(batches, only = null) {
 // ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
 // A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
 // pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
-// every repo it has still to trust, with the command for each. It is listed in a batch of its first
-// repo, else the first; done records nothing: the first read that finds them all answered drops it.
+// every repo it has still to trust, with the command for each. It is listed in a batch of one of those
+// repos, else where `home` says (loginHome), and put off for the machine, in desk's home, whichever batch
+// lists it. done records nothing: the first read that finds them all answered drops it.
 const TRUST = 'login-trust';
-export function trustItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
+export function trustItems(batches, home = () => null) {
+  const live = batches.filter(readable);
   let untrusted;
   try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
   return untrusted.flatMap(({ login, repos }) => {
     const mine = (b) => repos.some((x) => x.slug === b.slug);
-    if (only && !only.some(mine)) return [];
-    return [trustItem(live.find(mine) ?? live[0], login, repos)];
+    const r = live.find(mine) ?? home(mine);
+    return r ? [trustItem(r, login, repos)] : [];
   });
 }
 // One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
-export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
+export const trustItem = (r, login, repos) => ({ r, dir: deskHome(), t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
   need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
   actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
   since: null } });
@@ -2417,12 +2417,23 @@ export function leaseTrialAsk(now = Date.now()) {
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
 const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
-// A machine item's row in `repos`, under its home slug (leaseTrialHome). A list for one repo loads only
-// that repo (loadRepos' `others`), but the home is the machine's, so it is then taken from a full load,
-// and a load that holds another repo's home has no row for it. -> the row, or null.
+// Every repo's batches: `repos`, or a full load where that is a list for one repo, which loads only that
+// repo (loadRepos' `others`).
+const everyRepo = (repos, now) => (repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+// A machine item's row in `repos`, under its home slug (leaseTrialHome), which is the machine's, so it is
+// taken from every repo, and a load that lacks the home repo has no row for it. -> the row, or null.
 function machineHome(repos, now) {
-  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+  const slug = leaseTrialHome(everyRepo(repos, now));
   return (slug && machineRow(repos, slug)) ?? null;
+}
+// Where a login's item (signinItems, trustItems) is listed when no batch in scope is of a repo it is about
+// (`mine`): such a repo's batch, though the home screen leaves it out, else, where none has one, the
+// machine's home. A list for one repo (`named`) lists it only where that is its repo, so the repo a list
+// of every repo names it by lists it too. -> the row, or null.
+function loginHome(repos, named, mine, now) {
+  const own = everyRepo(repos, now).find((b) => readable(b) && mine(b));
+  const r = own ? machineRow(repos, own.slug) : machineHome(repos, now);
+  return r && (!named || named.slug === r.slug) ? r : null;
 }
 // The lease-kinds row with `on` kinds set on and every other kind as it is now.
 const leaseRow = (modes, on) => LEASE_KINDS.map((k) => `${k}=${on.includes(k) ? 'on' : modes[k]}`).join(',');
@@ -3343,7 +3354,7 @@ export function needsCount(r) {
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
-  for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
+  for (const s of [...signinItems(own), ...trustItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   const fyi = [];
@@ -3506,8 +3517,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
-  for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  const loginRow = (mine) => loginHome(repos, named, mine, now);
+  for (const s of [...signinItems(inScope, loginRow), ...trustItems(inScope, loginRow)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

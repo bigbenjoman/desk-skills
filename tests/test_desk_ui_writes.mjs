@@ -360,7 +360,7 @@ putOff(E1_STATE, []);
 // so the Inbox's list of every repo reads E-1 first and the route's list of this repo the standing batch.
 {
   const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
-  const offRows = (...word) => JSON.parse(needsYou('list', '--json', '--no-settle', ...word).stdout).put_off_items.filter((i) => i.key === 'repo-stalled');
+  const offRows = (...word) => JSON.parse(needsYou('list', '--json', ...(word.length ? ['--no-settle'] : ['--mirror']), ...word).stdout).put_off_items.filter((i) => i.key === 'repo-stalled');
   for (const [dir, queue, batch, mins] of [[DS_STATE, DS_QUEUE, 'w', 5], [E1_STATE, E1_QUEUE, 'E-1', 1]]) {
     mkdirSync(join(dir, 'orchestrators'), { recursive: true });
     writeFileSync(join(dir, 'orchestrators', 'q.json'), JSON.stringify({ queue, batch, pid: 1, at: ago(mins * 60_000) }));
@@ -376,6 +376,57 @@ putOff(E1_STATE, []);
     [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', inbox?.entry_key], realpathSync(DS_STATE)]);
   for (const dir of [DS_STATE, E1_STATE]) for (const f of [join('orchestrators', 'q.json'), 'health.json']) rmSync(join(dir, f));
   putOff(DS_STATE, []);
+}
+// DS-1847: the machine's items are kept in desk's home. desk-skills's standing batch is quiet with nothing
+// that needs the person, so the Inbox's list leaves it out and reads E-1, or, with E-1 idle too, neither.
+{
+  const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
+  const listed = () => JSON.parse(needsYou('list', '--json', '--mirror').stdout);
+  const e1Was = readFileSync(E1_QUEUE, 'utf8');
+  const cfg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__desk-skills', 'config.md'), cfgWas = readFileSync(cfg, 'utf8');
+  const uploads = join(env.DESK_HOME, 'upload-queue.json');
+  const signins = join(env.HOME, '.desk-autopilot', 'health-browser-signin');
+  const pass = join(E1_STATE, 'orchestrators', 'q.json');
+  const quiet = (batch) => JSON.stringify({ version: 1, batch, concurrency: 1, tickets: {} });
+  writeFileSync(DS_QUEUE, quiet('w'));
+  writeFileSync(pass, JSON.stringify({ queue: E1_QUEUE, batch: 'E-1', pid: 1, at: ago(60_000) }));
+  writeFileSync(uploads, JSON.stringify({ jobs: [], page: { at: ago(60_000), why: "GitHub's PR page changed", repo: 'acme/desk-skills', pr: 9 } }));
+  mkdirSync(signins, { recursive: true });
+  writeFileSync(join(signins, 'abc.json'), JSON.stringify({ at: ago(60_000), why: 'expired', state: DS_STATE, slug: 'acme__desk-skills', file: '/p.json' }));
+  writeFileSync(cfg, cfgWas.replace('| Preferred dev-server port', '| Worker location | `local` | `cloud` |\n| Preferred dev-server port'));
+  const KEYS = ['upload-page', 'login-trust:default', 'browser-signin:abc'];
+  for (const key of KEYS) t(`DS-1847 ${key} is put off`, needsYou('record', 'desk-skills', key, 'not-now').status, 0);
+  const check = async (keys, when, id) => {
+    const off = listed().put_off_items;
+    for (const key of keys) {
+      const [inbox, ...more] = off.filter((i) => i.key === key);
+      t(`DS-1847 ${key} put off, ${when}: the Inbox lists it once`, [more.length, inbox?.id.split(`:${key}`)[0]], [0, id]);
+      const ran = calls().length;
+      const r = await bringBack(key, { batch: inbox?.batch ?? '', entry_key: inbox?.entry_key ?? '' });
+      t(`DS-1847 ${key} put off, ${when}: bring-back named as the Inbox lists it clears its entry in desk's home`,
+        [r.status, calls().length - ran, last()?.argv, realpathSync(last()?.state ?? T)], [200, 1, ['clear', '--key', inbox?.entry_key], realpathSync(env.DESK_HOME)]);
+    }
+  };
+  await check(KEYS, 'the standing batch quiet and E-1 live', 'desk-skills:E-1');
+  // Both batches quiet: a login's item stays with its own repo, never another repo's batch.
+  rmSync(pass);
+  writeFileSync(E1_QUEUE, quiet('E-1'));
+  await check(KEYS.slice(1), 'its repo off the home screen', 'desk-skills');
+  for (const f of [uploads, join(signins, 'abc.json')]) rmSync(f);
+  // A login's item about a repo with no batch at all is listed, and brought back, in the machine's home.
+  writeFileSync(cfg, cfgWas);
+  mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle'), { recursive: true });
+  writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle', 'config.md'), cfgWas.replace('| Preferred dev-server port', '| Worker location | `local` | `cloud` |\n| Preferred dev-server port'));
+  putOff(env.DESK_HOME, []);
+  const trust = (i) => i.key === 'login-trust:default';
+  const asked = listed().items.find(trust);
+  t('DS-1847 a login yet to trust a repo with no batch is put off where it is listed', needsYou('record', asked?.batch ?? '', 'login-trust:default', 'not-now').status, 0);
+  const orphan = listed().put_off_items.find(trust);
+  const back2 = await post(`/api/repos/acme__${orphan?.repo}/tickets/login-trust:default/bring-back`, { batch: orphan?.batch ?? '', entry_key: orphan?.entry_key ?? '' });
+  t('DS-1847 and brought back there', [back2.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', orphan?.entry_key], realpathSync(env.DESK_HOME)]);
+  rmSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle'), { recursive: true });
+  putOff(env.DESK_HOME, []);
+  writeFileSync(E1_QUEUE, e1Was);
 }
 writeFileSync(DS_QUEUE, dsQueueWas);
 
