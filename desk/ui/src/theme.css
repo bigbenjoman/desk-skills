@@ -143,7 +143,8 @@
   html[data-density="compact"] body { zoom: 0.92; }
 }
 
-.desk-brand { color:#220A0F; font-size:18px; font-weight:670; letter-spacing:-.5px; }
+/* The approved boards draw the wordmark in the system font, not in the app's Geist. */
+.desk-brand { color:#220A0F; font-family:-apple-system,system-ui,sans-serif; font-size:18px; font-weight:670; letter-spacing:-.5px; }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .desk-brand { color:#FFFDD3; }}
 :root[data-theme="dark"] .desk-brand { color:#FFFDD3; }
 

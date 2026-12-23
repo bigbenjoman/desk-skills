@@ -132,7 +132,10 @@ describe('the title bar, sidebar and status bar', () => {
       expect(document.documentElement.dataset.theme).toBe(dark ? 'dark' : 'light');
       const brand = nav().querySelector('.desk-brand');
       addSheet(THEME_CSS);
-      const { color } = getComputedStyle(brand);
+      const { color, fontFamily, fontSize, fontWeight, letterSpacing } = getComputedStyle(brand);
+      // The approved boards' lettering: the system font at 670, never the app's bundled Geist.
+      expect(fontFamily.replace(/\s*,\s*/g, ',')).toBe('-apple-system,system-ui,sans-serif');
+      expect([fontSize, fontWeight, letterSpacing].map(parseFloat)).toEqual([18, 670, -0.5]);
       expect(rgb(color)).toEqual(dark ? LEMON : INK);
       expect(contrast(color, getComputedStyle(document.documentElement).getPropertyValue('--sidebar').trim())).toBeGreaterThanOrEqual(4.5);
       const mark = brand.querySelector('img');
