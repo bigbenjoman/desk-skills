@@ -118,14 +118,13 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   // H-1 waits behind N-1 and also asks the person a triage question: a root of its own, after N-1's step.
   const v = view(batch({ 'N-1': { state: 'running' }, 'H-1': held('N-1', { open_questions: 2 }), 'H-2': held('H-1'), 'Z-1': held('Z-2'), 'Z-2': held('Z-1') }));
   const step = (key) => v.path.find((s) => s.items.includes(key));
-  if (root(v, 'H-1')) t('a step whose own root also waits comes after the step it waits for', step('H-1').after, [step('N-1').step]);
-  else t('H-1 is a root of its own', null, 'a root');
+  t('a step whose own root also waits comes after the step it waits for', step('H-1')?.after, [step('N-1')?.step]);
   t('tickets waiting on each other in a circle are listed as unexplained', v.unexplained.map((u) => [u.key, u.why]), [['Z-1', 'its waits go round in a circle'], ['Z-2', 'its waits go round in a circle']]);
-  // Parked at triage on its lane, with a hold kept beside it, in the row desk-q gives it.
-  const lane = view(batch({ 'N-1': { state: 'running' }, 'L-1': { state: 'parked', lane: 'C', held_by: 'N-1', park: { question: 'lane C — plan it first', since: '2026-12-20T10:00:00.000Z' } } }));
-  const own = lane.roots.map((r) => [r.key, r.who]);
-  t('a ticket parked on its own question behind a blocker keeps the blocker as a root, and its own ask where desk-q lists it under Needs you',
-    own, lane.counts.needs ? [['N-1', 'desk'], ['L-1', 'an interactive session']] : [['N-1', 'desk']]);
+  // Parked at triage on its lane, with a hold kept beside it: desk-q asks its question once its blocker
+  // moves by itself no longer.
+  const lane = (blocker) => view(batch({ 'B-1': blocker, 'L-1': { state: 'parked', lane: 'C', held_by: 'B-1', park: { question: 'lane C — plan it first', since: '2026-12-20T10:00:00.000Z' } } })).roots.map((r) => [r.key, r.who]).sort();
+  t('a ticket parked on its own question behind one that needs the person is a root beside it', lane(asks('Which name?')), [['B-1', 'Sam Person'], ['L-1', 'an interactive session']]);
+  t('negative control: behind a running one, only the running one is', lane({ state: 'running' }), [['B-1', 'desk']]);
   t('a repo with nothing blocked says so', view(batch({ 'N-1': { state: 'running' } })).headline, 'Nothing is blocked.');
 }
 
