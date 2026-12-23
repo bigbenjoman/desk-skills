@@ -926,11 +926,10 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   // dependency cycle), a lane C, or a lane D parked on its design would slip by. A worker's own park never has open questions:
   // it spawned only once they reached 0.
   if (t.state === 'queued') throw new Error(`${key} has not been triaged: triage it and \`queue.mjs admit\` it`);
-  if ((t.open_questions ?? 0) > 0) throw new Error(`${key} has ${t.open_questions} triage question(s) open: answer them first`);
-  if (t.state === 'parked' && /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''))) throw new Error(`${key} was parked at triage (${t.park.question}): split it or fix the links, not requeue it`);
   // One whose last triage did not finish has no verified record to start on, whoever sends it back: its park
   // goes only with a new admission or plan. A ticket on an open PR of its own started on a triage that
   // finished, and its tries work from that PR, so a later triage's failure holds only a restart (--fresh).
+  // Said before its open questions, which answering would not free it from.
   const unverified = unfinishedPark(t);
   const onPr = !fresh && ownPr(t) != null && !['CLOSED', 'MERGED'].includes(t.pr_status?.state);
   if (unverified || (!onPr && existsSync(triageAsidePath(stateDir(), key)))) {
@@ -938,6 +937,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
       ? `\`queue.mjs drop ${key}\`, then /desk-admit ${key}, triages it afresh (before the batch starts: run triage.sh ${key} and re-plan with plan-batch.mjs)`
       : `run triage.sh ${key} until it finishes, then requeue it`}. Nothing was requeued`);
   }
+  if ((t.open_questions ?? 0) > 0) throw new Error(`${key} has ${t.open_questions} triage question(s) open: answer them first`);
+  if (t.state === 'parked' && /^(size |dependency cycle:)/.test(String(t.park?.question ?? ''))) throw new Error(`${key} was parked at triage (${t.park.question}): split it or fix the links, not requeue it`);
   if (personStepPark(t)) throw new Error(`${key} is the person's own step (${t.park.question}): no worker takes it. Once the step is taken, mark it Done and \`queue.mjs drop ${key}\``);
   if (t.state === 'parked' && t.park?.session_step) throw new Error(`${key} waits on a step the person approved that no worker can run (${t.park.session_step.step}): do it in an interactive session, then \`queue.mjs step-done ${key}\` sends it back to a worker`);
   // A lane D ticket handed back (handback) had its session step done by the person, so its design park
