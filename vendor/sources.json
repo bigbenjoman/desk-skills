@@ -655,12 +655,12 @@
         "path": "plugins/cicd-automation/skills/deployment-pipeline-design/"
       },
       "pin": {
-        "commit": "667b78fd4",
-        "date": "2026-12-21"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (5 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "a3766ff0ad6e09c05d8a2de7e41f0fd7d8d3b5d6c7c8a07a50415081492d71a2"
+      "tree_sha256": "b3700e52db1aeca857db94f8b2fb8b721e3854ab87416811d6412a0a051e8322"
     },
     "e2e-testing-patterns": {
       "source": {
