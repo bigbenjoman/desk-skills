@@ -47,14 +47,13 @@ function config(slug, sub = null) {
 }
 // The repo with a queue, solo, following the default; voicepa and studia, with no batch, pinned to
 // the subscriptions named (null: following the default).
-// solo's queue keeps `fallback` as its login_fallback, a switch an older pass recorded, when given.
-function repos(voicepa = null, studia = null, fallback = null) {
+function repos(voicepa = null, studia = null) {
   config('acme__solo');
   config('acme__voicepa', voicepa);
   config('acme__studia', studia);
   const q = join(env.DESK_HOME, 'repos', 'acme__solo', 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
-  writeFileSync(q, JSON.stringify({ version: 1, batch: 'solo', concurrency: 2, ...(fallback ? { login_fallback: fallback } : {}),
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'solo', concurrency: 2,
     tickets: { 'S-1': { key: 'S-1', state: 'triaged' } } }));
 }
 
@@ -172,6 +171,25 @@ repos();
 // A configured default whose folder is missing keeps its line, with no reading.
 subscriptions([...CLAUDE, ['codex', 'gone', '~/.codex-logins/gone', 'default'], ['codex', 'codex-2', '~/.codex', 'unused']]);
 t('AC1 a reviewer whose folder is missing is still named', lines().join('\n'), [`Reviewer       ${'Codex gone'.padEnd(W)}  no reading yet`, AC3].join('\n'));
+subscriptions([...CLAUDE, ...CODEX]);
+// An old reading, a login used to full and a weekly pace hold are said on the role lines too.
+const roles = (over = {}, claude = {}) => {
+  const u = Q.usageOf(Q.loadRepos(FIXED), FIXED);
+  return Q.usageLines({ ...u, ...over, logins: { ...u.logins, claude: { ...u.logins.claude, ...claude } } }, { now: FIXED }).map((l) => l.segs.map(([x]) => x).join(''));
+};
+const PACE = '  ▲ solo ahead of pace: no new workers until it slows';
+const HELD = { held: true, heldBy: ['solo'] };
+claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)], 30);
+t('DS-1906 a Claude reading 30 minutes old with no worker running carries its time, the Codex one none', roles({ held: false }).join('\n'), [REVIEWER, `${AC3}  as of 08:30`].join('\n'));
+t('DS-1906 with a worker running it carries none', roles({ held: false, running: 1 }).join('\n'), [REVIEWER, AC3].join('\n'));
+claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
+t('DS-1906 the Claude default used to full says until when', roles({ held: false }, { fullUntil: at(27, 6, 0) * 1000 })[1], `${AC3}  │ used to full until Tue 27 Oct 06:00`);
+t('DS-1906 a weekly pace hold is drawn once, last', roles(HELD).join('\n'), [REVIEWER, AC3, PACE].join('\n'));
+t('DS-1906 and with neither default a Claude login', roles({ ...HELD, defaults: Q.usageOf(Q.loadRepos(FIXED), FIXED).defaults.slice(0, 1) })[1], PACE);
+// 40% used on the first day of the week's seven: ahead of pace, so Home itself draws the hold.
+claudeReading(null, [0.2, at(24, 14, 5)], [0.4, at(30, 15, 0)], 2);
+t('DS-1906 Home draws the hold a reading ahead of pace makes', home().filter((l) => l === PACE).length, 1);
+claudeReading(null, [0.31, at(24, 14, 5)], [0.61, at(27, 6, 0)]);
 subscriptions(CLAUDE);
 
 // ---- AC6: more than one Claude subscription: RUNS ON after REPO

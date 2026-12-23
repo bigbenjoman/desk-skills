@@ -3453,7 +3453,9 @@ function loginLine(tool, s, { now, solid = false, nameW = 0, toolW = 8 }, { held
 const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
 // A line per role's default (homeSubscriptions), then one per other Claude login repos are pinned to. The
 // Claude default's line counts the repos pinned elsewhere while it codes. A login already shown as the
-// reviewer says why it is pinned on its own line, never on a second one.
+// reviewer says why it is pinned on its own line, never on a second one. An old Claude reading's time comes
+// straight after its bars, so a narrow screen cuts the reason before it. Weekly pace's hold is a line of its
+// own, last: it is about the repos it names, whichever subscriptions code and review.
 const CODER = 'Default coder', ROLE_W = 15;
 function roleLines(u, opts) {
   const name = (s) => `${s.provider} ${s.account}`;
@@ -3463,11 +3465,12 @@ function roleLines(u, opts) {
   const others = pinned.filter((p) => !u.defaults.some((s) => name(s) === p.name));
   const o = { ...opts, toolW: ROLE_W, nameW: Math.max(...u.defaults.map((s) => name(s).length), ...others.map((s) => s.name.length)) };
   const why = (s) => {
-    const coder = s.role === CODER;
+    const coder = s.role === CODER, isDefault = !!claude && name(s) === named(claude);
     const pin = coder ? null : pinned.find((p) => p.name === name(s));
-    return [...(s.also_reviewer ? ['also reviewer'] : []), ...(coder && claude?.pinned && name(s) === named(claude) ? [repoCount(claude.pinned)] : []),
-      ...(pin ? [otherWhy(pin)] : [])].join(' · ');
+    return [...(s.also_reviewer ? ['also reviewer'] : []), ...(coder && isDefault && claude.pinned ? [repoCount(claude.pinned)] : []),
+      ...(pin ? [otherWhy(pin)] : []), ...(isDefault && claude.fullUntil ? [Full.untilText(claude.fullUntil)] : [])].join(' · ');
   };
+  const hold = tailSegs(null, { held: u.held, heldBy: u.heldBy }, opts.now);
   return [...u.defaults.map((s) => segLine([
     [pad(s.role, ROLE_W), GREY], [`${name(s).padEnd(o.nameW)}  `, null],
     ...Object.entries(s.windows).filter(([, w]) => w).flatMap(([k, w], i) => [
@@ -3475,8 +3478,10 @@ function roleLines(u, opts) {
       ...barRun(w.pct, usageSgr(w.pct, false), opts.solid),
       ...(w.resets_at != null ? [[` ${resetText(w.resets_at, opts.now)}`, null]] : [])]),
     ...(Object.values(s.windows).some(Boolean) ? [] : [['no reading yet', GREY]]),
+    ...tailSegs({ at: s.read_at }, { running: u.running }, opts.now),
     ...(why(s) ? [[`  │ ${why(s)}`, GREY]] : [])])),
-  ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s)))];
+  ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
+  ...(hold.length ? [segLine(hold)] : [])];
 }
 export function usageLines(u, opts) {
   if (u.defaults?.length) return roleLines(u, opts);
@@ -3826,15 +3831,10 @@ function otherLines(x, now) {
   if (x.reading?.at == null || x.refused || unusable(x)) return [];
   return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
-// Each numbered subscription's usage as desk-ui's subscription routes serve it, by the number `desk-env
-// subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
-// with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
-// workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
-// its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
-// account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
-//   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
 // Home uses the same role resolution and account-keyed readings as the Usage table. That table has no row
 // for a listed login whose folder is missing, so a default it leaves out gets one here, with no reading.
+// `read_at` is when a Claude reading was taken (epoch ms), null with none and for the other tools, whose
+// readings carry no "as of" time.
 export function homeSubscriptions(repos, now) {
   let rows;
   try {
@@ -3853,12 +3853,20 @@ export function homeSubscriptions(repos, now) {
     .sort((a, b) => Number(a.codes) - Number(b.codes))
     .map((x) => ({ n: x.n, provider: KIND_LABEL[x.tool] ?? 'OpenCode Go', account: loginLabel(x.login),
       role: x.codes ? CODER : 'Reviewer', also_reviewer: !!(x.codes && x.reviews),
+      read_at: x.tool === 'claude' ? x.reading?.at ?? null : null,
       windows: Object.fromEntries(['five_hour', 'seven_day', 'monthly'].map((k) => {
         const w = x.reading?.[k] && hasWindow(x, k) ? windowRead(x, k, now) : null;
         return [k, w ? { pct: w.pct, resets_at: w.at } : null];
       })) }));
 }
 
+// Each numbered subscription's usage as desk-ui's subscription routes serve it, by the number `desk-env
+// subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
+// with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
+// workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
+// its limit while one holds ({ type, at }, epoch ms). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
+// account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
+//   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
 export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
   return usageTable(repos, now, checked).all.filter((x) => x.n != null).map((x) => {
     const reading = { none: [], why: x.reading?.why ?? null };
