@@ -696,19 +696,20 @@ export function ticketRunCost(entries, { starts = [], runs = 0, calls = [] } = {
 const known = (list) => (list.length && list.every(Number.isFinite) ? list.reduce((n, x) => n + x, 0) : null);
 
 // The PRs of ticket `ticket` among merge log `events` (merge-log.mjs) that merged in GitHub repo `ghRepo`,
-// each once at its last recorded head, however many mergers recorded it. A line naming no ticket is the
-// ticket's by its PR, one of `prs`.
+// each once as first recorded: a merger that reads it merged again records it at that later time. A line
+// naming no ticket is the ticket's by its PR, one of `prs`.
 function acceptedHeads(events, { ghRepo, ticket, prs }) {
   const byPr = new Map();
   for (const e of events) {
     if (e?.event !== 'merged' || String(e.repo).toLowerCase() !== String(ghRepo).toLowerCase()) continue;
-    if (e.ticket ? e.ticket === ticket : prs.has(String(e.pr))) byPr.set(String(e.pr), { pr: Number(e.pr), head: e.sha, at: e.at });
+    if (!byPr.has(String(e.pr)) && (e.ticket ? e.ticket === ticket : prs.has(String(e.pr)))) byPr.set(String(e.pr), { pr: Number(e.pr), head: e.sha, at: e.at });
   }
   return [...byPr.values()];
 }
 
 // Ticket `ticket`'s routing decisions in repo `repo` (a slug, which names its owner), each joined once with
-// its reservation, the model it is proven to have run, its time and cost, its review seats and its result.
+// its reservation, the model it is proven to have run, its stages, time and cost, its review seats and its
+// result.
 // Every source is narrowed to that repo and ticket here, and a row is built field by field, so nothing else
 // a source holds (an account, a login, a prompt, another repo's ticket of the same key) reaches it.
 //   attempts   the ticket's (model-router-evidence.mjs attemptEvidence), from `repo`'s own state folder
@@ -730,13 +731,20 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
   // Each session's runs, in the order they started: an attempt starts one session, which a resume carries on.
   const bySession = Map.groupBy([...latestRuns(mine).values()].sort((a, b) => String(a.started_at ?? '').localeCompare(String(b.started_at ?? ''))), (l) => l.session);
   // Runs whose start left no evidence here still cost what they cost.
-  const seen = new Set(attempts.map((a) => a.session));
+  const seen = new Set(attempts.map((a) => a.session).filter(Boolean));
   const unlaunched = [...bySession].filter(([session]) => !seen.has(session))
     .map(([session, [first]]) => ({ attempt: first.attempt ?? null, session, at: first.started_at, decision: false, started: true }));
-  const rows = [...attempts, ...unlaunched].map((a) => {
-    const its = bySession.get(a.session) ?? [];
+  const all = [...attempts, ...unlaunched];
+  const startsOf = (a) => (a.starts?.length ? a.starts : [null]).map((at) => ({ session: a.session, at }));
+  // A session's runs are its first attempt's: a fix sent to a live cloud session adds to the same run, whose
+  // cost cannot be split, so the fix's own is unknown.
+  const taken = new Set();
+  const rows = all.map((a) => {
+    const its = (a.decision && !a.session) || taken.has(a.session) ? [] : bySession.get(a.session) ?? [];
+    if (a.session) taken.add(a.session);
     const actual = a.actual_model ?? its.map((l) => l.actual_model).find(Boolean) ?? null;
-    const usd = known(its.map(runUsd));
+    // A start no run holds, such as a resume still going, has a cost not known yet.
+    const usd = startsOf(a).every((s) => its.some((l) => holdsStart(l, s))) ? known(its.map(runUsd)) : null;
     const fence = a.fence ?? null;
     const held = !a.started ? ['not_started'] : [
       ...(a.decision ? [] : ['no_decision']), ...(actual ? [] : ['model_unverified']), ...(usd == null ? ['cost_unknown'] : []),
@@ -746,6 +754,7 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
       attempt: a.attempt, session: a.session ?? null, at: a.at ?? null, kind: a.kind ?? 'unknown', path: a.path ?? null, outcome: a.outcome ?? null,
       case_revision: a.case_revision ?? null, configured: a.configured ?? null, drawn: a.drawn ?? null, preflight: a.preflight ?? null, fallback: a.fallback ?? null,
       reservation: a.reservation ?? null, actual_model: actual, model_proof: actual ? 'init' : 'unverified',
+      start_stage: its[0]?.start_stage ?? null, stage: its.at(-1)?.stage ?? null,
       launch_ms: a.elapsed_ms ?? null, started_at: its[0]?.started_at ?? null, ended_at: its.at(-1)?.ended_at ?? null, ms: known(its.map((l) => l.ms)),
       usd, tokens: its.length && its.every((l) => l.tokens) ? its.reduce((sum, l) => { addTokens(sum, l.tokens); return sum; }, zero()) : null,
       seats: its.flatMap((l) => l.seats ?? []).map(({ review, role, input, output }) => ({ review, role, input, output })),
@@ -762,7 +771,7 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
     const by = started.findLast((r) => Date.parse(r.at) <= Date.parse(m.at));
     return { ...m, attempt: by?.attempt ?? null, session: by?.session ?? null, held: by?.held ?? ['no_attempt'] };
   });
-  const { cost } = ticketRunCost(mine, { starts: started.map(({ session }) => ({ session })), calls: calls.filter(own) });
+  const { cost } = ticketRunCost(mine, { starts: all.filter((a) => a.started).flatMap(startsOf), calls: calls.filter(own) });
   return { repo, ticket, cost, by_kind, accepted, attempts: rows };
 }
 

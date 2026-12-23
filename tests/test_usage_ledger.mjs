@@ -546,6 +546,31 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1874 AC2: a result that arrives after a later start is fenced, and the head is not credited to it',
     j([rowOf(late, mine.fix).result, rowOf(late, mine.fix).held, late.accepted.map((a) => [a.head, a.attempt])]), j([null, ['stale_result'], [[HEAD, third]]]));
   t('DS-1874: a started attempt with no ledger line yet leaves the cost unknown, never the sum of the rest', j([late.cost, rowOf(late, third).held]), j([null, ['model_unverified', 'cost_unknown', 'no_result']]));
+  const again = [merge('acme/app', 'merged', HEAD, '09:35', { ticket: KEY }), merge('acme/app', 'merged', HEAD, '10:01', { ticket: KEY })];
+  t('DS-1874 AC1: a merge recorded again after a later start stays with the attempt that had the ticket when it merged', j(read({ merges: again }).accepted.map((a) => [a.at, a.attempt])), j([[at('20', '09:35'), mine.fix]]));
+
+  // The second session is resumed in its own log, whose ledger line is still the one from before.
+  const solo = async (slug, s) => {
+    const o = owner(slug, s);
+    await recordAll({ ...o.b, usage: o.b.usage });
+    const ask = () => U.attemptOutcomes({ repo: slug, ghRepo: slug.replace('__', '/'), ticket: KEY, attempts: attemptEvidence(o.b.state, KEY), entries: U.readUsageLog(o.b.usage), merges: [merge(slug.replace('__', '/'), 'merged', HEAD, '10:00', { ticket: KEY })] });
+    return { ...o, ask };
+  };
+  const res = await solo('gamma__app', 'res');
+  t('DS-1874: each attempt gives the stages its runs started and ended at', j(res.ask().attempts.filter((a) => a.lines.length).map((a) => a.start_stage)), j(['0', 'task']));
+  t('DS-1874: before the resume its cost and result are known', j([res.ask().cost, rowOf(res.ask(), res.fix).held]), j([2, []]));
+  record(res.b, KEY, { at: at('20', '09:50'), session: 'res-2', stage: 'resume' });
+  const going = rowOf(res.ask(), res.fix);
+  t('DS-1874: a session resumed and still going has no cost or result yet', j([res.ask().cost, res.ask().by_kind.fix.usd, going.usd, going.result, going.held]), j([null, null, null, null, ['cost_unknown', 'no_result']]));
+
+  // A fix sent to the first session, live in the cloud, after the second attempt ended.
+  const sent = await solo('delta__app', 'sent');
+  const fixSent = launchAttempt(sent.b.state, { key: KEY }, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: 'unobserved', now: () => Date.parse(at('20', '09:40')) });
+  fixSent.end('spawned', { session: 'sent-1' });
+  const s = sent.ask();
+  t('DS-1874: a head merged after a fix sent to an earlier session is that fix\'s, its model unverified', j(s.accepted.map((a) => [a.attempt, a.session, a.held])), j([[fixSent.attempt, 'sent-1', ['model_unverified', 'cost_unknown', 'no_result']]]));
+  t('DS-1874 AC1: and the session\'s run is counted once, under the attempt that started it', j([s.cost, s.attempts.map((a) => a.lines.length)]), j([2, [1, 0, 1, 0]]));
+
   rmSync(evidencePath(mine.b.state, KEY));
   t('DS-1874: with the launch evidence gone, starts are still told apart by session', j(read().attempts.map((a) => [a.session, a.held.includes('no_decision')])), j([['mine-1', true], ['mine-2', true], ['mine-3', true]]));
 }

@@ -272,7 +272,7 @@ projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-e
 prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
 and starts from before the evidence existed as historical, their routes `unknown`.
 `DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
-`usage-ledger.mjs outcomes <KEY>`, which only a person runs, joins each attempt once with its memory lease, the model its init event proved, its time, tokens and dollars, its review seats and its result, and
+`usage-ledger.mjs outcomes <KEY>`, which only a person runs, joins each attempt once with its memory lease, the model its init event proved, its stages, time, tokens and dollars, its review seats and its result, and
 gives each merged PR once at the head that merged. It reads this repo's records only and prints no
 prompt, login or account. An attempt's `held` list says why it may not count as verified work: no init event
 (`model_unverified`), a result that came after a later start (`stale_result`), a cost or result not

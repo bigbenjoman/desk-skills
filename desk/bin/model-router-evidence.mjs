@@ -39,7 +39,7 @@ export const UNKNOWN = 'unknown';
 // `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
 export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
 // `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff, pass/holds-run.mjs
-// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud.
+// spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud and sendCloudFix.
 export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
 export const UNOBSERVED = 'unobserved';
 export const NO_FALLBACK = 'none';
@@ -185,21 +185,26 @@ function stopResults(state, key) {
 // next one starts, so a result with no time, or one later than that start, is not taken:
 //   fence   null, `superseded` where a later start came and it left no result, or `stale_result` where
 //           its result came after that start
-// `started` is whether a session was started for it. A start with no launch line has a null attempt and
-// `decision` false.
+// `started` is whether a session was started for it, and `starts` when each start of that session was
+// recorded, resumes included: one started again since it last stopped has no result yet. A start with no
+// launch line has a null attempt and `decision` false.
 export function attemptEvidence(state, key) {
   const { launches, historical } = launchEvidence(state, key);
   const results = stopResults(state, key);
+  const records = Map.groupBy(spawnRecords(state).filter((r) => r.ticket === key), (r) => r.session);
   const once = (rows, id) => [...new Map(rows.map((r) => [r[id], r]).reverse()).values()];
   const all = [
     ...once(launches, 'attempt').map((l) => ({ ...l, decision: true, started: l.outcome === 'spawned' })),
     ...once(historical, 'session').map((h) => ({ ...h, attempt: null, kind: UNKNOWN, decision: false, started: true })),
   ].sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   return all.map((a, i) => {
-    const next = a.started ? all.slice(i + 1).find((x) => x.started && x.session !== a.session) : null;
-    const result = results.get(a.session) ?? null;
-    const fence = !next ? null : !result ? 'superseded' : Date.parse(result.at) <= Date.parse(next.at) ? null : 'stale_result';
-    return { ...a, actual_model: a.init === 'confirmed' && a.effective !== UNKNOWN ? a.effective : null, result: fence ? null : result, fence };
+    const starts = (records.get(a.session) ?? []).map((r) => r.at ?? null);
+    const next = a.started ? all.slice(i + 1).find((x) => x.started) : null;
+    const last = results.get(a.session) ?? null;
+    const result = last && [a.at, ...starts].some((at) => Date.parse(at) > Date.parse(last.at)) ? null : last;
+    // A result after a fix sent to the same session (pass/start-cloud.mjs sendCloudFix) is that fix's.
+    const fence = !next || Date.parse(result?.at) <= Date.parse(next.at) ? null : result && next.session !== a.session ? 'stale_result' : 'superseded';
+    return { ...a, starts, actual_model: a.init === 'confirmed' && a.effective !== UNKNOWN ? a.effective : null, result: fence ? null : result, fence };
   });
 }
 
