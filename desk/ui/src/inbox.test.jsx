@@ -234,6 +234,24 @@ describe('viewing put-off items (DS-1847)', () => {
     expect(r.querySelector('[data-waited]').textContent).toBe('23 Dec');
   });
 
+  it('draws the detail, the ◇ and the chevron as the approved board does', async () => {
+    await open({ list: list() });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    fireEvent.click(toggle);
+    for (const c of ['[stroke-width:2.25]', 'ease-[cubic-bezier(.2,0,0,1)]', 'motion-reduce:transition-none']) expect(toggle.querySelector('svg').classList.contains(c)).toBe(true);
+    const mark = [...row('DS-800').querySelectorAll('span')].find((x) => x.textContent === '◇');
+    expect([mark.classList.contains('text-muted-fg'), mark.classList.contains('text-needs')]).toEqual([true, false]);
+    fireEvent.click(row('DS-800'));
+    const pane = screen.getByRole('article', { name: 'DS-800 detail' });
+    expect([...pane.querySelector('[data-off-head]').children].map((x) => x.textContent)).toEqual(['◇', 'DS-800', 'parked', 'desk-skills']);
+    const panel = within(pane.querySelector('[data-off-panel]'));
+    expect(panel.getByText(/^Put off 21 Dec.*Comes back 23 Dec.*or sooner if its inputs change\.$/)).toBeTruthy();
+    const back = panel.getByRole('button', { name: 'Bring back' });
+    expect(back.classList.contains('bg-primary')).toBe(true);
+    expect(back.querySelector('kbd').textContent).toBe('E');
+    expect(back.getAttribute('aria-keyshortcuts')).toBe('e');
+  });
+
   it('AC8 omits the line when none are put off', async () => {
     await open({ list: listOf([]) });
     expect(screen.queryByRole('button', { name: /Put off ·/ })).toBeNull();

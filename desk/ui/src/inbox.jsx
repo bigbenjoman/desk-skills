@@ -203,7 +203,7 @@ function Row({ item, on, tab = on, compact, showRepo, select, rowRef, indent = f
         className={`relative flex cursor-default items-center gap-2 border-b border-faint pr-3.5 ${indent ? 'pl-[46px]' : 'pl-[22px]'} text-[13px] outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${compact && !putOff ? 'h-8' : 'h-9'}
           ${item.production_broken ? 'bg-fail-bg after:absolute after:inset-y-0 after:left-0 after:w-[3px] after:bg-fail' : on ? 'bg-muted' : 'hover:bg-muted/55'}
           ${on && !item.production_broken ? 'before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground' : ''}`}>
-        <span aria-hidden="true" className={`w-3 text-center ${item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{putOff ? '◇' : item.production_broken ? '!' : '◆'}</span>
+        <span aria-hidden="true" className={`w-3 text-center ${putOff ? 'text-muted-fg' : item.production_broken ? 'font-semibold text-fail' : 'text-needs'}`}>{putOff ? '◇' : item.production_broken ? '!' : '◆'}</span>
         <span className="shrink-0 font-mono text-[12.5px] font-medium">{item.ticket ?? item.key}</span>
         {item.pr != null && <span className="shrink-0 font-mono text-xs text-muted-fg">#{item.pr}</span>}
         {!compact && <Kind kind={item.kind} />}
@@ -228,6 +228,26 @@ function Alert({ icon = '!', children, action }) {
       <div className="flex min-w-0 grow flex-col gap-2">{children}</div>
       {action}
     </div>
+  );
+}
+
+// A put-off item's detail, as the board "Inbox: viewing put-off items" draws it.
+function PutOffDetail({ item, result, bringBack }) {
+  return (
+    <article aria-label={`${item.key} detail`} className="flex min-h-0 flex-col gap-3.5 overflow-auto p-5">
+      <div className="flex items-center gap-2" data-off-head="">
+        <span aria-hidden="true" className="text-muted-fg">◇</span>
+        <span className="font-mono text-sm font-medium">{item.ticket ?? item.key}</span>
+        <Kind kind={item.kind} />
+        <span className="ml-auto text-xs text-muted-fg">{item.repo}</span>
+      </div>
+      <h2 className="text-[15px] leading-[22px] font-medium break-words whitespace-pre-wrap">{item.question}</h2>
+      <div className="flex flex-col gap-3 rounded-lg border border-border bg-subtle px-3.5 py-3" data-off-panel="">
+        <p className="text-[13px] leading-[19px] text-muted-fg">Put off {offDate(item.put_off_at)}. Comes back {offDate(item.until)}, or sooner if its inputs change.</p>
+        {['failed', 'refused'].includes(result?.phase) && <Alert>{result.message}</Alert>}
+        <div><WriteButton variant="primary" aria-keyshortcuts="e" disabled={result?.phase === 'busy'} onClick={() => bringBack(item)}>Bring back<span aria-hidden="true" className="ml-2"><Kbd>E</Kbd></span></WriteButton></div>
+      </div>
+    </article>
   );
 }
 
@@ -1470,7 +1490,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
           {list}
           {data?.put_off > 0 && <>
             <button type="button" aria-expanded={offOpen} aria-controls="put-off-items" onClick={() => setOffOpen((x) => !x)} className="flex h-[30px] shrink-0 items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-muted-fg">
-              <Icon name="chevron-right" size={12} className={`transition-transform duration-150 motion-reduce:transition-none ${offOpen ? 'rotate-90' : ''}`} />Put off · {data.put_off}
+              <Icon name="chevron-right" size={12} className={`[stroke-width:2.25] transition-transform duration-150 ease-[cubic-bezier(.2,0,0,1)] motion-reduce:transition-none ${offOpen ? 'rotate-90' : ''}`} />Put off · {data.put_off}
             </button>
             <ul id="put-off-items" aria-label="Put off items" hidden={!offOpen}>
               {offOpen && offItems.map((i) => <Row key={i.id} item={i} putOff on={i.id === sel} tab={i === offTab} compact={compact} showRepo select={() => select(i.id)} rowRef={rowRef(i.id)} />)}
@@ -1483,12 +1503,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
-              : current && offItems.some((i) => i.id === current.id) ? <article aria-label={`${current.key} detail`} className="flex flex-col gap-4 p-5 text-[13px]">
-                <h2 className="font-semibold">{current.question}</h2>
-                <p>Put off {offDate(current.put_off_at)}. Comes back {offDate(current.until)}, or sooner if its inputs change.</p>
-                {['failed', 'refused'].includes(bringResult[current.id]?.phase) && <Alert>{bringResult[current.id].message}</Alert>}
-                <div><Button onClick={() => bringBack(current)} disabled={bringResult[current.id]?.phase === 'busy'}>Bring back</Button></div>
-              </article>
+              : current && offItems.some((i) => i.id === current.id) ? <PutOffDetail key={current.id} item={current} result={bringResult[current.id] ?? null} bringBack={bringBack} />
               : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
                 decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}

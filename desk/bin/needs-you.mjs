@@ -3422,7 +3422,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const l = lookupItem(readRegister(dir), key);
     const holding = (l.status === 'put_off' || l.status === 'dismissed') && holds && behind >= HOLDS_BACK;
     if (l.status === 'dismissed' && !holding) return;
-    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); offList.push({ r, t, ...item, entry: l.entry }); return; }
+    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); offList.push({ r, t, ...item, entry: l.entry, putOffDir: dir }); return; }
     if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });

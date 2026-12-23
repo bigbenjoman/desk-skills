@@ -5,7 +5,7 @@
 // desk-ui.mjs serve on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a test-only port, with
 // DESK_UI_TEST_BIN pointing at stub commands that record their argv and exit with a chosen code. A
 // preload wraps the server's own file system calls and reports any write-mode open of a queue.json.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -356,6 +356,27 @@ t('DS-1847 a batch or an entry with nothing put off is 400, and so is one that i
     (await bringBack('base-push', { batch: ['desk-skills'] })).json?.error?.code, calls().length - before1847], ['bring-back', 'bring-back', 'body', 0]);
 putOff(DS_STATE, []);
 putOff(E1_STATE, []);
+// DS-1847: both batches record one failing health check, a hold that is the repo's, and E-1 passed last,
+// so the Inbox's list of every repo reads E-1 first and the route's list of this repo the standing batch.
+{
+  const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
+  const offRows = (...word) => JSON.parse(needsYou('list', '--json', '--no-settle', ...word).stdout).put_off_items.filter((i) => i.key === 'repo-stalled');
+  for (const [dir, queue, batch, mins] of [[DS_STATE, DS_QUEUE, 'w', 5], [E1_STATE, E1_QUEUE, 'E-1', 1]]) {
+    mkdirSync(join(dir, 'orchestrators'), { recursive: true });
+    writeFileSync(join(dir, 'orchestrators', 'q.json'), JSON.stringify({ queue, batch, pid: 1, at: ago(mins * 60_000) }));
+    writeFileSync(join(dir, 'health.json'), JSON.stringify({ at: ago(mins * 60_000), failing: ['database'], holding: ['database'], since: { database: ago(30 * 60_000) },
+      results: { database: { ok: false, why: 'docker not found' } }, fixes: { database: 'start Docker' } }));
+  }
+  const recorded = needsYou('record', 'desk-skills', 'repo-stalled', 'not-now');
+  const [inbox, ...more] = offRows();
+  t('DS-1847 a health hold two batches share is put off once, listed first under E-1, whose pass was last', [recorded.status, more.length, inbox?.id], [0, 0, 'desk-skills:E-1:repo-stalled:repo-stalled']);
+  t('DS-1847 every list names it by the batch whose register keeps it', [inbox, ...offRows('desk-skills')].map((i) => [i?.batch, i?.entry_key]), [['desk-skills', inbox?.entry_key], ['desk-skills', inbox?.entry_key]]);
+  const r = await bringBack('repo-stalled', { batch: inbox?.batch, entry_key: inbox?.entry_key });
+  t('DS-1847 bring-back of it, named as the Inbox lists it, clears its entry in the standing batch\'s state',
+    [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', inbox?.entry_key], realpathSync(DS_STATE)]);
+  for (const dir of [DS_STATE, E1_STATE]) for (const f of [join('orchestrators', 'q.json'), 'health.json']) rmSync(join(dir, f));
+  putOff(DS_STATE, []);
+}
 writeFileSync(DS_QUEUE, dsQueueWas);
 
 // ---- DS-737: a record's batch picks the item of that batch; a batch that lists nothing for it is refused
