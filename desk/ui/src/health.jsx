@@ -1,17 +1,13 @@
 // The Health screen (screen-spec 9.7): every check the passes last ran, failing ones first with why,
 // how long, what each holds and its fix, then desk's own row. Read from GET /api/health, again on each
 // snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record.
-import { Hold, PaneHead, ResourceStamp, Unanswered } from './loading.jsx';
+import { HeadLine, Hold, PaneHead, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Command, clock } from './system.jsx';
 
-// The stamp's place comes before the line, which is read later and varies in length, so it never moves.
 export function PageHead({ title, sub }) {
-  return <PaneHead title={title}>
-    <ResourceStamp url={title === 'Decisions' ? '/api/decisions' : '/api/health'} />
-    {sub && <span className="text-[13px] whitespace-nowrap text-muted-fg tabular-nums" data-sub="">{sub}</span>}
-  </PaneHead>;
+  return <PaneHead title={title}><HeadLine line={sub} url={title === 'Decisions' ? '/api/decisions' : '/api/health'} data-sub="" /></PaneHead>;
 }
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

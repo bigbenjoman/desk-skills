@@ -5,7 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { HeadLine, Hold, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -433,8 +433,8 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
-        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
-        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed)}</span>
+        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1>
+        <HeadLine line={headerLine(snapshot?.machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
       </header>
       <div className="flex grow flex-col gap-4 p-5">
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}

@@ -306,6 +306,18 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     expect(header()).toBe('27 running · machine cap 30 · 22.2 GiB free');
   });
 
+  it('DS-1851 AC1: the header keeps its figures on one line, whole in the tooltip, and the read stamp holds no room from them while empty', async () => {
+    grid({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
+    await screen.findByText('DS-676');
+    const line = document.querySelector('[data-header-line]');
+    // jsdom does no layout, so the rules are read as written: the line starts at the title and is cut, never wrapped.
+    expect(line.previousElementSibling.tagName).toBe('H1');
+    expect(line.className.split(' ')).toEqual(expect.arrayContaining(['min-w-0', 'flex-1', 'truncate']));
+    expect(line.title).toBe(line.textContent);
+    expect(line.nextElementSibling.className).toBe('desk-resource-stamp w-auto! max-w-none!');
+    expect(line.nextElementSibling.textContent).toBe('');
+  });
+
   it('AC4: Stop… and Open work on a paused card as they do on a live one', async () => {
     const { go } = grid({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
     const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));

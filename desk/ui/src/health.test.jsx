@@ -20,15 +20,15 @@ const line = (id) => document.querySelector(`[data-row="${id}"]`);
 afterEach(cleanup);
 
 describe('Health', () => {
-  it('the read stamp keeps its place in the header: it comes before the summary line, which is read later', async () => {
+  it('the summary line keeps its place in the header, before the read stamp and held while unread', async () => {
     open({ at: at(10, 7), rows: [...PASSING, DESK_OK] });
     const head = screen.getByRole('heading', { level: 1 }).parentElement;
-    expect(sub()).toBeUndefined();
-    const stamp = head.querySelector('.desk-resource-stamp');
-    expect(head.children[1]).toBe(stamp);
+    expect(sub()).toBe('');
+    const held = head.children[1];
     await screen.findByText('All 8 checks pass · checked 10:07');
-    expect(head.querySelector('.desk-resource-stamp')).toBe(stamp);
-    expect([...head.children].map((c) => (c === stamp ? 'stamp' : c.hasAttribute('data-sub') ? 'sub' : c.tagName))).toEqual(['H1', 'stamp', 'sub']);
+    expect(document.querySelector('[data-sub]')).toBe(held);
+    expect(held.title).toBe('All 8 checks pass · checked 10:07');
+    expect(held.nextElementSibling.className).toMatch(/^desk-resource-stamp /);
   });
 
   // Each answer in turn, a new one read for every page(rev); `gh` is a passing row under what changes.

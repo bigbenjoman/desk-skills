@@ -202,6 +202,20 @@ describe('shared loading states', () => {
     expect(document.querySelector('.desk-resource-stamp').textContent).toBe('');
   });
 
+  it('DS-1851: a stamp whose words grow as its read fails is drawn afresh, since they end at the right and would move', async () => {
+    const url = '/api/decisions';
+    remember(url, { count: 7 });
+    client.setQueryData([url], client.getQueryData([url]), { updatedAt: Date.now() - 120000 });
+    const get = async () => { throw new Error('down'); };
+    function Value() { useResource(get, url, 0, { fresh: Infinity }); return <ResourceStamp url={url} />; }
+    render(<Value />);
+    const old = document.querySelector('.desk-resource-stamp');
+    expect(old.textContent).toMatch(/^◌ As of \d\d:\d\d$/);
+    await act(async () => { await readAgain(url); });
+    expect(document.querySelector('.desk-resource-stamp').textContent).toMatch(/Desk did not answer/);
+    expect(old.isConnected).toBe(false);
+  });
+
   it('a stamp given its screen\'s own read calls that, not a query the screen never made', async () => {
     const url = '/api/inbox-own';
     const retry = vi.fn();

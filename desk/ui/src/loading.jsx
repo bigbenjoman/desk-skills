@@ -87,6 +87,16 @@ export function ReadStamp({ pending = false, has = false, at, error, source = 'T
   </span>;
 }
 
+// A pane header's line of figures (`line`, null until read) and its read's stamp, after the title. The line
+// starts at the title and has all the room the stamp's words leave, on one line, cut with the whole text in a
+// tooltip. The stamp keeps no room while it says nothing, and sits at the far edge, so neither moves the other.
+export function HeadLine({ line, url, retry, ...data }) {
+  return <>
+    <span className="min-w-0 flex-1 truncate text-[13px] text-muted-fg tabular-nums" title={line || undefined} {...data}>{line}</span>
+    <ResourceStamp className="w-auto! max-w-none!" url={url} retry={retry} />
+  </>;
+}
+
 // Observe the pane's read without starting another one. A refusal the server gave (its own words) is the
 // pane's to show, so the stamp says nothing over it. `retry` is for a screen that reads `url` itself, which
 // readAgain cannot reach (it has no query of its own here).
@@ -94,7 +104,10 @@ export function ResourceStamp({ url, source = 'Desk', retry, aged, className = '
   const q = usePresented(useQuery({ queryKey: [url], queryFn: skipToken }, client), url);
   const data = q.data;
   if (refusal(data)) return <span className={`desk-resource-stamp ${className}`}>{children}</span>;
-  return <span className={`desk-resource-stamp ${className}`}><ReadStamp has={!!data?.ok} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
-    error={q.isError || data?.kept || (source === 'GitHub' && fallbackOf(data)) ? `${source} did not answer.` : null}
+  const has = !!data?.ok;
+  const failed = !!(q.isError || data?.kept || (source === 'GitHub' && fallbackOf(data)));
+  // Its words end at the right, so longer ones start further left: each form is drawn afresh, never moved.
+  return <span key={`${has} ${failed}`} className={`desk-resource-stamp ${className}`}><ReadStamp has={has} pending={q.isFetching} at={data?.body?.as_of ?? data?.body?.generated_at ?? q.dataUpdatedAt}
+    error={failed ? `${source} did not answer.` : null}
     source={source} retry={retry ?? (() => readAgain(url))} aged={aged}>{children}</ReadStamp></span>;
 }
