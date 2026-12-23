@@ -73,9 +73,10 @@
 //                               baseLag, baseNotSynced, baseWt, baseFix, baseFixLive, baseFixResume,
 //                               gateConflict }
 //   baseline {path}             record the baseline checks in the base worktree (decideBaseline)
-import { workerMarkers, endedNormally } from '../harvest.mjs';
+import { workerMarkers, endedNormally, startFailure } from '../harvest.mjs';
 import { usageLimit, limitName } from '../usage-limit.mjs';
 import { wroteSince } from '../worker-cost.mjs';
+import { waitsForGo } from '../worker-endpoint.mjs';
 import { baseFixCall, baseFixOutcome, lockWaitPark, mergeTry, countedTry, notStarted, tryOf } from '../base-fix.mjs';
 import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
@@ -228,7 +229,14 @@ export function* decideBaseSync(s) {
     const nextLimit = lifted && !bf.go && !sameLogin(s.repoLogin, from) ? yield { type: 'login-limit', login: from } : null;
     const up = lifted && !nextLimit;
     const waitsOn = nextLimit ?? atLimit;
-    const outcome = awaitsLift ? null
+    // Its Go subscription refused the start after the pass recorded it running (worker-endpoint.mjs
+    // runWorker): no worker ran, so its try ends spending none, and the next waits for Go at the pass's
+    // start gate. The line alone says so, so it is read on the first pass that sees it, the registry unread
+    // or the log new: a pass that took the try as live would move log_bytes past it.
+    const unstarted = !sidLive && !said ? startFailure(Buffer.from(raw ?? '').subarray(bf.log_bytes ?? 0).toString()) : null;
+    const goWait = waitsForGo(unstarted);
+    const outcome = goWait ? `was refused at its start: ${unstarted}`
+      : awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
         : reg.read && (said || exited) ? baseFixOutcome(markers)
           : null;
@@ -240,10 +248,10 @@ export function* decideBaseSync(s) {
       // so the next one starts its tries afresh (base-fix.mjs liveTries).
       const trying = bf.tries?.[bf.tries.length - 1];
       const landed = mergeTry(trying) && trying?.source ? (yield { type: 'landed', sha: trying.source }) === true : false;
-      const extra = { ...(lockWait ? { lock_wait: true } : {}), ...(landed ? { landed: true } : {}) };
+      const extra = { ...(lockWait ? { lock_wait: true } : goWait ? { usage_moved: true } : {}), ...(landed ? { landed: true } : {}) };
       bf = yield { type: 'end-try', outcome, path: wt.ok ? wt.path : null, extra, ...(pid && !s.dry ? { reaped: true } : {}) };
       const ended = bf.tries[bf.tries.length - 1];
-      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
+      yield baseLine(`base ${tryWhat(ended)}: try ${tryNo(bf)} of ${tryOf(tryNo(bf))} on ${BASE} ${outcome}${pid ? ` (session still live, stopped pid ${pid})` : ''}${keptNote(ended)}${lockWait ? '; it waited only on the busy test lock, so it spends no try' : goWait ? '; it spends no try' : ''}${landed ? `; its push landed on ${BASE}, so the next conflict starts its tries afresh` : ''}`);
     } else {
       baseFixLive = true;
       // Its session ended at the limit: the stop row says so (once per wait, recordBaseStop), as a
