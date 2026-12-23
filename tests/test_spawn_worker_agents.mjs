@@ -239,12 +239,14 @@ const windowOf = (extra, log) => {
   return existsSync(`${p}.window`) ? readFileSync(`${p}.window`, 'utf8') : null;
 };
 const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
-t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
-  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
-t('DS-1435 AC5 one on pinned Sonnet gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-5-5' }, 'win-sonnet'), '1000000');
-t('DS-1435 an unqualified older Sonnet with [1m] is refused before launching', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), null);
-t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
-  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
+// A Claude worker launches on a family's newest model whatever version its row names, so none is exported
+// and the hook reads the window from the first reply; one read off the row's version could be the wrong one.
+for (const [model, family] of [['claude-opus-5-5', 'opus'], ['claude-sonnet-4-6', 'sonnet'], ['claude-sonnet-4-6[1m]', 'sonnet']]) {
+  const log = `win-${model.replace(/\W/g, '-')}`;
+  const window = windowOf({ AUTOPILOT_MODEL: model }, log);
+  const args = readFileSync(join(T, `${log}.0`), 'utf8').split(/[\0\n]/);
+  t(`DS-1907 a row naming ${model} launches ${family}, with no window exported`, [window, args[args.indexOf('--model') + 1]], ['unset', family]);
+}
 t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');
 t('DS-1435 an alias, which names no version, exports none', windowOf({ AUTOPILOT_MODEL: 'opus' }, 'win-alias'), 'unset');
 

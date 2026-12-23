@@ -3,7 +3,7 @@
 // covers: desk/bin/worker-policy.mjs desk/bin/spawn-worker.sh desk/bin/codex-exec.mjs desk/bin/pass/start-login.mjs desk/bin/pass/spawn-loop.mjs desk/bin/usage-limit.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sendCloud, startCloud } from '../desk/bin/cloud-worker.mjs';
@@ -14,7 +14,7 @@ import { preflight } from '../desk/bin/pass/start-login.mjs';
 import { usageLimit } from '../desk/bin/usage-limit.mjs';
 import { probeNow } from '../desk/bin/usage-probe.mjs';
 import { HOLD, workerHold, nativeModel, fixedExec } from '../desk/bin/worker-policy.mjs';
-import { fixedClaude } from '../desk/bin/claude-policy.mjs';
+import { claudeModel, fixedClaude } from '../desk/bin/claude-policy.mjs';
 import { scratch } from './scratch.mjs';
 
 const FIXED_MODEL = 'gpt-6.2-sol';
@@ -46,17 +46,50 @@ echo ok > "$HOME/last"
   assert.equal(workerHold(good, configured, (home) => nativeModel(home, dir)), null);
   assert.equal(workerHold(good, { login: { dir } }), HOLD);
   const claude = fixedClaude(['-p', 'a prompt mentioning Fable', '--model', 'opus', '--setting-sources', '', '--strict-mcp-config', '--settings', '{"permissions":{"deny":["Bash"]}}'], { ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: 'test', CLAUDE_CONFIG_DIR: dir });
-  assert.equal(claude.model, 'claude-opus-5-5');
+  assert.equal(claude.model, 'opus');
   assert.equal(claude.env.CLAUDE_CONFIG_DIR, dir);
   assert.equal(claude.env.ANTHROPIC_API_KEY, undefined);
   assert.equal(claude.env.ANTHROPIC_BASE_URL, undefined);
-  assert.equal(claude.env.ANTHROPIC_DEFAULT_FABLE_MODEL, 'claude-opus-5-5');
+  // DS-1907: no version is named anywhere, so the CLI runs the newest Opus. An exact version asks for the newest too.
+  for (const asked of [[], ['--model', 'default'], ['--model', 'opus'], ['--model', 'claude-opus-5-5'], ['--model', 'claude-opus-9-1[1m]']]) {
+    const call = fixedClaude(['-p', 'probe', ...asked], { ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5' });
+    assert.equal(call.args[call.args.indexOf('--model') + 1], 'opus');
+    assert.doesNotMatch(JSON.stringify([call.args, call.env]), /claude-(?:opus|sonnet|haiku)-/);
+  }
+  assert.equal(claudeModel('claude-haiku-4-5-20251001'), 'haiku');
+  for (const name of ['fable', 'claude-fable-5-2', 'claude-fable-9', 'claude-mythos-1', 'claude-opus-fable-5', 'my-opus', 'opusplan', '']) assert.equal(claudeModel(name), null);
+  // Fable's setting names no model at all, and a subagent runs on the call's own model whatever it asks for.
+  assert.equal(claudeModel(claude.env.ANTHROPIC_DEFAULT_FABLE_MODEL), null);
+  assert.equal(claude.env.CLAUDE_CODE_SUBAGENT_MODEL, 'opus');
   assert.deepEqual(JSON.parse(claude.args[claude.args.indexOf('--settings') + 1]).permissions.deny, ['Bash']);
   assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'claude-fable-5-2']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model', 'fable']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--fallback-model=claude-fable-5-2']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--settings', '{"fallbackModel":"claude-fable-5-2"}']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--resume', 'legacy']));
+  // A session begun on an older Opus resumes on the newest; one with a Fable turn never does.
+  mkdirSync(join(dir, 'projects', 'p'), { recursive: true });
+  const resume = (n, ...models) => {
+    const id = `00000000-0000-4000-8000-00000000000${n}`;
+    writeFileSync(join(dir, 'projects', 'p', `${id}.jsonl`), models.map((model) => JSON.stringify({ type: 'assistant', message: { model } })).join('\n'));
+    return fixedClaude(['-p', 'probe', '--resume', id], { CLAUDE_CONFIG_DIR: dir });
+  };
+  assert.equal(resume(1, 'claude-opus-5-5', 'claude-opus-5-6').model, 'opus');
+  assert.throws(() => resume(2, 'claude-opus-5-5', 'claude-fable-5-2'));
+  // The wrapper lets any version of the asked family through, one desk has never seen too, and stops anything else.
+  mkdirSync(join(dir, 'fake'));
+  writeFileSync(join(dir, 'fake', 'claude'), '#!/bin/sh\nprintf "%s\\n" "$SAYS"\n', { mode: 0o700 });
+  const wrapped = (...events) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/claude-policy.mjs', import.meta.url)), '-p', 'probe'],
+    { env: { HOME: dir, PATH: `${join(dir, 'fake')}:/usr/bin:/bin`, SAYS: events.map((e) => JSON.stringify(e)).join('\n') }, encoding: 'utf8' });
+  const init = (model) => ({ type: 'system', subtype: 'init', model });
+  const turn = (model) => ({ type: 'assistant', message: { model } });
+  assert.equal(wrapped(init('claude-opus-9-1'), turn('claude-opus-9-1'), { type: 'result', modelUsage: { 'claude-opus-9-1': {}, 'claude-haiku-9': {} } }).status, 0);
+  for (const events of [[init('claude-fable-5-2')], [init('claude-sonnet-5-6')], [init('claude-opus-9-1'), turn('claude-fable-9')],
+    [init('claude-opus-9-1'), { type: 'result', modelUsage: { 'claude-fable-9': {} } }]]) {
+    const out = wrapped(...events);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /unapproved model/);
+  }
   assert.throws(() => fixedClaude(['-p', 'probe', '--model', 'opus', '--setting-sources', 'user']));
   assert.throws(() => fixedClaude(['-p', 'probe', '--agents', '{"reviewer":{"model":"fable"}}']));
   assert.equal(workerHold({ AUTOPILOT_LOGIN_DIR: dir, AUTOPILOT_MODEL: 'opus' }, { login: { dir } }), null);
@@ -102,7 +135,7 @@ echo ok > "$HOME/last"
   assert.equal(startCloud('test', { env }).error, HOLD);
   assert.equal(sendCloud('session_1', 'test', { env }).error, HOLD);
   assert.equal(probeNow({ env, dir }).ok, false);
-  assert.match(readFileSync(calls, 'utf8'), /--model claude-haiku-5-5/);
+  assert.match(readFileSync(calls, 'utf8'), /--model haiku/);
   rmSync(calls);
   assert.equal((await run(FIXED_MODEL, {}, ['model="fable"'])).error, HOLD);
   assert.equal((await run(FIXED_MODEL, { OPENAI_BASE_URL: 'override' })).error, HOLD);
