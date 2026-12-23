@@ -11,6 +11,9 @@
 // (desk-ui-probes.mjs) calls the feed's changed() after each round.
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
 //   tickets   { slug, upsert: [row], remove: [key] }                            the rows that moved
+//   models.changed { v, rev, scope } another revision of the Models snapshot is in force: its number and its
+//             owner, both null with none. The snapshot holds the same as `models`, so a window that missed the
+//             event compares the two and reads Models again
 //   ping      { at }                 after PING_MS with nothing else sent; carries no revision
 //   inbox     { at, count, needs_you }   announced by the server (desk-ui.mjs) each time it holds a new
 //             Inbox list: when it was read, how many items it shows, and the needs-you count it was read at
@@ -87,9 +90,10 @@ export async function buildModel(now, memory = null) {
   // it from that read (codex-worker.mjs readWorkersFresh). One that fails leaves the build to read it,
   // and to say why it could not where it reads it.
   try { await (await import('./codex-worker.mjs')).readWorkersFresh(); } catch { /* read in the build */ }
-  return newBuild(() => readAll(Q, H, now, memory));
+  const M = await import('./models-store.mjs');
+  return newBuild(() => readAll(Q, H, M, now, memory));
 }
-function readAll(Q, H, now, memory) {
+function readAll(Q, H, M, now, memory) {
   E.forgetReads(); // the server outlives edits to the machine profile and configs
   const repos = Q.loadRepos(now);
   const { lines, generated_at, ...body } = Q.homeJson(repos, { all: true, now });
@@ -107,6 +111,8 @@ function readAll(Q, H, now, memory) {
   // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
   // never the model.
   try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
+  const { owner } = M.sessionOwner();
+  body.models = { v: 1, rev: owner && M.revisionOf(owner), scope: owner };
   const slugs = repos.map((r) => r.slug).filter(Boolean);
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
   return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
@@ -248,6 +254,7 @@ function diff(prev, next) {
     if (upsert.length || remove.length) out.push({ event: 'tickets', data: { slug, upsert, remove } });
   }
   if (homeKey(prev.body) !== homeKey(next.body)) out.push({ event: 'home', data: homeOf(next.body) });
+  if (JSON.stringify(prev.body.models) !== JSON.stringify(next.body.models)) out.push({ event: 'models.changed', data: next.body.models });
   return out;
 }
 

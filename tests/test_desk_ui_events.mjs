@@ -300,7 +300,28 @@ t('a WebSocket upgrade from the app has no route yet', await upgrade(ORIGIN), 'H
 const snap = JSON.parse((await call('GET', '/api/snapshot', { headers: signedIn })).text);
 t('/api/snapshot carries the stream\'s revision', snap.rev, feed.rev);
 
+// ---- a new revision of the Models snapshot, heard, missed and resumed
+const { publish } = await import(join(BINDIR, 'models-store.mjs'));
+const revise = (version, owner = 'acme') => publish(owner, { v: 1, owner, aliases: [], routes: [], pools: [], entitlements: [], windows: [], observations: [],
+  models: [{ id: '00000000-0000-4000-8000-000000000001', version, owner, captured_at: '2026-12-23T10:00:00Z', publisher: 'glint', release: 'glint-3', weight_licence: 'MIT', lifecycle: version % 2 ? 'active' : 'deprecated' }] }, { subs: { errors: [], logins: [] } });
+const changed = (s) => s.real().filter((e) => e.event === 'models.changed').map((e) => e.data);
+t('with no Models snapshot the stream\'s own says so', snap.models, { v: 1, rev: null, scope: null });
+const modelsFrom = w.real().at(-1).id;
+revise(1);
+await waitFor(() => changed(w).length === 1, 5000);
+t('DS-1877 a revision put in force is sent with its number and owner', changed(w), [{ v: 1, rev: 1, scope: 'acme' }]);
 w.close();
+revise(2);
+await waitFor(() => feed.snapshot().models.rev === 2, 5000);
+const resumed = stream({ since: modelsFrom + 1 });
+await waitFor(() => changed(resumed).length > 0);
+t('DS-1877 a window that missed one is sent it when it resumes', changed(resumed), [{ v: 1, rev: 2, scope: 'acme' }]);
+resumed.close();
+const lost = stream({ since: 1 });
+await waitFor(() => lost.real().length > 0);
+t('DS-1877 one gone too long gets a snapshot naming the revision now in force', [lost.real()[0]?.event, lost.real()[0]?.data?.models], ['snapshot', { v: 1, rev: 2, scope: 'acme' }]);
+lost.close();
+
 await sleep(100);
 t('a closed window is dropped', feed.clients, 0);
 feed.stop();

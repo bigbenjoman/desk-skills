@@ -1,0 +1,226 @@
+// suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
+// layer: L2
+// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
+// router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
+// last checks are that no read made one or wrote a file.
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { scratch } from './scratch.mjs';
+import { call as callPort, freePort } from './local-http.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
+
+const T = scratch('desk-ui-models-');
+const HOME = join(T, 'home'), USAGE = join(T, 'usage'), CONFIG = join(T, 'config');
+const FAKES = join(T, 'fakes'), CALLS = join(T, 'calls');
+for (const d of [HOME, FAKES, CONFIG, USAGE, join(T, 'costs')]) mkdirSync(d, { recursive: true });
+for (const cli of ['claude', 'codex', 'opencode']) {
+  writeFileSync(join(FAKES, cli), `#!/bin/sh\necho "${cli} $*" >> "${CALLS}"\n`);
+  chmodSync(join(FAKES, cli), 0o755);
+}
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: CONFIG, DESK_MACHINE: join(T, 'machine.md'), DESK_USAGE_DIR: USAGE, DESK_COST_DIR: join(T, 'costs'), PATH: `${FAKES}:${process.env.PATH}` });
+const TOKEN = ['tok', 'b2'.repeat(30)].join('');
+writeFileSync(join(CONFIG, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+writeFileSync(join(CONFIG, 'subscriptions.md'), ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| claude | default | ~/.claude | default |', '| opencode-go | one | ~/k/one.key | unused |', '',
+  '| Name | Account | Plan | Model |', '|---|---|---|---|', '| one | a@x.io | Go Plus | - |', ''].join('\n'));
+
+const { publish, migrateLegacy } = await import('../desk/bin/models-store.mjs');
+const { modelsDir } = await import('../desk/bin/usage-files.mjs');
+const { auditFile } = await import('../desk/bin/model-router-observe.mjs');
+
+// ---- the snapshot
+const AT = '2026-12-23T10:38:00Z', LATER = '2026-12-24T00:00:00Z';
+let now = Date.parse('2026-12-23T12:00:00Z');
+const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const recs = (owner) => (n, fields) => ({ id: id(n), version: 1, owner, captured_at: AT, ...fields });
+const rec = recs('acme');
+const model = (n, release, licence, more = {}) => rec(n, { publisher: 'glint', release, weight_licence: licence, lifecycle: 'active', ...(licence ? {} : { missing: { weight_licence: 'not_applicable' } }), ...more });
+const route = (n, m, provider, path, effort) => rec(n, { model_id: id(m), provider, path, harness: 'claude', harness_version: '2.1.355', effort, tools: ['Bash'], context: 200000, region: 'eu' });
+const entitlement = (n, r, pool, kind, name, more = {}) => rec(n, { route_id: id(r), pool_id: id(pool), subscription: { kind, name }, source: 'subscriptions file', status: 'active', observed_at: AT, expires_at: LATER, ...more });
+let next = 1000;
+const observed = (m, effort, metric, value, unit, more = {}) => rec(next++, { model_id: id(m), route_id: null, source: { url: 'https://bench.example/agents?key=1', sha256: 'a'.repeat(64), licence: 'CC-BY-4.0' }, as_of: AT, harness: 'claude', effort,
+  metric, metric_version: '2.1', value, unit, currency: null, token_class: null, tier: null, ...more,
+  missing: { route_id: 'not_applicable', token_class: 'not_applicable', tier: 'not_applicable', ...(more.currency ? {} : { currency: 'not_applicable' }), ...(value === null ? { value: 'not_observed' } : {}), ...(effort === null ? { effort: 'not_applicable' } : {}) } });
+const scores = (m, effort, index, usd, seconds, more = {}) => [observed(m, effort, 'coding_index', index, 'points', more), observed(m, effort, 'cost_per_task', usd * 1e6, 'micro', { currency: 'USD', ...more }), observed(m, effort, 'time_per_task', seconds, 'seconds', more)];
+const local = (m, value, agents, weights, context = 12) => observed(m, null, 'local_total_speed', value, 'tokens_per_second',
+  { metric_version: 'local', run: { host: 'M5 Ultra', build: '4-bit', agents, context_per_agent: 16000, weights_gb: weights, context_gb: context } });
+const PRO = 1, OPEN = 2, FAR = 3, OLD = 4, PLAIN = 5;
+const LOCALS = { passes: 11, slow: 12, big: 13, untested: 14, unscored: 15, more: 16, few: 17, nocontext: 18 };
+const snapshot = {
+  v: 1, owner: 'acme',
+  models: [model(PRO, 'pro', null), model(OPEN, 'open', 'MIT'), model(FAR, 'far', null), model(OLD, 'old', null), model(PLAIN, 'plain', null, { lifecycle: 'preview' }),
+    ...Object.entries(LOCALS).map(([name, n]) => model(n, `local-${name}`, 'Apache-2.0'))],
+  aliases: [rec(31, { name: 'pro-latest', model_id: id(PRO), from: '2026-12-01T00:00:00Z', to: null, missing: { to: 'not_published' } })],
+  routes: [route(41, PRO, 'anthropic', 'glint/pro', 'high'), route(42, PRO, 'anthropic', 'glint/pro', 'medium'), route(43, PRO, 'anthropic', 'glint/pro', 'low'),
+    route(44, OPEN, 'opencode-go', 'opencode-go/glint/open', 'high'), route(45, PLAIN, 'opencode-go', 'opencode-go/glint/plain', 'high'), route(46, OLD, 'opencode-go', 'opencode-go/glint/old', 'high')],
+  pools: [rec(51, { provider: 'anthropic' }), rec(52, { provider: 'opencode-go' })],
+  entitlements: [entitlement(61, 41, 51, 'claude', 'default'), entitlement(62, 42, 51, 'claude', 'default'), entitlement(63, 43, 51, 'claude', 'default'),
+    entitlement(64, 44, 52, 'opencode-go', 'one'), entitlement(65, 45, 52, 'opencode-go', 'one', { status: 'held' }), entitlement(66, 46, 52, 'opencode-go', 'one')],
+  windows: [rec(71, { pool_id: id(51), window: 'weekly', model_ids: null, used: 40, limit: 100, unit: 'percent', resets_at: LATER, observed_at: AT, expires_at: LATER, missing: { model_ids: 'not_applicable' } })],
+  observations: [
+    ...scores(PRO, 'high', 60, 4, 1600), ...scores(PRO, 'medium', 50, 2, 400), ...scores(OPEN, 'high', 40, 1, 800), ...scores(FAR, 'high', 90, 1, 400),
+    ...scores(OLD, 'high', 99, 1, 100, { metric_version: '1.0', as_of: '2026-06-01T00:00:00Z' }),
+    ...Object.entries(LOCALS).filter(([k]) => k !== 'unscored').map(([, n]) => observed(n, 'max', 'coding_index', 30, 'points')),
+    local(LOCALS.passes, 160, 8, 59), local(LOCALS.slow, 159, 8, 59), local(LOCALS.big, 900, 8, 250), local(LOCALS.untested, null, 8, 147), local(LOCALS.unscored, 484, 8, 33),
+    local(LOCALS.more, 114, 64, 152), local(LOCALS.few, 400, 4, 186), local(LOCALS.nocontext, 484, 8, 100, null),
+  ],
+};
+const other = { v: 1, owner: 'employer', models: [recs('employer')(901, { publisher: 'secret', release: 'secret-model', weight_licence: 'MIT', lifecycle: 'active' })],
+  aliases: [], routes: [recs('employer')(902, { ...route(902, 901, 'openai', 'secret/path', 'high'), owner: 'employer' })], pools: [], entitlements: [], windows: [], observations: [] };
+
+// ---- the server
+const { makeServer } = await import('../desk/bin/desk-ui.mjs');
+const PORT = await freePort();
+const server = makeServer({ p: PORT, log: () => {}, events: { now: () => now }, panes: { ttl: 0 } });
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const signIn = async () => {
+  const ex = await callPort(PORT, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  return { Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+};
+const signed = await signIn();
+const get = (path, headers = signed) => callPort(PORT, 'GET', path, { headers });
+// Each read a second after the last, so only the burst below meets the rate limit.
+const read = async (path) => { now += 1001; const r = await get(path); return { status: r.status, ...JSON.parse(r.text) }; };
+const refused = async (path) => { const r = await read(path); return [r.status, r.error?.code]; };
+const names = (r) => r.items.map((i) => i.release);
+
+const empty = await read('/api/models');
+t('with no snapshot the catalogue is empty and says so', [empty.state, empty.rev, empty.stale, empty.items, empty.next], ['absent', null, true, [], null]);
+const { subs } = { subs: (await import('../desk/bin/logins.mjs')).readSubscriptions(join(CONFIG, 'subscriptions.md')) };
+t('the made-up snapshots are sound', [publish('acme', snapshot, { subs, now }), publish('employer', other, { subs, now })], [{ rev: 1, problems: [] }, { rev: 1, problems: [] }]);
+const unset = await read('/api/models');
+t('with two owners and none named, neither is read', [unset.state, unset.items], ['owner_unset', []]);
+writeFileSync(join(CONFIG, 'models-owner'), 'acme\n');
+
+// The ledger's sidecar, the router's policy and its log, for both owners' repos.
+const ledger = join(T, 'costs', 'usage.jsonl');
+writeFileSync(ledger, `${[1, 2, 3, 4].map((n) => JSON.stringify({ v: 1, id: `L${n}`, repo: 'acme__web', model: n < 3 ? 'glint/pro' : n === 3 ? 'open' : 'unheard-of', runner: n < 3 ? 'claude' : 'opencode-go', effort: n < 3 ? 'high' : null,
+  started_at: `2026-12-2${n - 1}T00:00:00Z`, usd: 7391.25 })).join('\n')}\n`);
+migrateLegacy('acme', { repos: ['acme__web'], now });
+const decision = (n, more = {}) => JSON.stringify({ v: 1, at: `2026-12-2${n}T09:00:00Z`, attempt: `a${n}`, ticket: `WEB-${n}`, session: 'session-secret', status: 'observed', decision: { decision_id: `d${n}`, policy_digest: 'p', fallback: 'claude/pro@claude-code:high',
+  control: { route: 'claude/pro@claude-code:high', reason: 'order' }, jev: { status: 'fallback', route: 'claude/pro@claude-code:high', reason: 'below_threshold' }, diverges: null }, ...more });
+for (const [repo, lines] of Object.entries({ acme__web: [decision(1), decision(2), decision(3, { dry_run: true })], employer__app: [decision(1, { attempt: 'secret-attempt' })] })) {
+  mkdirSync(dirname(auditFile(repo)), { recursive: true });
+  writeFileSync(auditFile(repo), `${lines.join('\n')}\n`);
+}
+const evidence = { verified_at: '2026-12-01T00:00:00Z', expires_at: '2026-12-20T00:00:00Z' };
+writeFileSync(join(USAGE, 'model-router.json'), JSON.stringify({ approval: { note: 'approval-secret' }, router: {
+  requirements: { harnesses: ['claude-code'], tools: ['bash'], context_tokens: 200000, data_handling: ['no-training'] },
+  candidates: [{ provider: 'claude', model: 'claude-opus-5-5', harness: 'claude-code', effort: 'high', tools: ['bash'], data_handling: 'no-training', evidence }], rules: [], threshold: 0.6 } }));
+const files = () => readdirSync(USAGE, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => [e.name, readFileSync(join(e.parentPath, e.name), 'utf8')]).sort();
+const before = files();
+
+// ---- the guards every other route has
+const EVERY = ['/api/models', `/api/models/${id(PRO)}`, `/api/compare?ids=${id(41)}`, '/api/decisions?of=routing', '/api/performance', '/api/policy'];
+t('each read needs a session', await Promise.all(EVERY.map(async (p) => (await get(p, {})).status)), EVERY.map(() => 401));
+t('and the app\'s Host and Origin', [(await get(EVERY[0], { ...signed, Host: 'evil.example' })).status, (await get(EVERY[0], { ...signed, Origin: 'http://evil.example' })).status], [403, 403]);
+t('and takes no write', (await callPort(PORT, 'POST', '/api/policy', { headers: { ...signed, Origin: ORIGIN }, body: '{}' })).status, 405);
+t('no read allows another site', (await get(EVERY[0])).headers['access-control-allow-origin'], undefined);
+
+// ---- AC1: pages
+const all = await read('/api/models');
+t('AC1 a page says its revision, when that was put in force and that it is fresh', [all.v, all.rev, all.asOf, all.stale, all.state, all.total], [1, 1, '2026-12-23T12:00:01.001Z', false, 'current', 13]);
+const paged = [];
+for (let cursor = null, n = 0; n < 9 && (n === 0 || cursor); n++) { const p = await read(`/api/models?limit=5${cursor ? `&cursor=${cursor}` : ''}`); paged.push(p.items.length); cursor = p.next; if (n === 0) t('AC1 and each page is the same list\'s next rows', names(p), names(all).slice(0, 5)); }
+t('AC1 the pages hold every row once', paged, [5, 5, 3]);
+const etag = (await get('/api/models')).headers.etag;
+t('AC1 an unchanged page is not sent twice', [typeof etag, (await get('/api/models', { ...signed, 'If-None-Match': etag })).status], ['string', 304]);
+t('the filters keep what they name', [names(await read('/api/models?provider=anthropic')), names(await read('/api/models?runnable=true')), names(await read('/api/models?lifecycle=preview')), (await read('/api/models?weights=closed')).total],
+  [['pro'], ['old', 'open', 'pro'], ['plain'], 4]);
+now += 3 * 24 * 3600e3;
+const aged = await read('/api/models');
+t('AC1 a revision two days old is stale, and what it entitled has expired', [aged.stale, aged.items.some((m) => m.runnable), aged.items.find((m) => m.release === 'pro').routes[0].held], [true, false, ['entitlement_expired', 'pool_unread']]);
+now -= 3 * 24 * 3600e3;
+
+// ---- AC4: ranks. pro is 60 for $4 in 1600 s at high and 50 for $2 in 400 s at medium; open is 40 for $1 in 800 s.
+const ranked = async (order, more = '&runnable=true') => { const r = await read(`/api/models?order=${order}${more}`); return r.items.filter((i) => i.rank).map((i) => [i.release, i.best_effort, i.efforts[0].score]); };
+t('AC4 balance', await ranked('balance'), [['pro', 'medium', 62.5], ['open', 'high', 37.5]]);
+t('AC4 quality', await ranked('quality'), [['pro', 'high', 80], ['open', 'high', 15]]);
+t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 55]]);
+t('AC4 speed', await ranked('speed'), [['pro', 'medium', 80], ['open', 'high', 40]]);
+const balance = await read('/api/models?order=balance');
+t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', currency: 'USD',
+  scores_read_at: AT, sources: ['bench.example'] });
+t('AC4 a model better than any that can be run scores no more than 100', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
+const pro = balance.items.find((i) => i.release === 'pro');
+t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 62.5, 50], ['high', true, 50, 60], ['low', false, null, null]]);
+const old = balance.items.find((i) => i.release === 'old');
+t('AC1 one measured on an older version has no rank and comes after every one that has', [old.rank, old.efforts[0].coding_index, balance.items.slice(0, 3).every((i) => i.rank), balance.items.slice(3).some((i) => i.rank)], [null, 99, true, false]);
+
+// ---- AC5: eight agents on 256 GB
+const eight = await read('/api/models?view=local');
+const verdicts = Object.fromEntries(eight.items.map((i) => [i.release, i.local.verdict]));
+t('AC5 one verdict each, for the open-weight models alone', verdicts, { 'local-passes': 'passes', 'local-unscored': 'fast_no_score', 'local-more': 'too_slow', 'local-slow': 'too_slow', open: 'not_tested', 'local-few': 'not_tested', 'local-nocontext': 'not_tested',
+  'local-untested': 'not_tested', 'local-big': 'too_big' });
+t('AC5 what it is judged on', eight.local, { agents: 8, memory_gb: 256, min_tokens_per_second: 20 });
+const figures = (name) => { const { local: l } = eight.items.find((i) => i.release === `local-${name}`); return [l.memory_gb, l.total_tokens_per_second, l.tokens_per_second_each, l.at_most, l.tested_agents]; };
+t('AC5 its memory, total and per-agent speed', figures('passes'), [71, 160, 20, false, 8]);
+t('AC5 a test with more agents gives the most each of eight could have, one with fewer nothing', [figures('more'), figures('few')], [[164, 114, 14.25, true, 64], [198, 400, null, false, 4]]);
+t('AC5 a speed nobody measured stays missing', figures('untested'), [159, null, null, false, null]);
+
+// ---- detail and compare
+const one = (await read(`/api/models/${id(PRO)}`)).items[0];
+t('a model\'s detail holds its routes, aliases, pools and evidence', [one.routes.map((r) => r.effort), one.aliases.map((a) => a.name), one.pools.map((p) => p.windows[0].used), one.observations.length], [['high', 'medium', 'low'], ['pro-latest'], [40], 6]);
+t('its evidence names the site it came from, and no address', [one.observations[0].source.site, JSON.stringify(one).includes('https://')], ['bench.example', false]);
+const two = await read(`/api/compare?ids=${id(44)},${id(42)},${id(43)}`);
+t('routes compare in the order asked for, one not measured saying so', [two.items.map((i) => [i.model.release, i.effort, i.figures.coding_index]), two.differs, two.unmeasured], [[['open', 'high', 40], ['pro', 'medium', 50], ['pro', 'low', null]], [], [id(43)]]);
+t('ones measured on two benchmark versions say they differ', (await read(`/api/compare?ids=${id(41)},${id(46)}`)).differs, ['version']);
+
+// ---- the router and what ran
+const routing = await read('/api/decisions?of=routing');
+t('routing decisions are the owner\'s repos\', newest first, and no dry run', routing.items.map((i) => [i.id, i.repo, i.ticket, i.control.route]), [['a2', 'acme__web', 'WEB-2', 'claude/pro@claude-code:high'], ['a1', 'acme__web', 'WEB-1', 'claude/pro@claude-code:high']]);
+t('they page too', [(await read(`/api/decisions?of=routing&limit=1&cursor=${(await read('/api/decisions?of=routing&limit=1')).next}`)).items.map((i) => i.id)], [['a1']]);
+const screen = await read('/api/decisions');
+t('the Decisions screen\'s own read is as it was', [Object.keys(screen), screen.items], [['status', 'since', 'checkin', 'items'], []]);
+const perf = await read('/api/performance');
+t('performance counts each route\'s starts, and one whose route is not known by its model', [perf.items.map((i) => [i.release, i.effort, i.starts, i.last_at]), perf.starts],
+  [[['pro', 'high', 2, '2026-12-21T00:00:00Z'], ['open', null, 1, '2026-12-22T00:00:00Z']], { total: 4, route_known: 2, model_known: 1, unknown: 1 }]);
+t('work accepted is missing, not zero', [perf.items[0].accepted, perf.items[0].missing.accepted], [null, 'not_observed']);
+const pol = await read('/api/policy');
+t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
+
+// ---- AC2: refusals
+for (const [what, path, want] of [
+  ['another owner', '/api/models?owner=employer', [404, 'not_found']], ['an owner nobody is', '/api/models?owner=nobody', [404, 'not_found']],
+  ['another owner\'s model', `/api/models/${id(901)}`, [404, 'not_found']], ['a model nobody has', `/api/models/${id(999)}`, [404, 'not_found']],
+  ['another owner\'s route', `/api/compare?ids=${id(41)},${id(902)}`, [404, 'not_found']],
+  ['a fifth route', `/api/compare?ids=${[41, 42, 43, 44, 45].map(id).join(',')}`, [400, 'filter']], ['a route twice', `/api/compare?ids=${id(41)},${id(41)}`, [400, 'filter']], ['no route', '/api/compare', [400, 'filter']],
+  ['a filter it does not take', '/api/models?path=/etc/passwd', [400, 'filter']], ['an order there is not', '/api/models?order=cheapest', [400, 'filter']], ['a filter given twice', '/api/models?runnable=true&runnable=false', [400, 'filter']],
+  ['a ranked local view', '/api/models?view=local&order=cost', [400, 'filter']], ['a limit past the most', '/api/models?limit=201', [400, 'limit']], ['no limit at all', '/api/models?limit=0', [400, 'limit']],
+  ['a cursor it never gave', '/api/models?cursor=xyz', [400, 'cursor']], ['decisions of something else', '/api/decisions?of=spend', [400, 'filter']],
+]) t(`AC2 ${what} is refused`, await refused(path), want);
+const bodies = await Promise.all([`/api/models/${id(901)}`, `/api/models/${id(999)}`, '/api/models?owner=employer', '/api/models?owner=nobody'].map(async (p) => (await get(p)).text));
+t('AC2 what another owner has is answered as what nobody has', new Set(bodies).size, 1);
+const cursor = (await read('/api/models?limit=5')).next;
+t('AC2 a cursor is refused on another list', await refused(`/api/models?limit=5&weights=open&cursor=${cursor}`), [409, 'cursor_stale']);
+
+// ---- AC3: a burst
+now += 5000;
+const burst = await Promise.all(Array.from({ length: 32 }, () => get('/api/policy')));
+t('AC3 the thirty-first read in a second is refused, with when to try again', [burst.filter((r) => r.status === 200).length, burst.filter((r) => r.status === 429).length, burst.find((r) => r.status === 429)?.headers['retry-after']], [30, 2, '1']);
+t('AC3 another session is not held by it', (await get('/api/policy', await signIn())).status, 200);
+t('AC3 a second later it is answered again, with the policy as it was', [(await read('/api/policy')).rev, files().find(([f]) => f === 'model-router.json')], [pol.rev, before.find(([f]) => f === 'model-router.json')]);
+
+// ---- nothing else reached a reader, a file or a model
+const every = (await Promise.all([...EVERY, '/api/models?order=cost', '/api/models?view=local'].map(async (p) => (await get(p)).text))).join('');
+t('no answer holds another owner\'s facts, a session, an approval, a dollar figure of the ledger or a path here', ['secret', '7391', HOME, T, 'a@x.io'].filter((s) => every.includes(s)), []);
+t('no read wrote a file or started a model', [files().length === before.length && JSON.stringify(files()) === JSON.stringify(before), existsSync(CALLS)], [true, false]);
+
+// ---- AC2, AC3: another revision, then one that cannot be trusted
+const second = structuredClone(snapshot);
+Object.assign(second.models[0], { lifecycle: 'deprecated', version: 2 });
+publish('acme', second, { subs, now });
+t('AC2 a cursor from the revision before is refused', await refused(`/api/models?limit=5&cursor=${cursor}`), [409, 'cursor_stale']);
+t('performance resolved against an older revision is stale', (await read('/api/performance')).stale, true);
+const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
+writeFileSync(join(modelsDir('acme'), current.file), '{}');
+const broken = await read('/api/models?runnable=true');
+t('a revision that cannot be trusted gives no model to run, not the one before it', [broken.status, broken.state, broken.rev, broken.stale, broken.items], [200, 'unreadable', null, true, []]);
+t('and no detail', await refused(`/api/models/${id(PRO)}`), [404, 'not_found']);
+
+server.close();
+console.log(fails ? `${fails} FAILED` : 'all desk-ui Models checks passed');
+process.exit(fails ? 1 : 0);

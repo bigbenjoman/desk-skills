@@ -1,0 +1,339 @@
+// The desk app's Models reads, for desk-ui.mjs: one owner's Models snapshot (models-store.mjs), the
+// shadow router's policy and its recorded decisions, a page at a time. Each only reads: none starts a
+// model, probes a login, reserves anything or changes a policy.
+//
+//   GET /api/models?order=&view=&provider=&weights=&runnable=&lifecycle=   the catalogue, a model an item
+//   GET /api/models/<model id>             one model: its routes, their entitlements, its pools and evidence
+//   GET /api/compare?ids=<route id>,…      up to MAX_COMPARE routes side by side, in the order asked for
+//   GET /api/decisions?of=routing          what the shadow router would have chosen, newest first
+//   GET /api/performance                   the recorded starts of each route
+//   GET /api/policy                        the shadow router's candidates, in its order, and its rules
+//
+// Each answers { v, rev, asOf, stale, state, items, next, total }, with more beside them where a read
+// says so. `rev` names what was read, `asOf` when that was put in force, `stale` whether it is over
+// STALE_MS old or cannot be trusted, and `next` the cursor of the next page (?cursor=, with the same
+// other parameters), null on the last. `limit` is 1 to MAX_LIMIT. A cursor holds the revision and a hash of
+// the order it was cut from: once either has moved it is refused, so no row is skipped or given twice.
+// Every read takes `owner`, which may only be the owner this computer reads for (sessionOwner): any
+// other is answered as an id nobody has is, so neither says the other exists.
+//
+// The figures ranked are three observations of one model at one effort: `coding_index` in `points`,
+// `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
+// ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
+// can run, from 0 to 100. Only one benchmark version and one currency are ranked, the newest observed; a model
+// with a figure missing, or measured on another version, has no score and comes last.
+//
+// A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
+// (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
+import { createHash } from 'node:crypto';
+import { readCrosswalk, readModels, sessionOwner } from './models-store.mjs';
+import { usageDir } from './usage-files.mjs';
+
+const V = 1;
+const LIMIT = 100, MAX_LIMIT = 200, MAX_COMPARE = 4;
+// Two days: the catalogue is read once a day, so one missed read is not yet old.
+const STALE_MS = 2 * 24 * 60 * 60 * 1000;
+// Each order's weights, of 100.
+const ORDERS = {
+  balance: { coding_index: 50, cost: 25, time: 25 },
+  quality: { coding_index: 80, cost: 10, time: 10 },
+  cost: { coding_index: 30, cost: 60, time: 10 },
+  speed: { coding_index: 30, cost: 10, time: 60 },
+};
+const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_task', 'micro'], time: ['time_per_task', 'seconds'] };
+const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
+const VERDICTS = ['passes', 'fast_no_score', 'too_slow', 'not_tested', 'too_big'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+const oneOf = (...list) => (v) => list.includes(v);
+const PAGED = { limit: (v) => /^[1-9]\d{0,2}$/.test(v) && Number(v) <= MAX_LIMIT, cursor: () => true };
+const PARAMS = {
+  models: { ...PAGED, order: oneOf(...Object.keys(ORDERS)), view: oneOf('local'), provider: (v) => NAME.test(v), weights: oneOf('open', 'closed'), runnable: oneOf('true', 'false'),
+    lifecycle: oneOf('preview', 'active', 'deprecated', 'retired') },
+  model: {},
+  compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id)); } },
+  decisions: { ...PAGED, of: oneOf('routing') },
+  performance: PAGED,
+  policy: PAGED,
+};
+
+class Refused extends Error { constructor(...refuse) { super(refuse[1]); this.refuse = refuse; } }
+const notFound = () => new Refused(404, 'not_found', 'No such record.');
+const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16);
+const byText = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : a < b ? -1 : 1);
+const largest = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : b - a);
+const oldest = (list) => list.filter(Boolean).reduce((a, b) => (a && Date.parse(a) <= Date.parse(b) ? a : b), null);
+const newest = (list) => list.filter(Boolean).reduce((a, b) => (a && Date.parse(a) >= Date.parse(b) ? a : b), null);
+const group = (list, key) => { const m = new Map(); for (const x of list) { const k = key(x); if (m.has(k)) m.get(k).push(x); else m.set(k, [x]); } return m; };
+
+// ---- the request ---------------------------------------------------------------------------------------
+// The read a path is, with a model's id from it, or null.
+function readOf(path) {
+  const id = /^\/api\/models\/([^/]+)$/.exec(path)?.[1];
+  if (id) return { read: 'model', id };
+  const read = path.slice('/api/'.length);
+  return read !== 'model' && Object.hasOwn(PARAMS, read) ? { read } : null;
+}
+// A read's parameters, each named once and valid, or refused.
+function paramsOf(read, query, owner) {
+  const given = [...new URLSearchParams(query)];
+  if (given.some(([k, v]) => k === 'owner' && v !== owner)) throw notFound();
+  const known = { ...PARAMS[read], owner: () => true };
+  for (const [k, v] of given) {
+    if (!Object.hasOwn(known, k)) throw new Refused(400, 'filter', `This read takes only ${Object.keys(known).join(', ')}.`);
+    if (given.filter(([x]) => x === k).length > 1 || !known[k](v)) throw new Refused(400, k === 'cursor' || k === 'limit' ? k : 'filter', `${k} is not one this read takes.`);
+  }
+  return Object.fromEntries(given);
+}
+function cursorOf(text) {
+  try {
+    const c = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    if (/^[A-Za-z0-9_-]{1,200}$/.test(text) && Array.isArray(c) && c.length === 3 && typeof c[0] === 'string' && typeof c[1] === 'string' && Number.isSafeInteger(c[2]) && c[2] > 0) return c;
+  } catch { /* refused below */ }
+  throw new Refused(400, 'cursor', 'cursor is not one this read gave.');
+}
+
+// One page of `items`, which are in their order, read from `from` ({ rev, asOf, state, stale? }).
+function page(read, params, items, from, now, more = {}) {
+  const { cursor, limit, owner, ...asked } = params;
+  const sig = hash([read, Object.entries(asked).sort(([a], [b]) => byText(a, b)), items.map((i) => i.id)]);
+  let at = 0;
+  if (cursor !== undefined) {
+    const [rev, was, start] = cursorOf(cursor);
+    if (rev !== String(from.rev) || was !== sig) throw new Refused(409, 'cursor_stale', 'The list has changed since this cursor was given. Read it again from the start.');
+    if (start >= items.length) throw new Refused(400, 'cursor', 'cursor is not one this read gave.');
+    at = start;
+  }
+  const end = at + Number(limit ?? LIMIT);
+  return { v: V, rev: from.rev, asOf: from.asOf, stale: from.stale ?? !(Date.parse(from.asOf) > now - STALE_MS), state: from.state,
+    items: items.slice(at, end), next: end < items.length ? Buffer.from(JSON.stringify([String(from.rev), sig, end])).toString('base64url') : null, total: items.length, ...more };
+}
+
+// ---- the figures ---------------------------------------------------------------------------------------
+const site = (url) => { try { return new URL(url).hostname || null; } catch { return null; } };
+const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence });
+const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
+
+// What was measured of each model at each effort, by model id: a row for each harness, benchmark version and
+// route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
+function measured(observations) {
+  const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
+  const usable = observations.map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
+  const rows = [...group(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id])).entries()].map(([key, xs]) => {
+    const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
+    const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
+    const used = [index, cost, time].filter(Boolean);
+    return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version,
+      coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, time_s: time?.value ?? null,
+      as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
+  });
+  return group(rows, (r) => r.model_id);
+}
+// The benchmark version and currency ranked: the newest observed, of all the rows.
+function basisOf(rows) {
+  const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => byText(b.dates[date], a.dates[date]) || byText(b.version, a.version) || byText(a.currency, b.currency))[0];
+  const version = last(rows, 'index')?.version ?? null;
+  return { version, currency: last(rows.filter((r) => r.version === version), 'cost')?.currency ?? null };
+}
+// A cost or time of zero has no place on a log scale, so it ranks as missing.
+const rankable = (r, basis) => r.version === basis.version && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
+
+// score(row) in `order`, from 0 to 100, over the rows of the models that can be run; null where it cannot be told.
+function scorer(order, rows, basis) {
+  const span = (f) => rows.reduce(([lo, hi], r) => [Math.min(lo, f(r)), Math.max(hi, f(r))], [Infinity, -Infinity]);
+  const figures = { coding_index: (r) => r.coding_index, cost: (r) => -Math.log(r.cost_micro), time: (r) => -Math.log(r.time_s) };
+  const spans = Object.fromEntries(Object.entries(figures).map(([k, f]) => [k, span(f)]));
+  const part = (k, r) => { const [lo, hi] = spans[k]; return hi > lo ? (figures[k](r) - lo) / (hi - lo) : 1; };
+  return (r) => (!rows.length || !rankable(r, basis) ? null
+    : Math.max(0, Math.min(100, Object.entries(ORDERS[order]).reduce((n, [k, w]) => n + w * part(k, r), 0))));
+}
+
+// ---- the catalogue -------------------------------------------------------------------------------------
+// Whether a route is on a subscription that covers it, whatever is left of its allowance now.
+const covered = (r) => r.entitlements.some((e) => e.held.every((why) => why === 'pool_unread'));
+const weightsOf = (m) => (m.weight_licence !== null ? 'open' : m.missing?.weight_licence === 'not_applicable' ? 'closed' : 'unknown');
+const effortAt = (e) => { const i = EFFORTS.indexOf(e); return i < 0 ? (e == null ? EFFORTS.length + 1 : EFFORTS.length) : i; };
+const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || byText(a.effort, b.effort);
+const routeLine = (r) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, covered: covered(r), held: r.held });
+const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: weightsOf(m), weight_licence: m.weight_licence,
+  runnable: routes.some(covered) });
+const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, time_s: r.time_s,
+  as_of: r.as_of, read_at: r.read_at, source: r.source });
+const UNMEASURED = { measured: false, harness: null, version: null, coding_index: null, cost_micro: null, currency: null, time_s: null, as_of: null, read_at: null, source: null };
+
+// One row for each effort a model was measured at, the one on the ranked version first and then the fullest,
+// and one for each effort only its routes have, which reads as not measured.
+function effortsOf(rows, routes, basis) {
+  const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
+  const best = [...group(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => (b.version === basis.version) - (a.version === basis.version)
+    || rankable(b, basis) - rankable(a, basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
+  const have = new Set(best.map((r) => r.effort));
+  const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
+  return { best, none: none.map((effort) => ({ effort, ...UNMEASURED })) };
+}
+
+// ---- eight agents on one Mac ---------------------------------------------------------------------------
+// One local run's verdict. A test with more agents than asked for gives the most each of the fewer could
+// have, which can show it too slow and never that it passes; one with fewer shows nothing.
+function verdictOf(o, scored) {
+  const { agents, weights_gb, context_gb } = o.run;
+  const memory = weights_gb == null ? null : weights_gb + (context_gb ?? 0);
+  const total = o.value;
+  const each = total != null && agents >= LOCAL.agents ? total / LOCAL.agents : null;
+  const fast = each != null && agents === LOCAL.agents && each >= LOCAL.min_tokens_per_second;
+  const verdict = memory > LOCAL.memory_gb ? 'too_big'
+    : each != null && each < LOCAL.min_tokens_per_second ? 'too_slow'
+      : !fast || weights_gb == null ? 'not_tested'
+        : !scored ? 'fast_no_score' : context_gb == null ? 'not_tested' : 'passes';
+  return { verdict, memory_gb: memory, weights_gb, context_gb, total_tokens_per_second: total, tokens_per_second_each: each, at_most: each != null && agents > LOCAL.agents,
+    tested_agents: total == null ? null : agents, context_per_agent: o.run.context_per_agent, build: o.run.build, host: o.run.host, as_of: o.as_of, source: sourceOf(o) };
+}
+const NO_RUN = { verdict: 'not_tested', memory_gb: null, weights_gb: null, context_gb: null, total_tokens_per_second: null, tokens_per_second_each: null, at_most: false, tested_agents: null,
+  context_per_agent: null, build: null, host: null, as_of: null, source: null };
+// The most a model's runs show it can do, one of them.
+const localOf = (runs, scored) => runs.map((o) => ({ o, l: verdictOf(o, scored) }))
+  .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
+
+// Every model of snapshot `s` the filters keep, in the order asked for.  -> { items, more }
+function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
+  if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
+  const routesOf = group(s.routes, (r) => r.model_id), rowsOf = measured(s.observations);
+  const basis = basisOf([...rowsOf.values()].flat());
+  const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
+  const kept = all.filter(({ m, routes, line }) => (!provider || routes.some((r) => r.provider === provider)) && (!weights || line.weights === weights)
+    && (!runnable || String(line.runnable) === runnable) && (!lifecycle || m.lifecycle === lifecycle));
+  const byName = (a, b) => byText(a.publisher, b.publisher) || byText(a.release, b.release) || byText(a.id, b.id);
+
+  if (view) {
+    const runs = group(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run), (o) => o.model_id);
+    const items = kept.filter((x) => x.line.weights === 'open').map(({ m, rows, line }) => {
+      const index = rows.filter((r) => r.version === basis.version).map((r) => r.coding_index).sort(largest)[0] ?? null;
+      return { ...line, coding_index: index, local: localOf(runs.get(m.id) ?? [], index != null) };
+    });
+    items.sort((a, b) => VERDICTS.indexOf(a.local.verdict) - VERDICTS.indexOf(b.local.verdict) || largest(a.coding_index, b.coding_index) || byName(a, b));
+    return { items, more: { local: LOCAL } };
+  }
+
+  const scale = all.filter((x) => x.line.runnable).flatMap((x) => effortsOf(x.rows, x.routes, basis).best).filter((r) => rankable(r, basis));
+  const score = order ? scorer(order, scale, basis) : () => null;
+  const items = kept.map(({ routes, rows, line }) => {
+    const { best, none } = effortsOf(rows, routes, basis);
+    const scored = best.map((r) => ({ exact: score(r), r })).sort((a, b) => largest(a.exact, b.exact) || byEffort(a.r, b.r));
+    const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: exact == null ? null : Math.round(exact * 10) / 10 } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null } : {}) }))];
+    return { exact: scored[0]?.exact ?? null, item: { ...line, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map(routeLine) } };
+  });
+  items.sort((a, b) => (order ? largest(a.exact, b.exact) || largest(a.item.efforts[0]?.coding_index, b.item.efforts[0]?.coding_index) : 0) || byName(a.item, b.item));
+  const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
+  return {
+    items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
+    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over: 'runnable', version: basis.version, currency: basis.currency,
+      scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) } } : {},
+  };
+}
+
+// ---- one model, and routes side by side ----------------------------------------------------------------
+const evidenceOf = (o) => ({ id: o.id, route_id: o.route_id, metric: o.metric, version: o.metric_version, value: o.value, unit: o.unit, currency: o.currency, token_class: o.token_class, tier: o.tier,
+  harness: o.harness, effort: o.effort, as_of: o.as_of, read_at: o.captured_at, source: { ...sourceOf(o), sha256: o.source.sha256 }, ...(o.run ? { run: o.run } : {}), missing: o.missing ?? {} });
+const entitlementOf = (e) => ({ id: e.id, pool_id: e.pool_id, kind: e.subscription.kind, plan: e.plan, status: e.status, observed_at: e.observed_at, expires_at: e.expires_at, held: e.held });
+const poolOf = (p) => ({ id: p.id, provider: p.provider, routes: p.routes, windows: p.windows.map((w) => ({ window: w.window, model_ids: w.model_ids, used: w.used, limit: w.limit, unit: w.unit,
+  resets_at: w.resets_at, observed_at: w.observed_at, stale: w.stale, missing: w.missing ?? {} })) });
+const routeFull = (r) => ({ ...routeLine(r), harness_version: r.harness_version, tools: r.tools, context: r.context, region: r.region, missing: r.missing ?? {}, entitlements: r.entitlements.map(entitlementOf) });
+
+function oneModel(s, id) {
+  const m = s.models.find((x) => x.id === id);
+  if (!m) throw notFound();
+  const routes = s.routes.filter((r) => r.model_id === id), mine = new Set(routes.map((r) => r.id));
+  return { ...modelLine(m, routes), missing: m.missing ?? {}, aliases: s.aliases.filter((a) => a.model_id === id).map((a) => ({ name: a.name, from: a.from, to: a.to })),
+    routes: routes.map(routeFull), pools: s.pools.filter((p) => p.routes.some((r) => mine.has(r))).map(poolOf), observations: s.observations.filter((o) => o.model_id === id).sort(newer).map(evidenceOf) };
+}
+
+// Routes side by side, each with what was measured on it, else of its model at its effort. `differs` names what
+// keeps their figures from being compared, and then nothing ranks them.
+function compared(s, ids) {
+  const byModel = measured(s.observations), basis = basisOf([...byModel.values()].flat());
+  const items = ids.map((id) => {
+    const r = s.routes.find((x) => x.id === id);
+    if (!r) throw notFound();
+    const rows = (byModel.get(r.model_id) ?? []).filter((x) => x.effort === r.effort);
+    const own = rows.filter((x) => x.route_id === id);
+    const got = effortsOf(own.length ? own : rows.filter((x) => x.route_id === null), [], basis).best[0];
+    return { ...routeFull(r), model: { id: r.model.id, publisher: r.model.publisher, release: r.model.release, weights: weightsOf(r.model) }, figures: got ? figuresOf(got) : { effort: r.effort, ...UNMEASURED } };
+  });
+  const values = (f) => new Set(items.filter((i) => i.figures.measured).map((i) => f(i.figures)).filter((v) => v !== undefined)).size;
+  const differs = [...(values((x) => x.version) > 1 ? ['version'] : []), ...(values((x) => x.currency ?? undefined) > 1 ? ['currency'] : [])];
+  return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id) } };
+}
+
+// ---- the router and what ran ---------------------------------------------------------------------------
+// The repos an owner's sidecar names, so another owner's repo is never read.
+const reposOf = (cw) => (cw.body?.repos ?? []).filter((r) => SLUG.test(r));
+
+async function decisions(cw, usage) {
+  const { auditLines } = await import('./model-router-observe.mjs');
+  const by = new Map(); // a start is observed once; a line written later is the one that stands
+  for (const repo of reposOf(cw)) for (const l of auditLines(repo, usage)) if (!l.dry_run && Number.isFinite(Date.parse(l.at))) by.set(`${repo} ${l.attempt}`, { repo, l });
+  const pick = (a) => (a ? { status: a.status ?? null, route: a.route ?? null, reason: a.reason ?? null, rule: a.rule ?? null } : null);
+  const items = [...by.values()].map(({ repo, l }) => ({ id: l.attempt, at: l.at, repo, ticket: l.ticket ?? null, status: l.status ?? null, skip: l.skip ?? null, decision_id: l.decision?.decision_id ?? null,
+    policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null }));
+  items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byText(a.id, b.id));
+  return { items, from: { rev: hash(items.map((i) => [i.id, i.at])), asOf: items[0]?.at ?? null, state: items.length ? 'current' : 'absent', stale: false } };
+}
+
+// The starts the usage ledger's sidecar identified, counted by route, else by model. Nothing yet joins a start to
+// the work accepted from it, so both of those are missing rather than zero.
+function performance(s, cw) {
+  const applied = cw.state === 'applied';
+  const routes = new Map(s.routes.map((r) => [r.id, r])), models = new Map(s.models.map((m) => [m.id, m]));
+  const known = applied ? cw.body.entries.filter((e) => e.model_id) : [];
+  const items = [...group(known, (e) => e.route_id ?? e.model_id)].map(([id, es]) => {
+    const { model_id, route_id } = es[0], r = routes.get(route_id);
+    return { id, model_id, route_id, release: models.get(model_id)?.release ?? null, provider: r?.provider ?? null, path: r?.path ?? null, effort: r?.effort ?? null, harness: r?.harness ?? null,
+      starts: es.reduce((n, e) => n + e.lines, 0), last_at: newest(es.map((e) => e.legacy.at)), accepted: null, retries: null, missing: { accepted: 'not_observed', retries: 'not_observed' } };
+  });
+  items.sort((a, b) => b.starts - a.starts || byText(a.id, b.id));
+  const counts = applied ? cw.body.counts : null;
+  return { items, more: { starts: counts ? { total: counts.lines, route_known: counts.resolved, model_known: counts.model_only, unknown: counts.unresolved } : null },
+    from: { rev: applied ? cw.pin.n : null, asOf: applied ? cw.pin.at : null, state: cw.state, ...(applied && cw.body.rev === s.rev ? {} : { stale: true }) } };
+}
+
+async function policy(now) {
+  const { loadPolicy } = await import('./model-router.mjs');
+  const { policy: p, digest, invalid } = loadPolicy(usageDir());
+  const items = (p?.candidates ?? []).map((c) => ({ id: c.route, provider: c.provider, model: c.model, harness: c.harness, effort: c.effort, tools: c.tools, data_handling: c.data_handling,
+    evidence: c.evidence ? { verified_at: c.evidence.verified_at, expires_at: c.evidence.expires_at, expired: Date.parse(c.evidence.expires_at) <= now } : null }));
+  return { items, more: { mode: 'shadow', requirements: p?.requirements ?? null, rules: p?.rules ?? [], threshold: p?.threshold ?? null, prohibited: ['fable'] },
+    from: { rev: digest ?? null, asOf: new Date(now).toISOString(), state: p ? 'current' : invalid === 'policy_absent' ? 'absent' : 'unreadable', stale: !p } };
+}
+
+// ---- the read ------------------------------------------------------------------------------------------
+// Answers GET `path`?`query` at `now`.  -> { body } | { refuse: [status, code, message] }
+export async function modelsRead(path, query, now = Date.now()) {
+  try {
+    const { owner, state } = sessionOwner();
+    const { read, id } = readOf(path) ?? {};
+    if (!read) throw notFound();
+    const params = paramsOf(read, query, owner);
+    if (read === 'policy') { const p = await policy(now); return { body: page(read, params, p.items, p.from, now, p.more) }; }
+    const none = { state, rev: null, at: null, models: [], aliases: [], routes: [], pools: [], observations: [] };
+    const s = owner ? readModels(owner, { now }) : none;
+    if (s.why) console.error(`desk-ui: models: ${s.why}`);
+    const from = { rev: s.state === 'current' ? s.rev : null, asOf: s.at, state: s.state, ...(s.state === 'current' ? {} : { stale: true }) };
+    if (read === 'models') { const c = catalogue(s, params); return { body: page(read, params, c.items, from, now, c.more) }; }
+    if (read === 'model') return { body: page(read, params, [oneModel(s, id)], from, now) };
+    if (read === 'compare') {
+      if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes.`);
+      const c = compared(s, params.ids.split(','));
+      return { body: page(read, params, c.items, from, now, c.more) };
+    }
+    const cw = owner ? readCrosswalk(owner) : { state };
+    if (cw.why) console.error(`desk-ui: models: ${cw.why}`);
+    const got = read === 'decisions' ? await decisions(cw, usageDir()) : performance(s, cw);
+    return { body: page(read, params, got.items, got.from, now, got.more) };
+  } catch (e) {
+    if (e instanceof Refused) return { refuse: e.refuse };
+    throw e;
+  }
+}

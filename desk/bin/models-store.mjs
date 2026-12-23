@@ -29,8 +29,8 @@
 //                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
 //                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cacheScenarios, isUtcTime as time } from './costs.mjs';
 import * as E from './desk-env.mjs';
@@ -60,7 +60,11 @@ const oneOf = (...list) => (v) => list.includes(v);
 const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.length;
 const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
 const source = (v) => isObject(v) && Object.keys(v).length === 3 && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence);
+// What a local run was measured under. A figure its source does not give is null.
+const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
+const localRun = (v) => isObject(v) && Object.keys(v).length === Object.keys(RUN).length && Object.entries(RUN).every(([k, ok]) => v[k] === null || ok(v[k]));
 const must = (ok) => ({ ok });
+const optional = (ok) => ({ ok, optional: true });
 const may = (ok) => ({ ok, nullable: true });
 const ref = (table) => ({ ok: uuid, table });
 const mayRef = (table) => ({ ok: uuid, table, nullable: true });
@@ -73,6 +77,7 @@ const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) &&
 // A window is its pool's, not an entitlement's, so an allowance several routes draw on has one reading; its
 // `model_ids` are the models it limits, null where it limits the whole pool. An observation with a
 // `currency` is a price: a whole number of millionths of that currency, its unit `micro` or `micro_per_…`.
+// One of a local run may hold a `run`, what it ran under (RUN), its `context_gb` the context of every agent.
 const TABLES = {
   models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf('preview', 'active', 'deprecated', 'retired')) } },
   aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
@@ -85,7 +90,7 @@ const TABLES = {
     pool_id: ref('pools'), window: must(text), model_ids: mayRefs('models'), used: may(amount), limit: may(amount), unit: must(text), resets_at: may(time), observed_at: must(time), expires_at: may(time) } },
   observations: { key: ['id'], fields: {
     model_id: ref('models'), route_id: mayRef('routes'), source: must(source), as_of: must(time), harness: may(text), effort: may(text), metric: must(text), metric_version: may(text),
-    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text) } },
+    value: may(amount), unit: must(text), currency: may(text), token_class: may(text), tier: may(text), run: optional(localRun) } },
 };
 const keyPart = (r, k) => (k === 'tools' && Array.isArray(r[k]) ? [...r[k]].sort() : k === 'subscription' ? [r[k]?.kind, r[k]?.name] : r[k] ?? null);
 const keyOf = (table, r) => JSON.stringify(TABLES[table].key.map((k) => keyPart(r, k)));
@@ -122,7 +127,8 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
       if (r.missing !== undefined && !isObject(r.missing)) say('invalid_field', name, r, 'missing');
       for (const f of Object.keys(r)) if (f !== 'missing' && !Object.hasOwn(fields, f)) say('unknown_field', name, r, f);
       for (const f of Object.keys(missing)) if (!fields[f]?.nullable || r[f] !== null) say('missing_reason', name, r, `${f} has a reason for a value that is not missing`);
-      for (const [f, { ok, nullable, table }] of Object.entries(fields)) {
+      for (const [f, { ok, nullable, optional: absent, table }] of Object.entries(fields)) {
+        if (absent && r[f] === undefined) continue;
         if (r[f] === null && nullable) { if (!MISSING.includes(missing[f])) say('missing_reason', name, r, `${f} is null with no known reason`); }
         else if (!ok(r[f])) say('invalid_field', name, r, f);
         else if (table && [r[f]].flat().some((x) => !at[table].has(x))) say('orphan_reference', name, r, `${f} names no record in ${table}`);
@@ -243,6 +249,28 @@ function revisionNow(dir, owner) {
   return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
 }
 
+// The owner this computer's reads are for: the one named on the only line of <config root>/models-owner,
+// else the one owner with a revision here. `owner_unset` where that file names none, or where two have one.
+//   -> { owner, state: 'named' | 'only' | 'absent' | 'owner_unset' }, owner null for the last two
+export function sessionOwner({ usage } = {}) {
+  const unset = { owner: null, state: 'owner_unset' };
+  try {
+    const named = readFileSync(join(E.deskConfigRoot(), 'models-owner'), 'utf8').trim();
+    return OWNER.test(named) ? { owner: named, state: 'named' } : unset;
+  } catch (e) { if (e.code !== 'ENOENT') return unset; }
+  let owners = [];
+  const root = dirname(modelsDir('any', usage));
+  try { owners = readdirSync(root).filter((o) => OWNER.test(o) && existsSync(join(root, o, REVISIONS.pointer))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
+  return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
+}
+// The number of `owner`'s revision in force, from its pointer alone, or null: enough to say it changed.
+export function revisionOf(owner, { usage } = {}) {
+  try {
+    const pin = JSON.parse(readFileSync(join(checkedDir(owner, usage), REVISIONS.pointer), 'utf8'));
+    return pin?.owner === owner && Number.isSafeInteger(pin.rev) ? pin.rev : null;
+  } catch { return null; }
+}
+
 // What keeps `snapshot` from being `owner`'s next revision: its own problems, else those it has beside the
 // subscriptions file and the revision in force (`was`, null when its own were found first). Writes nothing.
 //   -> { was, problems }
@@ -305,10 +333,12 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
     return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
+  const models = new Map(s.models.map((m) => [m.id, m])), entitled = new Map(s.routes.map((r) => [r.id, []]));
+  for (const e of entitlements) entitled.get(e.route_id).push(e);
   const routes = s.routes.map((r) => {
-    const mine = entitlements.filter((e) => e.route_id === r.id);
+    const mine = entitled.get(r.id);
     const held = !mine.length ? ['no_entitlement'] : mine.some((e) => !e.held.length) ? [] : [...new Set(mine.flatMap((e) => e.held))];
-    return { ...r, model: s.models.find((m) => m.id === r.model_id), entitlements: mine, held };
+    return { ...r, model: models.get(r.model_id), entitlements: mine, held };
   });
   const pools = s.pools.map((p) => {
     const mine = entitlements.filter((e) => e.pool_id === p.id);
