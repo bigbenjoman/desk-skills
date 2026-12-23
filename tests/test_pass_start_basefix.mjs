@@ -310,6 +310,21 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
 }
+// (d) A try on an OpenCode Go subscription refused at that subscription's limit: it waits while new work
+// has no Claude login, and ends, spending none, once new work starts on one. No Claude login is probed or
+// noted at a limit either way.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: '/keys/plus.key', model: 'stub', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: 'stub', go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  const held = [];
+  ctx.heldBy = (key, why) => held.push([key, why]);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t(`a Go try refused, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}`, j([rec.ended.map((e) => [/on #1 Go Plus \(.*weekly limit.*\), which new work has moved off/.test(e[0]), e[2]]), held.length, rec.waits.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
+  t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
+}
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.
 {

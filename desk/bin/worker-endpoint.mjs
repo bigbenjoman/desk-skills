@@ -32,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { checkGoKey, goReading, goStartWhy, goSubscriptions, readGoCheck, subscriptionLimit } from './go-usage.mjs';
+import { checkGoKey, goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -62,10 +62,10 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
 // Why a worker may not start on Go subscription `sub` with `limit` now: its key refused or missing, or a
-// window of its own at its limit. OpenCode's figures decide, from the caller's `check` or, with none
-// given, one made now; the ledger decides only where that check carries no usage, as at the pass's start
-// gate (go-usage.mjs goStartGate).
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = readGoCheck(sub.dir) } = {}) {
+// window of its own at its limit. OpenCode's figures decide, from the caller's `check` (go-usage.mjs
+// checkGoKey); the ledger decides only where that check carries no usage, as at the pass's start gate
+// (goStartGate).
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
   const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
   return why ? `${subTitle(sub)} is ${why}` : null;
 }
@@ -90,7 +90,7 @@ const goRowWhy =(model, config = null) => (armVendor({ model }) === GO ? goModel
 // Why a worker may not start on the model now, or null: the repo's opencode-go row, its key file, then
 // its bench row and allowance. On a Go subscription's `keyFile`: that key file, then the model's bench
 // result and the subscription's own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = undefined } = {}) {
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = null } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
   const row = goRowWhy(model, config);
   if (row) return row;

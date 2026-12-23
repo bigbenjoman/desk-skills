@@ -205,7 +205,6 @@ writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`
 t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2, check: full }) ?? ''), true);
 t('a stale ledger cannot override the live usage reading', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
 t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, check: async () => full, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
-t('DS-1855 with no check given, one is made, and the ledger decides where it carries no usage', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2, check: undefined }) ?? ''), true);
 const roomCheck = { state: 'accepted', usage: { seven_day: { used: 40, limited: false } } };
 t('DS-1855 resumes use OpenCode room over a full ledger', await endpointResumeWhy(EP, { ...onSub, keyFile: keyFile2 }, async () => roomCheck), null);
 const fullCheck = { state: 'accepted', usage: { seven_day: { used: 100, limited: true, resetsAt: 2e9 } } };

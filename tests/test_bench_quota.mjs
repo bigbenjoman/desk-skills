@@ -419,7 +419,7 @@ Q.record({ id: "overcount", account: "opencode-go:" + subA.model, keyFile: subA.
   at: new Date(now).toISOString(), ended: new Date(now).toISOString(), allowance: 200 }, disagreementLedger);
 const gateOpts = { subs: [subA], ledger: disagreementLedger, rows: [], now };
 const openGate = await G.goStartGate(subA, { ...gateOpts, check: async () => withUsage });
-t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: null }) != null, true);
+t("DS-1855 AC1 the ledger alone refuses Go", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now }) != null, true);
 t("DS-1855 AC1 the gate accepts OpenCode figures", openGate.why, null);
 t("DS-1855 AC1 its retained check lets the start through", subscriptionFullWhy(subA, 15, { ledger: disagreementLedger, now, check: openGate.check }), null);
 const { walkChain } = await import("../desk/bin/pass/limit-chain.mjs");

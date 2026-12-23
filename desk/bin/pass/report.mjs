@@ -605,8 +605,9 @@ export function heldText(hold) {
 //   unspawned     the eligible keys still triaged as the pass ends
 //   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
 //   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
-//   login         { why, keys }: why the repo had no login to start a new session on (pass.mjs
-//                 noLoginWhy), and the keys the spawn loop stopped at its login step; or null
+//   login         { why, keys, stopped }: why the repo had no login to start a new session on (pass.mjs
+//                 noLoginWhy), the keys it stopped, and whether a start refused at the limit ended the
+//                 spawn loop, so the tickets after it were never reached; or null
 //   priority      { key: the higher key } the spawn loop held behind a higher priority
 //   archive       keys waiting for the person to archive their cloud PR's session
 //   lockQueue     keys the test-lock queue held
@@ -627,9 +628,9 @@ export function whyIdle(s) {
   if (s.spawned || !s.unspawned?.length) return null;
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
-  const limitMet = s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : null;
-  const whole = (limitMet && s.login?.why ? `${limitMet}: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? limitMet ?? (s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+  // A vendor's own refusal comes before Claude's hold, in the words promise-holds.mjs reads as a usage limit.
+  const whole = (s.login?.why && (s.usage || s.login.stopped) ? `the usage limit was met this pass: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+    ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
     const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;

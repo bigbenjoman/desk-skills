@@ -40,7 +40,6 @@ import {
   workerResumePath,
 } from '../handoff.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
-import { limitName } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import {
   decideSlots,
@@ -50,7 +49,6 @@ import {
   sameLogin,
   tryNo,
   tryWhat,
-  untilText,
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
@@ -295,24 +293,19 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
-  // Refused at the usage limit on the login a new base try starts on: the try stays running, paused,
-  // and the batch holds, as a ticket's does (preflightHitLimit).
+  // Refused at the usage limit. A Claude try, on the login a new base try starts on (one on any other
+  // ended above), stays running, paused, and the batch holds, as a ticket's does (preflightHitLimit). A
+  // Go try waits for its own subscription, while new work has no Claude login to start on (REPO_LOGIN null).
   //
-  // Refused on a login new work no longer starts on (only a Go try gets here: a Claude one on such a
-  // login ended above): the limit it was paused at lifted, but the login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
-  // nothing in its log records the new one. Waiting would read the old limit as lifted on every pass and
-  // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
-  // reset. The try ends now instead, spending none (usage_moved), as the base sync ends one paused on
-  // such a login (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
-  // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
-  // base sync's moved-off branch requires a repo login too.
+  // Where new work starts on a Claude login instead, waiting would hold the base worktree, and every
+  // spawn the base sync holds, until the Go subscription's next reset. The try ends now, spending none
+  // (usage_moved), as the base sync ends one paused on a login new work has moved off
+  // (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
   if (pre.limit) {
-    if (go) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }
-    if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
-    ctx.logPreflight(key, pre.cost);
-    const limit = ctx.probeOnce(login)?.limit ?? null;
-    if (limit) ctx.noteLimit(login, limit);
-    endUnspent(`${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`);
+    if (!go) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
+    if (!ctx.REPO_LOGIN) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }
+    logPreflight(key, pre.cost);
+    endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);
     return undefined;
   }
   if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }

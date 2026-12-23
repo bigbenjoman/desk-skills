@@ -541,6 +541,11 @@ const vsnap = (tickets, fields = {}) => {
   t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base, hold: claudeHold,
     usage: true, login: { why: "Go preflight refused at its usage limit", keys: ["A"] } }).line,
     "why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: Go preflight refused at its usage limit");
+  const goRefused = { why: 'new work waits for #4 Go, whose preflight was refused at its usage limit', keys: ['A'] };
+  t('DS-1855 AC3 a start Go refused with no Claude limit met names Go for every ticket the loop left', j(whyIdle({ ...base, login: { ...goRefused, stopped: true } })),
+    j({ line: `why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: ${goRefused.why}`, unexplained: [] }));
+  t('DS-1855 AC3 and names it over Claude\'s hold', whyIdle({ ...base, hold: claudeHold, login: { ...goRefused, stopped: true } }).line.endsWith(goRefused.why), true);
+  t('DS-1855 a login that refused only some tickets leaves the others their own reasons', whyIdle({ ...base, login: { why: goRefused.why, keys: ['F'], stopped: false } }).line.includes(`F: no login could start a new session: ${goRefused.why}`), true);
   const w = whyIdle(base);
   t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
     'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
