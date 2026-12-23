@@ -1532,10 +1532,11 @@ t('DS-215 AC13 every text colour drawn is 4.5:1 or more on the window, the selec
   `${sel215 != null} ${drawn215.has('38;5;247')} ${textCodes(drawn215).filter((c) => { const f = textFg(c); return !f || [window217, sel215, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands215.join()} ${bands215.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
   'true true |1;7;38;5;210 true');
 // The theme is read when desk-q-model.mjs loads, so a ?light or ?truecolor copy of desk-q.mjs loads its
-// own copy of the model under the same query.
+// own copy of the model under the same query, and that copy its own usage lines, which draw with it.
+const THEMED = ['./desk-q-model.mjs', './desk-q-home-usage.mjs'];
 registerHooks({ resolve(s, c, next) {
   const r = next(s, c), parent = c.parentURL && new URL(c.parentURL);
-  return parent?.search && s === './desk-q-model.mjs' && parent.pathname.endsWith('/desk-q.mjs') ? { ...r, url: `${r.url}${parent.search}` } : r;
+  return parent?.search && THEMED.includes(s) ? { ...r, url: `${r.url}${parent.search}` } : r;
 } });
 process.env.COLORFGBG = '0;15';
 const QL = await import(`${pathToFileURL(BIN).href}?light`);
