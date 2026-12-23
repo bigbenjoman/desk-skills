@@ -16,7 +16,7 @@ import { readFileSync, existsSync, renameSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
   cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
@@ -60,7 +60,7 @@ if (!tickets.length) refuse('usage: plan-batch.mjs [--json] [--keep-order] [--as
 // It is planned on that record, so the rest of the batch is planned round it, and held (untriaged): nothing
 // it says is verified, so it never starts, whatever record is at the live path.
 const recordPath = (t) => join(STATE, 'triage', `${t}.json`);
-const asidePath = (t) => join(STATE, 'triage', `${t}.earlier.json`);
+const asidePath = (t) => triageAsidePath(STATE, t);
 const unfinished = new Set();
 const records = [];
 for (const t of tickets) {
@@ -153,7 +153,7 @@ const planned = here.filter((r) => !stepParked(r));
 const plannedKeys = new Set(planned.map((r) => r.ticket));
 // A ticket whose last triage did not finish (unfinished, above) waits for one that does.
 const untriaged = (r) => unfinished.has(r.ticket) && !stepParked(r);
-const untriagedPark = (r) => (untriaged(r) ? `its last triage did not finish, so its record is unverified: run triage.sh ${r.ticket}, then plan again` : null);
+const untriagedPark = (r) => (untriaged(r) ? unfinishedParkText(r.ticket) : null);
 const waiting = here.filter(untriaged);
 // The park a planned ticket has of its own (triage, lane, size or design), which any hold waits beside.
 const ownPark = (r) => (untriaged(r) ? untriagedPark(r)

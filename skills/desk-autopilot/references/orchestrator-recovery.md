@@ -106,7 +106,8 @@ exited (its session is not in the agent registry, and no pass is running) and it
 last spawn, ends on a park and asks for no issue link: that park, with the worker's decisions and
 notes, is recorded and kept as `prev_park`. It refuses a held one (release it
 instead), one never triaged, one with triage questions still open (answer them instead), one
-parked at triage for its size or a dependency cycle, and any lane but A, B or E, because `pass.mjs`
+parked at triage for its size or a dependency cycle, one whose last triage did not finish (drop it,
+then `/desk-admit` it), and any lane but A, B or E, because `pass.mjs`
 spawns whatever is triaged without reading the lane.
 
 Where config §3b "Worker models" names two models, a ticket whose `standard` worker failed or was

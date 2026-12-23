@@ -6,7 +6,8 @@
 # restarts from Stage 0. The refusal names needs-you's fix for a PR stuck on its review's findings, and
 # otherwise says the pass sends its conflict or check fix try. A ticket merged once and reworked onto a new
 # open PR is refused too. A fix try queued on the ticket (needs-you's fix or resume set `fix`, then
-# requeue), a merged or closed PR, and a done ticket with no PR are requeued as before.
+# requeue), a merged or closed PR, and a done ticket with no PR are requeued as before. A ticket whose
+# last triage did not finish is refused in any state (DS-1864), but for a try on its open PR.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -108,6 +109,28 @@ check "a done ticket with no PR is requeued"                              '[ $rc
 
 q requeue --fresh
 check "requeue with only --fresh asks for the ticket"                     '[ $rc -ne 0 ] && [[ "$out" == *"usage: queue.mjs requeue <TICKET> [--fresh]"* ]]'
+
+# DS-1864 AC3: a ticket whose last triage did not finish (its record set aside) is never requeued onto a
+# worker, but for a try on the open PR it already has.
+aside(){ mkdir -p "$T/state/triage"; echo '{}' > "$T/state/triage/$1.earlier.json"; }
+q add U-1; q set U-1 state=triaged lane=A; q park U-1 "which copy ships?"; aside U-1
+before=$(sum); q requeue U-1
+check "DS-1864 AC3: a ticket parked on its own question, its later triage unfinished, is refused" \
+  '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"*"run triage.sh U-1 until it finishes, then requeue it"* ]] && [ "$(sum)" = "$before" ]'
+rm "$T/state/triage/U-1.earlier.json"; q requeue U-1
+check "DS-1864 AC3: and requeued once one finishes"                       '[ $rc -eq 0 ] && [ "$(f U-1 state)" = "\"triaged\"" ]'
+done_on U-2 1980 'pr_status={"pr":1980,"state":"OPEN"}' 'fix={"try":1,"of":2,"pr":1980,"kind":"instruction","what":"your instruction"}'; aside U-2
+q requeue U-2
+check "DS-1864 AC3: a try on the ticket's open PR still goes"             '[ $rc -eq 0 ] && [ "$(f U-2 state)" = "\"triaged\"" ]'
+done_on U-3 1981 'pr_status={"pr":1981,"state":"OPEN"}'; aside U-3; q requeue U-3 --fresh
+check "DS-1864 AC3: a restart of it does not"                             '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(f U-3 state)" = "\"done\"" ]'
+done_on U-4 1982 'pr_status={"pr":1982,"state":"CLOSED"}'; aside U-4; q requeue U-4
+check "DS-1864 AC3: nor a ticket whose PR closed"                         '[ $rc -ne 0 ] && [ "$(f U-4 state)" = "\"done\"" ]'
+# plan-batch's park (batch-state.mjs unfinishedParkText) keeps its place beside a hold, so no release frees it.
+q add U-5; q set U-5 state=triaged lane=A
+q park U-5 "$(node --input-type=module -e 'console.log((await import(process.argv[1])).unfinishedParkText("U-5"))' "$B/batch-state.mjs")"
+q hold U-5 U-1
+check "DS-1864 AC3: a hold waits beside that park rather than replacing it" '[ $rc -eq 0 ] && [[ "$out" == *"beside its own park (its last triage did not finish"* ]] && [[ "$(f U-5 park.question)" == "\"its last triage did not finish"* ]]'
 
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"

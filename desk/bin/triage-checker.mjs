@@ -133,15 +133,34 @@ export function disagreement(kind, reply, rules) {
   return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null, settles: rules.settles === true };
 }
 
+// GitHub issue `n` as text: its title, state, people, labels, body and comments, or '' with neither a
+// title nor a body. Read as JSON, since `gh issue view --comments` prints only the comments when its
+// output is not a terminal.
+function issueText(n) {
+  const i = JSON.parse(execFileSync('gh', ['issue', 'view', n, '--repo', E.ghRepo(), '--json', 'title,state,author,assignees,labels,body,comments'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: JIRA_TIMEOUT_MS, maxBuffer: 64 << 20 }));
+  const title = String(i.title ?? '').trim();
+  const body = String(i.body ?? '').trim();
+  if (!title && !body) return '';
+  const names = (list, field) => (list ?? []).map((x) => x?.[field]).filter(Boolean).join(', ') || 'none';
+  const comments = (i.comments ?? []).map((c) => `${c.author?.login ?? 'unknown'} (${c.createdAt ?? 'no date'}):\n${c.body ?? ''}`);
+  return [`# ${title}`,
+    `state: ${String(i.state ?? 'unknown').toLowerCase()}\nauthor: ${i.author?.login ?? 'unknown'}\nassignees: ${names(i.assignees, 'login')}\nlabels: ${names(i.labels, 'name')}`,
+    body, `## Comments\n\n${comments.join('\n\n') || 'none'}`].filter(Boolean).join('\n\n');
+}
+
 // The ticket's text and comments: a GitHub issue's from gh, else as ticket-text.mjs reads them (the
-// tracker's description and comments, or the ticket file).
-function readTicket(key, { parentContext = false } = {}) {
+// tracker's description and comments, or the ticket file). It is the model's only copy, so an empty one
+// throws rather than being triaged from nothing.
+function readTicket(key, opts) {
+  const text = textOf(key, opts);
+  if (!text.trim()) throw new Error(`${key} has no text to triage`);
+  return text;
+}
+function textOf(key, { parentContext = false } = {}) {
   const kind = E.ticketKind(key);
   if (!kind.ok) throw new Error(kind.error ?? `${key} is not a ticket id`);
-  if (kind.kind === 'issue') {
-    return execFileSync('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: JIRA_TIMEOUT_MS, maxBuffer: 64 << 20 });
-  }
+  if (kind.kind === 'issue') return issueText(key.replace(/^issue-/, ''));
   const text = ticketText(E.stateDir(), key, deskJira);
   if (!parentContext || kind.kind !== 'tracker') return text;
   const parent = /^parent\s*:\s*([A-Z][A-Z0-9]*-\d+)\s+\(/m.exec(text.split('\n\n', 1)[0])?.[1];

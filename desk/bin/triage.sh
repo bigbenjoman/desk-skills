@@ -389,7 +389,7 @@ semantic_checks
 SEMANTIC_SECTION="$(node "$DESK_RUN_BIN/triage-checker.mjs" prompt "$TICKET" --pending 2>/dev/null || true)"
 [ -z "$SEMANTIC_SECTION" ] || SEMANTIC_SECTION=$'\n'"$SEMANTIC_SECTION"$'\n'
 
-TICKET_TEXT="$(node "$DESK_RUN_BIN/triage-checker.mjs" text "$TICKET")" || exit 1
+TICKET_TEXT="$(node "$DESK_RUN_BIN/triage-checker.mjs" text "$TICKET")" || { echo "FAIL: $TICKET's text could not be read, so it was not triaged" >&2; exit 1; }
 read -r -d '' PROMPT <<PROMPT_END || true
 Triage ticket $TICKET in $DESK_GH_REPO${REPO_DESC:+ ($REPO_DESC)}. Read-only: change nothing, create
 no branch or worktree. Do not delegate, use remote tools or access credentials.
@@ -740,7 +740,12 @@ A first triage pass put ticket $TICKET in lane $LANE, which means it will be par
 worked by hand rather than run. Your job is to check that call before it costs a batch cycle.
 Read-only: change nothing.
 
-Read $OUT for the first pass's reasoning, read $ROUTING, and read enough of
+<ticket>
+$TICKET_TEXT
+</ticket>
+
+Judge the lane on the ticket text above, not on the first pass's account of it: that is all of the ticket
+you can read. Read $OUT for the first pass's reasoning, read $ROUTING, and read enough of
 the code to judge it yourself. You are in $MAIN: run plain \`git <subcommand>\` (its -C option and
 fetching are both refused), and read code as it is on $BASE
 (\`git show $BASE:<path>\`, \`git grep -n <pattern> $BASE -- <path>\`).
@@ -772,7 +777,7 @@ The ones that have actually been got wrong, all toward over-escalation:
   from nothing, and the size signal probably does not fire. Where the ticket itself defines
   sequenced, independently-mergeable stages, size the FIRST stage — the batch runs that.
 - **Spanning more than one app or package read as lane C.** It is not a C signal on its own: a ticket
-  sized M or smaller (its Size, \`desk-jira get\`'s \`Size\` line where it has one) whose only C
+  sized M or smaller (its Size, the ticket text's \`Size\` line where it has one) whose only C
   signal is that goes to A or B, with the packages named in your reason. With no Size,
   spanning packages alone is not spanning layers. The L to expect is UI, API and schema.
   A slice through UI and API with its decision clear is M.

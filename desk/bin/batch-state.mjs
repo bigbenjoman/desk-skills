@@ -1119,11 +1119,19 @@ export function labelPark(r, stepLabels = [], inputLabels = []) {
   return l ? `${PERSON_STEP_PREFIX}labelled ${l} ${input ? INPUT_ROW : '(config §4 Person-step labels)'}, so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch` : null;
 }
 export const personStepPark = (t) => t?.state === 'parked' && parkKind(t) === 'person-step';
-// A queue ticket parked at triage for its own reason (lanePark, designPark, sizePark, labelPark): a hold
-// waits beside that park rather than replacing it, so no release sends it to a worker.
+// A ticket whose last triage did not finish: triage.sh set its record aside as <KEY>.earlier.json, and
+// only a triage that finishes removes it. What that record says is unverified, so no worker starts on
+// it: plan-batch parks the ticket on this, and queue.mjs requeue refuses it.
+export const triageAsidePath = (stateDir, key) => join(stateDir, 'triage', `${key}.earlier.json`);
+const UNFINISHED_PREFIX = 'its last triage did not finish';
+export const unfinishedParkText = (key) => `${UNFINISHED_PREFIX}, so its record is unverified: run triage.sh ${key}, then plan again`;
+export const unfinishedPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(UNFINISHED_PREFIX);
+// A queue ticket parked at triage for its own reason (lanePark, designPark, sizePark, labelPark,
+// unfinishedPark): a hold waits beside that park rather than replacing it, so no release sends it to a
+// worker.
 export const triagePark = (t) => {
   const q = String(t?.park?.question ?? '');
-  return t?.state === 'parked' && (personStepPark(t) || q.startsWith(DESIGN_PARK_PREFIX)
+  return t?.state === 'parked' && (personStepPark(t) || unfinishedPark(t) || q.startsWith(DESIGN_PARK_PREFIX)
     || OVERSIZED.some((s) => q.startsWith(sizePark(s)))
     || ['C', 'D'].some((l) => q.startsWith(laneParkHead(l, true)) || q.startsWith(laneParkHead(l, false))));
 };

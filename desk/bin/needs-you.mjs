@@ -250,6 +250,7 @@ import {
   spinePark,
   targetsText,
   triagePark as parkedAtTriage,
+  unfinishedPark,
   unpromotedHolds,
 } from './batch-state.mjs';
 import {
@@ -3127,6 +3128,8 @@ function itemOf(r, x, reads = null, finds = reads) {
     const sp = spinePark(t);
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check: approve records the spine done on its PR, and the tickets held behind it are released once that PR merges'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
+    // No resume: queue.mjs requeue refuses it, whatever is answered, until a triage of it finishes.
+    if (unfinishedPark(t)) return { kind: 'session', need, note, actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh, and admits it only once that triage finishes`], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
     // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
     // as well, since the digest and pushes skip it.

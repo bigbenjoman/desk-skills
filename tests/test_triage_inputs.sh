@@ -326,7 +326,16 @@ check "DS-1864 AC3: a ticket whose triage fails again is held in the plan and th
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  triaging it again failed"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" == *"HELD FOR TRIAGE (1)"* ]] && [[ "$out" != *"[fix-thing] $ASKQ"* ]] && held_ok'
 rm -f "$STUB_LOG".*; plan
 check "DS-1864 AC3: planning again keeps it held, with no triage run of its own" '[ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"HELD FOR TRIAGE (1)"* ]] && held_ok'
-out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$DROPQ" bash "$B/triage.sh" fix-thing 2>&1); plan
+requeue(){ out=$(DESK_CONFIG="$T/config-plan.md" node "$B/queue.mjs" requeue fix-thing 2>&1); rc=$?; }
+requeue
+check "DS-1864 AC3: a requeue does not make it runnable, and names what does" \
+  '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"*"queue.mjs drop fix-thing"*"/desk-admit fix-thing"* ]] && held_ok'
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$DROPQ" bash "$B/triage.sh" fix-thing 2>&1); requeue
+check "DS-1864 AC3: nor one after a triage finishes, until the new record is planned" \
+  '[ $rc -ne 0 ] && [ ! -f "$EARLY" ] && [ "$(jq -r ".tickets[\"fix-thing\"].state" "$DESK_QUEUE")" = parked ]'
+out=$(DESK_CONFIG="$T/config-plan.md" AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" fix-thing 2>&1)
+check "DS-1864 AC3: planning it again on the same queue, as its park says, frees it" '[ "$(jq -r ".tickets[\"fix-thing\"].state" "$DESK_QUEUE")" = triaged ]'
+plan
 check "DS-1864 AC3: a triage that finishes frees it" '[[ "$out" != *"HELD FOR TRIAGE"* ]] && [ "$(jq -r ".tickets[\"fix-thing\"].state" "$DESK_QUEUE")" = triaged ]'
 # A triage that stops before it begins sets no record aside, so the plan does.
 jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
@@ -385,6 +394,32 @@ chmod +x "$T/parentstub/desk-jira"
 out=$(DESK_CONFIG="$T/config-jira.md" PATH="$T/parentstub:$PATH" node "$B/triage-checker.mjs" text FIX-1 2>&1); rc=$?
 check "DS-1864: the read-only triage receives ticket, comments and parent context from host reads" \
   '[ $rc -eq 0 ] && [[ "$out" == *"Child criteria."*"Child comment."*"Parent FIX-2 (context only"*"Parent description."* ]]'
+# A GitHub issue. This gh prints as the real one does into a pipe: only the comments with --comments.
+mkdir -p "$T/ghstub"
+cat > "$T/ghstub/gh" <<'EOF'
+#!/usr/bin/env bash
+[ "$1 $2" = "issue view" ] || exit 1
+case " $* " in
+  *' --comments '*) printf 'author: ann\n--\nThe comment.\n' ;;
+  *' --jq '*) echo '[]' ;;
+  *' --json '*) cat "$(dirname "$0")/issue.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$T/ghstub/gh"
+echo '{"title":"The issue title","state":"OPEN","author":{"login":"ann"},"assignees":[{"login":"bob"}],"labels":[{"name":"bug"}],"body":"The issue body.","comments":[{"author":{"login":"cat"},"createdAt":"2026-12-01T00:00:00Z","body":"The comment."}]}' > "$T/ghstub/issue.json"
+rm -f "$STUB_LOG".*
+out=$(PATH="$T/ghstub:$PATH" LC_STUB_TICKET=issue-7 LC_STUB_BRANCH=fix/issue-7 LC_STUB_LANE=C bash "$B/triage.sh" issue-7 2>&1); rc=$?
+has_issue(){ local p; p=$("$1"); [[ "$p" == *"# The issue title"*"state: open"*"assignees: bob"*"labels: bug"*"The issue body."*"cat (2026-12-01T00:00:00Z):"*"The comment."* ]]; }
+check "DS-1864 F15: a GitHub issue is triaged on its title, body and comments" '[ $rc -eq 0 ] && has_issue P0'
+check "DS-1864 F16: the lane challenge is given the same ticket text, and no command it cannot run" \
+  '[ -f "$STUB_LOG.1" ] && has_issue P1 && ! P1 | grep -qF "desk-jira"'
+echo '{"title":"","body":"","comments":[{"author":{"login":"cat"},"body":"The comment."}]}' > "$T/ghstub/issue.json"
+rm -f "$STUB_LOG".*
+out=$(PATH="$T/ghstub:$PATH" LC_STUB_TICKET=issue-7 LC_STUB_BRANCH=fix/issue-7 LC_STUB_LANE=A bash "$B/triage.sh" --force issue-7 2>&1); rc=$?
+check "DS-1864 F15: an issue with no title or body is refused before any model call, its earlier record kept aside" \
+  '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"issue-7 has no text to triage"* ]] && [ ! -f "$T/state/triage/issue-7.json" ] && [ -f "$T/state/triage/issue-7.earlier.json" ]'
+rm -f "$STUB_LOG".* "$T/state/triage/issue-7".*
 # A ticket longer than a pipe holds reaches the prompt whole: its last line is the parent's, or a comment's.
 cp "$TFILE" "$T/short-ticket.md"
 { cat "$T/short-ticket.md"; for i in $(seq 1 900); do printf 'line %04d %s\n' "$i" "$(printf 'x%.0s' {1..80})"; done; echo 'The last line of the ticket.'; } > "$TFILE"
