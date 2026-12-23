@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { stateDir } from './desk-env.mjs';
 import { callLogin } from './call-login.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 
 const fail = (why) => { console.error(`triage-checker-claude: ${why}`); process.exit(1); };
 
@@ -24,7 +25,7 @@ try { req = JSON.parse(readFileSync(0, 'utf8')); } catch { fail('the request on 
 if (!req?.ticket || !req?.kind || !req?.question) fail('the request has no ticket, kind or question');
 
 let login;
-try { login = callLogin(); } catch (e) { fail(`the login could not be read (${e.message})`); }
+try { login = callLogin({ fixed: true }); } catch (e) { fail(`the login could not be read (${e.message})`); }
 if (login.refuse) fail(`${login.refuse}, and the checker never runs on another login`);
 
 const base = req.repo?.base ?? 'HEAD';
@@ -53,7 +54,8 @@ const args = ['-p', prompt, '--setting-sources', '', '--strict-mcp-config',
   '--permission-mode', 'dontAsk',
   '--max-budget-usd', process.env.DESK_TRIAGE_CHECKER_BUDGET_USD || '1',
   '--output-format', 'json'];
-const r = spawnSync('claude', args, { encoding: 'utf8', env: login.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+const call = fixedClaude(args, login.env);
+const r = spawnSync('claude', call.args, { encoding: 'utf8', env: call.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
 if (r.error) fail(`claude could not start (${r.error.message})`);
 let text;
 try { text = JSON.parse(r.stdout).result; } catch { fail(`claude exited ${r.status} with no result${r.stderr ? `: ${r.stderr.trim().split('\n').pop()}` : ''}`); }

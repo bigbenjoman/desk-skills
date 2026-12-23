@@ -19,6 +19,7 @@ import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
+import { fixedClaude } from './claude-policy.mjs';
 import { clipText as cut } from './cut-text.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { priorityOf } from './candidates.mjs';
@@ -441,13 +442,15 @@ export function readDraft(text) {
 const headlessArgs = (prompt) => ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
   '--permission-mode', 'dontAsk', '--tools', '', '--max-budget-usd', String(DRAFT_BUDGET_USD)];
 const headlessCall = (env) => {
-  const c = callLogin({ env });
+  const c = callLogin({ env, fixed: true });
   return c.refuse ? { env: null, refused: { status: 1, stdout: '', stderr: `not run: ${c.refuse}` } } : { env: c.env, refused: null };
 };
 export const headlessEnv = (env) => headlessCall(env).env;
 const headless = (claude, prompt, env) => {
   const c = headlessCall(env);
-  return c.refused ?? run(claude, headlessArgs(prompt), c.env, { timeout: DRAFT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (c.refused) return c.refused;
+  const call = fixedClaude(headlessArgs(prompt), c.env);
+  return run(claude, call.args, call.env, { timeout: DRAFT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
 };
 
 // One headless session drafts the plan: {plan} or {why}, with `called` 1 when the model was called, else 0.
@@ -458,7 +461,8 @@ async function draft({ epic, state, children, env, claude }) {
   writeFileSync(join(state, 'plan-draft.prompt.md'), prompt);
   const c = headlessCall(env);
   const called = c.refused ? 0 : 1;
-  const r = c.refused ?? await runLater(claude, headlessArgs(prompt), c.env, { timeout: DRAFT_TIMEOUT_MS });
+  const call = c.refused ? null : fixedClaude(headlessArgs(prompt), c.env);
+  const r = c.refused ?? await runLater(claude, call.args, call.env, { timeout: DRAFT_TIMEOUT_MS });
   if (r.error || r.status !== 0) return { why: `the plan drafter failed (${lastLine(r)})`, called };
   const p = readDraft(r.stdout);
   return p.why ? { ...p, called } : { plan: { epic, spine: null, draft: withoutTop(p.draft, env), owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost, called };

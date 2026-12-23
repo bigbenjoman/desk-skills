@@ -12,6 +12,7 @@
 // Nothing gives a cloud session an effort: no recording or doc shows `claude --cloud` passing --effort
 // on, and local settings do not reach the session. So with the effort lever on, which promises each
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
+import { claudeHold } from './worker-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -550,19 +551,23 @@ function modeRefusal(out) {
 // environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
 // dropped: a session without it would run in whatever environment the login saved, which may hold
 // another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
-// true`, and is never made again without it.
+// true`, and is never made again without it. A start whose `flags` name no `--model` runs on Opus: the
+// login's own default may be Fable, which workers may not use, so a refusal of that `--model` returns too.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const pinned = environment ? [{ flag: '--environment', value: String(environment) }] : [];
+  const envArg = environment ? [{ flag: '--environment', value: String(environment) }] : [];
   const modeArg = mode ? [{ flag: '--permission-mode', value: mode }] : [];
   let extra = flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) }));
+  const modelArg = extra.some((x) => x.flag === '--model') ? [] : [{ flag: '--model', value: 'opus' }];
+  const pinned = [...modelArg, ...envArg];
   const refused = [];
   const withRefused = (x) => (refused.length ? { ...x, refused } : x);
   let first = null;
   for (;;) {
     const [got, no, modeLine] = startCloudOnce(prompt, { claude, name, extra: [...pinned, ...extra, ...modeArg], platform, timeout, env, cwd });
     if (!no) return withRefused(got);
-    if (pinned.length && [pinned[0].flag, pinned[0].value].some((w) => String(got.error).includes(w))) return { ...withRefused(got), environmentRefused: true };
+    if (envArg.length && [envArg[0].flag, envArg[0].value].some((w) => String(got.error).includes(w))) return { ...withRefused(got), environmentRefused: true };
+    if (modelArg.length && String(got.error).includes('--model')) return withRefused(got);
     if (mode && modeLine) return withRefused({ error: `claude --cloud refused --permission-mode ${mode}: ${modeLine}`, modeRefused: true });
     first ??= got;
     if (!extra.length) return first;
@@ -576,6 +581,7 @@ export function startCloud(prompt, { claude = 'claude', name = null, mode = null
 // -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero, and the
 //    line refusing the permission mode (modeRefusal, with its exit code) where it was refused, or null]
 function startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd }) {
+  if (claudeHold()) return [{ error: claudeHold() }, false, null];
   const pairs = extra.flatMap((x) => [x.flag, x.value]);
   const args = platform === 'darwin' || platform.endsWith('bsd')
     ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...pairs]
@@ -760,7 +766,8 @@ export const cloudSendEnded = (error) => /session id was not recorded/.test(Stri
 // session, so no terminal is needed. -> parseCloudSend's result
 export function sendCloud(session, msg, { claude = 'claude', timeout = 60_000, env = process.env } = {}) {
   if (!/^session_\w+$/.test(String(session ?? ''))) return { error: 'its session id was not recorded' };
-  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
+  if (claudeHold()) return { error: claudeHold() };
+  const r = spawnSync(claude, ['-p', msg, '--cloud', session, '--model', 'opus', '--output-format', 'json'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   if (r.error) return { error: r.error.code === 'ETIMEDOUT' ? `no answer in ${timeout / 1000}s` : r.error.message };
   const got = parseCloudSend(`${r.stdout ?? ''}\n${r.stderr ?? ''}`, session);
   return got.error && r.status ? { error: `${got.error} (exit ${r.status})` } : got;

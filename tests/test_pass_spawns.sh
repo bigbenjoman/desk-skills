@@ -46,10 +46,14 @@ check "pass soft deadline: the pass still writes its metrics line, recording wha
   '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the design ref sweep: it stays due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
 check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
   'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
+check "DS-1827 AC1/AC2 the pass's decision record holds the ticket it did not start on the soft deadline, with the rooms and the binding limit" \
+  'tail -n 1 "$T/state-sd/pass-decisions.jsonl" | jq -e "(.candidates | map(select(.key == \"SD-1\")) == [{\"key\":\"SD-1\",\"kind\":\"new\",\"verdict\":\"held\",\"reason\":\"soft-deadline\"}]) and .binding == \"soft-deadline\" and (.rooms | has(\"machine\") and has(\"repo\") and has(\"memory\"))" >/dev/null'
 # The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
 out=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" 2>&1)
 check "pass soft deadline: before it, the same ticket starts and nothing is said deferred" \
   '[ "$(field SD-1 state)" = "\"running\"" ] && ! echo "$out" | grep -q "deferred: past soft deadline" && ! tail -n 1 "$T/state-sd/passes.jsonl" | jq -e "has(\"deferred\")" >/dev/null'
+check "DS-1827 AC1 the next pass's decision record has SD-1 started, and no rooms on a pass that started one" \
+  '[ "$(wc -l < "$T/state-sd/pass-decisions.jsonl")" -eq 2 ] && tail -n 1 "$T/state-sd/pass-decisions.jsonl" | jq -e "(.candidates | map(select(.key == \"SD-1\")) | .[0].verdict == \"started\") and (has(\"rooms\") | not)" >/dev/null'
 check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
   'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 

@@ -1,4 +1,4 @@
-import { RATE_LIMIT_LEAD } from './fix-tries.mjs';
+import { RATE_LIMIT_LEAD, roundWaitText, roundWaiting } from './fix-tries.mjs';
 
 // What desk-q's draft line says after `draft` for a check re-run once rather than sent to a fix worker
 // (undraft call `u`), or null for any other call. Read in this order, the first match winning.
@@ -47,3 +47,7 @@ export function readyWaits({ hold, clock }) {
 // line counts such a ticket under slots, so it is read from the line's own list. One held only because
 // that pass's own starts took the room is not: the next pass starts it.
 export const onTestLock = (r, key) => r.passLine?.test_lock_waiting === true && (r.passLine.test_lock ?? []).includes(key);
+
+// A review try the pass holds until something changes on its PR (config §3b review-round-change on), as
+// desk-q-model.mjs prNeed's row for PR status ps: it waits on no one, and says what it watches. Else null.
+export const roundNeed = (t, ps) => (roundWaiting(t, ps) ? { k: 'waiting', segs: [[roundWaitText(ps.head), null]] } : null);

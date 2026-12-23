@@ -278,6 +278,7 @@ import {
   draftRerunTail,
   onTestLock,
   readyWaits,
+  roundNeed,
 } from './desk-q-waits.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
@@ -974,6 +975,8 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
+  // A review try the pass holds until something changes on the PR (config §3b review-round-change on).
+  if (roundNeed(t, ps)) return roundNeed(t, ps);
   if (ps.isDraft === true) return draftNeed(q, t, needs, merging, now, ctx);
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
@@ -4095,7 +4098,6 @@ function goAddPanel(a, w) {
       : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
         : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : 'OpenCode accepted the key.';
   return [
-    ...kindLines(GO, a.label, false),
     '',
     bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[GO]} (${a.label})`),
     '',
@@ -4181,7 +4183,8 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const head = order ? [...FB.orderLines(order, fallback, t.all.find(codesAll), w), ''] : choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
     : [...(FB.fallbackHeadline(fallback, t.all.find(codesAll), now, w) ?? leadLines('', usageHeadline(t, now).segs, w)), ''];
   const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
-  if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
+  const kinds = adding && !picking ? kindLines(adding.tool, adding.label ?? '', false).slice(0, adding.tool === GO ? 2 : 1) : []; // cut-ok: list of panel rows
+  if (panel) return { head, rows, foot: ['', ...kinds, ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
     ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
@@ -4395,7 +4398,7 @@ function holdCopy(h, g, now = Date.now()) {
         : { what: `${whose} cannot take the latest changes, so no new work starts from it.`, grey: false, then: 'Run /desk-needs-you in a Claude session.' };
     }
     case 'concurrency': return { what: g.length > 1 ? `the worker count of ${andList(g.map(batchName))} is 0.` : "the batch's worker count is 0.", grey: false, then: `Run: ${each((b) => `desk-q ${b.word} workers 1`)}` };
-    case 'usage': return { what: 'a usage limit is reached.', grey: false, then: 'Press 6 to switch subscription.' };
+    case 'usage': return { what: `${limitName(r.q?.usage_hold?.type)} is reached.`, grey: false, then: 'Press 6 to switch subscription.' };
     case 'budget': return { what: g.length > 1 ? `${andList(g.map(batchName))} have spent their budgets.` : 'the batch has spent its budget.', grey: false,
       then: `Run /desk-autopilot in ${r.repo} to raise ${g.length > 1 ? 'them' : `${batchName(r)}'s budget`}.` };
     case 'health': return Health.healthCopy(h, r, now);
@@ -5233,7 +5236,7 @@ function passSpawnHold(r, key) {
   if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return null;
   const h = r.stall?.hold;
   const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
-  return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${PASS_HOLD_WORDS[why]} (the last pass held it there)` };
+  return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${why === 'usage' ? `waits for ${limitName(r.q?.usage_hold?.type)}` : PASS_HOLD_WORDS[why]} (the last pass held it there)` };
 }
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0,

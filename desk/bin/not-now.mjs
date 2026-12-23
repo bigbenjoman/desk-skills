@@ -14,6 +14,7 @@
 //   not-now.mjs check <TICKET> "<question>" [--inputs '<json>']  exit 0: ask (prints why); 3: put off
 //   not-now.mjs add <TICKET> "<question>" [--inputs '<json>'] [--for 30d]  record a "not now" answer
 //   not-now.mjs clear <TICKET> "<question>"                      ask it again from now on
+//   not-now.mjs clear --key <key>                                 the same, for the entry the register keeps under <key>
 //   not-now.mjs list
 //   not-now.mjs migrate [--dry-run] [--state <dir>]              move entries keyed by question text alone to the key above,
 //                                                                and merge duplicate lines, saying how many
@@ -472,14 +473,15 @@ function oldKeysOf(parsed, key) {
   return [...out];
 }
 
-// `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question.
+// `of` is what lookup takes: a ticket, cause and subject, or a park's ticket and question; or { key },
+// the entry's own key.
 // A put-off an older release may hold under a question's old key (oldKeysOf) is cleared under each such
 // key too, in the same write, so an older release, which finds the put-off by that key, asks it again as
 // well. Each of those lines names the key it was written for (`by_key`), so this release clears nothing
 // else with it: another ticket's put-off migrated from the same question stays put off here, though an
 // older release, keying by the words alone, asks both again.
 export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString()) {
-  const key = entryKey(of);
+  const key = of.key ?? entryKey(of);
   const reg = readRegister(dir);
   if (!reg.ok) return { ok: false, why: reg.why };
   if (!reg.entries.get(key)) return { ok: false, why: 'that question is not in the register' };
@@ -539,9 +541,10 @@ if (isMain) (async () => {
   const rawFor = flag('--for');
   const dry = flag('--dry-run', false);
   const dir = flag('--state') ?? undefined;
+  const byKey = flag('--key');
   const [cmd, ...rest] = args;
   const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
-  const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] [--for 30d] | clear <TICKET> "<question>" | list | migrate [--dry-run] [--state <dir>]';
+  const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] [--for 30d] | clear <TICKET> "<question>" | clear --key <key> | list | migrate [--dry-run] [--state <dir>]';
   const inputs = () => { const p = parseInputs(rawInputs); if (!p.ok) refuse(p.why); return p.inputs; };
   const ticketOf = (ticket) => { if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`); return ticket; };
   if (cmd === 'check' && rest[0] && rest[1]) {
@@ -568,9 +571,9 @@ if (isMain) (async () => {
     catch (err) { console.error(`put off, but without its actions, so a new one will not bring it back: ${err.message}`); }
     process.exit(0);
   }
-  if (cmd === 'clear' && rest[0] && rest[1]) {
+  if (cmd === 'clear' && (byKey ? !rest.length : rest[0] && rest[1])) {
     const [ticket, ...q] = rest;
-    const r = clearPutOff({ ticket: ticketOf(ticket), question: q.join(' ') }, dir);
+    const r = clearPutOff(byKey ? { key: byKey } : { ticket: ticketOf(ticket), question: q.join(' ') }, dir);
     if (!r.ok) refuse(`not cleared: ${r.why}`);
     console.log(`cleared: ${r.key}; the question is asked again from now on`);
     process.exit(0);

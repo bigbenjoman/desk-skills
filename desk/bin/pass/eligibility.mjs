@@ -17,9 +17,10 @@
 //   eligibility {eligible, spawnable, held, spawnHeld, cloudHeld, repairThrough}   what decideEligibility
 //                      decided; cloudHeld what holds every cloud start: spawnHeld but for memory harm;
 //                      repairThrough a red base's repair takes its own slot past the GitHub budget hold
-//   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
+//   slots {plan, machine, workerRoom, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the stricter of the worker count
-//                      (machineLine) and the memory reservations (memLine, null where none are read)
+//                      (machineLine, its room alone workerRoom) and the memory reservations (memLine,
+//                      null where none are read)
 import {
   borrowPlan,
   machineBudget,
@@ -306,11 +307,11 @@ export function decideSlots(s) {
   // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
   // hold limit) to it, as no machine profile or sibling batch may bound them.
   if (repairSlotDue(s, slots, repoUnlocked, mem.room)) {
-    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+    return [{ type: 'slots', plan, machine, workerRoom: workers.room, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, workerRoom: workers.room, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 

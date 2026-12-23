@@ -145,6 +145,9 @@ say({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01,
 `);
 writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
 ${stubCommon}
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + val('-m'));
+console.error('provider: openai');
 const configs = a.filter((x, i) => a[i - 1] === '-c');
 const cd = val('--cd'), prompt = a[a.indexOf('--') + 1];
 const seen = look(cd);
@@ -175,6 +178,10 @@ writeFileSync(join(codexHome, 'sessions', '2026', '11', '07', 'rollout-seed.json
     rate_limits: { primary: { used_percent: 1, window_minutes: 300, resets_at: reset }, secondary: { used_percent: 10, window_minutes: 10080, resets_at: reset }, plan_type: 'pro' } } }),
 ].join('\n') + '\n');
 
+writeFileSync(join(codexHome, 'auth.json'), '{"auth_mode":"chatgpt"}');
+writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
+
 const log = join(dir, 'calls.jsonl');
 const calls = (tool) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.tool === tool) : []);
 const usageFile = join(dir, 'usage.json'), codexUsage = join(dir, 'codex-usage.json');
@@ -184,7 +191,7 @@ mkdirSync(join(dir, 'locks'));
 const run = (args, env = {}) => {
   rmSync(log, { force: true });
   return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: {
-    ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_SKILLS_DIR: join(HERE, '..', 'skills'),
+    ...gitEnv, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${gitEnv.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_SKILLS_DIR: join(HERE, '..', 'skills'),
     STUB_USAGE: usageFile, STUB_CODEX_USAGE: codexUsage, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...env,
   } });
 };
@@ -238,10 +245,16 @@ t('a seeded task stays frozen', JSON.parse(readFileSync(seedFile, 'utf8')).marke
 r = run(['seed', '--tasks', setFile, '--findings', csv, '--rewrite']);
 t('--rewrite seeds again', JSON.parse(readFileSync(seedFile, 'utf8')).marker, undefined);
 
+// The real Claude benchmark guard refuses before calling its fake CLI.
+const heldOut = join(dir, 'out-held');
+r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', heldOut, '--seed', '3', '--timeout', '3'], { NODE_OPTIONS: '' });
+t('DS-1856 the unqualified Claude benchmark stays held', `${calls('claude').length} ${Object.values(results(heldOut)).filter((x) => x.arm === 'current' && /fixed non-Fable model cannot be verified/.test(x.why)).length}`, '0 2');
+
 // A run: the current seat hits the seed and raises an unmatched finding; Codex misses on one task and hangs on the other.
 const out = join(dir, 'out');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3', '--timeout', '3']);
 if (r.status !== 0) console.log(r.stderr);
+if (calls('claude').length !== 2 || calls('codex').length !== 2) console.log(r.stdout);
 t('runs to completion', r.status, 0);
 const res = results(out);
 const cl = calls('claude'), cx = calls('codex');

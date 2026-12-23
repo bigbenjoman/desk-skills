@@ -1,6 +1,7 @@
 // suite: pass limit chain: where new coding work goes while Claude is at its usage limit (DS-1724)
 // layer: L1
 // covers: desk/bin/pass/limit-chain.mjs desk/bin/pass/limit-chain-run.mjs desk/bin/fallback-state.mjs
+import { forgetMachineProfile } from '../desk/bin/desk-env.mjs';
 import {
   readFallbackState,
   writeFallbackState,
@@ -106,7 +107,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('pacing is not a limit: with no Claude hold nothing moves', j([paced.chain, paced.line]), j([null, null]));
   const go = decideChain({ applies: true, fallback: on(['go', 'codex']), claude, walk: w, prev: EMPTY_PREV, now: NOW });
   t('AC1 at a Claude limit new coding work goes to Go', j([go.chain?.vendor, go.state.active, go.state.since, go.state.claude_back_at]), j(['go', 'go', new Date(NOW).toISOString(), new Date(claude.resetsAt * 1000).toISOString()]));
-  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at its usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
+  t('AC8 the switch is said in one line naming the vendor', /^fallback: Claude is at the 5-hour usage limit until .*: new coding work goes to #\d+ Go/.test(go.line), true);
   const again = decideChain({ applies: true, fallback: on(['go']), claude, walk: w, prev: { ...go.state }, now: NOW + 60_000 });
   t('AC8 no line while it stays, and since is kept', j([again.line, again.state.since]), j([null, go.state.since]));
   const back = decideChain({ applies: true, fallback: on(['go']), claude: null, walk: null, prev: go.state, now: NOW });
@@ -155,14 +156,12 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
     checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexUntil: () => null, repoCheck: null, noLoginWhy: null };
   const w = await walk(['go']);
   const p = chainPick(ctx, w.pick);
-  t('the Go pick runs on its model and key', j([p?.vars.AUTOPILOT_MODEL, p?.vars.AUTOPILOT_GO_KEY, p?.go?.name]), j([goRow.model, goRow.dir, 'go1']));
-  t('and keeps the pass\'s own login for everything else', p?.login.name, 'own');
+  t('DS-1856 the Go fallback cannot replace the configured coding subscription', p, null);
   const c = chainPick(ctx, (await walk(['codex'])).pick);
-  t('the Codex pick is codex exec on its login', j([c?.vars.AUTOPILOT_CODEX_HOME, c?.codex?.name]), j(['/cx', 'cx']));
+  t('DS-1856 the Codex fallback cannot replace the configured coding subscription', c, null);
   t('AC4 a review on this repo stays on its Claude login', reviewPick(ctx)?.login.name, 'work');
   t('AC4 a task (commit, push) stays on its Claude login', taskPick(ctx)?.login.name, 'work');
-  t('AC4 a Fable start stays on Claude', startPick(ctx, { fixing: true, fable: true })?.login.name, 'work');
-  t('a chain pick is marked as the order\'s', j([p?.chain, c?.chain]), j([true, true]));
+  t('DS-1856 a Fable start is refused', startPick(ctx, { fixing: true, fable: true }), null);
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.
@@ -204,11 +203,47 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const since = new Date(NOW - 24 * HOUR * 1000).toISOString();
   writeFallbackState({ active: 'go', since, claude_back_at: new Date(secs(48) * 1000).toISOString(), hold: null, skipped: [] }, join(dir, 'fallback-state.json'), new Date(NOW));
   const free = { five_hour: { utilization: 0, resetsAt: secs(4) }, seven_day: { utilization: 0.48, resetsAt: secs(29) }, at: NOW - 60_000, none: [] };
-  const before = (reading) => chainBefore({ subs, repoSub: { source: 'default', login: claudeRow }, repoLogin: claudeRow, lifted: () => false,
+  // A recorded folder names its login; a record with none is the pass's own, here the repo's.
+  const holdLogin = (own) => ({ login_dir: d }) => (d === undefined ? own : { tool: 'claude', name: d.slice(1), dir: d, configDir: d });
+  const before = (reading) => chainBefore({ subs, repoSub: { source: 'default', login: claudeRow }, repoLogin: claudeRow, holdLogin: holdLogin(claudeRow), lifted: () => false,
     checkLogin: () => ({ state: 'signed in' }), stored: false, pausedHere: false, reading });
   t('a newer reading finding the login free lifts the recorded hold', (await before(() => free)).still, null);
   t('an older reading keeps it', (await before(() => ({ ...free, at: Date.parse(since) - 60_000 }))).still?.type, 'unknown');
   t('no reading keeps it', (await before(() => null)).still?.type, 'unknown');
+
+  // The record names the login its limit is on. Once the repo's subscription is another login,
+  // the record is stale: it holds nothing, starts no walk, and is written lifted.
+  const path = join(dir, 'fallback-state.json');
+  const login5 = { tool: 'claude', name: 'login-5', dir: '/login-5', configDir: '/login-5' };
+  const login6 = { tool: 'claude', name: 'login-6', dir: '/login-6', configDir: '/login-6' };
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `go` | x |\n');
+  forgetMachineProfile();
+  const noGo = { ...subs, go: [] };
+  const record = (claudeLogin) => writeFallbackState({ active: 'codex', since, claude_back_at: new Date(Date.now() + HOUR * 1000).toISOString(), hold: null, skipped: [],
+    ...(claudeLogin === undefined ? {} : { claude_login: claudeLogin }) }, path, new Date(NOW));
+  const probed = [];
+  const on6 = ({ stored = null, own = login6 } = {}) => chainBefore({ subs: noGo, repoSub: { source: 'default', login: login6 }, repoLogin: login6, holdLogin: holdLogin(own),
+    lifted: (l, login) => { probed.push(login.name); return false; }, checkLogin: () => ({ state: 'signed in' }), stored, pausedHere: false, reading: () => null });
+  const after = (b, dry) => { const report = { advanced: [], stalled: [] }; return { ...chainAfter(b, { usageHold: null, dry, report }), report }; };
+  t('DS-1848 a limit the order holds is recorded with its login\'s folder', j([decideChain({ applies: true, fallback: on(['go']), claude: { ...claude, login: login5 }, walk: await walk(['go']), prev: EMPTY_PREV, now: NOW }).state.claude_login,
+    decideChain({ applies: true, fallback: on(['go']), claude: { ...claude, login: { dir: '/home/.claude', configDir: null } }, walk: await walk(['go']), prev: EMPTY_PREV, now: NOW }).state.claude_login]), j(['/login-5', null]));
+  record('/login-5');
+  const stale = await on6();
+  t('DS-1848 AC1 a limit recorded for login-5 does not stand once the default is login-6, and nothing is walked or probed', j([stale.still, stale.walk, probed]), j([null, null, []]));
+  t('DS-1848 AC1 so the pass gets no hold from it', j(after(stale, true).hold), 'null');
+  const lifts = after(stale, false);
+  t('DS-1848 AC2 the record is written lifted, and new coding work goes to no vendor', j([readFallbackState(path).active, readFallbackState(path).claude_back_at, lifts.chain]), j([null, null, null]));
+  t('DS-1848 AC2 and it is said', j(lifts.report.advanced), j(['fallback: Claude\'s limit lifted: new coding work goes back to Claude; workers already running on Codex finish their stage there']));
+  const hold5 = { type: 'five_hour', resets_at: Math.floor(Date.now() / 1000) + HOUR, preflight: null, login_dir: '/login-5' };
+  t('DS-1848 AC3 a stored hold on login-5 starts no walk', (await on6({ stored: hold5 })).walk, null);
+  t('DS-1856 a hold on the configured default also starts no vendor walk', (await on6({ stored: { ...hold5, login_dir: '/login-6' } })).walk, null);
+  record('/login-6');
+  const real = await on6();
+  t('DS-1848 AC5 a limit recorded for login-6, the default, still stands on it', j([real.still?.type, real.still?.login.name, real.prev.since]), j(['unknown', 'login-6', since]));
+  t('DS-1848 AC5 and holds the batch as before', after(real, true).hold === real.still, true);
+  record(undefined);
+  t('DS-1848 a record from before logins were recorded is the pass\'s own login\'s: it stands where that is the default',
+    j([(await on6()).still?.type ?? null, (await on6({ own: login5 })).still]), j(['unknown', null]));
   delete process.env.DESK_MACHINE;
   delete process.env.DESK_AUTOPILOT_STATE;
 }

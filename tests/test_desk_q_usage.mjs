@@ -161,7 +161,7 @@ t('AC7 the probe runs', await run(real), true);
 const got = P.readUsage({ dirs: [], now: Date.now() });
 t('AC7 and both windows are read from it', `${got.five_hour?.utilization} ${got.seven_day?.utilization}`, '0.23 0.45');
 const calls = () => readFileSync(join(T, 'calls'), 'utf8').trim().split('\n');
-t('AC7 as one Haiku call', calls()[0].split('|')[1].startsWith('-p Reply with: ok --model haiku --output-format stream-json'), true);
+t('AC7 as one Haiku call', calls()[0].split('|')[1].includes('--model haiku ') && calls()[0].split('|')[1].includes('-p Reply with: ok --output-format stream-json'), true);
 
 // ---- AC8: a worker running anywhere, or desk-q not open: no probe
 // The probe's real-time reading is gone and the fixture's is stale, so only the running worker stops one.
