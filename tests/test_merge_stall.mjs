@@ -452,7 +452,7 @@ function stallContext(...tickets) {
 // The live read itself, over a real origin and a stubbed gh.
 {
   const dir = scratch('merge-stall-');
-  const at = (secs) => ({ ...process.env, GIT_AUTHOR_DATE: `${secs} +0000`, GIT_COMMITTER_DATE: `${secs} +0000` });
+  const at = (secs) => ({ ...process.env, GIT_AUTHOR_DATE: `@${secs} +0000`, GIT_COMMITTER_DATE: `@${secs} +0000` });
   const git = (args, secs = 0) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: at(secs) }).trim();
   const commit = (file, secs) => { writeFileSync(join(dir, file), String(secs)); git(['add', file]); git(['commit', '-q', '-m', file], secs); return git(['rev-parse', 'HEAD']); };
   const now = Math.floor(NOW / 1000);

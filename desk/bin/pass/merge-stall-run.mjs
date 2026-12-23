@@ -44,7 +44,7 @@ export function readStalled(ctx, t, x) {
   const r = ctx.shOut('gh', ['pr', 'view', String(x.pr), '--repo', ctx.GH_REPO, '--json', VIEW], { fresh: true });
   let v = null;
   if (r.ok) { try { v = statusOfView(JSON.parse(r.out), x.pr); } catch { /* unread below */ } }
-  if (!v?.head) return { error: r.ok ? 'gh pr view gave no PR' : ctx.lastLine(r.out) };
+  if (!v?.head) return { error: r.ok ? 'GitHub gave no PR' : ctx.lastLine(r.out) };
   if (v.state !== 'OPEN') return { changed: `it is ${String(v.state).toLowerCase()}` };
   if (v.isDraft) return { changed: 'it is a draft' };
   // A front the driver's list gave no head for is read at the one GitHub gives.
