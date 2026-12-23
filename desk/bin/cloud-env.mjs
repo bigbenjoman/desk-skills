@@ -800,13 +800,14 @@ export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt
   const { env, who } = await loginEnv(E);
   const W = await import('./cloud-worker.mjs');
   const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
-  const got = W.startCloud(prompt(base, ghRepo), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvIds(E) });
+  const row = E.cloudEnvironment();
+  const got = W.startCloud([...W.envCheck(row), prompt(base, ghRepo)].join('\n'), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE, flags, environment: ownEnvIds(E) });
   if (got.error) return { error: `the ${label} session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvIds(E)[0]}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`, url: null, started: null };
   log(`${label} session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   const until = Date.now() + minutes * 60_000;
   while (!git('ls-remote', '--heads', 'origin', branch).stdout.trim()) {
-    if (Date.now() > until) return { error: `no ${branch} on origin after ${minutes} min: see ${got.url}`, url: got.url, started: got };
+    if (Date.now() > until) return { error: `no ${branch} on origin after ${minutes} min: see ${got.url}${row ? ` (if it ends "wrong cloud environment", check the environment sets ${W.CLOUD_ENV_VAR}=${row.name}, is this login's default and was not archived)` : ''}`, url: got.url, started: got };
     spawnSync('sleep', ['20']);
   }
   const fetched = git('fetch', '--quiet', 'origin', branch);

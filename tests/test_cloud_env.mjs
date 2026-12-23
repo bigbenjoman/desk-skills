@@ -335,6 +335,9 @@ t('AC5 cloud-smoke.mjs runs the smoke (no origin: it says so and exits 1)', [r.s
   const loginSettings = join(modeRepo, '.claude', 'settings.json');
   writeFileSync(loginSettings, JSON.stringify({ remote: { defaultEnvironmentId: 'env_01M' } }));
   t('DS-1916 AC1 the saved env_ id in the row starts with no --environment and on Opus', run('cloud-env.mjs', ['first-start']).args.slice(-4), ['--model', 'opus', '--permission-mode', 'auto']);
+  const checked = run('cloud-smoke.mjs', ['--timeout', '0']);
+  t('DS-1916 the smoke has its session check the environment before anything it runs there, and says what a stop means',
+    [checked.args[1].startsWith('Before anything else, check you are in the `mode` cloud environment'), checked.stdout.includes('if it ends "wrong cloud environment"')], [true, true]);
   rmSync(loginSettings);
   row('mode (staging)');
   const badRow = run('cloud-env.mjs', ['first-start']);
