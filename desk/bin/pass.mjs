@@ -1435,7 +1435,7 @@ import {
 import {
   endpointStartWhy,
   subscriptionAccount,
-  subscriptionFullWhy,
+  subscriptionStanding,
 } from './worker-endpoint.mjs';
 import * as WM from './worker-model.mjs';
 import {
@@ -1935,7 +1935,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
-  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
+  goStanding: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionStanding(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, loginReading,
   get health() { return HEALTH; },
   get main() { return MAIN; },
@@ -2986,13 +2986,13 @@ runSteps({
     },
     'keep-holds': (a) => { const keep = new Set(a.keys); usageHolds.splice(0, usageHolds.length, ...usageHolds.filter((h) => keep.has(h.key))); },
     lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
-    'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = LC.withReading(a.hold, loginReading, queue().usage_hold?.reading); },
+    'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = LC.withReading(a.hold, loginReading, queue().usage_hold); },
   },
   report,
 });
 // While Claude is at a real limit, CHAIN is the vendor new coding work goes to (null: Claude, or a hold).
 const { chain: CHAIN, hold: CHAIN_HOLD, record: CHAIN_RECORD } = LC.chainAfter(CHAIN_IN, { usageHold: USAGE_HOLD, dry: DRY, report });
-if (CHAIN_HOLD) USAGE_HOLD = LC.withReading(CHAIN_HOLD, loginReading, queue().usage_hold?.reading);
+if (CHAIN_HOLD) USAGE_HOLD = LC.withReading(CHAIN_HOLD, loginReading, queue().usage_hold);
 PASS_CLOCK.mark('batch notes'); // ---------------------------------------------------------
 if (notes.length) appendNotes(notes, STATE);
 if (deskFindings.length && !DRY) addFindings(deskFindings, STATE);
@@ -6502,7 +6502,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'stop-row': (a) => { recordBaseStopRow(BASE_FIX_KEY, bf?.running, { resume: a.resume }); },
       'fix-login': (a) => loginOf(loginDirOf({ key: BASE_FIX_KEY, login: a.login })),
       lifted: (a) => { WM.rememberModelLimit(CTX, a.limit, a.login); return lifted(a.limit, a.login); },
-      'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = LC.withReading(a.hold, loginReading, queue().usage_hold?.reading); },
+      'usage-hold': (a) => { WM.rememberModelLimit(CTX, a.hold, a.hold.login); USAGE_HOLD = LC.withReading(a.hold, loginReading, queue().usage_hold); },
       'usage-stop': () => { usageStop = true; },
       'origin-sha': (a) => sh('git', ['-C', MAIN, 'rev-parse', '--verify', '-q', `origin/${a.branch}`], { tolerant: true }) || null,
       // A base push moves its PRs' merge state and the base's refs (a sync that pushed nothing keeps the PR reads), and syncBase runs git without sh or shOut.

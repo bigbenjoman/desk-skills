@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendPassDecisions, decisionLog, decisionsPath, holdCode, launchKind, launchOutcome, notingEnd, passRecord, REASONS, scrub, verdictRow, whyCode, HOLD_CHARS } from '../desk/bin/pass-decisions.mjs';
 import { PACE_HELD } from '../desk/bin/pass/eligibility.mjs';
-import { storedReading, withReading } from '../desk/bin/pass/hold-reading.mjs';
+import { holdUsage, storedReading, withReading } from '../desk/bin/pass/hold-reading.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -164,7 +164,7 @@ mkdirSync(decisionsPath(join(root, 'log4')), { recursive: true });
 t('AC6 log: a line that cannot be written is one line naming the file', /^pass decisions: this pass's record was not written to .*pass-decisions\.jsonl \(/.test(logOf().write(join(root, 'log4'), { at: AT, repo: 'acme__w', eligible: [], heldBack: [], spawnable: [], tickets: [] })[0]), true);
 }
 
-// DS-1829: the login and reading a usage hold relied on, the fallback order's decision, and each start's login.
+// The login and reading a usage hold relied on, the fallback order's decision, and each start's login.
 {
 const NOW = Date.parse(AT), RESET = Math.floor(NOW / 1000) + 2 * 86400;
 const iso = (s) => new Date(s * 1000).toISOString();
@@ -178,21 +178,29 @@ t('AC1 with no reading the percent and age are null, never 0', usage(hold({ read
 t('AC1 a window read from an older log is aged from that log', JSON.parse(usage(hold({ reading: { ...reading, older: { seven_day: NOW - 9_000_000 } } }))).reading_age_s, 9000);
 const windowOf = (h) => JSON.parse(usage(hold({ type: 'unknown', ...h }))).window;
 t('AC1 a limit of no known type is on the window resetting with it, the one full, the 7-day one past 5 hours, else the fuller',
-  [windowOf({ resetsAt: reading.five_hour.resetsAt }), windowOf({ resetsAt: null, reading: { ...reading, five_hour: win(100, RESET) } }), windowOf({}), windowOf({ resetsAt: null })].join(), 'five_hour,five_hour,seven_day,seven_day');
+  [windowOf({ resetsAt: reading.five_hour.resetsAt }), windowOf({ resetsAt: null, reading: { ...reading, five_hour: win(110, RESET), seven_day: win(100, RESET + 9) } }),
+    windowOf({ reading: { ...reading, five_hour: win(60, reading.five_hour.resetsAt) } }), windowOf({ resetsAt: null })].join(), 'five_hour,seven_day,seven_day,seven_day');
+t('AC1 the fullest may be a Go subscription\'s monthly one', windowOf({ resetsAt: null, reading: { ...reading, others: { monthly: win(97, RESET) } } }), 'monthly');
 t('AC1 a model\'s own weekly limit is named, with that limit\'s figures', usage(hold({ type: 'seven_day_opus', reading: { ...reading, others: { seven_day_opus: win(97, RESET) } } })),
   JSON.stringify({ login: 'login-5', vendor: 'claude', window: 'seven_day', limit: 'seven_day_opus', pct: 97, resets_at: iso(RESET), reading_age_s: 754 }));
 t('AC1 and none where the reading lacks it, never the whole week\'s', JSON.parse(usage(hold({ type: 'seven_day_opus' }))).pct, null);
 t('AC1 a pass no limit held carries neither field', ['usage' in passRecord({ at: AT }), 'fallback' in passRecord({ at: AT })].join(), 'false,false');
 
-// withReading: one the hold carries stands; with none now, the one kept for the same login does.
+// withReading: one the hold carries stands, then the one the same stored hold was set on, then a new one.
 const fresh = { ...reading, at: NOW - 1000 };
 const base = { type: 'seven_day', resetsAt: RESET, login: { name: 'login-5' } };
 const first = withReading(base, () => fresh, null, NOW);
 t('AC1 a hold is given its login\'s reading as it is set', JSON.stringify([first.reading.at, first.seen]), JSON.stringify([NOW - 1000, NOW]));
 t('AC1 and keeps it, however late it is asked again', JSON.stringify([withReading(first, () => { throw new Error('read again'); }, null, NOW + 60_000)].map((h) => [h.reading.at, h.seen])[0]), JSON.stringify([NOW - 1000, NOW]));
-const kept = storedReading(first);
-const later = (login, read = () => ({ at: null })) => withReading({ ...base, login: { name: login } }, read, kept, NOW + 86_400_000).reading?.at ?? null;
-t('AC1 with no reading on a later pass the kept one stands for the same login only', JSON.stringify([later('login-5'), later('login-6'), later('login-5', () => { throw new Error('unreadable'); })]), JSON.stringify([NOW - 1000, null, NOW - 1000]));
+const stored = { type: base.type, resets_at: base.resetsAt, reading: storedReading(first) };
+const NEXT = NOW + 86_400_000;
+const later = (more = {}, read = () => ({ ...reading, seven_day: win(2, RESET), at: NEXT - 5000 })) => withReading({ ...base, ...more }, read, stored, NEXT);
+const { pct, reading_age_s: age } = holdUsage(later());
+t('AC1 a later pass still held until the same reset gives the reading the hold was set on, a day older, not a newer one', JSON.stringify([pct, age]), JSON.stringify([4, 86_401]));
+t('AC1 a hold on another limit, another reset, no known reset or another login takes the newer one',
+  [{ type: 'five_hour' }, { resetsAt: RESET + 60 }, { resetsAt: null }, { login: { name: 'login-6' } }].map((m) => later(m).reading.at === NEXT - 5000).join(), 'true,true,true,true');
+const unread = (more, read = () => ({ at: null })) => later({ resetsAt: null, ...more }, read).reading?.at ?? null;
+t('AC1 with nothing to read the kept one stands for the same login only', JSON.stringify([unread(), unread({ login: { name: 'login-6' } }), unread({}, () => { throw new Error('unreadable'); })]), JSON.stringify([NOW - 1000, null, NOW - 1000]));
 t('AC1 a hold with no reading keeps none', storedReading({ ...base, reading: null }), null);
 
 // AC2: the fallback order's decision, its reasons from the fixed list.

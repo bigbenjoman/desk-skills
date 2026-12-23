@@ -9,15 +9,18 @@ import { WINDOWS, fullWindow } from '../usage-pace.mjs';
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
 // `hold` with its login's reading and when it was attached (`seen`, ms). One it already carries stands.
-// `read(login)` reads it; with no reading there, `kept` (storedReading's, from an earlier pass on the same
-// login) stands with its own age, so a hold kept for days still says what it was set on.
-export function withReading(hold, read, kept = null, now = Date.now()) {
+// `stored` is the queue's usage_hold an earlier pass wrote ({ type, resets_at, reading: storedReading's }).
+// While the same limit holds the same login until a known reset, only that reset lifts it (worker-model.mjs
+// limitLifted), so the reading it was set on stands with its own age, whatever has been read since. Any
+// other hold takes what `read(login)` reads now, else the login's kept reading.
+export function withReading(hold, read, stored = null, now = Date.now()) {
   const seen = hold.seen ?? now;
   if (hold.reading?.at != null) return { ...hold, seen };
+  const kept = stored?.reading?.at != null && stored.reading.login === hold.login?.name ? stored.reading : null;
+  if (kept && hold.resetsAt != null && stored.resets_at === hold.resetsAt && stored.type === hold.type) return { ...hold, reading: kept, seen };
   let reading = null;
   try { reading = read(hold.login); } catch { /* no reading: the hold stands without one */ }
-  if (reading?.at == null) reading = kept?.at != null && kept.login === hold.login?.name ? kept : null;
-  return { ...hold, reading, seen };
+  return { ...hold, reading: reading?.at != null ? reading : kept, seen };
 }
 
 // The hold's reading as the queue's usage_hold keeps it for the next pass, or null with none.
@@ -25,15 +28,16 @@ export const storedReading = (hold) => (hold?.reading?.at != null ? { ...hold.re
 
 // The window a hold is on: the one its type names, else (a type not known) the one resetting when the hold
 // does, the one the reading has full, the 7-day one where the reset is further off than 5 hours, or the
-// fuller of those read. Null with nothing to tell by.
+// fullest of those read, an OpenCode Go subscription's monthly one included. Null with nothing to tell by.
+const windowIn = (reading, key) => reading?.[key] ?? reading?.others?.[key] ?? null;
 function heldWindow({ type, resetsAt = null }, reading, now) {
   const named = /^(five_hour|seven_day|monthly)(?:_|$)/.exec(type ?? '')?.[1];
   if (named) return named;
-  const read = WINDOWS.filter((k) => reading?.[k]);
-  return read.find((k) => resetsAt != null && reading[k].resetsAt === resetsAt)
+  const read = [...WINDOWS, 'monthly'].filter((k) => windowIn(reading, k));
+  return read.find((k) => resetsAt != null && windowIn(reading, k).resetsAt === resetsAt)
     ?? fullWindow(reading, now)?.type
     ?? (resetsAt != null && resetsAt * 1000 - now > FIVE_HOURS_MS ? 'seven_day' : null)
-    ?? read.sort((a, b) => reading[b].utilization - reading[a].utilization)[0] ?? null;
+    ?? read.sort((a, b) => windowIn(reading, b).utilization - windowIn(reading, a).utilization)[0] ?? null;
 }
 
 // What the record says of a hold. A limit that is not the whole window's own (a model's, the overage one)
@@ -46,7 +50,7 @@ export function holdUsage(hold) {
   const window = heldWindow(hold, reading, seen);
   const own = type != null && type !== 'unknown' && type !== window ? type : null;
   const key = own ?? window;
-  const w = reading?.[key] ?? reading?.others?.[key] ?? null;
+  const w = windowIn(reading, key);
   const at = w ? reading.older?.[key] ?? reading.at : null;
   const resetsAt = hold.resetsAt ?? w?.resetsAt ?? null;
   return {

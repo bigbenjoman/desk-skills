@@ -32,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { goReading, goStartWhy, goSubscriptions, readGoCheck, subscriptionLimit } from './go-usage.mjs';
+import { goReading, goStanding, goSubscriptions, readGoCheck, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -61,12 +61,13 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   if (l.why) return { why: `the allowance of ${subTitle(sub)} cannot be read: ${l.why}` };
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
-// Why a worker may not start on Go subscription `sub` with `limit` now: a window of its own at its limit.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = readGoCheck(sub.dir) } = {}) {
-  const why = check.state !== 'accepted' || !check.usage
-    ? check.why ?? check.usageWhy ?? 'live usage could not be verified'
-    : goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
-  return why ? `${subTitle(sub)} is ${why}` : null;
+// How Go subscription `sub` with `limit` stands at a start now (go-usage.mjs goStanding), `why` naming it: a
+// window of its own at its limit, or usage that could not be verified, which leaves no reading.
+export function subscriptionStanding(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = readGoCheck(sub.dir) } = {}) {
+  const s = check.state !== 'accepted' || !check.usage
+    ? { why: check.why ?? check.usageWhy ?? 'live usage could not be verified', resetsAt: null, window: null, claude: null }
+    : goStanding(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
+  return { ...s, why: s.why ? `${subTitle(sub)} is ${s.why}` : null };
 }
 
 // The ledger account the model's spend is held to and its monthly limit, read as the gate reads them:
@@ -97,7 +98,7 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
+    return s.why ?? subscriptionStanding(s.sub, s.limit, { ledger, now, check }).why;
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
@@ -147,7 +148,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionStanding(a.sub, a.limit, { ledger, now: now(), check }).why : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);

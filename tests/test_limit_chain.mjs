@@ -182,7 +182,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
 }
 
-// DS-1829 AC2: the decision for the pass's decision record, each vendor skipped by one reason code.
+// The fallback order's decision for the pass's decision record, each vendor skipped by one reason code.
 {
   const since = new Date(NOW - 2 * HOUR * 1000).toISOString();
   const read = (hoursAgo) => ({ five_hour: null, seven_day: null, at: NOW - hoursAgo * HOUR * 1000, none: [] });

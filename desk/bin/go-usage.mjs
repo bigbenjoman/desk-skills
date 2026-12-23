@@ -25,6 +25,7 @@ import * as Logins from './logins.mjs';
 import { GO_WINDOWS, endedAt, goPlanLimit, goUse, ledgerPath, readLedger, unknownWhy } from './bench-quota.mjs';
 import { benchStanding, readResults, standingLimit } from './bench-gate.mjs';
 import { loadPlans } from './bench-report.mjs';
+import { asClaude } from './codex-usage.mjs';
 import { resetText } from './usage-limit.mjs';
 import { WINDOW_LABELS } from './usage-pace.mjs';
 
@@ -192,15 +193,16 @@ export async function goStartGate(row, { subs = goSubscriptions(), check = check
   if (!sub.model) return { sub, why: null, kind: null };
   const c = await check(sub);
   const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, now });
-  const why = goStartWhy(reading, now);
-  const full = goFullWindow(reading, now);
-  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', resetsAt: full ? reading[full].resetsAt : null, window: full, claude: asClaude(reading) };
+  const { why, ...standing } = goStanding(reading, now);
+  return { sub, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
 }
-// A Go reading in a Claude reading's shape (codex-usage.mjs codexReading's `claude`), its monthly window
-// among the others.
-function asClaude(r) {
-  const w = (k) => (r[k] ? { utilization: r[k].used / 100, resetsAt: r[k].resetsAt } : null);
-  return { five_hour: w('five_hour'), seven_day: w('seven_day'), at: r.at, none: r.none, ...(r.monthly ? { others: { monthly: w('monthly') } } : {}) };
+// How a Go reading stands at a start: why none may start on it now (goStartWhy), the window at its limit
+// with its reset (epoch seconds), each null with none, and `claude`, the reading in a Claude reading's
+// shape, its monthly window among the others.   -> { why, resetsAt, window, claude }
+export function goStanding(r, now = Date.now()) {
+  const window = goFullWindow(r, now);
+  return { why: goStartWhy(r, now), resetsAt: window ? r[window].resetsAt : null, window,
+    claude: { five_hour: asClaude(r.five_hour), seven_day: asClaude(r.seven_day), at: r.at, none: r.none, ...(r.monthly ? { others: { monthly: asClaude(r.monthly) } } : {}) } };
 }
 
 // A subscription's printed line: its number, name, account and plan, each window's use and reset, then
