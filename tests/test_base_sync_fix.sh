@@ -153,8 +153,8 @@ sed -i.bak 's/Run detached headless workers | `yes` | `no`/Run detached headless
 check "DS-320 then it is resumed in its own session as the same try, and the flag cleared" \
   'grep -q "^base-feat-x .*RESUME session=$sid " "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window"* ]] && [ "$(jq -r .base_fix.resume "$DESK_QUEUE")" = null ] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ]'
 # DS-1274: a try started on the repo's OpenCode Go subscription (its record's go and model) resumes on
-# that subscription's key file and model, never on a Claude login's; while its endpoint refuses a
-# start it waits, its try kept. goresume <case>: a stopped try that ran on #1 Go Plus.
+# that subscription's key file and model, never on a Claude login's; where its endpoint refuses a
+# start and new work starts on a Claude login, as here, it ends, spending no try. goresume <case>: a stopped try that ran on #1 Go Plus.
 GOEP=opencode-go/kimi-k3.1-pro
 # gorow: the repo's config §3 opencode-go row names that model (DS-1452), so its content may go to it.
 gorow(){ printf '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |\n' >> "$C/config.md"; }
@@ -164,8 +164,8 @@ goresume(){
   node "$B/queue.mjs" set-batch "base_fix=$(jq -c --arg k "$T/$1-usage/keys/plus.key" --arg m "$GOEP" '.base_fix + {resume: "maintenance", model: $m, go: {n: 1, name: "plus", key_file: $k, model: $m, label: "#1 Go Plus"}}' "$DESK_QUEUE")" >/dev/null
 }
 goresume bgowait; pass
-check "DS-1274 a Go try whose endpoint refuses a start waits to resume, its try kept" \
-  '! grep -q "RESUME" "$T/spawns" && [[ "$out" == *"base-feat-x: its session runs on #1 Go Plus ($GOEP), whose endpoint refuses a start now: "* ]] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" = "$sid" ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ]'
+check "DS-1274 a Go try whose endpoint refuses its resume ends, spending no try, once new work starts on a Claude login" \
+  '! grep -q "RESUME" "$T/spawns" && [[ "$out" == *"its resume was refused on #1 Go Plus ("*"which new work has moved off, so it ends; it spends no try"* ]] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [ "$(jq -r ".base_fix.tries[0].usage_moved" "$DESK_QUEUE")" = true ]'
 goresume bgo; U="$T/bgo-usage"; mkdir -p "$U/keys"; echo k-plus > "$U/keys/plus.key"; chmod 600 "$U/keys/plus.key"
 printf '{"providers":{"opencode-go":{"base_url":"https://opencode.ai/inference/go/anthropic","key_file":"keys/plus.key"}}}' > "$U/bench-providers.json"
 printf '{"plans":[{"provider":"OpenCode","plan":"Go","price":10,"currency":"USD","read":"2026-11-20","url":"https://opencode.ai/docs/console/go","windows":[{"name":"monthly","hours":720,"size":60,"unit":"usd"}],"serves":[{"model":"%s"}]}]}' "$GOEP" > "$U/plans.json"
