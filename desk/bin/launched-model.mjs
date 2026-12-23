@@ -5,8 +5,11 @@
 //   startModels   what a ticket's start records say of it (phase0-report.mjs startRecords)
 //   armProof      each arm's starts counted over the rows an evaluation weighs (levers-evaluate.mjs)
 //   effortProof   the effort lever's arms' worker starts, each launched on its arm or not (below)
+//   modelSelection whether a start's model is fixed by the worker policy (host-eligibility.mjs)
+import { claudeModel } from './claude-policy.mjs';
 import { ALIAS, MODEL_BASELINE } from './config-schema.mjs';
 import { REGISTRY } from './lever-registry.mjs';
+import { isFixedGoModel, isFixedNativeModel } from './worker-policy.mjs';
 
 export const WORKER_LEVER = 'worker-model';
 // The share of an arm's starts that must be proven on its model for the arm to be judged.
@@ -15,6 +18,15 @@ export const MIN_PROVEN = 0.9;
 export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:[\]/-]{0,79}$/;
 // The model a worker log's init event `d` names, or null where it names none.
 export const initModel = (d) => (typeof d?.model === 'string' && MODEL_ID.test(d.model) ? d.model : null);
+
+// `fixed` where the worker policy pins the model `cli` launches on (a Claude model it names, `default` being
+// its Opus; a fixed native Codex model; a fixed OpenCode Go model on Claude's CLI), `mutable` where the CLI or
+// its config could choose another. A Fable model is never fixed.
+export function modelSelection(cli, model) {
+  const m = model ?? 'default';
+  const fixed = cli === 'codex' ? isFixedNativeModel(m) : !!claudeModel(m) || isFixedGoModel(m);
+  return fixed ? 'fixed' : 'mutable';
+}
 
 const triedModels = (registry) => (registry[WORKER_LEVER]?.values ?? []).filter((v) => v !== MODEL_BASELINE);
 
