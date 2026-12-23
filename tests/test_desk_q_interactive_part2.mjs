@@ -820,7 +820,7 @@ try {
     `feat/x's conflict fix has waited to start since ${at}: the computer is low on memory. Nothing to do: it starts once memory frees up. // feat/x's conflict fix has waited to start since ${at}: the computer is low on memory. Nothing to do: it starts once memory frees up.`);
   t('DS-1049 AC2 a base fix held by the batch\'s usage hold is amber with the hold\'s key, never grey',
     `${notesIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixu').filter((l) => l.includes('conflict fix')).length}`,
-    `feat/x's conflict fix has waited to start since ${at}: a usage limit is reached. Press 6 to switch subscription. // 0`);
+    `feat/x's conflict fix has waited to start since ${at}: the usage limit is reached. Press 6 to switch subscription. // 0`);
   t('DS-1049 AC2 a base fix a spent budget keeps waiting, with no ticket ready to start, is amber with where to raise the budget, never grey',
     `${notesIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).join(' / ')} // ${greyIn(ov1034, 'bfixb').filter((l) => l.includes('conflict fix')).length}`,
     `feat/x's conflict fix has waited to start since ${at}: the batch has spent its budget. Run /desk-autopilot in bfixb to raise the default batch's budget. // 0`);

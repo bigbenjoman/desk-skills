@@ -10,12 +10,15 @@
 //   repoCheck, noLoginWhy  the repo login's check and the stall said for it, each once a pass
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
 // meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `usageHold` and `usageStop`.
+import { nativeModel, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
+import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // The variables a spawn on the login in `dir` takes.
@@ -116,16 +119,17 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
   // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its
   // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
-  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
+  const model = (ctx.nativeModel ?? nativeModel)(sub.dir);
+  if (!model) { noLogin(ctx, `${slug}: ${HOLD}`); return null; }
+  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: model, AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
 }
 // New coding work while the repo's Claude subscription is at its usage limit and the fallback order
 // (pass/limit-chain.mjs) names a vendor usable now: that vendor's one subscription, picked as a repo
 // that codes on it picks it (goPick, codexPick), so its row records it and a resume stays on it. Null,
 // with its stall or wait said, where that subscription refuses the start after all.
-export function chainPick(ctx, chain) {
-  const pick = chain.vendor === 'go' ? goPick(ctx, chain.gate) : codexPick(ctx, chain.sub);
-  return pick ? { ...pick, chain: true } : null;
+export function chainPick() {
+  return null;
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
 // wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below).
@@ -148,21 +152,13 @@ const ownPick = (ctx) => ({ login: ctx.ownLogin, email: ctx.ownLogin.account ?? 
 export const reviewPick = (ctx) => (ctx.repoSub?.go || ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
 export const reviewOf = (ctx, pick) => (pick?.go || pick?.codex ? ownPick(ctx) : pick);
 export const reviewVars = (vars) => (vars?.AUTOPILOT_GO_KEY || vars?.AUTOPILOT_CODEX_HOME ? {} : vars);
-export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
+export const taskPick = (ctx) => repoLogin(ctx);
 // The Claude login taskPick starts such work on now, read without checking it (no health or sign-in
 // read, no stall said): the pass's own on a Codex repo, else the repo's Claude login (REPO_LOGIN, the
 // pass's own where the repo inherits it), null where the repo codes on Go or its Claude default is off.
 export const taskLogin = (ctx) => (ctx.repoSub?.codex ? ctx.ownLogin : ctx.REPO_LOGIN) ?? null;
-// The login a new session starts on (spawn-loop.mjs's `login` step): a Fable escalation try
-// (fix-tries.mjs escalationStep) on its fixed Claude model and effort as a review does (reviewPick), so
-// never on a Go repo's subscription model and key, which would run it on that model while it is counted
-// as Fable; other work that commits and pushes (`task`: a handoff, a fix try, or `later`, a round that
-// resumes at a later stage, which pass.mjs runs on Claude on a Codex repo) on taskPick, so an off,
-// signed-out or capped Codex login holds none of it; anything else on the repo's login. A review fix-up
-// on a Codex-built PR (`codexFix`, codexFixUp) is the repo's Codex subscription's, as its build was: the
-// supervisor publishes its patch to that PR (pass.mjs publishCodexPatch).
-export const startPick = (ctx, { task = false, fable = false, later = false, codexFix = false } = {}) => (fable ? reviewPick(ctx)
-  : codexFix && ctx.repoSub?.codex && !later ? repoLogin(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
+// Starts, retries and later stages use the configured route. A legacy Fable try cannot start.
+export const startPick = (ctx, { fable = false } = {}) => fable ? null : repoLogin(ctx);
 // The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
 // as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
@@ -213,10 +209,31 @@ export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.
 // `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
 // `haikuFallback`: why checks the preflight lever ran on Haiku ran again on the worker's model, or null.
 export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
+  if (workerEnv.AUTOPILOT_CODEX_HOME || workerEnv.AUTOPILOT_GO_KEY) return preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
+  workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
+  const login = Object.hasOwn(workerEnv, 'AUTOPILOT_LOGIN_DIR') ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR || join(homedir(), '.claude') } : ctx.ownLogin;
+  const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
+  if (!model) return { failure: 'Opus is at its weekly limit', limit: true,
+    limitDetails: modelCap(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login),
+    cost: { usd: null, turns: null, skipped: true } };
+  workerEnv.AUTOPILOT_MODEL = model;
+  const pre = preflightOnce(ctx, key, wt, workerEnv, drawnFinder);
+  if (!pre.limitDetails) return pre;
+  rememberModelLimit(ctx, pre.limitDetails, login);
+  const next = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
+  if (!next || next === workerEnv.AUTOPILOT_MODEL) return pre;
+  workerEnv.AUTOPILOT_MODEL = next;
+  const retried = preflight(ctx, key, wt, workerEnv, drawnFinder);
+  const sum = (a, b) => a == null || b == null ? null : a + b;
+  return { ...retried, cost: retried.cost.skipped ? pre.cost : { ...retried.cost, usd: sum(pre.cost.usd, retried.cost.usd), turns: sum(pre.cost.turns, retried.cost.turns) } };
+}
+
+function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
   const { models } = ctx;
+  const env = { ...workerEnv, AUTOPILOT_FINDER_MODEL: models.finder ?? '', AUTOPILOT_FINDER_DRAWN: drawnFinder ?? '', AUTOPILOT_TEXT_MODEL: models.text ?? '' };
   const pre = ctx.shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
     cwd: ctx.main,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_FINDER_MODEL: models.finder ?? '', AUTOPILOT_FINDER_DRAWN: drawnFinder ?? '', AUTOPILOT_TEXT_MODEL: models.text ?? '', AUTOPILOT_PREFLIGHT: '1' },
+    env: { ...process.env, ...env, AUTOPILOT_PREFLIGHT: '1' },
   }).out;
   const m = /\[preflight\] cost=(\S+) turns=(\S+)/.exec(pre);
   const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -227,9 +244,11 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const limitLine = failure ? /^\[preflight\] usage-limit: (.*)$/m.exec(pre) : null;
   // A Codex subscription the preflight found signed out (codex-worker.mjs): the ticket waits for it.
   const signedOutLine = failure ? /^\[preflight\] signed-out: (.*)$/m.exec(pre) : null;
+  let limitDetails = null;
+  try { limitDetails = JSON.parse(/^\[preflight\] limit-json: (.*)$/m.exec(pre)?.[1] ?? 'null'); } catch { /* older worker */ }
   // `allFailed`: every check failed, as when the claude start itself refused to run, and `said` the CLI's
   // first line where no check answered (pass/env-outage.mjs).
-  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
+  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null, limitDetails,
     signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && !/^\[preflight\] drawn-only/m.test(pre) && everyCheckFailed(pre),
     said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null,
     haikuFallback: /^\[preflight\] haiku-fallback: (.*)$/m.exec(pre)?.[1].trim() ?? null };
@@ -238,14 +257,15 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
 // Nothing moves to another Claude login.
-export function preflightHitLimit(ctx, t, cost, login) {
+export function preflightHitLimit(ctx, t, cost, login, limit = null) {
   const { report } = ctx;
   ctx.logPreflight(t.key, cost);
   if (!ctx.onRepoLogin(login)) {
-    report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
+    report.paused.push(`${t.key}: its preflight was refused at ${limitName(limit?.type)} on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
     return;
   }
-  const l = ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
+  const l = (limit?.type !== 'unknown' ? limit : null) ?? ctx.probeOnce(login).limit ?? limit ?? { type: 'unknown', resetsAt: null };
+  rememberModelLimit(ctx, l, login);
   ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
   ctx.usageHold.preflight ??= t.key;
   ctx.usageHold.login ??= login;
@@ -270,8 +290,8 @@ export function limitPreflight(ctx, key, pick, run) {
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   if (!pre.limit) return { pre, pick, wait: null };
-  preflightHitLimit(ctx, { key }, pre.cost, pick.login);
-  return { pre, pick, wait: `its preflight was refused at the usage limit on login ${pick.login.name}` };
+  preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails);
+  return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
 }
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });

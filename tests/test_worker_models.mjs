@@ -37,7 +37,7 @@ t('effort: a word that is not a pair is refused', /`medium` is not a pair/.test(
 t('effort: a start named twice is refused', /start `3` is named twice/.test(effort('3=low 3=high')), true);
 
 const models = (v) => { try { return JSON.stringify(parseWorkerModels(v)); } catch (e) { return `refused: ${/Worker models/.test(e.message) ? 'names the row' : e.message}`; } };
-t('default: no model passed', models('default'), '{"off":true}');
+t('default: workers explicitly run on Opus', models('default'), '{"standard":"opus","high":"opus"}');
 t('two models', models('standard=sonnet high=opus'), '{"standard":"sonnet","high":"opus"}');
 t('either order, full names', models('high=claude-opus-5-5 standard=claude-sonnet-5-5'), '{"standard":"claude-sonnet-5-5","high":"claude-opus-5-5"}');
 t('a bracketed alias', models('standard=sonnet high=opus[1m]'), '{"standard":"sonnet","high":"opus[1m]"}');
@@ -52,7 +52,7 @@ t('a bare model is refused', models('opus'), 'refused: names the row');
 // The finder and text models: unset unless named, after either form, and never on their own.
 t('AC1 no finder or text model: neither is set', models('standard=sonnet high=opus'), '{"standard":"sonnet","high":"opus"}');
 t('AC2 a finder model after the tiers', models('standard=sonnet high=opus finder=haiku'), '{"standard":"sonnet","high":"opus","finder":"haiku"}');
-t('AC3 a text model after default', models('default text=sonnet'), '{"off":true,"text":"sonnet"}');
+t('AC3 a text model after default', models('default text=sonnet'), '{"standard":"opus","high":"opus","text":"sonnet"}');
 t('both, in any order among the tiers', models('text=sonnet high=opus finder=haiku standard=sonnet'), '{"standard":"sonnet","high":"opus","finder":"haiku","text":"sonnet"}');
 t('a finder model with no tiers or default is refused', models('finder=haiku'), 'refused: names the row');
 t('the tiers after default are refused', models('default standard=sonnet high=opus'), 'refused: names the row');
@@ -60,8 +60,12 @@ t('a finder named twice is refused', models('default finder=haiku finder=sonnet'
 t('an empty finder model is refused', models('default finder='), 'refused: names the row');
 t('a flag for a text model is refused', models('default text=--x'), 'refused: names the row');
 t('a full model name for the finder is refused: the Agent tool takes an alias', models('default finder=claude-haiku-5-5'), 'refused: names the row');
-t('a full model name for the text model is accepted', models('default text=claude-sonnet-5-5'), '{"off":true,"text":"claude-sonnet-5-5"}');
+t('a full model name for the text model is accepted', models('default text=claude-sonnet-5-5'), '{"standard":"opus","high":"opus","text":"claude-sonnet-5-5"}');
 const why = (v) => { try { parseWorkerModels(v); return 'accepted'; } catch (e) { return e.message; } };
+for (const row of ['standard=fable high=opus', 'standard=opus high=claude-fable-5-2', 'default text=Fable', 'default finder=fable']) {
+  t(`DS-1856 AC1 ${row} is refused with the reason`, /workers may not use Fable/.test(why(row)), true);
+}
+t('DS-1856 AC1 a tier naming default also resolves to Opus', models('standard=default high=opus'), '{"standard":"opus","high":"opus"}');
 t('AC5 an unknown key is refused, naming the key and the row', /Worker models.*unknown key `reviewer`/.test(why('default reviewer=haiku')), true);
 t('AC5 an unknown key after the tiers is named too', /unknown key `finders`/.test(why('standard=sonnet high=opus finders=haiku')), true);
 
