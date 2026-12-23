@@ -18,7 +18,7 @@
 # The recoveries start from where the opening and cloud sections left the suite: X-1's batch with its
 # running X-9, which the person-use checks read through x1field; the cloud workers' stub claude and gh,
 # which RR-4's and RR-6's cloud starts run with; and a login that trusts the checkout, so those go to the cloud.
-spawns_after_opening; spawns_cloud_stubs; spawns_trust_checkout
+spawns_after_opening; spawns_cloud_stubs; spawns_cloud_qualified; spawns_trust_checkout
 
 # ---- A spawn whose state=running write the queue refuses starts nothing, and the next pass starts it.
 # queue.mjs refuses `set <KEY> state=running` while $T/refuse-running-<KEY> exists, as a queue locked

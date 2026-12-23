@@ -16,7 +16,7 @@
 # The recoveries start from where the opening and cloud sections left the suite: X-1's batch with its
 # running X-9, which the person-use checks read through x1field; the cloud workers' stub claude and gh,
 # which RR-4's and RR-6's cloud starts run with; and a login that trusts the checkout, so those go to the cloud.
-spawns_after_opening; spawns_cloud_stubs; spawns_trust_checkout
+spawns_after_opening; spawns_cloud_stubs; spawns_cloud_qualified; spawns_trust_checkout
 
 # ---- DS-397: routine recoveries the pass settles by script, with no decider and no person -----------
 # D-1's branch adds nothing to main, where merged PR #88 names it. P-2 parked on a refused push with its

@@ -568,6 +568,9 @@ export const fromCloudPr = (t) => cloudPrHere(t) || t?.cloud?.pr_at != null;
 // no local slot and the maintenance window neither waits for one nor stops it, in any repo, a fix try
 // sent to one included; a review try on a cloud ticket's PR runs here.
 export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
+// Whether ticket `t` is recorded running, paused at a usage limit in a local session (a local worker
+// on a cloud-origin PR included, as the pass reads it: runsInCloud).
+export const pausedOnLimit = (t) => runningHere(t) && !!t.usage_paused && !!t.session_id;
 // A worker whose log was written this recently is one the session registry has not caught up with, not a
 // dead one: the pass leaves it running (advance.mjs), and desk-q counts it running too (desk-q-audit.mjs
 // workerLive), so neither drops a live worker the registry does not list yet.

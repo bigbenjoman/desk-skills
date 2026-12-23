@@ -49,6 +49,12 @@ spawns_after_opening(){
 
 # The installed desk release, a full commit, with no checkout recorded: a cloud session starts only with one.
 spawns_installed(){ printf '{ "commit": "%s", "dirty": false, "at": "2026-11-28T10:00:00Z", "from": null }\n' "$(printf 'd%.0s' {1..40})" > "$DESK_HOME/installed.json"; }
+# Exercise the existing cloud state machine with a simulated qualified adapter, after spawns_cloud_stubs.
+# All subprocesses keep the offline stub. The production hold has separate coverage.
+spawns_cloud_qualified(){
+  export DESK_TEST_CLOUD_STUB="$T/stub/claude"
+  export NODE_OPTIONS="${NODE_OPTIONS:-} --import=$S/cloud-fixture-hook.mjs"
+}
 # The cloud workers' stub claude and gh (tests/test_pass_spawns_cloud.sh), which every section after
 # them ran with until it wrote its own.
 # The stub claude answers --cloud with the recorded output (tests/fixtures/cloud/).
@@ -73,7 +79,7 @@ if [ "\$1" = --cloud ]; then
 fi
 # A follow-up to a session: recorded, and answered as the CLI queues one.
 if [ "\$1" = -p ] && [ "\$3" = --cloud ]; then
-  printf '%s|%s|%s\n' "\$4" "\$5" "\$6" >> "$T/cloud-sent"
+  (shift 3; IFS='|'; printf '%s\n' "\$*") >> "$T/cloud-sent"
   printf '%s\n' "\$2" >> "$T/cloud-sent-msg"
   printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-send-login"
   # A failure file with text in it is the CLI's error for that send; an empty one is a refusal.

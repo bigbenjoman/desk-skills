@@ -40,7 +40,7 @@ REFS="$SRC/skills/desk-autopilot/references"
 check "a ticket worker's system prompt holds the core contract, and its first message the briefing" 'run_has "$T/runs/T-1.1" system "Stage sections: read each one when you reach it" && run_has "$T/runs/T-1.1" prompt "# Briefing for this ticket" && ! run_has "$T/runs/T-1.1" system "# Briefing for this ticket"'
 check "and no stage section: verification, command forms, the orchestrator's part, Jira, the task" '! grep -qE "## 3\. Verification|### Self-review|## 6\. Command forms|## 5\. What the orchestrator|### Jira comments|## 0\. If you were given a task|## Review-sweep" "$T/runs/T-1.1"'
 check "and the directory its stage sections are read from" 'grep -q "in \`$REFS\`" "$T/runs/T-1.1" && ! grep -q "{{STAGE_DIR}}" "$T/runs/T-1.1"'
-check "with no Worker models row, no worker or preflight is passed a model" '[ "$(ran_on T-1 1)" = none ] && [ "$(ran_on T-2 1)" = none ] && [ "$(grep -c "^claude preflight model=none$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"default\"" ]'
+check "DS-1856 with no Worker models row, workers and preflights explicitly use Opus" '[ "$(ran_on T-1 1)" = opus ] && [ "$(ran_on T-2 1)" = opus ] && [ "$(grep -c "^claude preflight model=opus$" "$T/calls.log")" = 2 ] && [ "$(field T-1 model)" = "\"opus\"" ]'
 
 pass
 check "a pass while both run spawns nothing more, and exits 10" '[ $rc -eq 10 ] && [ "$(state T-3)" = triaged ] && [ ! -e "$T/runs/T-3.1" ]'
@@ -228,7 +228,7 @@ q drop T-13
 config "standard=no-such-model high=opus"
 record T-14 src/m.txt A S; q admit T-14; q set T-14 model_tier=standard
 pass
-check "a rejected model fails the preflight with a message naming the value" '[ "$(state T-14)" = failed ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: preflight failed" && echo "$out" | grep -q "MODEL .*no-such-model"'
+check "a rejected model fails the preflight with a message naming the value" '[ "$(state T-14)" = failed ] && [ ! -e "$T/runs/T-14.1" ] && echo "$out" | grep -q "T-14: preflight failed" && echo "$out" | grep -q "Worker models names worker=\"no-such-model\""'
 out=$(node "$B/queue.mjs" requeue T-14 2>&1)
 check "a requeue after a failed preflight keeps the model"      '[ "$(field T-14 model_tier)" = "\"standard\"" ] && [ "$(field T-14 model_note)" = null ]'
 q drop T-14
@@ -238,12 +238,12 @@ q drop T-14
 config "standard=sonnet high=opus finder=nosuchalias"
 record T-16 src/o.txt A S; q admit T-16
 pass
-check "DS-157 AC4 and DS-696 AC2 a finder model the CLI does not list, and rejects, fails the preflight, naming the row and the value" '[ "$(state T-16)" = failed ] && [ ! -e "$T/runs/T-16.1" ] && echo "$out" | grep -q "T-16: preflight failed" && echo "$out" | grep -q "FINDER  FAIL .*Worker models names finder=\"nosuchalias\""'
+check "DS-157 AC4 and DS-696 AC2 a finder model the CLI does not list, and rejects, fails the preflight, naming the row and the value" '[ "$(state T-16)" = failed ] && [ ! -e "$T/runs/T-16.1" ] && echo "$out" | grep -q "T-16: preflight failed" && echo "$out" | grep -q "Worker models names finder=\"nosuchalias\""'
 q drop T-16
 config "default text=no-such-model"
 record T-17 src/p.txt A S; q admit T-17
 pass
-check "DS-157 AC4 a rejected text model fails it too"            '[ "$(state T-17)" = failed ] && [ ! -e "$T/runs/T-17.1" ] && echo "$out" | grep -q "TEXT  FAIL .*Worker models names text=\"no-such-model\""'
+check "DS-157 AC4 a rejected text model fails it too"            '[ "$(state T-17)" = failed ] && [ ! -e "$T/runs/T-17.1" ] && echo "$out" | grep -q "Worker models names text=\"no-such-model\""'
 q drop T-17
 
 # DS-367 AC2: a named review agent that is not installed fails the preflight, naming it, and no

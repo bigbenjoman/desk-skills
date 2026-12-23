@@ -232,7 +232,7 @@ check "DS-1123: a BEHIND PR red only on a waived flaky check is next, and is upd
 SHA930=f930000000000000000000000000000000000000; MB930=f93a000000000000000000000000000000000000; TIP930=f93b000000000000000000000000000000000000
 jq --arg s "$SHA930" '. + { "1930": { head: "fix/T-930", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "SUCCESS", 9090], ["lint", "FAILURE", 9930]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add T-930 Bug A; q set T-930 branch=fix/T-930 state=done result.pr=1930
-runs930(){ printf '[{"status":"completed","conclusion":"%s"}]' "$1"; }
+runs930(){ printf '{"status":"completed","conclusion":"%s"}' "$1"; }
 jq -n --arg s "$SHA930" --arg mb "$MB930" --arg tip "$TIP930" --arg red "$(runs930 failure)" --arg green "$(runs930 success)" '{
   ("repos/acme/widgets/compare/main..." + $s): { base_commit: { sha: $tip }, merge_base_commit: { sha: $mb } },
   ("repos/acme/widgets/compare/" + $mb + "...main?per_page=100"): ($tip + "\t" + $mb),
