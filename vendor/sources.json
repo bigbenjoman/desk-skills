@@ -456,12 +456,12 @@
         "path": "plugins/cicd-automation/skills/github-actions-templates"
       },
       "pin": {
-        "commit": "156b7a5e7",
-        "date": "2026-09-29"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 4 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 2). Installed via `npx ski",
-      "tree_sha256": "1333e048feba98203574cad3d85e45bceaca2be8f407dd02a07fea45bdf4f132"
+      "tree_sha256": "afb7e0d57f946369193ee763d9138b0441d2ca02f7281c5e16420b396af5f85a"
     },
     "neon": {
       "source": {
