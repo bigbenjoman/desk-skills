@@ -465,8 +465,10 @@ export function macosWait({ dir = maintDir(), at = Date.now(), installed = readI
 }
 // The wait in words: how long, the reason and the shard.
 const macosWaitWhy = (w) => (w.fault ? `the macOS lane failed: ${macosFaultText(w.fault)}` : 'the macOS lane has passed no commit since');
+// Without its age, which moves each minute: what a put-off of it is keyed on.
+export const macosWaitHeld = (w) => `installed at ${short(w.base)} and waiting on macOS: ${macosWaitWhy(w)}`;
 export function macosWaitText(w, at = Date.now()) {
-  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, installed at ${short(w.base)} and waiting on macOS: ${macosWaitWhy(w)}`;
+  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, ${macosWaitHeld(w)}`;
 }
 
 // A desk installed before a change to the shard jobs' names (as `macOS picked shard`) cannot
