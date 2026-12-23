@@ -138,6 +138,18 @@ writeFileSync(join(left, 'logs', 'V-1.log'), `${ran('2026-12-08T10:05:00Z', 4)}$
 writeFileSync(join(into, 'queue.json'), JSON.stringify({ tickets: { 'V-1': { key: 'V-1', state: 'done', added_at: '2026-01-01T00:00:00Z', fix_tries: [red('2026-12-08', 'h1')] } } }));
 writeFileSync(join(into, 'logs', 'V-1.log'), ran('2026-12-08T13:00:00Z', 2));
 t('AC1 a moved ticket\'s try finds its start in the batch it left, past a refused resume, and is carried on in the next', run([], { repos: [{ slug: 'v', gh: 'o/v', branch: 'main', batches: [batch(into), batch(left)] }], entries: [] }).inventory.rows.map((x) => [x.ticket, start(x), x.carried]), [['V-1', 4, 2]]);
+// C-1, built on Codex: a checks try on Claude, then two review fix-ups on Codex, one that failed and one
+// that left a patch. Neither has dollars in a result event.
+const codexDir = join(dir, 'codex');
+mkdirSync(join(codexDir, 'logs'), { recursive: true });
+const codexRan = (at, usd, ...rest) => [{ type: 'desk_spawn', stage: 'task', at }, { type: 'system', subtype: 'codex_progress' }, { type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: null, usd, why: null, at }, ...rest].map((l) => `${JSON.stringify(l)}\n`).join('');
+writeFileSync(join(codexDir, 'queue.json'), JSON.stringify({ tickets: { 'C-1': { key: 'C-1', state: 'done', added_at: '2026-01-01T00:00:00Z', fix_tries: [red('2026-12-08', 'h1'), { kind: 'review', at: '2026-12-08T12:00:00Z', head: 'h2' }, { kind: 'review', at: '2026-12-08T14:00:00Z', head: 'h3' }] } } }));
+writeFileSync(join(codexDir, 'logs', 'C-1.log.round1'), ran('2026-12-08T10:05:00Z', 4));
+writeFileSync(join(codexDir, 'logs', 'C-1.log.round2'), codexRan('2026-12-08T12:05:00Z', 0.5, { type: 'result', subtype: 'codex_failed', is_error: true }));
+writeFileSync(join(codexDir, 'logs', 'C-1.log'), codexRan('2026-12-08T14:05:00Z', 0.25));
+const codexLines = [['r1', '10', 'claude', 4], ['r2', '12', 'codex', 0.5], ['r3', '14', 'codex', 0.25]].map(([id, hour, runner, usd]) => ({ v: 1, repo: 'c', ticket: 'C-1', run: id, session: id, runner, start: 'task', started_at: `2026-12-08T${hour}:05:00Z`, usd, preflight_usd: 0 }));
+const codexBuilt = run([], { repos: [{ slug: 'c', gh: 'o/c', branch: 'main', batches: [batch(codexDir)] }], entries: codexLines });
+t('DS-1912 a Codex fix-up\'s dollars are the ledger\'s, whether it failed or left a patch', [codexBuilt.inventory.daily.map((d) => [d.by['CI red'], d.by['other tries'], d.ledger, d.difference]), codexBuilt.text.includes('The dollars match the ledger\'s.\n')], [[[4, 0.75, 4.75, 0]], true]);
 // Tickets with several PRs, each try at 10:00 on its day.
 //   P-1  merged PR 1, had PR 2 closed unmerged, merged PR 3 and has PR 4 open
 //   P-2  had PR 42 closed here, then was recorded done on another repo's merged PR 42; its worker named 42
