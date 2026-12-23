@@ -5,10 +5,12 @@ import {
   decideEligibility,
   decideSlots,
   expediteLine,
+  machineWait,
   ticketSlotsOf,
   toHandoff,
   toResume,
 } from '../desk/bin/pass/eligibility.mjs';
+import { heldHoldOf, holdOf } from '../desk/bin/pass/report.mjs';
 import {
   runPhase,
   runSteps,
@@ -327,6 +329,39 @@ function slots(s) {
   // ticketSlotsOf counts a live base fix in its workers, so its plan does not count it again.
   const tk = ticketSlotsOf(slotsSnap(idle, { running: 1, concurrency: 3, machineCap: 5, others: [high], ownBaseFix: 1 }), 3, { baseFixLive: true, baseFixOn: true });
   t('issue-1938 ticketSlotsOf counts the live base fix once', j([tk.workers, tk.plan.priorityRoom]), j([2, 1]));
+}
+
+// DS-1914: a load over the machine profile's limit holds every local start while a worker runs here.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
+  const held = { state: 'held', load: 73, cores: 18, limit: 2 };
+  const at = (load, more = {}) => slots(slotsSnap(e, { machineCap: 9, machineProfiled: true, running: 1, concurrency: 4, cap: 9, load, ...more }));
+  const line = 'load 73 on 18 cores (4.1 a core), over the limit of 2 a core (load-limit-per-core) in the last two samples: no new local worker starts until a sample is at or under it, and the 1 running carries on';
+  const on = at(held);
+  t('DS-1914 AC1 held with a worker running, no slot and no room for any other local start', j([on.slots, on.machine.room]), j([0, 0]));
+  t('DS-1914 AC2 the hold and what a waiting start is told give the load, the cores and the limit', j([on.machine.line, machineWait(on)]), j([line, line]));
+  t('DS-1914 AC2 the pass\'s hold is the load', j(holdOf({ spawned: 0, eligible: 2, machine: on.machine, repo: on.repo, concurrency: 4, slotted: ['A'] })),
+    j({ cause: 'load', scope: 'machine', numbers: { load: 73, cores: 18, limit: 2 }, holders: [], tickets: ['A'], action: null, detail: line }));
+  t('DS-1914 AC2 a base fix\'s recorded reason reads as the same hold, with its figures', j([heldHoldOf(line).cause, heldHoldOf(line).numbers]), j(['load', { load: 73, cores: 18, limit: 2 }]));
+  t('DS-1914 AC3 AC4 AC8 AC9 a clear, unknown or off reading leaves the slots as with none', j([{ state: 'clear', load: 73, cores: 18, limit: 2 }, { state: 'unknown', limit: 2 }, { state: 'off', problem: null }].map((l) => j(at(l)) === j(at(undefined)))), j([true, true, true]));
+  const none = at(held, { running: 0 });
+  t('DS-1914 AC5 with no worker running, one may start', j([none.slots, none.machine.line.endsWith('no worker is running on this computer, so one may start')]), j([1, true]));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  t('DS-1914 AC5 another repo\'s worker counts as running here, with a machine cap or none',
+    j([at(held, { running: 0, otherRepos: [other] }).slots, at(held, { running: 0, otherRepos: [other], machineCap: null }).slots, at(held, { running: 0, machineCap: null }).slots]), j([0, 0, 1]));
+  t('DS-1914 AC5 so do its audits', at(held, { running: 0, otherRepos: [{ ...other, q: { tickets: {} } }], repoSides: { o__r: 1 } }).slots, 0);
+  // A paused worker keeps its slot in the machine's count, but it is not what loads the computer.
+  const limit = { type: 'seven_day', resets_at: 4e9 };
+  const paused = { ...other, q: { tickets: { 'R-1': { key: 'R-1', state: 'running', session_id: 's', usage_paused: limit } } } };
+  const fixes = [{ running: 'f', usage_paused: true }, { running: 'f', resume: 'maintenance' }].map((base_fix) => ({ ...other, q: { tickets: {}, base_fix } }));
+  t('DS-1914 AC5 with only paused workers and base fixes on the computer, one may start',
+    j([...[paused, ...fixes].map((o) => at(held, { running: 0, otherRepos: [o] }).slots), at(held, { running: 1, paused: 1 }).slots]), j([1, 1, 1, 1]));
+  t('DS-1914 AC5 beside a paused one, a worker at work still holds', at(held, { running: 1, otherRepos: [paused] }).slots, 0);
+  t('DS-1914 AC5 the machine cap still counts a paused one', at(held, { running: 0, machineCap: 1, otherRepos: [paused] }).slots, 0);
+  const repair = { expedite: { key: 'A', paced: false, repair: true }, concurrency: 1 };
+  t('DS-1914 AC1 a red base\'s repair gets no slot of its own past the hold', j([at(null, repair).slots, at(held, repair).slots]), j([1, 0]));
+  const cloud = spawnPass(byKey(triaged('A', { cloud_ok: true }), triaged('B')), { ticketSlots: on.slots, cloudSlots: 1 });
+  t('DS-1914 AC7 a cloud-able ticket still starts in the cloud while a local one waits', j(cloud.started), j(['A']));
 }
 
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.
