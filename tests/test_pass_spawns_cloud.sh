@@ -592,7 +592,7 @@ check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit 
 check "DS-1838 AC1 the pass line says why, and that the try waits for that session's login" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -qF "It stays queued for that session until the limit lifts" && ! jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null 2>&1'
 check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_01Vy49H7Z4T3CSgAhSxsuhqj|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
 q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
-# DS-1838 AC2: CW-44's session is one an older desk started on b as a `fallback`, and b is under its limit:
+# AC2:CW-44's session is one an older desk started on b as a `fallback`, and b is under its limit:
 # its try is sent to it, on b, not given to a new writer on c.
 b_usage(){ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
   five_hour: { utilization: +process.argv[1], resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' "$1" > "$T/usage-fb/probe.b.log"; }
@@ -607,7 +607,7 @@ b_usage 0.1
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "DS-1838 AC2 a fix try for a session on a retired fallback login is sent to it, on that login" '[ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-44 cloud.abandoned_at)" = null ] && echo "$out" | grep -qF "CW-44: fix try 1 of 2 on PR #84 sent to its cloud session https://claude.ai/code/session_cw44 on login b (b@example.com)"'
 q set CW-44 state=done; b_usage 1; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
-# DS-1838 AC1: CW-43's fix try went to its session on b, which has been quiet past the window a sent fix is
+# AC1:CW-43's fix try went to its session on b, which has been quiet past the window a sent fix is
 # given while b is at its limit. It waits for b's reset: it is not recorded abandoned for a new writer on c.
 cloud_ticket CW-43
 cw43_cloud=$(node -e 'console.log(JSON.stringify({ session: "session_cw43", url: "https://claude.ai/code/session_cw43", pr_at: "2026-11-20T10:00:00Z",
@@ -691,7 +691,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 the next pass, within the wait, sends no second follow-up" '[ "$(wc -l < "$T/cloud-sent")" -eq 1 ]'
 cl_quiet CW-13; out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1570 AC2 an hour on with no push, it is sent a second" '[ "$(wc -l < "$T/cloud-sent")" -eq 2 ] && [ "$(field CW-13 cloud.unfinished.sent)" = 2 ]'
-# DS-1838 AC1: its follow-ups run out while its login b is at its limit and new work runs on c. It waits
+# AC1:its follow-ups run out while its login b is at its limit and new work runs on c. It waits
 # for b's reset rather than moving to this computer, and once the limit lifts its last follow-up is sent
 # again, so it has the full wait on its own login.
 cw13_login=$(field CW-13 cloud.login)
