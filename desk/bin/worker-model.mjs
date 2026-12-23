@@ -52,6 +52,16 @@ export function forgetGuessedLimit(ctx, limit, login) {
   if (!ctx.dry) ctx.q?.('set-batch', `model_limits=${JSON.stringify(limits)}`);
 }
 
+// Whether limit `l` on `login` holds nothing now: Opus can run, its known reset has passed, or, with none
+// known, `probe(login)` answers.
+export function limitLifted(ctx, l, login, probe) {
+  if (limitModel(l.type) && workerModel('opus', ctx.modelLimits, login) != null) return true;
+  if (l.resetsAt != null) return Date.now() >= l.resetsAt * 1000;
+  if (!probe(login).ok) return false;
+  forgetGuessedLimit(ctx, l, login);
+  return true;
+}
+
 export function resumeOnModel(ctx, t, model, limit, { rows = processRows, end = endProcs } = {}) {
   if (ctx.dry) return false;
   let ended;
