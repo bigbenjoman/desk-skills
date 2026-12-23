@@ -21,7 +21,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ORIGIN = 'http://127.0.0.1:4823';
 export const PARTITION = 'persist:desk';
@@ -588,11 +588,12 @@ export function createShell(electron, {
   });
   ipcMain.handle('desk:tray-close', (e) => { if (!fromPop(e)) return false; pop.hide(); return true; });
 
-  // The menu-bar icon and ⌃⌥D both open the popover. The icon is the needs-you glyph, drawn as text.
+  // The menu-bar icon and ⌃⌥D both open the popover. macOS colours the template for the menu bar.
   let tray = null;
   if (electron.Tray && electron.nativeImage) {
-    tray = new electron.Tray(electron.nativeImage.createEmpty());
-    tray.setTitle?.('◆');
+    const image = electron.nativeImage.createFromPath(fileURLToPath(new URL('./brand/DeskTemplate.png', import.meta.url)));
+    image.setTemplateImage(true);
+    tray = new electron.Tray(image);
     tray.setToolTip?.('Desk');
     tray.on('click', togglePopover);
   }
