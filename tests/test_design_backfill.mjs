@@ -342,7 +342,11 @@ for (const [name, wrap] of [['{{ }}', (r) => `{{${r}}}`], ['( )', (r) => `(${r})
   t(`a second ref in ${name} is the ref it wraps`, removedFrom([both, `Design ref: ${bareB} ${bareA}`]), both);
   t(`a lone ref in ${name} repeats the bare ref, and no other`, `${removedFrom([`Design ref: ${wrap(bareA)}`, `Design ref: ${bareA}`])}|${removedFrom([`Design ref: ${wrap(bareA)}`, `Design ref: ${bareB}`])}`, `Design ref: ${wrap(bareA)}|`);
 }
-t('two refs whose names are in markup after the slash are both kept', removedFrom(['Design ref: refs/desk/designs/{{A}}', 'Design ref: refs/desk/designs/{{B}}']), '');
+for (const [one, two] of [['{{A}}', '{{B}}'], ['{A,B}', '{A,C}'], ['DS-{1,2}', 'DS-{3,4}'], ['DS-{{1}}', 'DS-{{2}}'], ['DS-*1*', 'DS-*2*'], ['DS-(1)', 'DS-(2)'], ['DS-1{0,1}', 'DS-1{2,3}'], ['DS-1*0*', 'DS-1*1*'], ['DS- 1', 'DS- 2']]) {
+  t(`two refs whose names run into markup are both kept (${one}, ${two})`, removedFrom([`Design ref: refs/desk/designs/${one}`, `Design ref: refs/desk/designs/${two}`]), '');
+}
+t('two refs whose names start before their markup closes are both kept', removedFrom(['Design ref: {{refs/desk/designs/DS-1}}0', 'Design ref: {{refs/desk/designs/DS-1}}1']), '');
+t('two refs on paths that start in markup are both kept', removedFrom(['Design ref: {{one}}/refs/desk/designs/A', 'Design ref: {{two}}/refs/desk/designs/A']), '');
 t('two refs differing past an escaped character are both kept', removedFrom(['Design ref: refs/desk/designs/DS\\-1', 'Design ref: refs/desk/designs/DS\\-2']), '');
 t('links to the same ref in two repos are both kept', removedFrom(['Design ref: [a|https://x.test/one/refs/heads/A]', 'Design ref: [a|https://x.test/two/refs/heads/A]']), '');
 t('a design label with its value on the next line is not a repeat', removedFrom(['*Design ref:*', 'refs/desk/designs/A', '*Design ref:*', 'refs/desk/designs/B']), '');

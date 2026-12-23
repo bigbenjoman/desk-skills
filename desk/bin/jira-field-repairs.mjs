@@ -17,11 +17,19 @@ const valueOf = (key, value) => {
 };
 // Every ref in a value, wherever it sits: words end at a space, bracket, brace, pipe or asterisk, and lose
 // the markup and punctuation around them (a design's name is a ticket key, so it ends in neither). Null,
-// so the whole value is compared, when it holds no ref or one cut off at a slash (`refs/desk/designs/{A,B}`).
+// so the whole value is compared, when it holds no ref, or one that may be only part of a name: markup
+// that closes just before it, or opens or runs on just after it (`refs/desk/designs/DS-{1,2}`).
 const refsOf = (value) => {
-  const refs = value.replace(/\\(?=[^A-Za-z0-9\s])/g, '').split(/[\s|[\]{}()<>*]+/).filter((w) => /(?<![\p{L}\p{N}])refs\//iu.test(w))
-    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}/]+$/gu, ''));
-  return refs.length && !refs.some((r) => r.endsWith('/')) ? [...new Set(refs)].sort().join(' ') : null;
+  const text = value.replace(/\\(?=[^A-Za-z0-9\s])/g, '');
+  const refs = new Set();
+  for (const { 0: word, index } of text.matchAll(/[^\s|[\]{}()<>*]+/g)) {
+    if (!/(?<![\p{L}\p{N}])refs\//iu.test(word)) continue;
+    const ref = word.replace(/^[^\p{L}\p{N}/]+|[^\p{L}\p{N}/-]+$/gu, '');
+    const whole = !/^\/|[/-]$/.test(ref) && !/[\]})>]$/.test(text.slice(0, index)) && /^[\]})>*]*(?:$|[\s|.,;:!?'"])/.test(text.slice(index + word.length));
+    if (!whole) return null;
+    refs.add(ref);
+  }
+  return refs.size ? [...refs].sort().join(' ') : null;
 };
 
 // `desk-jira facts` output ("<line>:<text>" per line) -> its line numbers.
