@@ -13,7 +13,8 @@ process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { buildGraph, compareLine, loadBatches, queueGraph, reportCycles: reportCyclesOf } = await import('../desk/bin/wait-graph.mjs');
-const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+const { inputsHash, putOffEntry } = await import('../desk/bin/not-now.mjs');
+const { openQuestions } = await import('../desk/bin/digest.mjs');
 const { NOBODY, prWhy: realPrWhy } = await import('../desk/bin/desk-q-model.mjs');
 // Put-offs at fixed dates hide their park for ten years, so the 7-day deadline (DS-1110) never lapses mid-test.
 const LONG = 3650;
@@ -694,8 +695,15 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     // whose words are the digest's open questions: they are read from the graph's own register too.
     const dir2 = join(T, 'legacy-triage'), file2 = join(dir2, 'not-now.jsonl');
     mkdirSync(dir2, { recursive: true });
-    const legacy2 = `${legacy}${j({ key: 'def456def456', question: 'L-2 triage', ticket: 'L-2', at: AT, by: 'Joni', inputs: { ticket: 'L-2', need: '1 triage question(s) open' }, deadline: '2036-12-20T09:00:00.000Z', hash: 'x' })}\n`;
+    // A legacy line has no deadline and migrates with one 7 days after its date, so it is dated an hour ago.
+    const inputs = { ticket: 'L-2', need: '1 triage question(s) open' };
+    const legacy2 = `${legacy}${j({ key: 'def456def456', question: 'L-2 triage', ticket: 'L-2', at: new Date(Date.now() - 3600e3).toISOString(), by: 'Joni', inputs, hash: inputsHash(inputs) })}\n`;
     writeFileSync(file2, legacy2);
+    const control = join(T, 'legacy-control');
+    mkdirSync(control, { recursive: true });
+    writeFileSync(join(control, 'not-now.jsonl'), legacy2);
+    openQuestions({ slug: 'acme__app', state: control, queue: join(control, 'queue.json') });
+    t('DS-1806 L1 control: the digest\'s own default read migrates that same register on disk', readFileSync(join(control, 'not-now.jsonl'), 'utf8') === legacy2, false);
     const same = () => `${readFileSync(file2, 'utf8') === legacy2} ${readdirSync(dir2).join()}`;
     const tickets = { 'L-2': { state: 'triaged', open_questions: 1, updated_at: AT } };
     const b2 = onDisk('acme__app', null, dir2, queue(tickets));
