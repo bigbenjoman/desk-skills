@@ -10,6 +10,7 @@ import { copyFrom, FirstRun, NotInstalled, retryText, SignedOut, Toast, Unreacha
 import { OFFLINE_SINCE } from './tray.jsx';
 import { client, FRESH_MS, KEPT_HEADER, useSavedShown } from './resources.js';
 import { HistoryScreen, useHistory } from './history.jsx';
+import { usePreload } from './preload.js';
 
 // Desk.app's shell features, from the window: the Dock badge follows the needs-you count on every change
 // (the shell shows it only while Show dock badge is on); and the time the Mac went offline is kept for
@@ -102,8 +103,11 @@ function Body({ c, get, routes, reload, desk, Events }) {
   useEffect(() => {
     if (linked.current) return;
     linked.current = true;
-    desk?.onDeepLink?.((route) => opener.current(linkTarget(route, known.current)));
+    desk?.onDeepLink?.((route) => { setJumped({}); opener.current(linkTarget(route, known.current)); });
   }, []);
+  // A new object at each open from a link or the palette, which the sidebar shows even where the window
+  // is already on that page (frame.jsx useFolds).
+  const [jumped, setJumped] = useState(null);
   const [palette, setPalette] = useState(false);
   const recent = useRecent(path);
   const down = c.view === 'unreachable';
@@ -111,6 +115,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const [outages, setOutages] = useState(0);
   useEffect(() => (down ? () => setOutages((n) => n + 1) : undefined), [down]);
   const read = useKeptReads(get, outages);
+  useNotifiedPreload(desk, read, path, known, c.snapshot);
   const { browsing, open, reach, server } = useServerDown(c, down, routes, path, go, peek);
   opener.current = open;
   const asOf = useAsOf(c);
@@ -121,7 +126,7 @@ function Body({ c, get, routes, reload, desk, Events }) {
   const Screen = screen ? routes[screen.id] : null;
   return (
     <>
-      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
+      <Frame snapshot={c.snapshot} live={c.view === 'app'} path={screen ? path : '/'} jumped={jumped} go={open} routes={routes} title={screen ? screen.title?.(path) ?? screen.label : null}
         banners={banners} search={() => setPalette(true)} reach={reach} server={server} asOf={asOf}>
         {down && !browsing ? card : Screen ? <HistoryScreen key={`${screen.id}:${restoreKey}`} entry={entry}><Screen path={path} go={open} snapshot={c.snapshot} get={read} routes={routes} Events={Events} /></HistoryScreen> : (
           <main className="flex h-full flex-col items-center justify-center gap-1">
@@ -131,9 +136,24 @@ function Body({ c, get, routes, reload, desk, Events }) {
           </main>
         )}
       </Frame>
-      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={open} recent={recent} />
+      <Palette open={palette} setOpen={setPalette} snapshot={c.snapshot} routes={routes} go={(to) => { setJumped({}); open(to); }} recent={recent} />
     </>
   );
+}
+
+// The screen the latest notification shown names (Desk.app's preload sends each route as it shows, checked
+// as a click's is), preloaded until the window goes to any screen, that one included (preload.js). The
+// server's Inbox list may predate the item, so it is preloaded again each time the server holds a new one.
+function useNotifiedPreload(desk, get, path, known, snapshot) {
+  const [notified, setNotified] = useState(null);
+  const heard = useRef(false);
+  useEffect(() => {
+    if (heard.current) return;
+    heard.current = true;
+    desk?.onPreload?.((route) => setNotified(linkTarget(route, known.current)));
+  }, []);
+  useEffect(() => { setNotified(null); }, [path]);
+  usePreload(get, notified ? [notified] : [], snapshot, snapshot?.inbox?.at);
 }
 
 // When the oldest saved copy on screen was read, the snapshot's included, once past its freshness window:

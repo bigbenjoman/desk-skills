@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: triage (what it reads: canvases, settled calls, earlier records, inputs, logins, semantic checker)
 # layer: L2
-# budget: 340 DS-1425 (65 of the unsplit suite's 126 triage.sh runs: 549 CPU s at p90 x 65/126 = 283, plus 20%)
+# budget: 395 DS-1858 (328 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # What triage.sh reads and carries, with the stub claude triage_setup.sh puts on PATH: linked canvases and
 # their snapshots (DS-393), calls taken and answers recorded (DS-394), existing coverage (issue-1771),
 # an earlier record's open unknowns and person steps (DS-823), the inputs hash that keeps a record
@@ -363,8 +363,16 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `
 hold(){ printf '{"version":1,"tickets":{},"usage_hold":{"type":"five_hour","resets_at":null,"preflight":"X-1","paused":[]}}\n' > "$T/queue.json"; }
 logins(){ tr '\n' ' ' < "$T/logins" | sed 's/ $//'; }
 hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
-out=$(DESK_SUBSCRIPTIONS="$T/subs.md" DESK_SUBSCRIPTION=b@example.com STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
-check "DS-621 AC1 AC6: with the repo's subscription b, triage and its challenge both run on login b" \
+cp "$T/config.md" "$T/config-b.md"
+cat >> "$T/config-b.md" <<'EOF'
+
+## 3b. Cost and autonomy
+| Field | Recommended | Your setting |
+|---|---|---|
+| Subscription | `default` | `b@example.com` |
+EOF
+out=$(DESK_CONFIG="$T/config-b.md" DESK_SUBSCRIPTIONS="$T/subs.md" DESK_SUBSCRIPTION=default STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-621 AC1 AC6: with the repo's subscription b, triage and its challenge both run on login b despite a caller override" \
   '[ $rc -eq 0 ] && [ "$(logins)" = "$T/home/.claude-logins/b $T/home/.claude-logins/b" ]'
 hold; rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/logins"
 out=$(DESK_SUBSCRIPTIONS="$T/subs.md" STUB_LOGINS="$T/logins" STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?

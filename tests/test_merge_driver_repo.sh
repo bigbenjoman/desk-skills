@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: one driver for all of a repo's batches (offline, fake gh)
 # layer: L3
-# budget: 580 DS-1418 (481 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+# budget: 870 DS-1858 (724 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 # The real merge-driver.sh --all-batches (merge-driver-repo.sh) over the standing batch and two named
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch

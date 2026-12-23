@@ -307,14 +307,14 @@ MB=4444444444444444444444444444444444444444; MB2=6666666666666666666666666666666
 H4=7777777777777777777777777777777777777777
 stands "$H1" "$MT" "$MB"; stands "$H4" "$MT" "$MB"
 stands "$H2" "$MT" "$MB2"; stands "$H3" "$MT" "$MB2"
-runs "$MB" Lint '[{"status":"completed","conclusion":"failure"}]'; runs "$MB2" Lint '[]'
+runs "$MB" Lint '{"status":"completed","conclusion":"failure"}'; runs "$MB2" Lint ''
 q init fb; q set-batch concurrency=5
 # FB-4, with no levers set: red on Lint, which passed at its merge base MB4 but whose latest run
 # on the base since, at MB5, failed: the base went red after the PR branched. Held as base red, no worker.
 MB4=1111111111111111111111111111111111111111; MB5=2222222222222222222222222222222222222222
 stands "$H4" "$MT" "$MB4"
 api "repos/acme/widgets/compare/$MB4...main?per_page=100" "$MB5"$'\t'"$MB4"
-runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'; runs "$MB5" Lint '[{"status":"completed","conclusion":"failure"}]'
+runs "$MB4" Lint '{"status":"completed","conclusion":"success"}'; runs "$MB5" Lint '{"status":"completed","conclusion":"failure"}'
 q add FB-4; q set FB-4 state=done lane=A branch=fix/FB-4 result.pr=813; fx 813 "$H4" MERGEABLE tests:SUCCESS Lint:FAILURE:914; fbran 813 "$H4" Lint
 # FB-8: since its merge base MB8 the base gained one merge commit, MC8, of a branch commit BR8 whose own
 # PR's run of Lint failed. MC8 has no run of Lint yet. BR8 is not the base's commit, so its run is not
@@ -323,7 +323,7 @@ q add FB-4; q set FB-4 state=done lane=A branch=fix/FB-4 result.pr=813; fx 813 "
 H8=8181818181818181818181818181818181818181; MB8=8282828282828282828282828282828282828282; BR8=8383838383838383838383838383838383838383; MC8=8484848484848484848484848484848484848484
 stands "$H8" "$MC8" "$MB8"
 api "repos/acme/widgets/compare/$MB8...main?per_page=100" "$MC8"$'\t'"$MB8,$BR8"$'\n'"$BR8"$'\t'"$MB8"
-runs "$MB8" Lint '[{"status":"completed","conclusion":"success"}]'; runs "$BR8" Lint '[{"status":"completed","conclusion":"failure"}]'; runs "$MC8" Lint '[]'
+runs "$MB8" Lint '{"status":"completed","conclusion":"success"}'; runs "$BR8" Lint '{"status":"completed","conclusion":"failure"}'; runs "$MC8" Lint ''
 q add FB-8; q set FB-8 state=done lane=A branch=fix/FB-8 result.pr=818; fx 818 "$H8" MERGEABLE tests:SUCCESS Lint:FAILURE:918; fbran 818 "$H8" Lint
 # FB-11, with the lever off: red on Lint, green on the base (FB-8's base), held behind a blocker.
 H11=1212121212121212121212121212121212121212
@@ -497,13 +497,13 @@ check "#1326 a repair whose base went green since it was admitted is recorded do
 q drop base-red-main-20261123070000; rm -f "$T/state-fb/base-green.json"
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-850 AC6 once the driver reads main green, the pass drops the line" '! echo "$out" | grep -q "^RED BASE:" && echo "$out" | grep -q "FB-4: BASE RED"'
-runs "$MB5" Lint '[{"status":"completed","conclusion":"success"}]'
+runs "$MB5" Lint '{"status":"completed","conclusion":"success"}'
 awk '{ print } /^\| `pr-conflict-unreviewed`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-f.md" > "$T/config-fu.md"
 # #1327: where §3 pr-update-branch is yes, a PR red only on a check that was red at its merge base, never
 # held, the base green since, has its branch updated from the base instead: no re-run, no fix try. Once
 # per head: the next pass, at the same head, goes on as before.
 held4=$(field FB-4 base_red)
-q set FB-4 base_red=null stuck=null; runs "$MB4" Lint '[{"status":"completed","conclusion":"failure"}]'
+q set FB-4 base_red=null stuck=null; runs "$MB4" Lint '{"status":"completed","conclusion":"failure"}'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "#1327 once a check red at its merge base passes on the base, the PR's branch is updated from it, with no re-run and no fix try" \
   '[ "$(grep -c "^pr update-branch 813 --repo acme/widgets$" "$T/gh-calls")" = 1 ] && ! grep -q "^run rerun" "$T/gh-calls" && [ "$(field FB-4 state)" = "\"done\"" ] && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && [ "$(field FB-4 base_refresh | jq -c "[.head, .ok, .checks]")" = "[\"$H4\",true,[\"Lint\"]]" ]'
@@ -514,7 +514,7 @@ check "#1330 a pass at the same head, its update made, waits for the new head: n
 # DS-1206: once a held check passes on the base, the pass releases the hold. DS-1514 AC2: where §3
 # pr-update-branch is yes, the PR is then updated from the repaired base, with no fix try; where it is
 # not, the fix try at the same head goes as before, its worker told to merge the repaired base first.
-q set FB-4 base_refresh=null "base_red=$held4"; runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'
+q set FB-4 base_refresh=null "base_red=$held4"; runs "$MB4" Lint '{"status":"completed","conclusion":"success"}'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "DS-1514 AC2 once a held job passes on the base, the hold is released and the PR's branch is updated from the base, with no fix try" \
   '[ "$(grep -c "^pr update-branch 813 --repo acme/widgets$" "$T/gh-calls")" = 1 ] && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared, .held]")" = "[[],[\"Lint\"],false]" ]'
@@ -553,9 +553,9 @@ fx 820 "$H3" MERGEABLE tests:SUCCESS Lint:FAILURE:920; fbran 820 "$H3" Lint
 MO=3333333333333333333333333333333333333333
 # Each row is a commit and its parents, as the compare's --jq gives them.
 api "repos/acme/widgets/compare/$MB...main?per_page=100" "$MO"$'\t'"$MB"$'\n'"$MT"$'\t'"$MO"$'\n'"$(p=$MT; for i in 0 1 2 3 4 5 6 7 8 9; do c=$(printf 'f%039d' "$i"); printf '%s\t%s\n' "$c" "$p"; p=$c; done)"
-runs "$MO" Lint '[{"status":"completed","conclusion":"failure"}]'
-runs "$MT" Lint '[{"status":"in_progress","conclusion":null}]'
-for i in 0 1 2 3 4 5 6 7 8 9; do runs "$(printf 'f%039d' "$i")" Lint '[]'; done
+runs "$MO" Lint '{"status":"completed","conclusion":"failure"}'
+runs "$MT" Lint '{"status":"in_progress","conclusion":null}'
+for i in 0 1 2 3 4 5 6 7 8 9; do runs "$(printf 'f%039d' "$i")" Lint ''; done
 export DESK_CONFIG="$T/config-fl.md"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-446 AC3 red on the base at its merge base too: base red, and no fix worker" \
@@ -574,7 +574,7 @@ check "DS-639 AC2 in the same pass, the ticket pinned without the lever gets its
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-446 AC8 while the job has no newer completed run on the base, the hold stays" '[ "$(field FB-1 state)" = "\"done\"" ] && [ "$(field FB-1 fix)" = null ] && echo "$out" | grep -q "FB-1: BASE RED"'
 check "and the next pass keeps when it began" '[ "$(field FB-1 base_red.since)" = "$since1" ]'
-runs "$MT" Lint '[{"status":"completed","conclusion":"success"}]'
+runs "$MT" Lint '{"status":"completed","conclusion":"success"}'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-446 AC8 once the job passes on the base, even ten commits back, the hold clears and a fix try proceeds as today" \
   '[ "$(field FB-1 state)" = "\"triaged\"" ] && [ "$(field FB-1 fix.what)" = "\"red: Lint\"" ] && [ "$(field FB-1 fix.class)" = "\"application defect\"" ] && [ "$(field FB-1 base_red | jq -c "[.checks, .cleared]")" = "[[],[\"Lint\"]]" ]'

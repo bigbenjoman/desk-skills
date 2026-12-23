@@ -39,7 +39,7 @@ import { readLog } from './merge-log.mjs';
 import { originIs, lsRemoteTip } from './remote-git.mjs';
 import {
   ETAG_MS,
-  RUNS_JQ,
+  RUNS_JQ as CHECK_RUNS_JQ,
   condGet,
   ghRun,
   openCache,
@@ -630,7 +630,9 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
 }
 
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
-export { ETAG_MS, condGet, RUNS_JQ };
+export { ETAG_MS, condGet };
+// Keep old, possibly truncated cached lists out of this read.
+export const RUNS_JQ = `${CHECK_RUNS_JQ} | {total_count, check_runs}`;
 const SHA = /^[0-9a-f]{40}$/;
 export const jobIdFrom = (url) => /\/job\/(\d+)/.exec(String(url ?? ''))?.[1] ?? null;
 export { originIs, lsRemoteTip };
@@ -699,9 +701,16 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
       return [...new Set(jobs.filter((j) => String(j?.id) !== own && FAILED.has(String(j?.conclusion ?? '').toLowerCase())).map((j) => j.name).filter(Boolean))];
     },
     runs: (sha) => {
-      const checks = condGet(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`,
-        (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null, completed: r?.completed_at ?? null })) : null),
-        cache, run, RUNS_JQ);
+      const path = `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`;
+      const checks = [];
+      let total = Infinity;
+      for (let page = 1; checks.length < total; page++) {
+        const answer = condGet(page === 1 ? path : `${path}&page=${page}`,
+          (j) => (Array.isArray(j?.check_runs) ? j : null), cache, run, RUNS_JQ);
+        if (!answer || (page > 1 && answer.check_runs.length === 0)) return null;
+        total = Number(answer.total_count) || answer.check_runs.length;
+        checks.push(...answer.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null, completed: r?.completed_at ?? null })));
+      }
       if (!checks?.some((r) => runIdFrom(r.url))) return checks;
       // Read after the check runs, so every run a check run names already exists.
       const push = pushRuns(sha);

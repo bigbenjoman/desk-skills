@@ -1,6 +1,6 @@
 // suite: desk-q audit, each invariant broken by a fixture is named, a clean fixture passes, and a pass logs a break once a day
 // layer: L2
-// budget: 80 DS-1533 (its ready-hold cases launch desk-q 29 times, a Queue, a ticket screen or an audit each, over the 33 CPU s at p90 before them: CI measured 59 CPU s with 24 of them, so about 65, x 1.2)
+// budget: 105 DS-1858 (86 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
 // desk-q audit against fixture repo configs, queues, passes.jsonl and a fake `claude agents`
 // registry under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT; then the pure checks
 // (desk-q-audit.mjs auditViews) fed a fixture per invariant, pass-metrics.mjs's held_by and cap, and
