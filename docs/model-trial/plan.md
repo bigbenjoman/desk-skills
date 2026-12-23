@@ -28,9 +28,14 @@ An activity is in the trial only where something catches a bad result before it 
 | Triage: the lane | Decides how a ticket is worked | Valid JSON, a real lane, and every file it names exists at that commit | A stronger model's review; live, the worker commits the lane itself after reading the code |
 | Admission checks: scope and prior art | Flags a ticket that does not match the code, or repeats earlier work | The checker's own reply schema (`triage-checker.mjs`), with evidence for a pass or fail | A stronger model's review; live, the triage session reads the verdict and its evidence |
 | CI-failure summary | Tells a fix try what broke | `diagnose.mjs`: names a suite that failed and quotes one of its FAIL lines word for word | The same check: a wrong suite fails it. The cause given is scored blind |
-| Commit and PR text | The description a reviewer reads | Every heading of the PR template is there | A stronger model's review: the blind score |
+| PR text | The description a reviewer reads | Every heading of the PR template is there | A stronger model's review: the blind score |
 
-Lint is a script today and calls no model, so there is nothing to move.
+For refutation, that last check exists only in the trial. Live, nothing re-reads a finding wrongly
+`REJECTED`, so moving refutation would need one added.
+
+Three activities the document names have nothing separate to try. Lint is a script and calls no model.
+Desk summarises no logs but a failed CI run's. A commit message is written by the worker that made the
+change, in the same session, so it moves only if building does.
 
 ## Out of the trial: no check catches a bad result
 
@@ -42,6 +47,9 @@ Lint is a script today and calls no model, so there is nothing to move.
 | Classifying what review missed | A wrong kind adds a line to the learned review bar, which never comes off |
 | Sentry investigation | Its account of the cause has nothing to be compared with |
 | Drafting an epic's plan | The only check is the person reading it |
+| Challenging a lane C or D | It is itself the check on triage. A wrong downgrade starts work nobody agreed |
+| Diagnosing why review findings persist | A CI diagnosis is held to the log's FAIL lines. This one has no such text to be held to |
+| Judging whether a PR meets its ticket | A criterion it wrongly calls met is not read again |
 
 ## Out of this trial, though a check exists
 
@@ -121,6 +129,13 @@ thresholds were set before any run.
 Run from this ticket's checkout on the M5 Pro. The three Go models need a row each in
 `plans.json` in the output folder, with their monthly limit from the OpenCode console, and
 `opencode-go` needs its entry in the bench providers file (`docs/guide/benchmarks.md`).
+
+**The Go arms send ticket text to OpenCode Go.** `run` refuses to start until this repo's config §3
+`opencode-go` names all three models, which is the person's call. Without it, run the other arms by
+naming them with `--arm`; AC2 then stays open.
+
+Run it from a plain terminal, not inside a Claude Code session: a session's own model settings can
+make desk's launch guard hold every Codex call.
 
 ```
 node desk/bin/model-trial.mjs build --out ~/.config/desk/bench/ds-1836

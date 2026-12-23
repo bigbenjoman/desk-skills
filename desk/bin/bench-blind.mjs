@@ -191,20 +191,20 @@ export function codexVersion(env = process.env) {
 
 // One read-only codex session in a fresh, empty folder, removed afterwards: holding only what `files`
 // gives it, it gives codex nothing to read but those, and never key.json. -> readOnlyCall's result
-async function freshSession(files, prompt, timeout, env) {
+async function freshSession(files, prompt, timeout, env, call = readOnlyCall) {
   const cd = mkdtempSync(join(tmpdir(), 'bench-judge-'));
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(cd, name), text);
-    return await readOnlyCall({ prompt, cd, env, timeout });
+    return await call({ prompt, cd, env, timeout });
   } finally { rmSync(cd, { recursive: true, force: true }); }
 }
 
-// codex answers a real call: signed in, with usage left. Throws CodexMissing.
-export async function codexProbe(env = process.env) {
-  const r = await freshSession({}, PROBE_PROMPT, PROBE_TIMEOUT_S, env);
-  if (r.code === 0 && r.message.includes('CODEX_OK')) return;
-  const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CODEX_OK'}: ${lastLine(r.tail)}`;
-  throw new CodexMissing(`codex is not signed in, or its seat has no usage left: a test call failed (${why}), so no sheet was scored`);
+// A judge's tool answers a real call: signed in, with usage left. Throws CodexMissing, opening with `lost`.
+async function probeWith(ask, prompt, token, lost) {
+  const r = await ask({}, prompt, PROBE_TIMEOUT_S);
+  if (r.code === 0 && r.message.includes(token)) return;
+  const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : `did not answer ${token}`}: ${lastLine(r.tail)}`;
+  throw new CodexMissing(`${lost}: a test call failed (${why}), so no sheet was scored`);
 }
 
 // `claude --version` -> its version, e.g. "2.1.0" from "2.1.0 (Claude Code)". Throws CodexMissing.
@@ -215,16 +215,6 @@ export function claudeVersion(env = process.env) {
   return v;
 }
 
-// One read-only claude session in a fresh, empty folder holding only `files`, removed afterwards, with
-// `deny` its only settings. -> claudeReviewCall's result
-async function claudeSession(files, prompt, timeout, env, deny) {
-  const cd = mkdtempSync(join(tmpdir(), 'bench-judge-'));
-  try {
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(cd, name), text);
-    return await claudeReviewCall({ prompt, cd, deny, env, timeout });
-  } finally { rmSync(cd, { recursive: true, force: true }); }
-}
-
 // A judge's sessions: { version, probe() throws CodexMissing, ask(files, prompt, timeout), end() }.
 // ChatGPT's run in a home without the person's skills or instructions; Claude's load no settings but
 // rules that keep the export folder, and so key.json, from being read.
@@ -232,19 +222,14 @@ function openJudge(judge, o, env) {
   if (judge.tool === 'codex') {
     const version = codexVersion(env);
     const iso = isolateHome(accountFor('codex', env).login.dir, env);
-    return { version, probe: () => codexProbe(iso.env), ask: (files, prompt, timeout) => freshSession(files, prompt, timeout, iso.env), end: iso.end };
+    const ask = (files, prompt, timeout) => freshSession(files, prompt, timeout, iso.env);
+    return { version, probe: () => probeWith(ask, PROBE_PROMPT, 'CODEX_OK', 'codex is not signed in, or its seat has no usage left'), ask, end: iso.end };
   }
   const version = claudeVersion(env);
   const real = (d) => { try { return realpathSync(d); } catch { return d; } };
   const deny = [...new Set([o.dest, real(o.dest)])].flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`]);
-  const ask = (files, prompt, timeout) => claudeSession(files, prompt, timeout, env, deny);
-  const probe = async () => {
-    const r = await ask({}, CLAUDE_PROBE_PROMPT, PROBE_TIMEOUT_S);
-    if (r.code === 0 && r.message.includes('CLAUDE_OK')) return;
-    const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CLAUDE_OK'}: ${lastLine(r.tail)}`;
-    throw new CodexMissing(`claude is not signed in, or its login has no usage left: a test call failed (${why}), so no sheet was scored`);
-  };
-  return { version, probe, ask, end: () => {} };
+  const ask = (files, prompt, timeout) => freshSession(files, prompt, timeout, env, (call) => claudeReviewCall({ ...call, deny }));
+  return { version, probe: () => probeWith(ask, CLAUDE_PROBE_PROMPT, 'CLAUDE_OK', 'claude is not signed in, or its login has no usage left'), ask, end: () => {} };
 }
 
 export function judgePrompt(task, letters) {

@@ -41,6 +41,8 @@ const ciLog = ['== good suite', 'ok   fine: 1', '== the bad suite', 'ok   first:
 const seen = logForArm(ciLog);
 t('ci: the log an arm sees drops the list of failed files', /failed suites|test_bad/.test(seen), false);
 t('ci: and keeps the failed suite whole and a passed one as its heading', seen.includes('ok   first: 1') && seen.includes('== good suite') && !seen.includes('ok   fine'), true);
+const retried = logForArm(['== flaky suite', '-- first run', 'FAIL once: 1', '-- retry', 'FAIL twice: 2', 'failed suites: test_f.mjs'].join('\n'));
+t('ci: an arm sees no FAIL line its check would not take', !retried.includes('FAIL once') && retried.includes('FAIL twice: 2'), true);
 const ci = { fails: { lines: ['FAIL second: 2 (want 3)', 'failed suites: test_bad.mjs'], lineSuites: ['the bad suite', null], suites: ['the bad suite', 'test_bad.mjs'] } };
 t('ci: the suite by heading with its FAIL line passes', checkReply('ci-failure', ci, 'Failing suite: the bad suite\nFAIL second: 2 (want 3)\nBecause.').agrees, true);
 t('ci: another suite is a wrong answer', checkReply('ci-failure', ci, 'Failing suite: good suite\nFAIL second: 2 (want 3)').agrees, false);
@@ -124,7 +126,7 @@ say({ type: 'result', subtype: 'success', is_error: false, result: model === 'ha
 writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
 const log = join(dir, 'calls.jsonl');
 writeFileSync(log, '');
-const env = { ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, DESK_REPO_ROOT: repo, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md') };
+const env = { ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, DESK_REPO_ROOT: repo, DESK_AUTOPILOT_STATE: state, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md') };
 const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo, encoding: 'utf8', env });
 const arms = ['--activity', 'refutation', '--arm', 'opus=opus:medium', '--arm', 'haiku=haiku'];
 let r = run('run', '--out', out, ...arms, '--max-budget-usd', '1', '--total-budget-usd', '50', '--seed', '1');
@@ -132,7 +134,12 @@ if (r.status !== 0) console.log(r.stderr);
 t('AC2 every arm runs every input', [r.status, /refutation: 8 answer\(s\)/.test(r.stdout)].join(), '0,true');
 const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 t('AC2 on the same text, at the input\'s commit, with nothing later to read', calls.every((c) => c.text === 'old\n' && c.commits === 1), true);
-t('an arm cannot edit or read the trial folder', calls.every((c) => c.settings.permissions.deny.includes('Edit') && c.settings.permissions.deny.includes(`Read(/${out}/**)`)), true);
+t('an arm cannot edit, or read the trial folder, desk\'s records or the inputs file', calls.every((c) => ['Edit', ...[out, state, realpathSync(ROOT)].map((d) => `Read(/${d}/**)`)].every((x) => c.settings.permissions.deny.includes(x))), true);
+const providers = join(dir, 'providers.json');
+writeFileSync(join(dir, 'go.key'), 'k\n', { mode: 0o600 });
+writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://go.example/v1', key_file: 'go.key' } } }));
+const go = run('run', '--out', out, '--activity', 'refutation', '--arm', 'k=opencode-go/kimi-k3.1-pro', '--max-budget-usd', '1', '--providers', providers);
+t('an OpenCode Go arm is refused where the repo\'s config does not name its model', go.status === 2 && /refusing to start: arm k would send acme\/mine's work to OpenCode Go, and config §3 opencode-go/.test(go.stderr), true);
 const results = readdirSync(join(out, 'refutation', 'runs')).map((d) => JSON.parse(readFileSync(join(out, 'refutation', 'runs', d, 'result.json'), 'utf8')));
 const of = (arm) => results.filter((x) => x.arm === arm);
 t('AC3 rounds to clean are recorded', [of('opus').every((x) => x.rounds === 1), of('haiku').every((x) => x.rounds === 2 && x.clean)].join(), 'true,true');
@@ -149,6 +156,7 @@ t('AC3 bench-blind makes a sheet per input, with the recorded answer and no mode
 const figures = trialFigures(join(out, 'refutation'));
 t('AC3 the report counts what matches the record and what was rightly confirmed', figures.map((f) => `${f.arm} ${f.agrees}/${f.compared} ${f.confirmed} ${f.rounds}`).join(), 'haiku 2/4 2 2,opus 2/4 2 1');
 t('and shows an unscored arm as not scored', /\| haiku \| claude-haiku-9-9 \| 4 of 4 \| 0 \| 4 \| 2 \| 2 of 4 \| 2 \|.*not scored \|/.test(renderTrial([{ activity: 'refutation', figures }])), true);
+t('a Codex arm only ChatGPT scored shows no blind score', /only its own vendor scored it/.test(renderTrial([{ activity: 'refutation', figures: figures.map((f) => ({ ...f, ownVendor: true, score: { mean: 5, n: 4 } })) }])), true);
 rmSync(join(out, 'refutation'), { recursive: true });
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }

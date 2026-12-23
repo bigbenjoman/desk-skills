@@ -23,13 +23,13 @@
 //
 // <out>/<activity>/ is laid out as bench-blind.mjs reads it: score it with `export`, `judge`, `judge
 // --judge claude` and `join`, each with --tasks <out>/<activity>/tasks.json --out <out>/<activity>.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { armEnv, armOrder, keyPaths, parseArgs as benchArgs, ranAt, secretDenies, spendGuard } from './bench.mjs';
+import { armEnv, armOrder, both, keyPaths, parseArgs as benchArgs, ranAt, runKey, secretDenies, spendGuard } from './bench.mjs';
 import { runCodex, codexRefusal } from './bench-arm3.mjs';
 import { endpointArms } from './bench-endpoint.mjs';
 import { promptFrom, taskInputs } from './bench-pr-text.mjs';
@@ -37,9 +37,10 @@ import * as Q from './bench-quota.mjs';
 import { loadPlans, meanScore, readJoined } from './bench-report.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { readCatalog } from './codex-catalog.mjs';
-import { deskConfigRoot, repoRoot, slugOf, stateDir } from './desk-env.mjs';
+import { configuredRepos, goModelWhy, parseConfigFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
 import { grounded, namedSuite } from './diagnose.mjs';
 import { SUITE_LIST, failingSuites } from './failure-class.mjs';
+import { outcomes } from './log-tool-calls.mjs';
 import { readRun, readTasks } from './skill-eval.mjs';
 import { quantile } from './quantile.mjs';
 import { QUESTIONS, parseReply } from './triage-checker.mjs';
@@ -93,30 +94,27 @@ const ticketBlock = (text) => `The ticket, as its tracker gave it:\n<ticket>\n${
 
 // The first `desk-jira get <ticket>` result in a triage log: the ticket as that triage read it.
 export function ticketFromLog(log, ticket) {
-  const calls = new Set();
-  for (const line of log.split('\n')) {
-    let d;
-    try { d = JSON.parse(line); } catch { continue; }
-    for (const c of Array.isArray(d?.message?.content) ? d.message.content : []) {
-      if (c.type === 'tool_use' && new RegExp(`^desk-jira (get|view) ${ticket}\\s*(;|$)`).test(c.input?.command ?? '')) calls.add(c.id);
-      if (c.type !== 'tool_result' || c.is_error || !calls.has(c.tool_use_id)) continue;
-      const text = Array.isArray(c.content) ? c.content.map((x) => x.text ?? '').join('') : String(c.content ?? '');
-      if (text.trim()) return text.trim();
-    }
-  }
-  throw new Error(`its triage log holds no reading of ${ticket}`);
+  const read = new RegExp(`^desk-jira (get|view) ${ticket}\\s*(;|$)`);
+  const hit = outcomes(log).find((c) => !c.error && read.test(c.input?.command ?? '') && c.body?.trim());
+  if (!hit) throw new Error(`its triage log holds no reading of ${ticket}`);
+  return hit.body.trim();
 }
 
 // A failed run's log as an arm sees it: every suite's heading, the body of those with a FAIL line, and
-// none of the lines that list the failed suites by file.
+// none of the lines that list the failed suites by file. A FAIL line failingSuites does not keep (a
+// retried suite's first run, or one past its cap) goes too, so any the arm quotes is one its check takes.
 export function logForArm(log) {
+  const kept = failingSuites(log).lines;
   const out = [];
-  let body = [];
+  let body = [], firstRun = false;
   const flush = () => { if (body.length) out.push(...(body.some((l) => /\bFAIL\b/.test(l)) ? body : body.slice(0, 1))); body = []; }; // cut-ok: a list
   for (const raw of log.split('\n')) {
     const line = raw.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').trimEnd();
     if (SUITE_LIST.test(line.trim()) || /^shard \d+\/\d+ failed:/.test(line) || line.length > 2000) continue;
-    if (/^== /.test(line)) flush();
+    if (/^== /.test(line)) { flush(); firstRun = false; }
+    if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
+    if (/^-- retry\s*$/.test(line)) { firstRun = false; continue; }
+    if (firstRun || (/\bFAIL\b/.test(line) && !kept.some((k) => line.trim().startsWith(k)))) continue;
     body.push(line);
   }
   flush();
@@ -198,11 +196,7 @@ export function checkReply(activity, task, text, exists = () => true) {
 
 // ---- build -------------------------------------------------------------------------------------
 // The names of the other repos desk is configured for on this computer, but this one's.
-function otherRepos(repo) {
-  let slugs = [];
-  try { slugs = readdirSync(join(deskConfigRoot(), 'repos')); } catch { /* none configured */ }
-  return slugs.filter((s) => s !== slugOf(repo) && s.includes('__')).map((s) => s.slice(s.indexOf('__') + 2)); // cut-ok: to a separator
-}
+const otherRepos = (repo) => configuredRepos(undefined, { tolerant: true }).filter((r) => r.slug !== slugOf(repo)).map((r) => r.ghRepo.split('/').pop());
 const ghLogOf = (repo) => (run) => {
   const r = spawnSync('gh', ['run', 'view', String(run), '--repo', repo, '--log-failed'], { encoding: 'utf8', maxBuffer: 256 << 20 });
   if (r.status !== 0) throw new Error(`gh run view ${run}: ${(r.stderr || r.error?.message || '').trim()}`);
@@ -260,13 +254,14 @@ export function runPolicyClaude(task, arm, wt, settings, opts, dir, { env = armE
 const replyOf = (arm, run, dir) => (arm.runner === runCodex ? readFileSync(join(dir, 'last-message.txt'), 'utf8') : run.reply);
 const addTokens = (a, b) => (!a || !b ? a ?? b : Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, typeof (a[k] ?? b[k]) === 'number' ? (a[k] ?? 0) + (b[k] ?? 0) : a[k] ?? b[k]])));
 
-// One input on one arm: sessions until its reply passes the activity's check. -> fields for result.json, `reply` apart
+// One input on one arm: sessions until its reply passes the activity's check, all within the one
+// --max-budget-usd its run was admitted with. -> fields for result.json, `reply` apart
 function rounds(activity, root, task, arm, opts, dir, secrets) {
   const exists = (f) => !f.startsWith('-') && spawnSync('git', ['-C', root, 'cat-file', '-e', `${task.base}:${f}`], { env: armEnv() }).status === 0;
   const sum = { cost: null, tokens: null, ran_at: null, seconds: 0, rounds: 0, clean: false, agrees: null, answer: null, why: null };
   let ask = task.ask, reply = null, extra = {};
   const allowance = [];
-  while (sum.rounds < MAX_ROUNDS && !sum.clean) {
+  while (sum.rounds < MAX_ROUNDS && !sum.clean && (sum.cost ?? 0) < opts.budget) {
     const parent = mkdtempSync(join(realpathSync(tmpdir()), 'desk-trial-'));
     const round = join(dir, `round-${sum.rounds + 1}`);
     mkdirSync(round, { recursive: true });
@@ -277,12 +272,14 @@ function rounds(activity, root, task, arm, opts, dir, secrets) {
       const settings = join(parent, 'settings.json');
       writeFileSync(settings, JSON.stringify({ permissions: { allow: task.base ? READ_TOOLS : [], deny: [...NEVER, ...(task.base ? secretDenies(secrets) : ['Bash', 'Read', 'Grep', 'Glob'])] }, autoMemoryEnabled: false }));
       const at = Date.now();
-      run = (arm.runner ?? runPolicyClaude)({ ...task, prompt: ask }, arm, wt, settings, opts, round);
+      run = (arm.runner ?? runPolicyClaude)({ ...task, prompt: ask }, arm, wt, settings, { ...opts, budget: opts.budget - (sum.cost ?? 0) }, round);
       sum.seconds += Math.round((Date.now() - at) / 1000);
       if (run.ok) reply = replyOf(arm, run, round);
     } finally { rmSync(parent, { recursive: true, force: true }); }
     sum.rounds += 1;
-    if (run.cost != null) sum.cost = (sum.cost ?? 0) + run.cost;
+    // A Claude session that says no cost is charged all that was left of the run's budget.
+    const cost = run.cost ?? (arm.runner ? null : opts.budget - (sum.cost ?? 0));
+    if (cost != null) sum.cost = (sum.cost ?? 0) + cost;
     sum.tokens = addTokens(sum.tokens, run.tokens);
     sum.ran_at ??= run.ranAt;
     extra = run.extra ?? {};
@@ -313,17 +310,22 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
   const refused = arms.filter(codex).map((a) => codexRefusal(a, env)).find(Boolean);
   if (refused) throw new Error(`refusing to start: ${refused}`);
   const sets = o.activities.map((activity) => ({ activity, dir: join(o.out, activity), tasks: readTasks(join(o.out, activity, 'tasks.json'), () => {}) }));
+  opts.budget = Number(opts.budget);
+  for (const repo of new Set(sets.flatMap((s) => s.tasks.map((t) => t.repo)))) for (const arm of arms.filter((a) => Q.armVendor(a) === Q.GO)) {
+    const why = goModelWhy(arm.model, parseConfigFile(join(repoConfigDir(slugOf(repo)), 'config.md')));
+    if (why) throw new Error(`refusing to start: arm ${arm.name} would send ${repo}'s work to OpenCode Go, and ${why}`);
+  }
   const settings = Q.quotaSettings();
   log(Q.settingsLine(settings));
   const guard = spendGuard({ settings, ledger: Q.ledgerPath(), budget: Number(opts.budget), total: Number(opts.total), log, plans: loadPlans(resolve(opts.plans ?? join(o.out, 'plans.json'))) });
-  const secrets = [root, o.out, ...arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []))];
+  // Where a recorded answer can be read: the inputs file, in any checkout, and desk's own triage and review records.
+  const secrets = [root, join(HERE, '..', '..'), worktreesDir(), stateDir(), o.out, ...arms.flatMap((a) => (a.endpoint ? keyPaths(a.endpoint.keyFile) : []))].filter(existsSync).flatMap(both);
   const out = [];
   for (const { activity, dir: base, tasks } of sets) {
     const report = tasks.map((task) => {
       const order = armOrder(arms, opts.seed, task.id);
       return { task: task.id, order: order.map((a) => a.name), runs: order.map((arm) => {
-        const key = createHash('sha256').update(JSON.stringify([task.base, task.ask, arm.model, arm.effort])).digest('hex').slice(0, 12); // cut-ok: hex
-        const dir = join(base, 'runs', `${task.id}.${arm.name}.${key}`);
+        const dir = join(base, 'runs', `${task.id}.${arm.name}.${runKey({ ...task, prompt: task.ask }, arm)}`);
         if (written(join(dir, 'result.json'))) return { arm: arm.name, status: 'written', reused: true, dir };
         const at = new Date().toISOString();
         const label = `${activity} ${task.id} (${arm.name})`;
@@ -338,8 +340,8 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
           Object.assign(result, r.fields);
           if (r.reply?.trim()) { writeFileSync(join(dir, REPLY), `${r.reply.trim()}\n`); result.status = 'written'; }
         } catch (e) { result.why = e.message; }
-        result.quota = guard.end(paid, result.cost, result);
-        writeFileSync(join(dir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
+        // Saved whatever the ledger does, so a run already paid for is reused.
+        try { result.quota = guard.end(paid, result.cost, result); } finally { writeFileSync(join(dir, 'result.json'), `${JSON.stringify(result, null, 2)}\n`); }
         log(`  ${result.status}${result.why ? `: ${result.why}` : ''}`);
         guard.logStop(paid);
         return { arm: arm.name, status: result.status, why: result.why, dir };
@@ -366,7 +368,8 @@ export function trialFigures(dir) {
     const clean = got.filter((r) => r.clean);
     return { arm, ran: [...new Set(got.map((r) => r.ran_at?.model).filter(Boolean))], written: got.length, of: run.tasks.length, failed: runs.filter((r) => r.status === 'failed').length,
       clean: clean.length, rounds: quantile(clean.map((r) => r.rounds), 0.5), agrees: compared.filter((r) => r.agrees).length, compared: compared.length,
-      confirmed: got.filter((r) => r.answer === 'CONFIRMED' && r.agrees).length, seconds: mid((r) => r.seconds), points: mid((r) => r.quota?.points), score: meanScore(joined?.arms?.[arm]?.scores ?? []) };
+      confirmed: got.filter((r) => r.answer === 'CONFIRMED' && r.agrees).length, seconds: mid((r) => r.seconds), points: mid((r) => r.quota?.points), score: meanScore(joined?.arms?.[arm]?.scores ?? []),
+      ownVendor: !!joined?.same_vendor?.some((s) => s.arm === arm), leftOut: joined?.left_out?.length ?? 0 };
   });
 }
 
@@ -375,7 +378,8 @@ export function renderTrial(sets) {
   return `${['# Model trial results', ...sets.flatMap(({ activity, figures }) => ['', `## ${activity}`, '',
     `| Arm | Ran as | Answered | Failed | Usable | Median rounds to clean | Matches the record |${activity === 'refutation' ? ' Findings rightly confirmed |' : ''} Median seconds | Median quota points | Blind score |`,
     `|---|---|---|---|---|---|---|${activity === 'refutation' ? '---|' : ''}---|---|---|`,
-    ...figures.map((f) => `| ${f.arm} | ${f.ran.join(', ') || 'not recorded'} | ${f.written} of ${f.of} | ${f.failed} | ${f.clean} | ${n(f.rounds)} | ${f.compared ? `${f.agrees} of ${f.compared}` : 'nothing recorded'} |${activity === 'refutation' ? ` ${f.confirmed} |` : ''} ${n(f.seconds)} | ${n(f.points, 2)} | ${f.score ? `${f.score.mean.toFixed(2)} (${f.score.n})` : 'not scored'} |`)])].join('\n')}\n`;
+    ...figures.map((f) => `| ${f.arm} | ${f.ran.join(', ') || 'not recorded'} | ${f.written} of ${f.of} | ${f.failed} | ${f.clean} | ${n(f.rounds)} | ${f.compared ? `${f.agrees} of ${f.compared}` : 'nothing recorded'} |${activity === 'refutation' ? ` ${f.confirmed} |` : ''} ${n(f.seconds)} | ${n(f.points, 2)} | ${f.ownVendor ? 'only its own vendor scored it' : f.score ? `${f.score.mean.toFixed(2)} (${f.score.n})` : 'not scored'} |`),
+    ...(figures[0]?.leftOut ? ['', `${figures[0].leftOut} blind sheet(s) were left out for a missing or unreadable score, for every arm.`] : [])])].join('\n')}\n`;
 }
 
 const isMain = (() => {

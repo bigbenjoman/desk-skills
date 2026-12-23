@@ -191,11 +191,13 @@ writeFileSync(join(codexHome, 'AGENTS.md'), '{}');
 writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
 writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
 writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
+// A session's own model settings would have the launch guard hold the judge, so none reaches it.
+const plainEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_CODE_|OPENAI_|CODEX_)/.test(k)));
 const judgeRun = (dest, env, ...more) => {
   const log = join(dir, `${dest}.log`);
   writeFileSync(log, '');
   const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest), ...more],
-    { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}:${process.env.PATH}`, STUB_LOG: log, ...env } });
+    { cwd: dir, encoding: 'utf8', env: { ...plainEnv, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}:${process.env.PATH}`, STUB_LOG: log, ...env } });
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { ...res, calls };
 };
