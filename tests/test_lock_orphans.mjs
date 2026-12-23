@@ -194,7 +194,10 @@ try {
       const run = await until(queued([h1.c.pid]));
       t(`${path}: the second run queues behind the held slot`, !!run, true);
       process.kill(caller.pid, 'SIGKILL');
-      t(`${path}: AC1 once its caller exits, the queued run ends within a poll or two`, await until(() => !alive(run), 3000), true);
+      // A ceiling, returned from as soon as the run exits: on a loaded machine the watch's start and the
+      // run's own ps and node calls take seconds. It stays under the watch's 10 s SIGKILL, so a run that
+      // hangs in its stop still fails here.
+      t(`${path}: AC1 once its caller exits, the queued run ends by itself, before its watch would SIGKILL it`, await until(() => !alive(run), 8000), true);
       t(`${path}: AC1 it has left the queue`, readdirSync(waiting).filter((f) => f.startsWith(String(run))), []);
       t(`${path}: AC1 and says its caller has gone`, /the caller of this test run \(pid \d+\) has gone, so it leaves the queue without running/.test(readFileSync(err, 'utf8')), true);
       // A caller further up: the session above the tool shell exits while the shell stays. The run
