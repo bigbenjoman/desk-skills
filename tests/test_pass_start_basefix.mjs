@@ -7,6 +7,7 @@ import {
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
+import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
 import {
   baseFixer,
   noteConflict,
@@ -290,6 +291,18 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   const ended = 'exited at the 5-hour usage limit, which lifted';
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
   t('a Codex repo, a try on a folder not the pass\'s own: it ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
+}
+// (b3) A Go try whose subscription is at its own limit waits to resume, and the pass's decision record
+// names that subscription and its window.
+{
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: 'opencode-go/kimi-k3.1-pro', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: go.model, go };
+  const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] }, sayWait: () => {},
+    goStanding: () => ({ why: '#1 Go Plus is at its weekly limit', window: 'seven_day', resetsAt: WEEKLY.resetsAt, claude: { five_hour: null, seven_day: { utilization: 1, resetsAt: WEEKLY.resetsAt }, at: Date.now(), none: [] } }) });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped for the maintenance window', clear: {} });
+  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHold);
+  t('DS-1829 AC1 a Go try held at its limit is recorded on its subscription, and ends no try', j([login, vendor, window, pct, rec.ended.length, rec.calls.length]), j(['plus', 'go', 'seven_day', 100, 0, 0]));
 }
 // (c) On the repo's own login the try resumes there: a refusal at the limit holds the batch, as before,
 // and ends no try.

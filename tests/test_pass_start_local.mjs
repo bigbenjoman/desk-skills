@@ -259,6 +259,7 @@ const spawnCtx = (state, extra = {}) => {
 // is not among them, and a refusal that is not the subscription's limit records no hold.
 {
   const { passCtx } = await import('../desk/bin/pass/ctx.mjs');
+  const { holdUsage } = await import('../desk/bin/pass/hold-reading.mjs');
   const EP = 'opencode-go/kimi-k3.1-pro';
   const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: EP, label: '#1 Go Plus' };
   const run = async (full, before = (c) => c) => {
@@ -267,7 +268,7 @@ const spawnCtx = (state, extra = {}) => {
     mkdirSync(loginDir, { recursive: true });
     const p = passCtx({ env: {}, state, writer: () => ({}), run: () => null, flushLines: () => [] });
     const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
-      goFullWhy: () => full, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+      goStanding: () => full && { why: full, window: 'monthly', resetsAt: 1900000000, claude: { five_hour: null, seven_day: null, at: Date.now(), none: [], others: { monthly: { utilization: 1, resetsAt: 1900000000 } } } }, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
     before(ctx);
     await resumeKilled(ctx, { key: 'DS-20', worktree: wt, branch: 'feat/DS-20-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
       login: { name: 'own', config_dir: loginDir, email: null, go } });
@@ -276,6 +277,8 @@ const spawnCtx = (state, extra = {}) => {
   const held = await run('#1 Go Plus is at its monthly limit');
   t('DS-1751 the resume waits and starts nothing', j([held.rec.waits.length, held.rec.spawns.length]), j([1, 0]));
   t('DS-1751 AC1 a Go resume at its limit is among the tickets the hold refused', j(held.ctx.loginHeldRec()?.tickets), j(['DS-20']));
+  const { login: heldOn, vendor, window, pct } = holdUsage(held.ctx.subscriptionHold);
+  t('DS-1829 AC1 and the decision record names that subscription, its window and percent', j([heldOn, vendor, window, pct]), j(['plus', 'go', 'monthly', 100]));
   const accident = await run('#1 Go Plus is at its monthly limit', (c) => { c.noLoginWhy = 'o/r: signed out of work'; c.loginRefused.push('ABC-9'); });
   t('DS-1751 AC3 a ticket an accidental no-login stopped is left out', j(accident.ctx.loginHeldRec()?.tickets), j(['DS-20']));
   const refused = await run(null);

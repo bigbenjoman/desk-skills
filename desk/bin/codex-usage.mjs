@@ -287,8 +287,8 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
 export const codexUsageByLogin = ({ now = Date.now() } = {}) =>
   codexLogins().map((login) => ({ login, reading: readCodexUsage({ login, now }) }));
 
-// A Codex window in a Claude reading's shape.
-const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
+// A Codex or OpenCode Go window in a Claude reading's shape.
+export const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
 
 // When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
 // with none at its limit. A window past its reset is already no reading (readCodexUsage).
