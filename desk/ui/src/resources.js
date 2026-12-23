@@ -23,6 +23,9 @@ const RESTORE_WAIT_MS = 300;
 
 export const SNAPSHOT_KEY = SNAPSHOT;
 export const INBOX_KEY = '/api/inbox';
+// A Queue's url and a ticket's, each the key its answer is held under: a screen and a preload of it share one.
+export const queueUrl = (id) => `/api/repos/${encodeURIComponent(id)}`;
+export const ticketUrl = (slug, key) => `${queueUrl(slug)}/tickets/${encodeURIComponent(key)}`;
 const SAVED = [
   /^\/api\/snapshot$/,
   /^\/api\/repos$/,

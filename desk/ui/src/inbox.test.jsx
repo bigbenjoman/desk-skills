@@ -33,15 +33,17 @@ const ITEMS = [
 const listOf = (items, more = {}) => ({ v: 1, generated_at: new Date(2026, 10, 26, 10, 7).toISOString(), settled: false, count: items.length, put_off: 0, items,
   settled_at: null, github: null, next_pass_at: null, next_checkin_at: null, ...more });
 
-// The server: GETs read the list; POSTs (the writes) are kept in `posts` and answered with `answer`.
+// The server: GETs read the list; POSTs (the writes) are kept in `posts` and answered with `answer`. A
+// preload of a neighbour's ticket (preload.js) is kept in `preloads` and holds nothing.
 function server(list = listOf(ITEMS)) {
-  const s = { list, calls: [], posts: [], answer: { exit: 0, stdout: 'recorded\n', stderr: '' }, status: 200 };
+  const s = { list, calls: [], posts: [], preloads: [], answer: { exit: 0, stdout: 'recorded\n', stderr: '' }, status: 200 };
   s.get = vi.fn((url, o) => {
     if (o?.method === 'POST') {
       const body = JSON.parse(o.body);
       s.posts.push({ url, body });
       return s.answerFor?.(url, body, s.posts.length) ?? s.write ?? Promise.resolve(json(s.answer, s.status));
     }
+    if (o?.headers?.['X-Desk-Preload']) { s.preloads.push(url); return Promise.resolve(json({ error: { code: 'not_held' } }, 404)); }
     s.calls.push(url);
     return s.hold ?? Promise.resolve(json(s.list));
   });
@@ -244,6 +246,24 @@ describe('the Inbox list', () => {
     key('j');
     expect(screen.getByRole('article', { name: 'DS-651 detail' })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(row('DS-651')));
+  });
+
+  it('DS-1734 AC1 the items either side of the open one have their tickets preloaded, the nearest first', async () => {
+    const s = await open();
+    key('j');
+    await waitFor(() => expect(s.preloads).toEqual(['/api/repos/acme__desk-skills/tickets/DS-651', '/api/repos/acme__studia-web/tickets/SV-4000']));
+    key('j');
+    await waitFor(() => expect(s.preloads.slice(2)).toEqual(['/api/repos/acme__studia-web/tickets/SV-4000', '/api/repos/acme__studia-web/tickets/SV-3844',
+      '/api/repos/acme__studia-web/tickets/SV-4001']));
+  });
+
+  it('DS-1734 AC1 beside a folded group, the item past it is preloaded, as j opens it, and none of its members are', async () => {
+    const member = (n) => item(`SV-50${n}`, 'studia-web', 20 - n, { id: `studia-web:SV-50${n}:pr`, kind: 'pr', cause: 'one cause', pr: 3200 + n });
+    const s = await open({ list: listOf([item('SV-5100', 'studia-web', 30), ...[10, 11, 12, 13, 14, 15].map(member), item('SV-5200', 'studia-web', 1)]) });
+    key('j');
+    await waitFor(() => expect(s.preloads).toEqual(['/api/repos/acme__studia-web/tickets/SV-5200']));
+    key('j');
+    await waitFor(() => expect(detail().textContent).toContain('SV-5200'));
   });
 
   it('AC16 at 1024 wide the list is 400 px, the filters are one Filter button and the first three tabs stay out of More', async () => {
@@ -1269,6 +1289,19 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     mount({ list: listOf([]), routes: {} });
     await screen.findByRole('heading', { name: 'Nothing needs you' });
     expect(document.querySelector('[data-empty-links]')).toBeNull();
+  });
+
+  it("the detail's ticket key opens its page in Desk on a plain click, once the ticket page exists", async () => {
+    const { go } = mount({ routes: { ...ROUTES, ticket: () => null } });
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    fireEvent.click(within(detail().querySelector('header')).getByRole('link', { name: 'SV-3844' }));
+    expect(go).toHaveBeenCalledWith('/t/studia-web/SV-3844');
+    cleanup();
+    mount();
+    await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+    fireEvent.click(row('SV-3844'));
+    expect(within(detail().querySelector('header')).getByRole('link', { name: 'SV-3844' }).title).toBe('⌘-click to open SV-3844 in Jira');
   });
 
   it('AC3 /inbox/repo/desk-skills opens the Inbox filtered to desk-skills, then the route goes back to the Inbox', async () => {

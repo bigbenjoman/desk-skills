@@ -44,12 +44,14 @@ const SPAWNED = new Date(Date.now() - 40 * 60e3).toISOString();
 const QUEUE_FILE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 mkdirSync(join(process.env.DESK_HOME, 'repos', SLUG), { recursive: true });
 const FIX_AT = new Date(Date.now() - 60e3).toISOString();
+// When DS-678's usage limit lifts, in epoch seconds as the pass records it.
+const RESETS = 1792768800;
 writeFileSync(QUEUE_FILE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, base: 'main',
   base_fix: { running: 's-9', idle_passes: 3, tries: [{ try: 1, at: FIX_AT, session: 's-9' }] }, tickets: {
   'DS-679': { key: 'DS-679', state: 'running', location: 'cloud', spawned_at: SPAWNED },
   'DS-676': { key: 'DS-676', state: 'running', spawned_at: SPAWNED, model: 'claude-opus-5-5', effort: 'high', idle_passes: 0, port: 4831, login: { email: 'ben@studia.example' } },
   'DS-677': { key: 'DS-677', state: 'running', spawned_at: new Date(Date.now() - 5 * 60e3).toISOString(), idle_passes: 2, fix: { pr: 9, try: 1, of: 2 } },
-  'DS-678': { key: 'DS-678', state: 'running', spawned_at: SPAWNED },
+  'DS-678': { key: 'DS-678', state: 'running', spawned_at: SPAWNED, session_id: 's-678', usage_paused: { type: 'five_hour', resets_at: RESETS } },
   'DS-680': { key: 'DS-680', state: 'queued' },
   'DS-681': { key: 'DS-681', state: 'queued' },
 } }));
@@ -81,6 +83,11 @@ t('a line that is not JSON is no event', W.parseLine('{not json', 0), []);
 t('a stage marker in the worker\'s text is a stage event', W.parseLine(JSON.stringify(L.stage('4/9 verify'))).map((e) => [e.kind, e.label ?? null]), [['stage', '4/9 verify'], ['text', null]]);
 const out = W.parseLine(JSON.stringify(L.result('t9', 'a\nb\nc', true)), 1234, 99);
 t('a tool result is an output event naming its offset and size, with no body', out, [{ kind: 'output', id: 't9', offset: 1234, bytes: 99, lines: 3, error: true }]);
+// A real session's end at the 5-hour limit: the limit's event, Claude Code's message in the model's place
+// (three times, a subagent's reply between them) and the result that ends the session.
+const atLimit = readFileSync(new URL('./fixtures/usage-limit-five-hour-session.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean).flatMap((l) => W.parseLine(l));
+t('DS-1850 the usage limit\'s own message and the result that ends the session at it are marked, and the worker\'s other text is not',
+  atLimit.map((e) => [e.kind, e.limit ?? false]), [['rate', false], ['text', true], ['text', true], ['text', false], ['text', true], ['result', true]]);
 
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
@@ -129,6 +136,8 @@ t('a worker carries its repo, model, effort, subscription, port and log', [w676.
   [SLUG, 'desk-skills', 'claude-opus-5-5', 'high', 'ben@studia.example', 4831, true]);
 t('a worker\'s log time is its log\'s mtime, and one with no log has none', [typeof w676.log_at, list.workers.find((w) => w.key === 'DS-677').log_at], ['string', null]);
 t('a worker on a fix try says which, and its idle passes', [list.workers.find((w) => w.key === 'DS-677').fix_try, list.workers.find((w) => w.key === 'DS-677').idle_passes], [1, 2]);
+t('DS-1850 AC1 a worker paused at a usage limit carries which limit and when it lifts, and one not paused carries none',
+  [list.workers.find((w) => w.key === 'DS-678').usage_paused, w676.usage_paused, 'usage_paused' in w676], [{ type: 'five_hour', resets_at: new Date(RESETS * 1000).toISOString() }, null, true]);
 t('AC10 each repo\'s ready tickets and the next pass are counted', [list.ready, list.next_pass_at], [[{ slug: SLUG, repo: 'desk-skills', count: 2 }], NEXT]);
 t('the workers read needs the window signed in', (await call('GET', '/api/workers')).status, 401);
 t('a ticket running in a cloud session is not a worker here', list.workers.some((w) => w.key === 'DS-679'), false);
