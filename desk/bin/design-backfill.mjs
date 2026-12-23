@@ -110,13 +110,14 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     const draft = withDesignLines(repair.text, [...(want.link ? [linkLine(source.url)] : []), ...(want.ref ? [refLine(d.ref, d.name)] : [])]);
     // The description is written when the hand-off adds a line, or when a line it holds is to be removed:
     // one desk-jira would refuse, or a repeated design line. One a blocked repair leaves in counts too, so
-    // that ticket is failed below, never skipped or reported written.
+    // that ticket is failed below, never skipped.
     const edits = want.link || want.ref || repair.pending > 0;
     let pending = null;
     // Screens are checked before the edit only when there is no edit: a pending one renders after it.
     if (some && !edits) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
     if (!edits && !want.screens) { skip('already handed off'); return; }
-    if (edits && repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list (${REPAIRABLE_FIELD_LINES.join(', ')})`); return; }
+    // Past the skip there is something to write, a line or only screens: a repeat desk may not repair stops it all.
+    if (repair.blocked.length) { fail(`its Design section repeats ${andList(repair.blocked)}, which is not on the repair allow-list (${REPAIRABLE_FIELD_LINES.join(', ')})`); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
     const who = fields.assignee?.accountId ?? null;
     if ((!me || who !== me) && perms.others !== 'yes') {

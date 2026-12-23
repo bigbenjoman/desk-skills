@@ -291,6 +291,21 @@ t('AC3: a repeated design line beside a repeated off-list line parks, naming it,
 t('a handed-off ticket repeating only an off-list line is left as it is', rx.skipped.map((s) => `${s.key} ${s.why}`).join(', '), 'DS-130 already handed off');
 ask.length = 0;
 
+// AC3: a ticket whose only repeat is off the list, and which needs only screens, parks before any is
+// attached, whether it has none of them or some. With every screen on it, it is already handed off.
+const owedLink = linkLine('https://claude.ai/design/p/OWED');
+const owed = { description: withDesign([owedLink, figma, figma]) };
+const shot = (name) => ({ id: name, filename: `design-OWED@${name}.png` });
+const jw = fakeJira({
+  'DS-131': owed,
+  'DS-132': { ...owed, attachment: [shot('home@390')] },
+  'DS-133': { ...owed, attachment: [shot('home@390'), shot('cart@1280')] },
+});
+const rw = await run({ designs: [design('OWED', { tickets: ['DS-131', 'DS-132', 'DS-133'].map((key) => ({ key, boards: ['Home', 'Cart'] })) })], jira: jw });
+t('AC3: a ticket owed only screens, its one repeat off the list, parks naming it with nothing attached', `${jw.calls.length} ${rw.written.length} ${rw.failed.map((f) => `${f.key} ${f.why.startsWith('its Design section repeats Figma, which is not on the repair allow-list')}`).join(' ')} ${ask.length}`, '0 0 DS-131 true DS-132 true 1');
+t('the same ticket with every screen attached is already handed off', rw.skipped.map((s) => `${s.key} ${s.why}`).join(', '), 'DS-133 already handed off');
+ask.length = 0;
+
 // A repair on a ticket already carrying some screens: the screens render only after the edit.
 const SOME = design('SOME', { tickets: [{ key: 'DS-118', boards: ['Home', 'Cart'] }], screens: false });
 const js = fakeJira({ 'DS-118': { description: `Size: S\n${withDesign([linkLine('https://claude.ai/design/p/SOME')])}`, attachment: [{ id: '1', filename: 'design-SOME@home@390.png' }] } });
