@@ -4,7 +4,7 @@
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -64,7 +64,7 @@ const snapshot = {
     ...scores(OLD, 'high', 99, 1, 100, { metric_version: '1.0', as_of: '2026-06-01T00:00:00Z' }),
     ...Object.entries(LOCALS).filter(([k]) => k !== 'unscored').map(([, n]) => observed(n, 'max', 'coding_index', 30, 'points')),
     local(LOCALS.passes, 160, 8, 59), local(LOCALS.slow, 159, 8, 59), local(LOCALS.big, 900, 8, 250), local(LOCALS.untested, null, 8, 147), local(LOCALS.unscored, 484, 8, 33),
-    local(LOCALS.more, 114, 64, 152), local(LOCALS.few, 400, 4, 186), local(LOCALS.nocontext, 484, 8, 100, null),
+    local(LOCALS.more, 114, 64, 152, 128), local(LOCALS.few, 400, 4, 186), local(LOCALS.nocontext, 484, 8, 100, null),
   ],
 };
 const other = { v: 1, owner: 'employer', models: [recs('employer')(901, { publisher: 'secret', release: 'secret-model', weight_licence: 'MIT', lifecycle: 'active' })],
@@ -93,6 +93,8 @@ const subs = (await import('../desk/bin/logins.mjs')).readSubscriptions(join(CON
 t('the made-up snapshots are sound', [publish('acme', snapshot, { subs, now }), publish('employer', other, { subs, now })], [{ rev: 1, problems: [] }, { rev: 1, problems: [] }]);
 const unset = await read('/api/models');
 t('with two owners and none named, neither is read', [unset.state, unset.items], ['owner_unset', []]);
+const unread = await read('/api/decisions?of=routing');
+t('and the router\'s decisions are not said to be none', [unread.state, unread.rev, unread.stale, unread.items], ['owner_unset', null, true, []]);
 writeFileSync(join(CONFIG, 'models-owner'), 'acme\n');
 
 // The ledger's sidecar, the router's policy and its log, for both owners' repos.
@@ -158,7 +160,7 @@ t('AC5 one verdict each, for the open-weight models alone', verdicts, { 'local-p
 t('AC5 what it is judged on', eight.local, { agents: 8, memory_gb: 256, min_tokens_per_second: 20 });
 const figures = (name) => { const { local: l } = eight.items.find((i) => i.release === `local-${name}`); return [l.memory_gb, l.total_tokens_per_second, l.tokens_per_second_each, l.at_most, l.tested_agents]; };
 t('AC5 its memory, total and per-agent speed', figures('passes'), [71, 160, 20, false, 8]);
-t('AC5 a test with more agents gives the most each of eight could have, one with fewer nothing', [figures('more'), figures('few')], [[164, 114, 14.25, true, 64], [198, 400, null, false, 4]]);
+t('AC5 a test with more agents gives the most each of eight could have, on eight agents\' share of its context, one with fewer nothing', [figures('more'), figures('few')], [[168,114, 14.25, true, 64], [198, 400, null, false, 4]]);
 t('AC5 a speed nobody measured stays missing', figures('untested'), [159, null, null, false, null]);
 
 // ---- detail and compare
@@ -181,6 +183,7 @@ t('performance counts each route\'s starts, and one whose route is not known by 
 t('work accepted is missing, not zero', [perf.items[0].accepted, perf.items[0].missing.accepted], [null, 'not_observed']);
 const pol = await read('/api/policy');
 t('the policy is the shadow router\'s, with lapsed evidence said', [pol.state, pol.mode, pol.items.map((c) => [c.id, c.evidence.expired]), pol.threshold, pol.prohibited], ['current', 'shadow', [['claude/claude-opus-5-5@claude-code:high', true]], 0.6, ['fable']]);
+t('and says when its file was written, not when it was read', pol.asOf, statSync(join(USAGE, 'model-router.json')).mtime.toISOString());
 
 // ---- AC2: refusals
 for (const [what, path, want] of [
@@ -212,9 +215,20 @@ t('no read wrote a file or started a model', [files().length === before.length &
 // ---- AC2, AC3: another revision, then one that cannot be trusted
 const second = structuredClone(snapshot);
 Object.assign(second.models[0], { lifecycle: 'deprecated', version: 2 });
-publish('acme', second, { subs, now });
+// Two more that cannot be run, both past the best that can: cheap is $0.10 at high and $0.20 at low, mid $0.50.
+const CHEAP = 6, MID = 7;
+second.models.push(model(CHEAP, 'cheap', null), model(MID, 'mid', null));
+second.observations.push(...scores(CHEAP, 'low', 45, 0.2, 400), ...scores(CHEAP, 'high', 45, 0.1, 400), ...scores(MID, 'high', 55, 0.5, 400));
+t('a second revision is sound', publish('acme', second, { subs, now }), { rev: 2, problems: [] });
 t('AC2 a cursor from the revision before is refused', await refused(`/api/models?limit=5&cursor=${cursor}`), [409, 'cursor_stale']);
 t('performance resolved against an older revision is stale', (await read('/api/performance')).stale, true);
+const beyond = await read('/api/models?order=cost');
+t('AC4 models past the best that can be run keep the order asked for, each at its best effort, though all show 100', beyond.items.slice(0, 3).map((i) => [i.release, i.best_effort, i.efforts[0].score]), [['cheap', 'high', 100], ['far', 'high', 100], ['mid', 'high', 100]]);
+const third = structuredClone(second);
+third.entitlements = third.entitlements.filter((e) => e.id === id(64));
+t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
+const [lone, best] = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
+t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
 const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
 writeFileSync(join(modelsDir('acme'), current.file), '{}');
 const broken = await read('/api/models?runnable=true');

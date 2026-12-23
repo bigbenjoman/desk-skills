@@ -12,8 +12,8 @@
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
 //   tickets   { slug, upsert: [row], remove: [key] }                            the rows that moved
 //   models.changed { v, rev, scope } another revision of the Models snapshot is in force: its number and its
-//             owner, both null with none. The snapshot holds the same as `models`, so a window that missed the
-//             event compares the two and reads Models again
+//             owner, `rev` null with none in force and `scope` null where no owner can be told. The snapshot
+//             holds the same as `models`, so a window that missed the event compares the two and reads Models again
 //   ping      { at }                 after PING_MS with nothing else sent; carries no revision
 //   inbox     { at, count, needs_you }   announced by the server (desk-ui.mjs) each time it holds a new
 //             Inbox list: when it was read, how many items it shows, and the needs-you count it was read at

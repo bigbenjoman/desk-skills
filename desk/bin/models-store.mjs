@@ -51,7 +51,8 @@ import { listPrices } from './worker-cost.mjs';
 
 // ---- the schema --------------------------------------------------------------------------------------
 const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_licensed', 'unreadable', 'unresolved'];
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const LIFECYCLES = ['preview', 'active', 'deprecated', 'retired'];
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v !== '' && v === v.trim();
 const uuid = (v) => typeof v === 'string' && UUID.test(v);
@@ -79,7 +80,7 @@ const COMMON = { id: must(uuid), version: must((v) => Number.isSafeInteger(v) &&
 // `currency` is a price: a whole number of millionths of that currency, its unit `micro` or `micro_per_…`.
 // One of a local run may hold a `run`, what it ran under (RUN), its `context_gb` the context of every agent.
 const TABLES = {
-  models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf('preview', 'active', 'deprecated', 'retired')) } },
+  models: { key: ['publisher', 'release'], fields: { publisher: must(text), release: must(text), weight_licence: may(text), lifecycle: must(oneOf(...LIFECYCLES)) } },
   aliases: { key: ['name', 'model_id', 'from'], fields: { name: must(text), model_id: ref('models'), from: must(time), to: may(time) } },
   routes: { key: ['provider', 'path', 'harness', 'harness_version', 'effort', 'context', 'region', 'tools'], fields: {
     model_id: ref('models'), provider: must(text), path: must(text), harness: must(text), harness_version: may(text), effort: may(text), tools: must(texts), context: may(amount), region: may(text) } },

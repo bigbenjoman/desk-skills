@@ -10,24 +10,29 @@
 //   GET /api/policy                        the shadow router's candidates, in its order, and its rules
 //
 // Each answers { v, rev, asOf, stale, state, items, next, total }, with more beside them where a read
-// says so. `rev` names what was read, `asOf` when that was put in force, `stale` whether it is over
-// STALE_MS old or cannot be trusted, and `next` the cursor of the next page (?cursor=, with the same
-// other parameters), null on the last. `limit` is 1 to MAX_LIMIT. A cursor holds the revision and a hash of
-// the order it was cut from: once either has moved it is refused, so no row is skipped or given twice.
+// says so. `rev` names what was read, `asOf` when that was put in force (the newest decision's time, and when
+// the policy's file was last written), `stale` whether it is over STALE_MS old or cannot be trusted, and
+// `next` the cursor of the next page (?cursor=, with the same other parameters), null on the last. `state` is
+// `current` (`applied` or `reversed` for performance), else why there is nothing: `absent`, `unreadable` or
+// `owner_unset`. `limit` is 1 to MAX_LIMIT. A cursor holds the revision and a hash of the order it was cut
+// from: once either has moved it is refused, so no row is skipped or given twice.
 // Every read takes `owner`, which may only be the owner this computer reads for (sessionOwner): any
 // other is answered as an id nobody has is, so neither says the other exists.
 //
 // The figures ranked are three observations of one model at one effort: `coding_index` in `points`,
 // `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
 // ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
-// can run, from 0 to 100. Only one benchmark version and one currency are ranked, the newest observed; a model
+// can run, or of every model where those do not differ. A model beyond them ranks by how far, and its score
+// is shown as 0 or 100. Only one benchmark version and one currency are ranked, the newest observed; a model
 // with a figure missing, or measured on another version, has no score and comes last.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { EFFORTS } from './config-schema.mjs';
 import { sessionOwner } from './models-owner.mjs';
-import { readCrosswalk, readModels } from './models-store.mjs';
+import { LIFECYCLES, UUID, readCrosswalk, readModels } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
 
 const V = 1;
@@ -44,8 +49,6 @@ const ORDERS = {
 const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_task', 'micro'], time: ['time_per_task', 'seconds'] };
 const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
 const VERDICTS = ['passes', 'fast_no_score', 'too_slow', 'not_tested', 'too_big'];
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -53,7 +56,7 @@ const oneOf = (...list) => (v) => list.includes(v);
 const PAGED = { limit: (v) => /^[1-9]\d{0,2}$/.test(v) && Number(v) <= MAX_LIMIT, cursor: () => true };
 const PARAMS = {
   models: { ...PAGED, order: oneOf(...Object.keys(ORDERS)), view: oneOf('local'), provider: (v) => NAME.test(v), weights: oneOf('open', 'closed'), runnable: oneOf('true', 'false'),
-    lifecycle: oneOf('preview', 'active', 'deprecated', 'retired') },
+    lifecycle: oneOf(...LIFECYCLES) },
   model: {},
   compare: { ids: (v) => { const ids = v.split(','); return ids.length <= MAX_COMPARE && new Set(ids).size === ids.length && ids.every((id) => UUID.test(id)); } },
   decisions: { ...PAGED, of: oneOf('routing') },
@@ -68,7 +71,6 @@ const byText = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : a < b ?
 const largest = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : b - a);
 const oldest = (list) => list.filter(Boolean).reduce((a, b) => (a && Date.parse(a) <= Date.parse(b) ? a : b), null);
 const newest = (list) => list.filter(Boolean).reduce((a, b) => (a && Date.parse(a) >= Date.parse(b) ? a : b), null);
-const group = (list, key) => { const m = new Map(); for (const x of list) { const k = key(x); if (m.has(k)) m.get(k).push(x); else m.set(k, [x]); } return m; };
 
 // ---- the request ---------------------------------------------------------------------------------------
 // The read a path is, with a model's id from it, or null.
@@ -123,7 +125,7 @@ const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.capt
 function measured(observations) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
   const usable = observations.map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
-  const rows = [...group(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id])).entries()].map(([key, xs]) => {
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id])).entries()].map(([key, xs]) => {
     const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
     const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
     const used = [index, cost, time].filter(Boolean);
@@ -131,7 +133,7 @@ function measured(observations) {
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, time_s: time?.value ?? null,
       as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
   });
-  return group(rows, (r) => r.model_id);
+  return Map.groupBy(rows, (r) => r.model_id);
 }
 // The benchmark version and currency ranked: the newest observed, of all the rows.
 function basisOf(rows) {
@@ -142,15 +144,18 @@ function basisOf(rows) {
 // A cost or time of zero has no place on a log scale, so it ranks as missing.
 const rankable = (r, basis) => r.version === basis.version && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
 
-// score(row) in `order`, from 0 to 100, over the rows of the models that can be run; null where it cannot be told.
+// A row's place in each figure, more being better, and the least and most of each over `rows`.
+const PLACE = { coding_index: (r) => r.coding_index, cost: (r) => -Math.log(r.cost_micro), time: (r) => -Math.log(r.time_s) };
+const spansOf = (rows) => Object.fromEntries(Object.entries(PLACE).map(([k, f]) => [k, rows.reduce(([lo, hi], r) => [Math.min(lo, f(r)), Math.max(hi, f(r))], [Infinity, -Infinity])]));
+
+// score(row) in `order`, 0 to 100 for a row within `rows` and past either for one beyond them, which is what
+// ranks it; null where it cannot be told.
 function scorer(order, rows, basis) {
-  const span = (f) => rows.reduce(([lo, hi], r) => [Math.min(lo, f(r)), Math.max(hi, f(r))], [Infinity, -Infinity]);
-  const figures = { coding_index: (r) => r.coding_index, cost: (r) => -Math.log(r.cost_micro), time: (r) => -Math.log(r.time_s) };
-  const spans = Object.fromEntries(Object.entries(figures).map(([k, f]) => [k, span(f)]));
-  const part = (k, r) => { const [lo, hi] = spans[k]; return hi > lo ? (figures[k](r) - lo) / (hi - lo) : 1; };
-  return (r) => (!rows.length || !rankable(r, basis) ? null
-    : Math.max(0, Math.min(100, Object.entries(ORDERS[order]).reduce((n, [k, w]) => n + w * part(k, r), 0))));
+  const spans = spansOf(rows);
+  const part = (k, r) => { const [lo, hi] = spans[k]; return hi > lo ? (PLACE[k](r) - lo) / (hi - lo) : 1; };
+  return (r) => (!rows.length || !rankable(r, basis) ? null : Object.entries(ORDERS[order]).reduce((n, [k, w]) => n + w * part(k, r), 0));
 }
+const shown = (exact) => (exact == null ? null : Math.round(Math.max(0, Math.min(100, exact)) * 10) / 10);
 
 // ---- the catalogue -------------------------------------------------------------------------------------
 // Whether a route is on a subscription that covers it, whatever is left of its allowance now.
@@ -169,7 +174,7 @@ const UNMEASURED = { measured: false, harness: null, version: null, coding_index
 // and one for each effort only its routes have, which reads as not measured.
 function effortsOf(rows, routes, basis) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
-  const best = [...group(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => (b.version === basis.version) - (a.version === basis.version)
+  const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => (b.version === basis.version) - (a.version === basis.version)
     || rankable(b, basis) - rankable(a, basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
@@ -178,9 +183,11 @@ function effortsOf(rows, routes, basis) {
 
 // ---- eight agents on one Mac ---------------------------------------------------------------------------
 // One local run's verdict. A test with more agents than asked for gives the most each of the fewer could
-// have, which can show it too slow and never that it passes; one with fewer shows nothing.
+// have, which can show it too slow and never that it passes, and its context counts for their share alone;
+// one with fewer shows nothing.
 function verdictOf(o, scored) {
-  const { agents, weights_gb, context_gb } = o.run;
+  const { agents, weights_gb } = o.run;
+  const context_gb = o.run.context_gb != null && agents > LOCAL.agents ? o.run.context_gb * LOCAL.agents / agents : o.run.context_gb;
   const memory = weights_gb == null ? null : weights_gb + (context_gb ?? 0);
   const total = o.value;
   const each = total != null && agents >= LOCAL.agents ? total / LOCAL.agents : null;
@@ -201,7 +208,7 @@ const localOf = (runs, scored) => runs.map((o) => ({ o, l: verdictOf(o, scored) 
 // Every model of snapshot `s` the filters keep, in the order asked for.  -> { items, more }
 function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
   if (view && order) throw new Refused(400, 'filter', 'The local view has an order of its own.');
-  const routesOf = group(s.routes, (r) => r.model_id), rowsOf = measured(s.observations);
+  const routesOf = Map.groupBy(s.routes, (r) => r.model_id), rowsOf = measured(s.observations);
   const basis = basisOf([...rowsOf.values()].flat());
   const all = s.models.map((m) => ({ m, routes: routesOf.get(m.id) ?? [], rows: rowsOf.get(m.id) ?? [] })).map((x) => ({ ...x, line: modelLine(x.m, x.routes) }));
   const kept = all.filter(({ m, routes, line }) => (!provider || routes.some((r) => r.provider === provider)) && (!weights || line.weights === weights)
@@ -209,7 +216,7 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
   const byName = (a, b) => byText(a.publisher, b.publisher) || byText(a.release, b.release) || byText(a.id, b.id);
 
   if (view) {
-    const runs = group(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run), (o) => o.model_id);
+    const runs = Map.groupBy(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run), (o) => o.model_id);
     const items = kept.filter((x) => x.line.weights === 'open').map(({ m, rows, line }) => {
       const index = rows.filter((r) => r.version === basis.version).map((r) => r.coding_index).sort(largest)[0] ?? null;
       return { ...line, coding_index: index, local: localOf(runs.get(m.id) ?? [], index != null) };
@@ -218,19 +225,22 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }) {
     return { items, more: { local: LOCAL } };
   }
 
-  const scale = all.filter((x) => x.line.runnable).flatMap((x) => effortsOf(x.rows, x.routes, basis).best).filter((r) => rankable(r, basis));
+  const rankedRows = (xs) => xs.flatMap((x) => effortsOf(x.rows, x.routes, basis).best).filter((r) => rankable(r, basis));
+  const own = rankedRows(all.filter((x) => x.line.runnable));
+  const over = !own.length || Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
+  const scale = over === 'all' ? rankedRows(all) : own;
   const score = order ? scorer(order, scale, basis) : () => null;
   const items = kept.map(({ routes, rows, line }) => {
     const { best, none } = effortsOf(rows, routes, basis);
     const scored = best.map((r) => ({ exact: score(r), r })).sort((a, b) => largest(a.exact, b.exact) || byEffort(a.r, b.r));
-    const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: exact == null ? null : Math.round(exact * 10) / 10 } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null } : {}) }))];
+    const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: shown(exact) } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null } : {}) }))];
     return { exact: scored[0]?.exact ?? null, item: { ...line, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map(routeLine) } };
   });
   items.sort((a, b) => (order ? largest(a.exact, b.exact) || largest(a.item.efforts[0]?.coding_index, b.item.efforts[0]?.coding_index) : 0) || byName(a.item, b.item));
   const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
-    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over: 'runnable', version: basis.version, currency: basis.currency,
+    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis.version, currency: basis.currency,
       scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) } } : {},
   };
 }
@@ -270,9 +280,10 @@ function compared(s, ids) {
 
 // ---- the router and what ran ---------------------------------------------------------------------------
 // The repos an owner's sidecar names, so another owner's repo is never read.
-const reposOf = (cw) => (cw.body?.repos ?? []).filter((r) => SLUG.test(r));
+const reposOf = (cw) => (cw.body.repos ?? []).filter((r) => SLUG.test(r));
 
 async function decisions(cw, usage) {
+  if (!cw.body) return { items: [], from: { rev: null, asOf: null, state: cw.state, stale: true } };
   const { auditLines } = await import('./model-router-observe.mjs');
   const by = new Map(); // a start is observed once; a line written later is the one that stands
   for (const repo of reposOf(cw)) for (const l of auditLines(repo, usage)) if (!l.dry_run && Number.isFinite(Date.parse(l.at))) by.set(`${repo} ${l.attempt}`, { repo, l });
@@ -280,7 +291,7 @@ async function decisions(cw, usage) {
   const items = [...by.values()].map(({ repo, l }) => ({ id: l.attempt, at: l.at, repo, ticket: l.ticket ?? null, status: l.status ?? null, skip: l.skip ?? null, decision_id: l.decision?.decision_id ?? null,
     policy_digest: l.decision?.policy_digest ?? null, fallback: l.decision?.fallback ?? null, control: pick(l.decision?.control), jev: pick(l.decision?.jev), diverges: l.decision?.diverges ?? null }));
   items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || byText(a.id, b.id));
-  return { items, from: { rev: hash(items.map((i) => [i.id, i.at])), asOf: items[0]?.at ?? null, state: items.length ? 'current' : 'absent', stale: false } };
+  return { items, from: { rev: hash(items.map((i) => [i.id, i.at])), asOf: items[0]?.at ?? null, state: 'current', stale: false } };
 }
 
 // The starts the usage ledger's sidecar identified, counted by route, else by model. Nothing yet joins a start to
@@ -289,7 +300,7 @@ function performance(s, cw) {
   const applied = cw.state === 'applied';
   const routes = new Map(s.routes.map((r) => [r.id, r])), models = new Map(s.models.map((m) => [m.id, m]));
   const known = applied ? cw.body.entries.filter((e) => e.model_id) : [];
-  const items = [...group(known, (e) => e.route_id ?? e.model_id)].map(([id, es]) => {
+  const items = [...Map.groupBy(known, (e) => e.route_id ?? e.model_id)].map(([id, es]) => {
     const { model_id, route_id } = es[0], r = routes.get(route_id);
     return { id, model_id, route_id, release: models.get(model_id)?.release ?? null, provider: r?.provider ?? null, path: r?.path ?? null, effort: r?.effort ?? null, harness: r?.harness ?? null,
       starts: es.reduce((n, e) => n + e.lines, 0), last_at: newest(es.map((e) => e.legacy.at)), accepted: null, retries: null, missing: { accepted: 'not_observed', retries: 'not_observed' } };
@@ -301,12 +312,12 @@ function performance(s, cw) {
 }
 
 async function policy(now) {
-  const { loadPolicy } = await import('./model-router.mjs');
+  const [{ loadPolicy }, { settingsPath }] = await Promise.all([import('./model-router.mjs'), import('./model-router-classify.mjs')]);
   const { policy: p, digest, invalid } = loadPolicy(usageDir());
   const items = (p?.candidates ?? []).map((c) => ({ id: c.route, provider: c.provider, model: c.model, harness: c.harness, effort: c.effort, tools: c.tools, data_handling: c.data_handling,
     evidence: c.evidence ? { verified_at: c.evidence.verified_at, expires_at: c.evidence.expires_at, expired: Date.parse(c.evidence.expires_at) <= now } : null }));
   return { items, more: { mode: 'shadow', requirements: p?.requirements ?? null, rules: p?.rules ?? [], threshold: p?.threshold ?? null, prohibited: ['fable'] },
-    from: { rev: digest ?? null, asOf: new Date(now).toISOString(), state: p ? 'current' : invalid === 'policy_absent' ? 'absent' : 'unreadable', stale: !p } };
+    from: { rev: digest ?? null, asOf: statSync(settingsPath(usageDir()), { throwIfNoEntry: false })?.mtime.toISOString() ?? null, state: p ? 'current' : invalid === 'policy_absent' ? 'absent' : 'unreadable', stale: !p } };
 }
 
 // ---- the read ------------------------------------------------------------------------------------------

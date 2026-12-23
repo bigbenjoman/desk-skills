@@ -221,7 +221,7 @@ d = await read(`/api/decisions?since=${encodeURIComponent(iso(7, 0))}`);
 t('since= reads from that time, not the check-in', [d.checkin, d.items.map((i) => i.id)], [false, ['d1', 'd2', 'w1', 'd0']]);
 t('a since that is no ISO time is 400', await read('/api/decisions?since=yesterday'), 400);
 const routing = await read('/api/decisions?of=routing');
-t('DS-1877 the router\'s decisions are a list of their own, holding none of these', [routing.items, routing.next, routing.state], [[], null, 'absent']);
+t('DS-1877 the router\'s decisions are a list of their own, holding none of these, and not fresh with no owner to read for', [routing.items, routing.next, routing.state, routing.stale], [[], null, 'absent', true]);
 
 // ---- AC8, AC9: the badges ride the snapshot
 const snap = await read('/api/snapshot');

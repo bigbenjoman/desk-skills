@@ -13,22 +13,22 @@ export const POINTER = 'current.json';
 // The owner this computer's reads are for: the one named on the only line of <config root>/models-owner,
 // else the one owner with a revision here. `owner_unset` where that file names none, or where two have one.
 //   -> { owner, state: 'named' | 'only' | 'absent' | 'owner_unset' }, owner null for the last two
-export function sessionOwner({ usage } = {}) {
+export function sessionOwner() {
   const unset = { owner: null, state: 'owner_unset' };
   try {
     const named = readFileSync(join(deskConfigRoot(), 'models-owner'), 'utf8').trim();
     return OWNER.test(named) ? { owner: named, state: 'named' } : unset;
   } catch (e) { if (e.code !== 'ENOENT') return unset; }
   let owners = [];
-  const root = dirname(modelsDir('any', usage));
+  const root = dirname(modelsDir('any'));
   try { owners = readdirSync(root).filter((o) => OWNER.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code !== 'ENOENT') return unset; }
   return owners.length > 1 ? unset : owners.length ? { owner: owners[0], state: 'only' } : { owner: null, state: 'absent' };
 }
 
 // The number of `owner`'s revision in force, or null: enough to say it changed, never that it can be trusted.
-export function revisionOf(owner, { usage } = {}) {
+export function revisionOf(owner) {
   try {
-    const pin = JSON.parse(readFileSync(join(modelsDir(owner, usage), POINTER), 'utf8'));
+    const pin = JSON.parse(readFileSync(join(modelsDir(owner), POINTER), 'utf8'));
     return pin?.owner === owner && Number.isSafeInteger(pin.rev) ? pin.rev : null;
   } catch { return null; }
 }
