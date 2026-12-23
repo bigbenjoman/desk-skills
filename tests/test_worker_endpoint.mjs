@@ -55,7 +55,7 @@ writeFileSync(claude, `import fs from 'node:fs';
 const e = process.env;
 fs.mkdirSync(e.CLAUDE_CONFIG_DIR + '/projects', { recursive: true });
 fs.appendFileSync(e.CLAUDE_CONFIG_DIR + '/projects/session.jsonl', '{}\\n');
-const r = await fetch(e.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { authorization: 'Bearer ' + e.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json' }, body: '{}' });
+const r = await fetch(e.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { authorization: 'Bearer ' + e.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ model: e.ANTHROPIC_DEFAULT_OPUS_MODEL }) });
 await r.text();
 const hold = Number(process.argv[3] || 0);
 if (hold) await new Promise((res) => setTimeout(res, hold));
@@ -188,7 +188,9 @@ const subs = [{ tool: 'opencode-go', name: 'plus', dir: keyFile2, folder: keyFil
 const failed = join(dir, 'results-failed.jsonl');
 writeFileSync(failed, `${JSON.stringify({ at: new Date().toISOString(), report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP, { gbp_per_task: 3 })] })}\n`);
 const ledger2 = join(dir, 'ledger-ds1277.jsonl');
-const onSub = { providers, results: failed, ledger: ledger2, subs };
+const live = { state: 'accepted', usage: { monthly: { used: 40, resetsAt: Math.floor(Date.now() / 1000) + 3600, limited: false } } };
+const full = { state: 'accepted', usage: { monthly: { ...live.usage.monthly, used: 100, limited: true } } };
+const onSub = { providers, results: failed, ledger: ledger2, subs, check: live };
 t('DS-1277 AC7 the levers gate refuses a model whose bench result did not pass', /^waiting on the bench: its £ per accepted task/.test(endpointStartWhy(EP, { providers, results: failed, ledger: ledger2, settings })), true);
 t('DS-1277 AC7 a worker on the subscription chosen for coding starts on it all the same', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
 t('DS-1277 AC7 but a model with no bench result at all is refused', /^the allowance of #6 Go Plus cannot be read: no bench report has run opencode-go\/other/.test(endpointStartWhy('opencode-go/other', { ...onSub, keyFile: keyFile2 }) ?? ''), true);
@@ -200,8 +202,9 @@ t('DS-1277 AC6 and its spend is #6\'s in the ledger, by its key file', readLedge
 t('DS-1277 AC6 the key is written nowhere in the ledger', readFileSync(ledger2, 'utf8').includes(KEY2), false);
 // #6's month used up an hour ago: its windows are all at their limits, the month lifting last.
 writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`, keyFile: keyFile2, worker: true, at: new Date(Date.now() - 2 * H).toISOString(), ended: new Date(Date.now() - H).toISOString(), allowance: 60, responses: 9, limit: 60 })}\n`);
-t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
-t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
+t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2, check: full }) ?? ''), true);
+t('a stale ledger cannot override the live usage reading', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
+t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, check: full, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');

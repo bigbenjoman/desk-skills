@@ -4,7 +4,7 @@
 # budget: 251 DS-1425 (est. 887 CPU s p90 × 57 of 242 pass.mjs runs)
 # pass.mjs with a worker killed mid-run: resumed in its own session up to the row's limit, or failed
 # when it ended normally with no marker. Then a stop at the per-worker budget, a planned reboot, an exit
-# at the 5-hour or weekly usage limit with or without an open PR, a paused worker moved to the default
+# at the 5-hour or weekly usage limit with or without an open PR, a paused worker held on its original
 # login, a preflight refused at the limit, and the next pass a pass records in its heartbeat. The second
 # of three parts, after tests/test_pass_workers.sh; handoffs are tests/test_pass_workers_handoffs.sh.
 # Runs the real pass.mjs, queue.mjs, harvest.mjs, batch-state.mjs and briefing.mjs with stub claude, gh,
@@ -305,10 +305,8 @@ check "its resumed session starts its progress clock again: no earlier progress 
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
 
-# With the machine profile's paused-login-move on, a started worker paused at a limit on a login that
-# is not the repo's subscription moves onto the default (its WIP committed, a fresh session from its handoff stage), as queue.mjs requeue moves one;
-# one paused on the default itself stays paused at the default's limit. The repo's subscription is
-# `own` (~/.claude), with login b beside it.
+# The old paused-login-move setting must not switch a worker's account. The repo's subscription is
+# `own` (~/.claude), with login b beside it; an interrupted worker on b keeps its session and WIP.
 mkdir -p "$HOME/.claude" "$HOME/.claude-logins/b"
 # shellcheck disable=SC2088
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `own` | `~/.claude` | `default` |\n| `claude` | `b` | `~/.claude-logins/b` | `unused` |\n' > "$T/subs-move.md"
@@ -327,8 +325,8 @@ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `paused-login-move`
 paused_on M-1 sess-m1 b "$HOME/.claude-logins/b"; q set M-1 handoff_stage=5
 mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"; hfile M-1 5/9 "the suite passes"
 out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
-check "a paused worker on a non-default login is moved to the default: its WIP committed and a fresh session from its handoff stage" \
-  'echo "$out" | grep -q "M-1: paused on the weekly usage limit until .* on login b: moved to a fresh session on this repo.s subscription own" && [ "$(field M-1 session_id)" != "\"sess-m1\"" ] && [ "$(field M-1 usage_paused)" = null ] && [ -z "$(git -C "$T/wt/M-1" status --porcelain)" ] && git -C "$T/wt/M-1" log -1 --format=%s | grep -q "^wip(M-1)" && echo "$out" | grep -q "M-1: .*it starts again at Stage 5" && spawned_for M-1 | grep -q "^M-1 " && ! spawned_for M-1 | grep -q "resume=yes" && ! echo "$out" | grep -q "^paused on the usage limit: M-1"'
+check "DS-1856 a paused worker on another login keeps its session, handoff and WIP even with the old move setting on" \
+  '[ "$(field M-1 state)" = "\"running\"" ] && [ "$(field M-1 session_id)" = "\"sess-m1\"" ] && [ "$(field M-1 usage_paused.type)" = "\"seven_day\"" ] && [ "$(field M-1 login.name)" = "\"b\"" ] && [ "$(field M-1 handoff_stage)" = 5 ] && [ -n "$(git -C "$T/wt/M-1" status --porcelain)" ] && [ "$(cat "$T/wt/M-1/wip.txt")" = wip ] && ! spawned_for M-1 && ! echo "$out" | grep -q "M-1: .*moved to a fresh session" && echo "$out" | grep -q "^paused on the usage limit: M-1"'
 q set M-1 state=done
 paused_on M-2 sess-m2 own "$HOME/.claude"
 out=$(DESK_MACHINE="$T/machine-move.md" DESK_SUBSCRIPTIONS="$T/subs-move.md" node "$B/pass.mjs" 2>&1)
@@ -348,7 +346,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
 check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
 check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
-  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"default\",null]" ]'
+  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"opus\",null]" ]'
 : > "$T/preflights"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" '[ ! -s "$T/preflights" ] && [ "$(field P-1 state)" = "\"triaged\"" ]'

@@ -11,7 +11,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
+import { HOLD } from '../desk/bin/worker-policy.mjs';
 import { scratch } from './scratch.mjs';
+
+const fixtureHook = new URL('./cloud-fixture-hook.mjs', import.meta.url).href;
+const qualifiedFixtureEnv = (env, stub) => ({ ...env, DESK_TEST_CLOUD_STUB: stub, NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${fixtureHook}` });
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(ok ? `ok   ${name}` : `FAIL ${name}: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`); };
@@ -292,8 +296,12 @@ t('AC5 cloud-smoke.mjs runs the smoke (no origin: it says so and exits 1)', [r.s
   for (const k of Object.keys(modeEnv)) if (k.startsWith('DESK_') || k === 'CLAUDE_CONFIG_DIR') delete modeEnv[k];
   Object.assign(modeEnv, keep);
   const binDir = join(dirname(new URL(import.meta.url).pathname), '../desk/bin');
-  const run = (file, args) => { rmSync(argsFile, { force: true }); const res = spawnSync(process.execPath, [join(binDir, file), ...args], { cwd: modeRepo, encoding: 'utf8', env: modeEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); let a = []; try { a = readFileSync(argsFile, 'utf8').split('\n').slice(0, -1); } catch { /* not run */ } return { ...res, args: a }; };
+  const run = (file, args, qualified = true) => { rmSync(argsFile, { force: true }); const res = spawnSync(process.execPath, [join(binDir, file), ...args], { cwd: modeRepo, encoding: 'utf8', env: qualified ? qualifiedFixtureEnv(modeEnv, join(bin, 'claude')) : modeEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 }); let a = []; try { a = readFileSync(argsFile, 'utf8').split('\n').slice(0, -1); } catch { /* not run */ } return { ...res, args: a }; };
   stub(`cat "${join(FIXC, 'created.txt')}"`);
+  const heldSmoke = run('cloud-smoke.mjs', ['--timeout', '0'], false);
+  t('DS-1856 unqualified smoke stops before the CLI', [heldSmoke.status, heldSmoke.args, heldSmoke.stdout.trim()], [1, [], `FAIL the smoke session did not start: ${HOLD}`]);
+  const heldFirst = run('cloud-env.mjs', ['first-start'], false);
+  t('DS-1856 unqualified first start stops before the CLI', [heldFirst.status, heldFirst.args, heldFirst.stderr.includes(HOLD)], [1, [], true]);
   const smoke = run('cloud-smoke.mjs', ['--timeout', '0']);
   t('DS-1220 AC2 the smoke session starts with --permission-mode auto', [smoke.args.slice(-2), smoke.stdout.includes('smoke session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj')], [['--permission-mode', 'auto'], true]);
   const first = run('cloud-env.mjs', ['first-start']);
@@ -317,11 +325,21 @@ t('issue-1550 AC3 with the row unset, hosts lists the env files\' names as befor
 // ---- DS-1444: --model and --effort, and the probe -------------------------------------------------
 {
   const FIX = join(dirname(new URL(import.meta.url).pathname), 'fixtures', 'cloud');
-  const fake = (name, body) => { const p = join(S, name); writeFileSync(p, `#!/bin/sh\n${body}\n`); chmodSync(p, 0o755); return p; };
+  const fake = (name, body) => { const dir = join(S, name); mkdirSync(dir); const p = join(dir, 'claude'); writeFileSync(p, `#!/bin/sh\n${body}\n`); chmodSync(p, 0o755); return p; };
   const asked = [['--model', 'opus'], ['--effort', 'high']];
   const argvFile = join(S, 'ds1444-argv.txt');
   const refusing = (flag) => fake(`claude-no${flag}`, `for a in "$@"; do [ "$a" = ${flag} ] && { echo "error: unknown option '${flag}'" >&2; exit 1; }; done\nshift 2\nprintf '%s|' "$@" > "${argvFile}"\ncat "${join(FIX, 'created.txt')}"`);
-  const start = (claude) => { rmSync(argvFile, { force: true }); const got = startCloud('smoke', { claude, name: 'x-desk-cloud-smoke', mode: 'auto', flags: asked, timeout: 30_000 }); let argv = null; try { argv = readFileSync(argvFile, 'utf8'); } catch { /* not started */ } return { got, argv, flags: flagResults(asked, got) }; };
+  const start = (claude) => {
+    rmSync(argvFile, { force: true });
+    const options = { claude, name: 'x-desk-cloud-smoke', mode: 'auto', flags: asked, timeout: 30_000 };
+    const held = startCloud('smoke', options);
+    t('DS-1856 unqualified cloud start refuses before running the CLI', [held.error, (() => { try { readFileSync(argvFile); return true; } catch { return false; } })()], [HOLD, false]);
+    const code = `import { startCloud } from ${JSON.stringify(new URL('../desk/bin/cloud-worker.mjs', import.meta.url).href)}; console.log(JSON.stringify(startCloud('smoke', ${JSON.stringify(options)})));`;
+    const env = qualifiedFixtureEnv({ ...process.env, PATH: `${dirname(claude)}:${process.env.PATH}` }, claude);
+    const got = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', timeout: 60_000 }));
+    let argv = null; try { argv = readFileSync(argvFile, 'utf8'); } catch { /* not started */ }
+    return { got, argv, flags: flagResults(asked, got) };
+  };
   const all = start(fake('claude-takes-all', `shift 2\nprintf '%s|' "$@" > "${argvFile}"\ncat "${join(FIX, 'created.txt')}"`));
   t('DS-1444 AC1 a session that takes both flags starts with them, then the mode', all.argv, '--name|x-desk-cloud-smoke|--model|opus|--effort|high|--permission-mode|auto|');
   t('DS-1444 AC1 both are recorded as accepted', all.flags.map((f) => [f.flag, f.value, f.accepted, f.message]), [['--model', 'opus', true, null], ['--effort', 'high', true, null]]);

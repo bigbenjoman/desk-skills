@@ -193,8 +193,11 @@ export const FLOWS = Object.freeze([
     window: '8d', evidence: { kind: 'log', path: '<autopilot>/maintenance/maintenance.log', pattern: 'window .*(opened|missed)' }, when: { rows: [['maintenance-window', '!none']] } },
   { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md "**Proven settings graduate.**"',
     window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
+  // The hook runs only at an interactive session's start (a worker's has no hooks), and touches its stamp
+  // there once the stamp is a day old: a weekend with no session leaves it ~3d old with nothing broken.
+  // 5d allows a four-day break and still catches an unregistered hook within the working week.
   { id: 'update-check', what: 'the first session each day says when desk-skills has new commits', source: 'docs/guide/install.md "**`desk-update-check.sh`** (at session start"',
-    window: '2d', evidence: { kind: 'file', path: '<desk>/update-check.last' } },
+    window: '5d', evidence: { kind: 'file', path: '<desk>/update-check.last' } },
   { id: 'vmmem-reclaim', what: 'the WSL page-cache reclaim runs when vmmem is 3 GiB over RSS, at most every 5 minutes', source: 'skills/desk-autopilot/references/concurrency-and-memory.md "whenever vmmem is 3 GiB or more over RSS"',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/vmmem-reclaim.jsonl' }, when: { wsl: true, machine: ['vmmem-reclaim', 'on'] }, ticket: 'DS-1432' },
   { id: 'macos-lane', what: 'every 6 hours main\'s head runs every suite on macOS', source: 'docs/guide/development.md "Every 6 hours main\'s head runs every suite on"',

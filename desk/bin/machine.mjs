@@ -127,7 +127,6 @@ export const jobTokensOn = (v) => String(v ?? '').trim() === 'on';
 // A worker paused at a usage limit on a login other than its repo's: with this row on, the pass ends it
 // and starts it again on the repo's login. Off unless the row is exactly `on`: it waits on its own login.
 export const PAUSED_LOGIN_MOVE_KEY = 'paused-login-move';
-export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // desk-q's home: with this row on, each Claude login a repo is pinned to gets a usage line under the
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
@@ -325,6 +324,8 @@ const BENCH_RULES = Object.freeze({
     why: 'the AWS profile the mirror reads the relay queue as, whose credential_process is aws_signing_helper; the aws CLI\'s default chain when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
+  'desk-ui-cache': onOffRule('desk-ui-cache',
+    'on has the Desk app preload the screen you are about to open, from local state and the GitHub mirror only, at the lowest OS priority within 5% of one core an hour (desk-ui-preload.mjs); off when unset, so nothing is preloaded'),
   [DIRECT_READS_KEY]: { text: true, problem: (v) => (DIRECT_READS_MODES.includes(v) ? null : `\`${DIRECT_READS_KEY}\` is "${v}": want log or deny`),
     why: 'deny has desk\'s gh wrapper refuse a background read that bypasses the GitHub mirror (gh-direct-reads.mjs), with the budget exit code; log when unset, which sends it and logs it in the GitHub call log' },
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),

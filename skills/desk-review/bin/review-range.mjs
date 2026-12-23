@@ -21,7 +21,11 @@
 //
 // --partial says the previous verdict was partial, so that round never read part of the branch and
 // this one reads it whole.
-import { spawnSync } from 'node:child_process'
+//
+// The patches and diffs it compares are read as streams, so a branch of any size gets a range. A git
+// call that fails is named with what stopped it: ENOBUFS, a signal, git's own message or its status.
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -30,12 +34,37 @@ const no = (m) => { throw new RangeFail(m) }
 const short = (s) => s.slice(0, 7)
 const plural = (c, one, many = `${one}s`) => `${c} ${c === 1 ? one : many}`
 
-export function reviewRange({ previous, base, partial = false, cwd = process.cwd(), fetch = true }) {
-  const git = (args, input) => spawnSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024 })
+// Why a git call failed, never empty: what stopped it (a spawn error, as ENOBUFS when its output
+// passed the buffer, or a signal), else what it printed, else its exit status.
+const failed = (r) => !!r.error || r.status !== 0
+function cause(r) {
+  const said = String(r.stderr ?? '').trim()
+  if (r.error) return r.error.code === 'ENOBUFS' ? 'ENOBUFS, git wrote more than this tool buffers' : r.error.code || r.error.message
+  if (r.signal) return `git was killed by ${r.signal}${said ? `: ${said}` : ''}`
+  return said || `git exited ${r.status}`
+}
+
+// A git call whose output is read as it comes, so no buffer bounds it: `child` to read or pipe from,
+// and `done`, which resolves, never rejects, to what failed() and cause() read.
+function stream(cwd, args, stdin = 'ignore') {
+  const child = spawn('git', args, { cwd, stdio: [stdin, 'pipe', 'pipe'] })
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', (d) => { if (stderr.length < 65536) stderr += d })
+  const done = new Promise((resolve) => {
+    child.on('error', (error) => resolve({ error, stderr }))
+    child.on('close', (status, signal) => resolve({ status, signal, stderr }))
+  })
+  return { child, done }
+}
+
+// maxBuffer bounds each git call read whole (SHAs, commit lists, a merge's tree), none of which
+// grows with the size of the branch's patches.
+export async function reviewRange({ previous, base, partial = false, cwd = process.cwd(), fetch = true, maxBuffer = 256 * 1024 * 1024 }) {
+  const git = (args) => spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer })
   const ok = (args) => git(args).status === 0
   const out = (args, what) => {
     const r = git(args)
-    if (r.status !== 0) no(`${what}: ${(r.stderr || '').trim() || `git exited ${r.status}`}`)
+    if (failed(r)) no(`${what}: ${cause(r)}`)
     return r.stdout.trim()
   }
   const commit = (ref) => out(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], `${ref} is not a commit here`)
@@ -85,7 +114,7 @@ export function reviewRange({ previous, base, partial = false, cwd = process.cwd
   const before = range(oldMb.stdout.trim(), previous)
   const now = range(mb, tip)
   if ([...before, ...now].some((c) => c.length > 2)) return whole('the branch was rebased and has a merge commit, whose changes cannot be matched patch by patch')
-  const ids = patchIds([...before, ...now].map((c) => c[0]), git)
+  const ids = await patchIds([...before, ...now].map((c) => c[0]), cwd)
   let same = 0
   while (same < before.length && same < now.length && ids.get(now[same][0]) && ids.get(now[same][0]) === ids.get(before[same][0])) same++
   if (same === 0) return whole(`the branch was rebased and its first commit ${short(now[0]?.[0] ?? tip)} is not a patch the previous round read`)
@@ -98,7 +127,7 @@ export function reviewRange({ previous, base, partial = false, cwd = process.cwd
   // were reviewed beside it. So every line the unmatched reviewed commits added or removed must still
   // be added or removed, in the same file, in this round's diff; one that is not reads the whole branch.
   if (same < before.length) {
-    const lost = missingLines(changedLines(before[same - 1][0], previous, out), changedLines(since, tip, out))
+    const lost = missingLines(await changedLines(before[same - 1][0], previous, cwd), await changedLines(since, tip, cwd))
     if (lost) return whole(`the branch was rebased and a line a reviewed commit changed in ${lost} is in no commit this round reads, so a reviewed change was dropped or undone`)
   }
   return { since, kind: 'rebase', why: `rebased onto ${base}: the first ${plural(same, 'commit')} are the patches read at ${short(previous)}, so this round reads the ${plural(now.length - same, 'changed or new commit')} after ${short(since)}` }
@@ -106,20 +135,49 @@ export function reviewRange({ previous, base, partial = false, cwd = process.cwd
 
 // Every added and removed line of `from..to`, counted per file and sign, and every mode change, file
 // added or deleted, or binary change, which has no `@@` hunk (a chmod, an empty file), as its header
-// line. Binary files read as text, so none slips past as "Binary files differ".
+// line. Binary files read as text, so none slips past as "Binary files differ". The diff is read as a
+// stream and an added or removed line is kept as its digest, so neither the diff nor a line of any
+// length is held in memory.
 const HEADER_CHANGE = /^(old mode|new mode|new file mode|deleted file mode|Binary files) /
-function changedLines(from, to, out) {
-  const text = out(['diff', '--no-color', '--no-ext-diff', '--no-renames', '--text', '-U0', from, to], 'cannot read a diff')
+async function changedLines(from, to, cwd) {
+  const { child, done } = stream(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-renames', '--text', '-U0', from, to])
   const lines = new Map()
+  const count = (key) => lines.set(key, (lines.get(key) ?? 0) + 1)
   let file = ''
   let header = false
-  for (const l of text.split('\n')) {
-    if (l.startsWith('diff --git ')) { file = l; header = true; continue }
-    if (l.startsWith('@@')) { header = false; continue }
-    if (header ? !HEADER_CHANGE.test(l) : !(l.startsWith('+') || l.startsWith('-'))) continue
-    const key = `${file}\n${l}`
-    lines.set(key, (lines.get(key) ?? 0) + 1)
+  // The line being read: the digest so far of an added or removed one, else its bytes (a header or
+  // hunk line, which is short).
+  let hash = null
+  let text = null
+  const part = (bytes) => {
+    if (!hash && !text) {
+      if (!header && (bytes[0] === 0x2b || bytes[0] === 0x2d)) hash = createHash('sha256')
+      else text = []
+    }
+    if (hash) hash.update(bytes)
+    else text.push(bytes)
   }
+  const end = () => {
+    if (hash) count(`${file}\n${hash.digest('hex')}`)
+    else if (text) {
+      const l = Buffer.concat(text).toString()
+      if (l.startsWith('diff --git ')) { file = l; header = true }
+      else if (l.startsWith('@@')) header = false
+      else if (header && HEADER_CHANGE.test(l)) count(`${file}\n${l}`)
+    }
+    hash = text = null
+  }
+  child.stdout.on('data', (chunk) => {
+    let at = 0
+    for (let nl; (nl = chunk.indexOf(0x0a, at)) !== -1; at = nl + 1) {
+      if (nl > at) part(chunk.subarray(at, nl))
+      end()
+    }
+    if (at < chunk.length) part(chunk.subarray(at))
+  })
+  const r = await done
+  end()
+  if (failed(r)) no(`cannot read a diff: ${cause(r)}`)
   return lines
 }
 
@@ -130,15 +188,25 @@ function missingLines(want, have) {
 }
 
 // Each commit's patch id, whitespace and binary bytes included (--verbatim, --binary), or none for a
-// commit with no hunk (a mode-only change). Throws when git fails.
-function patchIds(shas, git) {
+// commit with no hunk (a mode-only change). The patches are piped from git log to git patch-id, never
+// held, so their size has no limit. Throws when git fails.
+async function patchIds(shas, cwd) {
   const ids = new Map()
   if (!shas.length) return ids
-  const log = git(['log', '-p', '--binary', '--no-walk=unsorted', '--format=commit %H', ...shas])
-  if (log.status !== 0) no(`cannot read the branch's patches: ${(log.stderr || '').trim()}`)
-  const r = git(['patch-id', '--verbatim'], log.stdout)
-  if (r.status !== 0) no(`git patch-id failed: ${(r.stderr || '').trim()}`)
-  for (const line of r.stdout.split('\n')) {
+  const log = stream(cwd, ['log', '-p', '--binary', '--no-walk=unsorted', '--format=commit %H', ...shas])
+  const id = stream(cwd, ['patch-id', '--verbatim'], 'pipe')
+  // Either one ending ends the other, so neither waits on a pipe nobody reads or writes: a patch-id
+  // gone before the log's last byte stops the log, and a log that is gone closes patch-id's input.
+  id.child.stdin.on('error', () => {})
+  id.done.then(() => { if (!log.child.stdout.readableEnded) { log.child.stdout.destroy(); log.child.kill() } })
+  log.done.then(() => id.child.stdin.end())
+  log.child.stdout.pipe(id.child.stdin)
+  let stdout = ''
+  id.child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
+  const [logged, r] = await Promise.all([log.done, id.done])
+  if (failed(r)) no(`git patch-id failed: ${cause(r)}`)
+  if (failed(logged)) no(`cannot read the branch's patches: ${cause(logged)}`)
+  for (const line of stdout.split('\n')) {
     const [id, sha] = line.split(' ')
     if (id && sha) ids.set(sha, id)
   }
@@ -159,7 +227,7 @@ if (isMain) {
       else rest.push(args[i])
     }
     if (rest.length !== 1) no('usage: review-range.mjs <previous reviewed SHA> --base origin/<base> [--partial]')
-    process.stdout.write(`${JSON.stringify(reviewRange({ previous: rest[0], ...opt }))}\n`)
+    process.stdout.write(`${JSON.stringify(await reviewRange({ previous: rest[0], ...opt }))}\n`)
   } catch (e) {
     process.stderr.write(`review-range.mjs: ${e.message}\n`)
     process.exit(2)

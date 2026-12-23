@@ -118,6 +118,7 @@ export const SPLITS = [
       ['DS-1292', 'A lane D ticket whose canvas is saved under §2 Design canvases directory on the base', 1],
       ['DS-1250', 'merged or closed; every 60s, or --interval <s>', 1], // pr-watch waits on the GitHub mirror with mirror reads on
       ['DS-1250', 'exits non-zero. Like the queue\'s watch, each is one plain', 1], // it polls only while the mirror is down
+      ['DS-1856', 'no `--model` is passed and every worker runs on the session default', 1], // every worker's model is named, and a capped one falls through to the next
     ],
   },
   {
