@@ -561,7 +561,9 @@ idle with no PR and no branch on origin, §3b "Nudge an idle cloud session after
 nudge, its session is recorded abandoned and listed for archiving, as `queue.mjs stop` does, and its
 ticket is parked as a **stuck cloud start** with its session link, which puts it on needs-you;
 `queue.mjs requeue <KEY>` starts it again in a new session. A session not named idle is left alone,
-and the supervisor's passes name none.
+and the supervisor's passes name none. While a session with no PR has its login at a usage limit (and
+new work runs on another), it is neither nudged, retried, parked nor called stuck: it waits for that
+reset (`cloud.held_until`), and each of those waits then runs in full from it.
 
 **The person-use mode lets go after `person-use-max-h` hours** (2 unset). Once "you're using this
 computer" has been on for longer than that, the local cap comes back anyway, so a repo is never held

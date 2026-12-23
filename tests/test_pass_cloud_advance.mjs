@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 let fails = 0;
@@ -114,6 +115,59 @@ const pushed = (calls) => calls.filter((c) => c.includes('push')).length;
   t('an unread PR list is said quietly', j(ctx.report.quiet),
     j(['K-1: cloud session https://claude.ai/code/session_01: GitHub\'s read of its PRs failed, so it is neither nudged nor flagged this pass']));
   t('and nothing is recorded, nudged or flagged', `${rec.q.length} ${ctx.report.stalled.length} ${ctx.report.advanced.length}`, '0 0 0');
+}
+
+// DS-1838 AC1: a session with no PR and nothing pushed, named idle, whose login is at its limit. It waits
+// for that reset, neither nudged, parked nor called stuck, and then has its full waits from it.
+const ago = (min) => new Date(Date.now() - min * 60e3).toISOString();
+const idleRun = (record, { hold = null, dry = false } = {}) => {
+  const { ctx, rec } = cloudCtx(stateDir(), { view: view({}) });
+  Object.assign(ctx, { dry, CLOUD_IDLE: new Set(['session_01']), cloudLoginHold: () => hold });
+  ctx.E.CONFIG_ROWS = { 'cloud-idle-nudge': { row: 'Nudge an idle cloud session after (minutes)' } };
+  // No PR, and no branch on origin.
+  ctx.sh = (cmd, args) => { rec.calls.push([cmd, ...args]); return args[1] === 'list' ? '[]' : 'ERROR: gh: Not Found (HTTP 404)'; };
+  // Its ETA is a saved estimate of an hour.
+  writeFileSync(join(ctx.state, 'eta.jsonl'), `${j({ key: 'K-1', at: ago(600), starts: ago(600), ships: ago(540), could_run_to: ago(500), model: 2 })}\n`);
+  advanceCloud(ctx, { ...ticket(), cloud: { ...cloud, ...record } });
+  return { rec, report: ctx.report };
+};
+const acted = ({ rec, report: r }) => `${rec.q.length} ${r.parked.length} ${r.stalled.length} ${r.advanced.length}`;
+{
+  const until = new Date(Date.now() + 3600e3).toISOString();
+  const hold = { why: 'login b is at the 5-hour limit', until };
+  // Nudged and retried long ago, so past every window: without the hold it is parked.
+  const past = { started: ago(600), nudged_at: ago(300), retried_at: ago(300) };
+  const held = idleRun(past, { hold });
+  t('DS-1838 AC1 a nudged idle session at its login\'s limit is not parked or flagged, and only its reset is recorded', j([acted(held), held.rec.q[0]]),
+    j(['1 0 0 0', ['set', 'K-1', `cloud=${j({ ...cloud, ...past, held_until: until })}`]]));
+  t('DS-1838 AC1 it is said as a usage-reset wait, with no advice to stop or requeue it', j(held.rec.waits),
+    j([['usage-reset', 'K-1: cloud session https://claude.ai/code/session_01 has no PR yet, and its login b is at the 5-hour limit, so it waits for that reset: neither nudged nor parked until then']]));
+  t('DS-1838 AC1 a reset already kept is not written again', acted(idleRun({ ...past, held_until: until }, { hold })), '0 0 0 0');
+  const dry = idleRun(past, { hold, dry: true });
+  t('DS-1838 AC1 a dry run says the wait and writes nothing', `${acted(dry)} ${dry.rec.waits.length}`, '0 0 0 0 1');
+
+  const lifted = idleRun({ ...past, held_until: ago(5) });
+  t('DS-1838 AC1 the first pass after the reset neither parks nor flags it', acted(lifted), '0 0 0 0');
+  t('DS-1838 AC1 and says its waits run from the reset', j(lifted.report.quiet.map((x) => x.endsWith('its waits run from that limit\'s reset)'))), '[true]');
+  t('DS-1838 AC1 nor does one that finds the limit gone before its reset', acted(idleRun({ ...past, held_until: until })), '0 0 0 0');
+
+  // A window past the reset, the nudge from before it counts as unsent: a nudge is due, not a park.
+  const again = idleRun({ ...past, held_until: ago(25) }, { dry: true });
+  t('DS-1838 AC1 a full window after the reset it is due a nudge again, not parked', j([acted(again), again.report.quiet.map((x) => x.endsWith('(dry run: no nudge sent)'))]), j(['0 0 0 0', [true]]));
+  const ends = (r) => j(r.report.stalled.map((x) => x.endsWith('(dry run: not parked)')));
+  t('DS-1838 AC1 a window after a nudge sent since the reset, it is parked as before', ends(idleRun({ ...past, held_until: ago(60), nudged_at: ago(30) }, { dry: true })), '[true]');
+  t('DS-1838 AC1 and so is a session never held', ends(idleRun(past, { dry: true })), '[true]');
+}
+
+// DS-1838 AC1: a fix try out to a session quiet past its window at its login's limit is a usage-reset wait.
+{
+  const { ctx, rec } = cloudCtx(stateDir(), { view: { number: 12, state: 'OPEN', headRefOid: 'x', comments: [], reviews: [] } });
+  const until = new Date(Date.now() + 3600e3).toISOString();
+  ctx.cloudLoginHold = () => ({ why: 'login b is at the 5-hour limit', until });
+  ctx.E.repoStateOf = () => ctx.state;
+  advanceCloud(ctx, { ...ticket(), cloud: { ...cloud, fix: { try: 1, of: 2, kind: 'review', pr: 12, head: 'x', sent_at: ago(6000), held_until: until } } });
+  t('DS-1838 AC1 a quiet fix try at its login\'s limit is said as a usage-reset wait', j(rec.waits.map(([cause, line]) => [cause, line.endsWith('so it waits for that reset rather than going to a new writer')])), j([['usage-reset', true]]));
+  t('DS-1838 AC1 and nothing is recorded or said quietly', `${rec.q.length} ${ctx.report.quiet.length} ${ctx.report.stalled.length}`, '0 0 0');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

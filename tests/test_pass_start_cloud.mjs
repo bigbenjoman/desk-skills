@@ -291,13 +291,15 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC1 and sends nothing', `${rec.running.length} ${calls().length}`, '0 0');
   t('AC1 said as waiting for the usage reset, naming its limit', j([rec.waits[0]?.[0], rec.waits[0]?.[1].includes('login main is at the weekly usage limit') && rec.waits[0]?.[1].endsWith('It stays queued for that session until the limit lifts')]), j(['usage-reset', true]));
 }
-// AC2: a session an older desk started on a Claude fallback login, not at a limit, is sent its try as
-// any other, on its own login.
+// AC2: a session an older desk started on a Claude fallback login, not at a limit, is kept as any other
+// is: it waits on the adapter's hold, not given up on for a new writer. tests/test_pass_spawns_cloud.sh,
+// which lifts that hold, checks that the try is then sent on the session's own login.
 {
   const { ctx, rec } = cloudCtx(stateDir());
   const c = { ...cloudOf('K-5'), login: { ...cloudOf('K-5').login, name: 'spare', config_dir: join(T, 'spare'), fallback: true } };
   sendCloudFix(ctx, { key: 'K-5', branch: 'task/K-5-x', cloud: c, fix });
-  t('AC2 a session on a retired fallback is not given up on, and its try is sent', `${rec.q.some((x) => String(x).includes('abandoned_at'))} ${rec.running.length} ${calls().length}`, 'false 1 1');
+  t('AC2 a session on a retired fallback is not given up on: nothing is written or sent', `${rec.q.length} ${rec.running.length} ${calls().length}`, '0 0 0');
+  t('AC2 and its try waits for its own session', j(rec.waits.map(([cause, line]) => [cause, line.endsWith('its existing session is kept')])), j([['step', true]]));
 }
 
 // AC4: a cloud ticket given up on is marked abandoned and listed for the person to archive.

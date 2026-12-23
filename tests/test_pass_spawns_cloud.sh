@@ -595,6 +595,16 @@ check "issue-1965 AC2 AC4 a fix try for a session whose login is over its limit 
 check "DS-1838 AC1 the pass line says why, and that the try waits for that session's login" 'echo "$out" | grep -F "CW-41: its fix try 1 of 2 on PR #81 was not sent to its cloud session https://claude.ai/code/session_cw41, since its login b is " | grep -qF "It stays queued for that session until the limit lifts" && ! jq -e ".pending | map(.session) | index(\"session_cw41\") != null" "$T/state-cl/cloud-archived.json" >/dev/null 2>&1'
 check "issue-1965 AC3 a fix try sent to a session names the login it went on" 'grep -q "^session_01Vy49H7Z4T3CSgAhSxsuhqj|" "$T/cloud-sent" && [ "$(cat "$T/cloud-send-login")" = "$HOME/.claude-logins/c" ] && echo "$out" | grep -qF "CW-42: fix try 1 of 2 on PR #82 sent to its cloud session https://claude.ai/code/session_cw42 on login c (c@example.com)"'
 q set CW-41 state=done; q set CW-42 state=done; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
+# DS-1838 AC2: CW-44's session is one an older desk started on b as a `fallback`, and b is under its limit:
+# its try is sent to it, on b, not given to a new writer on c.
+b_usage(){ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+  five_hour: { utilization: +process.argv[1], resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' "$1" > "$T/usage-fb/probe.b.log"; }
+b_usage 0.1
+cloud_ticket CW-44; q set CW-44 result.pr=84 "$(cw4x_fix 84)" "$(cw4x_cloud 44 b session_01Vy49H7Z4T3CSgAhSxsuhqj)"
+q set CW-44 "cloud=$(field CW-44 cloud | jq -c '.login.fallback = true')"
+out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
+check "DS-1838 AC2 a fix try for a session on a retired fallback login is sent to it, on that login" '[ "$(cat "$T/cloud-send-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-44 cloud.abandoned_at)" = null ] && echo "$out" | grep -qF "CW-44: fix try 1 of 2 on PR #84 sent to its cloud session https://claude.ai/code/session_cw44 on login b (b@example.com)"'
+q set CW-44 state=done; b_usage 1; rm -f "$T/cloud-sent" "$T/cloud-sent-msg" "$T/cloud-send-login"
 # DS-1838 AC1: CW-43's fix try went to its session on b, which has been quiet past the window a sent fix is
 # given while b is at its limit. It waits for b's reset: it is not recorded abandoned for a new writer on c.
 cloud_ticket CW-43
@@ -608,8 +618,6 @@ check "DS-1838 AC1 a quiet session at its login's limit waits for that reset, no
 check "DS-1838 AC1 the reset it waits for is kept on the try" '[ "$(field CW-43 cloud.fix.held_until | tr -d "\"" | cut -c1-2)" = 20 ]'
 # b's limit has lifted. The window a sent fix is given runs from that reset, not from the send, so the
 # first pass after it does not hand the try to a new writer on c; a full window on from the reset does.
-b_usage(){ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
-  five_hour: { utilization: +process.argv[1], resetsAt: r + 3600 }, seven_day: { utilization: 0.1, resetsAt: r + 86400 } } } }))' "$1" > "$T/usage-fb/probe.b.log"; }
 cw43_held(){ q set CW-43 "cloud=$(field CW-43 cloud | jq -c --argjson ago "$1" '.fix.held_until = (now - $ago | todate)')"; }
 b_usage 0.1; cw43_held 600
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
