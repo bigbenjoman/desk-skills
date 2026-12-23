@@ -92,6 +92,35 @@ export function focusMatch(root, attr, value) {
   [...(root?.querySelectorAll(`[${attr}]`) ?? [])].find((el) => el.getAttribute(attr) === value && el.tabIndex >= 0)?.focus({ preventScroll: true });
 }
 
+// The attributes a screen names its rows, tiles and cards by.
+const ROWS = ['data-row', 'data-item', 'data-card', 'data-repo', 'data-worker', 'data-conversation', 'data-top', 'data-lever'];
+const ROW = ROWS.map((attr) => `[${attr}]:not([${attr}=""])`).join(', ');
+const rowsNamed = (box, attr, value) => [...box.querySelectorAll(`[${attr}]`)].filter((el) => el.getAttribute(attr) === value);
+const controls = (row) => [row, ...row.querySelectorAll('*')].filter((el) => el.tabIndex >= 0);
+
+// Where focus is in `box`: a focusable row or element by its own name, else a control by the row it is in,
+// which of the rows so named that is, and its place among the row's controls. Null when it is in neither.
+function focusPlace(box) {
+  const at = document.activeElement;
+  if (!at || !box.contains(at)) return null;
+  const own = at.closest('[data-row], [data-item], [id]');
+  if (own && box.contains(own) && own.tabIndex >= 0) return ['data-row', 'data-item', 'id'].map((attr) => [attr, own.getAttribute(attr)]).find(([, value]) => value != null);
+  const row = at.closest(ROW);
+  if (!row || !box.contains(row)) return null;
+  const attr = ROWS.find((a) => row.getAttribute(a));
+  const value = row.getAttribute(attr);
+  return [attr, value, rowsNamed(box, attr, value).indexOf(row), controls(row).indexOf(at)];
+}
+
+// A control that has gone, or is hidden until its row holds focus, leaves it to the nearest one before it.
+function focusControl(box, attr, value, nth, place) {
+  const row = rowsNamed(box, attr, value)[nth];
+  for (const el of row ? controls(row).slice(0, place + 1).reverse() : []) {
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
+}
+
 // Restore nested scrollers and focus before paint. Rows are found by identity, so a refresh that moves
 // the selected row never transfers selection to whichever row took its old position.
 export function HistoryScreen({ entry, children }) {
@@ -117,14 +146,13 @@ export function HistoryScreen({ entry, children }) {
     };
     const save = () => {
       entry.scroll = [...scrollers()].map(([key, el]) => [key, el.scrollTop, el.scrollLeft]).filter(([key, top, left]) => key === 0 || top || left);
-      const el = document.activeElement?.closest?.('[data-row], [data-item], [id]');
-      if (el && box.contains(el)) entry.focus = ['data-row', 'data-item', 'id'].map((attr) => [attr, el.getAttribute(attr)]).find(([, value]) => value != null);
+      entry.focus = focusPlace(box) ?? entry.focus;
     };
     const restore = () => {
       const all = scrollers();
       if (frame) { frame.scrollTop = 0; frame.scrollLeft = 0; }
       for (const [key, top, left] of entry.scroll ?? []) { const el = all.get(key); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
-      if (entry.focus) focusMatch(box, ...entry.focus);
+      if (entry.focus) (entry.focus.length > 2 ? focusControl : focusMatch)(box, ...entry.focus);
     };
     restore();
     // A cold visit can draw its loading pane before IndexedDB supplies its rows. Reapply once that

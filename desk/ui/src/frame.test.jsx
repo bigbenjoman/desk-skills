@@ -638,7 +638,16 @@ describe('DS-1879 the refreshed sidebar and its rail', () => {
     }
   });
 
-  it('AC3 a long label is the part cut: beside it every count, chevron and control keeps its width', async () => {
+  it('the rail\'s failing count sits on the rail\'s own colour while Health is the open, yellow row', async () => {
+    await open({ routes: ALL, snapshot: { ...fixture(), health: { failing: 3, total: 130 } } });
+    resize(900);
+    const badge = () => item('health').querySelector('[data-badge="health"]').classList;
+    expect([badge().contains('bg-fail-bg'), badge().contains('bg-sidebar')]).toEqual([true, false]);
+    fireEvent.click(item('health'));
+    expect([badge().contains('bg-fail-bg'), badge().contains('bg-sidebar'), badge().contains('text-fail')]).toEqual([false, true, true]);
+  });
+
+  it('AC3 a long label is the part that gives way, and a repo\'s counts and the server\'s state are not', async () => {
     const long = 'a-repository-with-a-very-long-name';
     const snapshot = { ...fixture(), health: { failing: 120, total: 130 }, machine: { running: 127, paused: 112, cap: 130, room: 103, avail_gib: 122.2 },
       repos: [repo(long, { running: 127, needs_you: 114, batches: [{ id: `owner__${long}:b`, name: `${long}:nightly-release-candidate-2`, running: 12, needs_you: 114 }] })] };

@@ -515,6 +515,9 @@ function Sidebar({ snapshot, sized, path, routes, go, reach, folds, held, nav: {
 
 function Rail({ path, go, reach, held, nav: { screens, settings, badge, usage } }) {
   const root = useNavFocus(held);
+  // Health's badge is see-through in the dark, so on the yellow open row it sits on the rail's own colour.
+  const tone = (s) => (s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]'
+    : s.id === 'health' ? `${path.startsWith(s.path) ? 'bg-sidebar' : 'bg-fail-bg'} text-fail ring-1 ring-inset ring-fail-bd` : 'bg-muted text-foreground ring-1 ring-inset ring-border');
   const item = (s) => (
     <li key={s.id}>
       <button type="button" onClick={() => go(s.path)} data-nav={s.id} aria-label={s.label} title={inert(reach, s.path) ? INERT : `${s.label} ⌘${s.key}`} aria-current={path.startsWith(s.path) ? 'page' : undefined}
@@ -523,7 +526,7 @@ function Rail({ path, go, reach, held, nav: { screens, settings, badge, usage } 
         <Icon name={s.icon} size={17} />
         {badge[s.id] > 0 && (
           <span key={badge[s.id]} data-badge={s.id}
-            className={`${RAIL_BADGE} ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : s.id === 'health' ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
+            className={`${RAIL_BADGE} ${tone(s)}`}>
             {countText(badge[s.id])}
           </span>
         )}
