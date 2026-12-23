@@ -149,7 +149,12 @@ const acted = ({ rec, report: r }) => `${rec.q.length} ${r.parked.length} ${r.st
   const lifted = idleRun({ ...past, held_until: ago(5) });
   t('DS-1838 AC1 the first pass after the reset neither parks nor flags it', acted(lifted), '0 0 0 0');
   t('DS-1838 AC1 and says its waits run from the reset', j(lifted.report.quiet.map((x) => x.endsWith('its waits run from that limit\'s reset)'))), '[true]');
-  t('DS-1838 AC1 nor does one that finds the limit gone before its reset', acted(idleRun({ ...past, held_until: until })), '0 0 0 0');
+  // The limit lifted before its reset: the first pass to find it gone records when, so the next ones
+  // count from then rather than starting the wait over each time.
+  const early = idleRun({ ...past, held_until: until });
+  const kept = JSON.parse(early.rec.q[0]?.[2].replace(/^cloud=/, '') ?? '{}');
+  t('DS-1838 AC1 nor does one that finds the limit gone before its reset: it records only when it lifted', j([acted(early), Date.parse(kept.held_until) <= Date.now(), kept.nudged_at === past.nudged_at]), j(['1 0 0 0', true, true]));
+  t('DS-1838 AC1 and the pass after it writes nothing more', acted(idleRun(kept)), '0 0 0 0');
 
   // A window past the reset, the nudge from before it counts as unsent: a nudge is due, not a park.
   const again = idleRun({ ...past, held_until: ago(25) }, { dry: true });
@@ -168,6 +173,12 @@ const acted = ({ rec, report: r }) => `${rec.q.length} ${r.parked.length} ${r.st
   advanceCloud(ctx, { ...ticket(), cloud: { ...cloud, fix: { try: 1, of: 2, kind: 'review', pr: 12, head: 'x', sent_at: ago(6000), held_until: until } } });
   t('DS-1838 AC1 a quiet fix try at its login\'s limit is said as a usage-reset wait', j(rec.waits.map(([cause, line]) => [cause, line.endsWith('so it waits for that reset rather than going to a new writer')])), j([['usage-reset', true]]));
   t('DS-1838 AC1 and nothing is recorded or said quietly', `${rec.q.length} ${ctx.report.quiet.length} ${ctx.report.stalled.length}`, '0 0 0');
+  // The limit gone before its reset: the try records when it lifted, and its window runs from there.
+  ctx.cloudLoginHold = () => null;
+  advanceCloud(ctx, { ...ticket(), cloud: { ...cloud, fix: { try: 1, of: 2, kind: 'review', pr: 12, head: 'x', sent_at: ago(6000), held_until: until } } });
+  const fix = JSON.parse(rec.q[0]?.[2].replace(/^cloud=/, '') ?? '{}').fix ?? {};
+  t('DS-1838 AC1 a limit gone before its reset is recorded on the try as lifted now', j([rec.q.length, Date.parse(fix.held_until) <= Date.now(), fix.try]), j([1, true, 1]));
+  t('DS-1838 AC1 and the session is waited on, its window running from there', ctx.report.quiet.at(-1)?.includes('its window runs from there'), true);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -110,12 +110,13 @@ export function advanceCloud(ctx, t) {
     // or called stuck before then, since the requeue those lines name starts it on the login new work uses.
     // The reset is kept (`cloud.held_until`), and its waits run from it (sinceLift).
     const hold = ctx.cloudLoginHold(c);
+    const heldUntil = hold?.until ?? liftedAt(c.held_until);
+    if (!DRY && c.held_until !== heldUntil) q('set', t.key, `cloud=${JSON.stringify({ ...c, held_until: heldUntil })}`);
     if (hold) {
-      if (!DRY && c.held_until !== hold.until) q('set', t.key, `cloud=${JSON.stringify({ ...c, held_until: hold.until })}`);
       sayWait('usage-reset', `${t.key}: cloud session ${where} has no PR yet, and its ${hold.why}, so it waits for that reset: neither nudged nor parked until then`);
       return;
     }
-    const waits = sinceLift(c);
+    const waits = sinceLift({ ...c, held_until: heldUntil });
     if (cloudNudged(ctx, t, c, where, waits)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started${waits.lifted ? '; its login was at a limit, and its waits run from that limit\'s reset' : ''}`;
     const stuck = cloudStuck(ctx, t, waits);
@@ -260,12 +261,14 @@ export function cloudFixPr(ctx, t, c, where) {
   const replied = reply ? `, its last reply at ${reply}` : '';
   // A session whose login is at a limit cannot work until that login's reset, so its window starts over
   // there: the reset is kept on the try (`fix.held_until`) whenever a pass finds the login at its limit,
-  // within the window or past it, and the wait is measured from it once it has passed (from this pass,
-  // where the limit lifted before it). Otherwise the first pass after the reset would hand the try on.
+  // within the window or past it, and the wait is measured from it once it has passed (from the pass that
+  // found the limit gone, where it lifted before it: liftedAt). Otherwise the first pass after the reset
+  // would hand the try on.
   const now = Date.now();
   const hold = ctx.cloudLoginHold(c);
-  if (hold && hold.until !== f.held_until && !DRY) q('set', t.key, `cloud=${JSON.stringify({ ...c, fix: { ...f, held_until: hold.until } })}`);
-  const lifted = hold ? NaN : Math.min(Date.parse(f.held_until ?? ''), now);
+  const heldUntil = hold?.until ?? liftedAt(f.held_until, now);
+  if (heldUntil !== f.held_until && !DRY) q('set', t.key, `cloud=${JSON.stringify({ ...c, fix: { ...f, held_until: heldUntil } })}`);
+  const lifted = hold ? NaN : Date.parse(heldUntil ?? '');
   const last = Date.parse(reply ?? f.sent_at);
   const sinceLift = Number.isFinite(lifted) && !(lifted < last);
   const waited = now - (sinceLift ? lifted : last);
@@ -432,13 +435,17 @@ function branchPushedAt(ctx, t, { strict = false } = {}) {
   return strict && head.startsWith('ERROR: ') && !/\(HTTP 404\)/.test(head) ? undefined : null;
 }
 
-// Cloud record `c` as the waits of a session with no PR read it. Where its login was at a limit
-// (`held_until`), it reads as started at that limit's reset, or now where a pass finds the limit gone
-// before it, and a nudge or retry sent before then as unsent, since the session could not answer it: each
-// wait runs in full on its own login. For reading only: what is recorded is `c`.
+// A kept reset `heldUntil` as a pass that finds its limit gone keeps it: `now` where that is before the
+// reset, so every later pass counts the session's wait from the one moment it lifted; else as it was.
+const liftedAt = (heldUntil, now = Date.now()) => (Date.parse(heldUntil ?? '') > now ? new Date(now).toISOString() : heldUntil);
+
+// Cloud record `c` as the waits of a session with no PR read it. Where its login was at a limit that has
+// lifted (`held_until`, liftedAt's), it reads as started then, and a nudge or retry sent before then as
+// unsent, since the session could not answer it: each wait runs in full on its own login. For reading
+// only: what is recorded is `c`.
 //   -> c, or a copy with `started` moved, any earlier nudged_at and retried_at dropped, and `lifted` true
-function sinceLift(c, now = Date.now()) {
-  const lifted = Math.min(Date.parse(c.held_until ?? ''), now);
+function sinceLift(c) {
+  const lifted = Date.parse(c.held_until ?? '');
   if (!(lifted > Date.parse(c.started ?? ''))) return c;
   const after = (at) => (Date.parse(at ?? '') >= lifted ? at : undefined);
   return { ...c, started: new Date(lifted).toISOString(), nudged_at: after(c.nudged_at), retried_at: after(c.retried_at), lifted: true };

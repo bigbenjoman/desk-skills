@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf, removedRows, removedLine } from '../desk/bin/machine.mjs';
+import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError, vendorOrderOf, removedRows } from '../desk/bin/machine.mjs';
 import { applyCap } from '../desk/bin/pass/worker-cap-run.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -390,13 +390,12 @@ t('vendor-fallback is an on/off lever', benchSettingError('vendor-fallback', 'ye
 t('vendor-fallback-order is checked as the order', benchSettingError('vendor-fallback-order', 'go,go') != null && benchSettingError('vendor-fallback-order', 'codex') == null, true);
 t('a hand-edited order row is a profile problem', profileProblems({ sizing: { 'vendor-fallback-order': { value: 'claude' } } }).some((p) => /the order reads as go,codex/.test(p)), true);
 // AC3: a profile still holding the removed paused-login-move row is told it is ignored, and why
-// (desk-env machine detect prints these lines); it is no profile problem, nor a setting set takes.
+// (desk-env machine detect prints these lines); it is no profile problem.
 {
   const held = { sizing: { 'paused-login-move': { value: 'on' }, 'job-tokens': { value: 'on' } } };
   const [line] = removedRows(held);
   t('DS-1838 AC3 the removed row is named, with why and how to take it out', [removedRows(held).length, line.startsWith('`paused-login-move` was removed 2026-12-21 (DS-1838): moving a worker paused at a usage limit to another Claude login circumvents usage limits'), line.endsWith('. It is ignored; desk-env machine set paused-login-move= takes it out')].join(' '), '1 true true');
   t('DS-1838 AC3 it is no profile problem, and a profile without it names nothing', JSON.stringify([profileProblems(held), removedRows({ sizing: { 'job-tokens': { value: 'on' } } })]), '[[],[]]');
-  t('DS-1838 AC3 benchSettingError refuses it with the same reason', benchSettingError('paused-login-move', 'on'), removedLine('paused-login-move'));
 }
 {
   const fbMachine = join(T, 'fallback-machine.md');

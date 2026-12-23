@@ -13,9 +13,8 @@ S="$(cd "$(dirname "$0")" && pwd)"
 . "$S/base_sync_setup.sh"
 
 # A base worker try whose session exited at its login's limit, with another login taking new work: an
-# epic PR review try waits for that limit and then resumes its own session there as the same try, never
-# starting on another login; a conflict fix try ends, spending no try, so the base syncs (or a new try
-# starts) on the login new work starts on. logins <names>: the subscriptions file lists each (`default` is ~/.claude, `b` is
+# epic PR review try and a conflict fix try each wait for that limit and then resume their own session
+# there as the same try, never starting on another login. logins <names>: the subscriptions file lists each (`default` is ~/.claude, `b` is
 # ~/.claude-logins/b), the first the default and the rest unused. A folder listed in $LIM, as `<folder> <reset>`, is at its
 # limit: its preflight and its probe are refused. The spawn line records the login it was given.
 LB="$HOME/.claude-logins/b"; LD="$HOME/.claude"; LIM="$T/limited"

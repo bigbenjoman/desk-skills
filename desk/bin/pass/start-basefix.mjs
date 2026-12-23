@@ -285,8 +285,8 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit: a Claude try stays running, paused, on its own login, as a ticket's does
   // (preflightHitLimit), holding the batch only on the login a new base try starts on. On another login
-  // the limit it hit now is noted for that login, so its log's old limit is not read as lifted and the
-  // resume tried again before that reset.
+  // the limit it hit now is noted for that login, where the base sync reads it (batch-base.mjs
+  // login-limit), so the resume is not tried again before that reset.
   //
   // A Go try refused on a login new work no longer starts on: the limit it was paused at lifted, but the
   // login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and nothing

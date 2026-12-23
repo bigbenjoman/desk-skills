@@ -25,7 +25,7 @@ const snap = (queue = {}, fields = {}) => ({
 const READS = {
   behind: 3, worktree: { ok: true, path: WT, made: false }, sync: { ok: true, merged: 3 }, 'origin-sha': (a) => (a.branch === 'main' ? SRC : HEAD),
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
-  landed: false,
+  landed: false, 'login-limit': null,
 };
 const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
@@ -428,6 +428,13 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   // Once its limit has lifted it resumes its own session, wherever new work starts.
   const upMoved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true });
   t('one whose limit lifted resumes rather than ending', j([types(upMoved).includes('end-try'), !!state(upMoved).baseFixResume]), '[false,true]');
+  // Another limit behind the one its log names: it waits for that one, and is not resumed every pass.
+  const second = { 'login-limit': { type: 'five_hour', resetsAt: Math.floor(NOW / 1000) + 3600 } };
+  const behind = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true, ...second });
+  t('AC1 one whose login is at another limit is neither resumed nor ended', j([types(behind).includes('end-try'), !!state(behind).baseFixResume, state(behind).baseFixLive]), '[false,false,true]');
+  t('AC1 and its line names the limit it now waits on', lines(behind).some((l) => l.includes('exited at the 5-hour usage limit') && l.includes('on login login-4')), true);
+  const ownUp = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4, lifted: true, ...second });
+  t('on the repo\'s own login it resumes as before, where its preflight holds the batch', j([types(ownUp).includes('login-limit'), !!state(ownUp).baseFixResume]), '[false,true]');
   t('an unread registry reads it as still at it, never ended',j([types(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).includes('end-try'), state(sync(snap({ base_fix: running }, { registry: registryView({ why: 'x' }) }))).baseFixLive]), '[false,true]');
 }
 

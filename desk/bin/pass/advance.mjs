@@ -715,8 +715,7 @@ export function* decideAdvance(s) {
   } else if (limit && !wedged && t.session_id && t.resume_limits !== usage.limits.length) {
     // Exited at a usage limit, PR open or not: a headless worker ends its session there rather than
     // waiting for the reset, often mid-edit. It stays running, reported paused, until the limit lifts,
-    // then is resumed in its own session on its own login, never failed or taken as done; on a login
-    // that is not the repo's subscription it moves to a fresh session on it (decideUsageLimit). Once per
+    // then is resumed in its own session on its own login, never failed or taken as done. Once per
     // limit: a resume that
     // ends before the model answers, with no new rejection, leaves the same count of limits in the log,
     // and is then handled as any other exit below rather than resumed on every pass.

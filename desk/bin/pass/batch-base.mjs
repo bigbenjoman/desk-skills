@@ -60,6 +60,7 @@
 //                               to resume after (resume-<resume>), its try not ended
 //   fix-login {login}           -> the login the fix try's session lives in
 //   lifted {limit, login}       -> whether the limit on that login has lifted
+//   login-limit {login}         -> the limit that login is at now, { type, resetsAt }, or null
 //   usage-hold {hold}           the batch's usage hold: { type, resetsAt, preflight, login }
 //   usage-stop                  no more workers start this pass
 //   origin-sha {branch}         -> origin's head of branch, or null
@@ -220,7 +221,13 @@ export function* decideBaseSync(s) {
     // new work starts on now: ending it so a new try starts on another Claude login would carry the work
     // around the limit. One whose limit lifted is resumed there (resumeBaseFix).
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
-    const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
+    const lifted = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
+    // Another limit may stand behind the one its log names (a weekly one behind a five-hour one, noted when
+    // its resume was refused): off the repo's login it waits for that one too, rather than being resumed
+    // and refused again every pass.
+    const nextLimit = lifted && !bf.go && !sameLogin(s.repoLogin, from) ? yield { type: 'login-limit', login: from } : null;
+    const up = lifted && !nextLimit;
+    const waitsOn = nextLimit ?? atLimit;
     const outcome = awaitsLift ? null
       : idle >= WEDGE_PASSES && !said ? `was stopped as wedged, with no output for ${idle} passes`
         : reg.read && (said || exited) ? baseFixOutcome(markers)
@@ -253,8 +260,8 @@ export function* decideBaseSync(s) {
       if (up && !resumeHeld) baseFixResume = { wt: wt.ok ? wt.path : null, why: wt.ok ? null : wt.why, ended, clear: { resume_limits: usage.limits.length } };
       else if (up) yield say('paused', `${KEY}: ${ended}; it resumes once nothing holds spawns (${resumeHeld})`);
       else if (paused || awaitsLift) {
-        if (awaitsLift) fixAtLimit = { limit: atLimit, login: from, alone: sameLogin(s.repoLogin, from) };
-        yield say('paused', `${KEY} on ${limitName(atLimit.type)}${untilText(atLimit)}, ${resumeText(atLimit)}`);
+        if (awaitsLift) fixAtLimit = { limit: waitsOn, login: from, alone: sameLogin(s.repoLogin, from) };
+        yield say('paused', `${KEY} on ${limitName(waitsOn.type)}${untilText(waitsOn)}, ${resumeText(waitsOn)}`);
         // On the repo's login its limit holds the batch, as a paused ticket's worker does.
         if (sameLogin(s.repoLogin, from) && !(yield { type: 'lifted', limit: atLimit, login: from })) {
           if (!s.usageHold) {

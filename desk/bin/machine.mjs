@@ -474,8 +474,6 @@ const benchRule = (key) => BENCH_RULES[key] ?? (BENCH_RUN_LIMIT.test(key) ? RUN_
 export const benchWhy = (key) => benchRule(key)?.why;
 // Why a value cannot be stored or read as one of the bench settings, or null when it can.
 export function benchSettingError(key, raw) {
-  const gone = removedLine(key);
-  if (gone) return gone;
   const rule = benchRule(key);
   if (!rule) return `\`${key}\` is not a bench setting: want ${Object.keys(BENCH_RULES).join(' or ')} or ${benchRunLimitKey('<provider>')}`;
   const v = String(raw ?? '').trim();
