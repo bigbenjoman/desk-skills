@@ -17,7 +17,6 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
-
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -122,6 +121,11 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   if (root(v, 'H-1')) t('a step whose own root also waits comes after the step it waits for', step('H-1').after, [step('N-1').step]);
   else t('H-1 is a root of its own', null, 'a root');
   t('tickets waiting on each other in a circle are listed as unexplained', v.unexplained.map((u) => [u.key, u.why]), [['Z-1', 'its waits go round in a circle'], ['Z-2', 'its waits go round in a circle']]);
+  // Parked at triage on its lane, with a hold kept beside it, in the row desk-q gives it.
+  const lane = view(batch({ 'N-1': { state: 'running' }, 'L-1': { state: 'parked', lane: 'C', held_by: 'N-1', park: { question: 'lane C — plan it first', since: '2026-12-20T10:00:00.000Z' } } }));
+  const own = lane.roots.map((r) => [r.key, r.who]);
+  t('a ticket parked on its own question behind a blocker keeps the blocker as a root, and its own ask where desk-q lists it under Needs you',
+    own, lane.counts.needs ? [['N-1', 'desk'], ['L-1', 'an interactive session']] : [['N-1', 'desk']]);
   t('a repo with nothing blocked says so', view(batch({ 'N-1': { state: 'running' } })).headline, 'Nothing is blocked.');
 }
 

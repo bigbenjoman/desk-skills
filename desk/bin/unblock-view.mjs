@@ -32,6 +32,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isHeld } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import * as E from './desk-env.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
@@ -59,7 +60,9 @@ function split(nodes, n) {
   const isActor = (e) => ACTORS.has(nodes.get(e.to)?.kind);
   const edges = n.edges ?? [];
   const waits = edges.filter((e) => !isActor(e)), acts = edges.filter(isActor);
-  return { waits, acts: waits.length ? acts.filter((e) => e.kind === 'person' && !RESTATES.has(e.why)) : acts };
+  // Parked on a question of its own with holds kept beside it: the answer and the blockers are both owed.
+  const both = n.t?.state === 'parked' && !isHeld(n.t) && n.waits.length > 0;
+  return { waits, acts: waits.length && !both ? acts.filter((e) => e.kind === 'person' && !RESTATES.has(e.why)) : acts };
 }
 
 // What each root waits for as one action, by its question's words: two people-shaped asks with the same
