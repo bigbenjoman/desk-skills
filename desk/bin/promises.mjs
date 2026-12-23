@@ -184,7 +184,7 @@ export const FLOWS = Object.freeze([
     window: '12h', evidence: { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, ticket: 'DS-1429' },
   { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md "an issue labelled `ci-main-red` stays open"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
-  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the watchdog sets that repo\'s `DESK_AWS_FALLBACK` variable to `on`, opens an issue in studia-ops"',
+  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the watchdog sets that repo\'s `DESK_AWS_FALLBACK` variable to `on`, opens an issue"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: 'Sophos-Education/studia-ops' } },
   { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md "`.github/workflows/ci-overflow.yml` sends its"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
