@@ -29,13 +29,15 @@ const repo = (files) => {
 };
 const whats = (root) => stepsOf(detect(root)).map((s) => s.what);
 
-// ---- no markers: a no-op script -------------------------------------------------------------------
+// ---- no markers: a script with no steps -------------------------------------------------------------------
 const bare = repo({ 'README.md': '# hi\n' });
 t('AC6 a repo with no markers has no steps', whats(bare), []);
 const bareScript = setupScript(bare, 'acme/bare');
-t('AC6 its script is a no-op block between its guards', bareScript.includes(`${guardOpen('acme/bare')}\n`) && bareScript.includes(guardClose('acme/bare')) && !bareScript.includes('desk_find_checkout'), true);
-let r = spawnSync('bash', ['-c', bareScript], { encoding: 'utf8' });
-t('AC6 the no-op script runs clean and prints nothing', [r.status, r.stdout, r.stderr], [0, '', '']);
+t('AC6 its script is a block with no steps between its guards', bareScript.includes(`${guardOpen('acme/bare')}\n`) && bareScript.includes(guardClose('acme/bare')) && !/^  desk_step /m.test(bareScript), true);
+// Its checkout search is stubbed, as it would walk this computer.
+const bareCo = join(S, 'bare-checkout'); mkdirSync(join(bareCo, '.git'), { recursive: true });
+let r = spawnSync('bash', ['-c', `${bareScript.replace(/desk_find_checkout\(\) \{[\s\S]*?\n\}/, `desk_find_checkout() { echo ${bareCo}; }`)}\nsleep 0.3`], { encoding: 'utf8' });
+t('DS-1916 it runs clean and still logs that it ran, so its smoke can pass', [r.status, r.stdout.trim(), r.stderr, readFileSync(join(bareCo, SETUP_LOG), 'utf8').trim()], [0, `desk setup: acme/bare in ${bareCo}`, '', `desk setup: acme/bare in ${bareCo}`]);
 // DS-1480 AC4: each repo has an environment of its own, so the script is this repo's alone.
 const head = bareScript.split('\n').slice(0, 3);
 t('DS-1480 AC4 the script header names the repo\'s own environment and says to keep its variables to it',
@@ -321,6 +323,24 @@ t('AC5 cloud-smoke.mjs runs the smoke (no origin: it says so and exits 1)', [r.s
   t('DS-1220 AC2 the smoke session starts with --permission-mode auto', [smoke.args.slice(-2), smoke.stdout.includes('smoke session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj')], [['--permission-mode', 'auto'], true]);
   const first = run('cloud-env.mjs', ['first-start']);
   t('DS-1220 AC3 desk-setup\'s first start passes it too', [first.status, first.args.slice(-2), first.stdout.includes('started: https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj')], [0, ['--permission-mode', 'auto'], true]);
+  // DS-1916: from the config row to the start's arguments, for each kind of id and a row that does not parse.
+  const rowDir = join(modeRepo, '.config', 'desk', 'repos', 'acme__mode');
+  mkdirSync(rowDir, { recursive: true });
+  const row = (v) => writeFileSync(join(rowDir, 'config.md'), `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/mode\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud environment | \`none\` | \`${v}\` |\n`);
+  row('mode (ccpool_01W)');
+  const pool = run('cloud-env.mjs', ['first-start']);
+  t('DS-1916 AC2 a ccpool_ id in the row is passed on --environment', [pool.status, pool.args.slice(-6)], [0, ['--model', 'opus', '--environment', 'ccpool_01W', '--permission-mode', 'auto']]);
+  t('DS-1916 the first start has its session check the environment it is in', pool.args.some((a) => a.includes(`printenv ${CLOUD_ENV_VAR}`)), true);
+  row('mode (env_01M)');
+  const loginSettings = join(modeRepo, '.claude', 'settings.json');
+  writeFileSync(loginSettings, JSON.stringify({ remote: { defaultEnvironmentId: 'env_01M' } }));
+  t('DS-1916 AC1 the saved env_ id in the row starts with no --environment and on Opus', run('cloud-env.mjs', ['first-start']).args.slice(-4), ['--model', 'opus', '--permission-mode', 'auto']);
+  rmSync(loginSettings);
+  row('mode (staging)');
+  const badRow = run('cloud-env.mjs', ['first-start']);
+  const badSmoke = run('cloud-smoke.mjs', ['--timeout', '0']);
+  t('DS-1916 a row that does not parse starts nothing, rather than a session in the login\'s own default', [badRow.status, badRow.args, badSmoke.status, badSmoke.args], [1, [], 1, []]);
+  rmSync(rowDir, { recursive: true });
   stub(`cat "${join(FIXC, 'mode-refused.txt')}" >&2\nexit 1`);
   const smokeNo = run('cloud-smoke.mjs', ['--timeout', '0']);
   t('DS-1220 AC4 a smoke the CLI refuses the mode on fails naming the flag', [smokeNo.status, smokeNo.stdout.trim()], [1, "FAIL the smoke session did not start: claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode' (exit 1)"]);

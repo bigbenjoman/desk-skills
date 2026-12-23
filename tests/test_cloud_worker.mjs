@@ -122,6 +122,7 @@ t('DS-1480 AC1 the row reads the environment id beside its name', envOf('widgets
 t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
 t('the row reads several ids, one per login, the first as id', envOf('widgets (env_01W, env_01X): db'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W', 'env_01X'], db: true, browser: false, services: [] }));
 t('an id repeated is read once', envOf('widgets (env_01W,env_01W)'), JSON.stringify({ name: 'widgets', id: 'env_01W', ids: ['env_01W'], db: false, browser: false, services: [] }));
+t('DS-1916 AC2 the row reads a self-hosted ccpool_ id', envOf('widgets (ccpool_01W): db'), JSON.stringify({ name: 'widgets', id: 'ccpool_01W', ids: ['ccpool_01W'], db: true, browser: false, services: [] }));
 t('a list with an empty or non-env_ entry refuses the row', [envOf('widgets (env_01W,)'), envOf('widgets (env_01W, staging)'), envOf('widgets (,env_01W)')].join(), 'refused: true,refused: true,refused: true');
 t('DS-1480 AC1 parentheses that hold no env_ id refuse the row, as does an id after the colon', [envOf('widgets (staging): db'), envOf('widgets ()'), envOf('widgets: db (env_01W)')].join(), 'refused: true,refused: true,refused: true');
 const dbAndBrowser = rec({ renders: true, needs_db: true });
@@ -407,6 +408,16 @@ for (const opts of [
   const sub = join(checkout('sub', 'settings.local.json', saves('env_01X')), 'apps', 'web');
   mkdirSync(sub, { recursive: true });
   t('DS-1916 AC2 the local file at the checkout\'s root counts from a subfolder', js(environmentArgs('env_01W', savedW, sub)), js(passed('env_01W')));
+  // Managed settings outrank the login's: the server-managed cache in its folder, and the system folder.
+  const managedIn = (name, file, body) => { const d = join(S, `managed-${name}`); settings(d, file, body); return { dirs: [d], plists: [] }; };
+  const cached = (name, body) => { const e = login(name, saves('env_01W')); settings(e.CLAUDE_CONFIG_DIR, 'remote-settings.json', body); return e; };
+  t('DS-1916 AC2 a server-managed default naming another environment passes it, whatever wraps it; the same one does not', js([cached('m1', saves('env_01X')), cached('m2', { settings: saves('env_01X') }), cached('m3', saves('env_01W'))].map((e) => environmentArgs('env_01W', e, bare))), js([passed('env_01W'), passed('env_01W'), []]));
+  const dropIn = managedIn('dropin', 'managed-settings.json', { model: 'opus' });
+  settings(join(dropIn.dirs[0], 'managed-settings.d'), '10-env.json', saves('env_01X'));
+  t('DS-1916 AC2 a managed settings file or drop-in naming another outranks the login\'s; one that names none, or no file, does not', js([managedIn('file', 'managed-settings.json', saves('env_01X')), dropIn, managedIn('other', 'managed-settings.json', { model: 'opus' }), { dirs: [join(S, 'absent')], plists: [] }].map((m) => savedEnvironment(savedW, bare, m))), js([null, null, 'env_01W', 'env_01W']));
+  const unread = join(S, 'managed-unread');
+  mkdirSync(join(unread, 'managed-settings.json'), { recursive: true });
+  t('DS-1916 AC2 a managed settings file that is there and does not read counts as another default', savedEnvironment(savedW, bare, { dirs: [unread], plists: [] }), null);
   t('DS-1916 no environment, no arguments', js([environmentArgs(null, savedW, bare), environmentArgs('', savedW, bare)]), js([[], []]));
   t('DS-1916 of several ids, the saved one starts with no flag wherever it is in the list', js([environmentArgs(['env_01X', 'env_01W'], savedW, bare), environmentArgs(['env_01W', 'env_01X'], savedW, bare)]), js([[], []]));
   t('DS-1916 with none of several saved, the first is passed', js(environmentArgs(['env_01Y', 'env_01Z'], savedW, bare)), js(passed('env_01Y')));

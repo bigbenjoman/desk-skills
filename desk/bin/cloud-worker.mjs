@@ -15,8 +15,8 @@
 import { claudeHold } from './worker-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
@@ -24,7 +24,7 @@ import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { mergeFixRows, parseCommandItem, parseServicePort, CLOUD_ENV_ID, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, formatScope, upheldLines } from './fix-tries.mjs';
@@ -417,7 +417,7 @@ export const dbVarNames = () => [...new Set(rowItems('db-url-var').map((v) => pa
 
 // A cloud prompt's first step where config §3b "Cloud environment" is set (`env`, parseCloudEnv): the
 // session checks it runs there, and stops with "wrong cloud environment" if not. [] with no row.
-const envCheck = (env) => (env ? [`Before anything else, check you are in the \`${env.name}\` cloud environment: run \`printenv ${CLOUD_ENV_VAR}\`. ` +
+export const envCheck = (env) => (env ? [`Before anything else, check you are in the \`${env.name}\` cloud environment: run \`printenv ${CLOUD_ENV_VAR}\`. ` +
   `If it does not print exactly \`${env.name}\`, stop there: change nothing, push nothing, open no PR, and end with the line \`wrong cloud environment: <what it printed, or none>\`.`, ''] : []);
 
 const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
@@ -542,13 +542,37 @@ export const defaultEnvironmentOf = (settingsText) => {
   return typeof id === 'string' && id.trim() ? id.trim() : null;
 };
 const defaultIn = (file) => { try { return defaultEnvironmentOf(readFileSync(file, 'utf8')); } catch { return null; } };
+// Where an organization's managed settings live on this computer (code.claude.com/docs/en/managed-settings):
+// the system folders, a WSL computer's Windows one included, and the macOS configuration profile. The
+// Windows registry is not read.
+const MANAGED = process.platform === 'darwin'
+  ? { dirs: ['/Library/Application Support/ClaudeCode'], plists: ['/Library/Managed Preferences/com.anthropic.claudecode.plist', `/Library/Managed Preferences/${userInfo().username}/com.anthropic.claudecode.plist`] }
+  : { dirs: ['/etc/claude-code', '/mnt/c/Program Files/ClaudeCode'], plists: [] };
+// The environment ids managed settings save as the default: those in the sources above and in the
+// server-managed settings that login folder `configDir` caches. Read from the text, as the cache's shape is
+// not documented. A source that is there and does not read counts as null, an id that matches none.
+function managedDefaults(configDir, { dirs, plists }) {
+  const absent = (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR';
+  const text = (f) => { try { return readFileSync(f, 'utf8'); } catch (e) { return absent(e) ? '' : null; } };
+  const dropIns = (d) => { try { return readdirSync(d).filter((f) => f.endsWith('.json')).map((f) => text(join(d, f))); } catch (e) { return absent(e) ? [] : [null]; } };
+  const plist = (f) => {
+    if (!existsSync(f)) return '';
+    const r = spawnSync('plutil', ['-convert', 'json', '-o', '-', f], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout : null;
+  };
+  return [text(join(configDir, 'remote-settings.json')), ...dirs.flatMap((d) => [text(join(d, 'managed-settings.json')), ...dropIns(join(d, 'managed-settings.d'))]), ...plists.map(plist)]
+    .flatMap((s) => (s == null ? [null] : [...s.matchAll(/"defaultEnvironmentId"\s*:\s*"([^"]*)"/g)].map((m) => m[1].trim())));
+}
 // The environment `claude --cloud` starts in with no --environment, for login `env` in checkout `cwd`: the
 // one saved with /remote-env, in the settings.json of its CLAUDE_CONFIG_DIR, else ~/.claude. Null where
-// it saved none, the file does not read, or the project's own settings name another, as those outrank the
-// login's. Claude Code reads the local file at the main checkout's root, so that one is read too.
-export function savedEnvironment(env = process.env, cwd = process.cwd()) {
-  const saved = defaultIn(join(env?.CLAUDE_CONFIG_DIR || join(env?.HOME || homedir(), '.claude'), 'settings.json'));
-  if (!saved) return null;
+// it saved none, the file does not read, or managed settings or the project's own name another, as those
+// outrank the login's. Claude Code reads the local file at the main checkout's root, so that one is read too.
+// Nothing here can tell that a saved environment was since archived: Claude Code then starts the session in
+// its fallback environment, and the session's own check (envCheck) stops it.
+export function savedEnvironment(env = process.env, cwd = process.cwd(), managed = MANAGED) {
+  const configDir = env?.CLAUDE_CONFIG_DIR || join(env?.HOME || homedir(), '.claude');
+  const saved = defaultIn(join(configDir, 'settings.json'));
+  if (!saved || managedDefaults(configDir, managed).some((id) => id !== saved)) return null;
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8' });
   const roots = [cwd, ...(common.status === 0 ? [dirname(common.stdout.trim())] : [])];
   const project = roots.flatMap((d) => ['settings.local.json', 'settings.json'].map((f) => defaultIn(join(d, '.claude', f))));
@@ -564,8 +588,8 @@ export function savedEnvironment(env = process.env, cwd = process.cwd()) {
 export function environmentArgs(environment, env = process.env, cwd = process.cwd()) {
   const ids = [environment].flat().map((x) => String(x ?? '').trim()).filter(Boolean);
   if (!ids.length) return [];
-  const saved = ids.some((id) => CLOUD_ENV_ID.test(id)) ? savedEnvironment(env, cwd) : null;
-  return ids.includes(saved) && CLOUD_ENV_ID.test(saved) ? [] : ['--environment', ids[0]];
+  const hosted = ids.filter((id) => id.startsWith('env_'));
+  return hosted.length && hosted.includes(savedEnvironment(env, cwd)) ? [] : ['--environment', ids[0]];
 }
 
 // Starts one cloud session. `claude --cloud` will not run in print mode, so `script` gives it a

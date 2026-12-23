@@ -31,8 +31,12 @@ each step; this is the order:
    commas. Claude Code takes no `env_…` id on `--environment`, so desk leaves the flag off when the id
    is the login's saved default, and otherwise passes it and is refused, rather than run in another
    environment. A login has one default, so each repo with a hosted environment needs its own login. A
-   `remote.defaultEnvironmentId` in the checkout's `.claude` settings outranks the login's, so set none
-   there. With no id, or a Claude Code whose `claude --help`
+   `remote.defaultEnvironmentId` in the checkout's `.claude` settings, or in your organization's managed
+   settings, outranks the login's, so set none there. **Before you archive an environment**, pick its
+   replacement with `/remote-env` and put the new id in the row: Claude Code starts a session whose
+   saved environment is archived in another one, which desk cannot see from here, and the session stops
+   only once it has checked `DESK_CLOUD_ENV`. A self-hosted environment's `ccpool_…` id goes in the row
+   the same way and is always passed on `--environment`. With no id, or a Claude Code whose `claude --help`
    lists no `--environment`, every ticket runs locally, and a plan refuses two repos at `cloud` that
    name the same id.
 4. **Let cloud sessions review their own PRs.** `cloud-env.mjs review --pr` opens a PR adding the

@@ -42,7 +42,10 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    `--environment`, so a start works only where it is the login's saved default. Have the person run, in their own terminal, the
    command `$CE default-env` names for the repo's Subscription login, type `/remote-env` and pick this
    repo's new environment; `$CE default-env` then prints `OK … cloud sessions start in environment
-   <id>`. That `env_…` id goes in the row at step 5. Check `claude --help` lists `--environment`:
+   <id>`. That `env_…` id goes in the row at step 5. Say that before they archive this environment
+   they must pick its replacement with `/remote-env` and change the row, or its sessions start in
+   another environment and stop there. A self-hosted environment's `ccpool_…` id goes in the row as it
+   is, with no default to save. Check `claude --help` lists `--environment`:
    where it does not, say the installed Claude Code is too old to name an environment, so every
    ticket stays local until it is updated.
 1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed

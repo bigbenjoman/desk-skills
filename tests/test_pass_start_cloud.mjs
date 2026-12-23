@@ -87,7 +87,7 @@ let n = 0;
 const stateDir = () => { const s = join(T, `state-${++n}`); mkdirSync(join(s, 'tickets'), { recursive: true }); return s; };
 
 // The repo's own environment, as config §3b "Cloud environment" names it (DS-1480).
-const OWN_ENV = { name: 'widgets', id: 'env_01Widgets', db: false, browser: false, services: [] };
+const OWN_ENV = { name: 'widgets', id: 'env_01Widgets', ids: ['env_01Widgets'], db: false, browser: false, services: [] };
 const RULES = { author: { name: 'Ada Lovelace', email: 'ada@example.com' }, prTitle: 'type(scope): description', prBody: null, mergeMethod: 'squash', noAttribution: false };
 // The context pass.mjs builds, with every process and queue write stubbed and recorded but the fake claude.
 const cloudCtx = (state, extra = {}) => {
