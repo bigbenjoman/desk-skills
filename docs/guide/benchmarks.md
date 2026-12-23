@@ -499,6 +499,26 @@ node ~/.claude/desk/bin/bench-arm3.mjs --tasks <tasks.json> --max-budget-usd <us
   [--out <dir>] [--timeout 1800] [--seed <n>] [--fable]
 ```
 
+**`model-trial.mjs`** runs the blind trial of smaller, Codex and open models on five desk activities:
+refuting a review finding, picking a triage lane, the admission checks, summarising a CI failure and
+writing PR text. The plan, the arms and how to read the result are in
+[`docs/model-trial/plan.md`](../model-trial/plan.md). `build` calls no model: it turns the references in
+`evals/model-trial/inputs.json` into `<out>/<activity>/tasks.json`, reading ticket text from this
+computer's triage logs and CI logs from GitHub, and refuses to change a set once it is built. `run`
+sends every input to every arm under the bench's quota guard and budgets, each arm read-only in a
+checkout of the input's own commit. A reply the activity's check cannot read is asked again, up to three
+sessions. With no `--arm`, it runs Opus, Sonnet, Haiku, three OpenCode Go models and each model the
+Codex login lists. A Claude arm names a family and runs its newest model, which the result records.
+Each activity's folder is one `bench-blind.mjs` reads, so score it with `export`, both judges and
+`join`. `report` then writes `<out>/results.md`:
+
+```
+node ~/.claude/desk/bin/model-trial.mjs build --out <dir> [--inputs <file.json>] [--activity <name>]…
+node ~/.claude/desk/bin/model-trial.mjs run --out <dir> --max-budget-usd <usd> [--total-budget-usd 5] [--activity <name>]… \
+  [--arm <name>=<model>[:<effort>]]… [--timeout 1800] [--seed <n>] [--plans <file>] [--providers <file>]
+node ~/.claude/desk/bin/model-trial.mjs report --out <dir> [--activity <name>]…
+```
+
 **`bench-pr-text.mjs`** runs arm 4: each task's PR description written three ways from the same
 inputs (the ticket, the commit subjects, the changed files and the repo's PR template at the base).
 `opus` (medium effort) and `haiku` also get the merged diff, and run with no tools in an empty folder
