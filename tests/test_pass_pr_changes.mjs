@@ -14,7 +14,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const T = scratch('pass-pr-changes-');
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_')) delete process.env[k];
 process.env.HOME = join(T, 'home');
-const { prChanges, keptReads, readVia, changesDir, PAGE, SETTLE_MS, PROVEN_MS } = await import('../desk/bin/pass/pr-changes.mjs');
+const { prChanges, keptReads, keptIn, changesDir, PAGE, SETTLE_MS, PROVEN_MS } = await import('../desk/bin/pass/pr-changes.mjs');
 
 const REPO = 'acme/widgets';
 const MIN = 60 * 1000;
@@ -184,9 +184,10 @@ t('the files are the repo\'s own, and none without a cache directory or a repo',
   const w = world([pr(1)]);
   let ran = 0;
   const read = () => { ran++; return '{"state":"OPEN"}'; };
-  const said = [readVia(w.pass().kept, view(1, 'state'), read), readVia(w.pass().kept, view(1, 'state'), read)];
+  const through = (dir) => keptIn(dir, REPO, { run: (a) => w.gh.run(a), now }).through(view(1, 'state'), read);
+  const said = [through(join(T, 'cache')), through(join(T, 'cache'))];
   t('a read through what is kept is made once over two passes', [said, ran], [['{"state":"OPEN"}', '{"state":"OPEN"}'], 1]);
-  t('and with nothing kept, each time', [readVia(null, view(1, 'state'), read), ran], ['{"state":"OPEN"}', 2]);
+  t('and with nowhere to keep it, each time', [through(null), ran], ['{"state":"OPEN"}', 2]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

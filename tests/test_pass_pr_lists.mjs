@@ -169,9 +169,11 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   clock += LIST_MS;
   p = pass();
   p.merged();
+  clock += 1000;
   later = [row(99, 'MERGED')];
   t('and one merged since, by a list past LIST_MS patched earlier in the pass', [p.mergedConfirmed(missing).map((x) => x.number), gh.calls.length], [[99], 2]);
   p.open();
+  clock += 1000;
   later = [row(98, 'OPEN')];
   t('the list a step acts on is as it is now, though a PR it wants is in the one held', [p.openNow().prs.some((x) => x.number === 98), gh.calls.length], [true, 2]);
   later = null;

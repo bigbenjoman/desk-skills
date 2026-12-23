@@ -856,7 +856,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import { keptIn, readVia } from './pass/pr-changes.mjs';
+import { keptIn } from './pass/pr-changes.mjs';
 import { prFacts } from './pass/pr-facts.mjs';
 import {
   branchPrOf,
@@ -3227,7 +3227,7 @@ const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git
 function prChecksRead(n) { return PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }); }
 const clearsRead = {
   // Another repo's is kept between passes on that repo's own change read; this repo's, by readOrThrow.
-  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(readVia(repo === GH_REPO ? null : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo).kept),
+  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(cached(`kept:${repo}`, () => keptIn(repo === GH_REPO ? null : KEPT_IN, repo)).through(
     ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt'], (args) => readOrThrow(`gh pr view ${n}`, 'gh', args)))),
   checks: (n) => cached(`checks:${n}`, () => prChecksRead(n)), // the latest run of each check
   // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only

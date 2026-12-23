@@ -152,7 +152,10 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   t('DS-1915 and no list twice', new Set(lists).size, lists.length);
   t('DS-1915 and the PR they wait on once, in a batched query', reads(one).filter((l) => l.includes('pr50: pullRequest(')).length, 1);
   const two = pass(waiting);
-  t('DS-1915 AC1 the next pass, no PR changed, makes no gh pr view, no gh pr list and no batched read', [two.ended, reads(two)], [true, []]);
+  // Whether the PR they wait on now conflicts moves with its base, not with it, so that is asked each pass.
+  const batched = (l) => l.startsWith('api graphql');
+  t('DS-1915 AC1 the next pass, no PR changed, makes no gh pr view and no gh pr list, and asks for the mergeability of the PR they wait on in one query',
+    [two.ended, reads(two).filter((l) => !batched(l)), reads(two).filter(batched).length], [true, [], 1]);
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
   writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
   const three = pass(waiting);
