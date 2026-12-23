@@ -1424,8 +1424,8 @@ import {
   batchCost,
   batchTickets,
   costTable,
+  logPreflight as logPreflightIn,
   noTokens,
-  preflightLine,
   wallTime,
 } from './worker-cost.mjs';
 import {
@@ -1855,7 +1855,7 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS, {});
 // A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
-// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+// goPick): its key and windows are checked with OpenCode once a pass (the ledger's windows where that gives none).
 const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
@@ -1932,7 +1932,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
-  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
+  goFullWhy: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin,
   get health() { return HEALTH; },
   get main() { return MAIN; },
@@ -6958,16 +6958,11 @@ function startFinder(t) {
   try { v = leverValueFor('finder-model', t); } catch { /* a mangled pin: the row's finder */ }
   return v && v !== E.MODEL_BASELINE && ALIAS.test(v) ? v : null;
 }
-// Into the log the worker is about to write, so the batch report counts it with that run; a failed
-// one goes into the log as it stands, and the next spawn moves it aside with that round. A skipped one
-// made no call, so it has no line. Returns the log's size, the stall check's starting point: the line
-// is not the worker's output.
-const logPreflight = (key, cost) => {
-  const log = join(STATE, 'logs', `${key}.log`);
-  mkdirSync(join(STATE, 'logs'), { recursive: true });
-  if (!cost.skipped) appendFileSync(log, preflightLine(cost));
-  return existsSync(log) ? statSync(log).size : 0;
-};
+// A start's preflight into its worker's log (worker-cost.mjs logPreflight). A base worker or an audit has
+// no queue row, so its log is never an earlier admission's.
+const logPreflight = (key, cost, { resume = false } = {}) => logPreflightIn(STATE, key, cost, {
+  resume, addedAt: E.readQueueOrNull()?.tickets?.[key]?.added_at, busy: () => userHold(join(WORKTREES, key), { fresh: true }) != null,
+});
 const spawnRefusal = (out) => (/\[spawn\] ticket=/.test(out) ? null : `spawn refused — ${out.split('\n').slice(-3).join(' ')}`);
 
 // A fresh worker started after a park's requeue (queue.mjs requeue keeps the park as prev_park) acts on
@@ -7740,7 +7735,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
-  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); break; }
+  if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
   ({ pick } = started);
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
@@ -10432,7 +10427,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    hold: HOLD, usage: USAGE_HOLD || usageStop, mem: memStop, soft: softStop, login: CTX.idleLogin(), priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,

@@ -3,7 +3,7 @@
 // has no result event is unknown, never zero: a killed or still-running worker spent something
 // nobody recorded. The figures are what `claude -p` reports (total_cost_usd is notional on a
 // subscription), and input counts cache reads and writes as well as fresh input.
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { markersIn, saidIn, readLogFile } from './harvest.mjs';
 import { cloudWall, ranInCloud, readEnded, CLOUD_COST_UNKNOWN, CLOUD_TOKENS_UNKNOWN, CLOUD_USAGE_WHY } from './cloud-worker.mjs';
@@ -50,6 +50,22 @@ export const codexPrices = (model) => {
   return k ? CODEX_PRICES[k] : null;
 };
 
+// The Claude ids MODEL_PRICES states its prices for, dated or not. Another version of a family has its own.
+const PRICED_CLAUDE = /^claude-(opus|sonnet|haiku)-5-5(?:-\d{8})?$/;
+
+// The list prices above as a costs.mjs tariff holds them, whole millionths of a dollar per million tokens
+// by kind, or null for a model with none. They carry no date and no tax basis: the caller, who knows when
+// they stood and whether tax is on top, adds those.
+//   -> { currency, prices, over: { above, prices } | null } | null
+export function listPrices(model) {
+  const p = MODEL_PRICES[PRICED_CLAUDE.exec(model ?? '')?.[1]] ?? codexPrices(model);
+  if (!p) return null;
+  const kinds = { input: 'input', cache_read: 'read', cache_write_5m: 'write5m', cache_write_1h: 'write1h', output: 'output' };
+  const micros = (at) => Object.fromEntries(Object.entries(kinds).filter(([, k]) => at[k] != null).map(([kind, k]) => [kind, Math.round(at[k] * 1e6)]));
+  const over = p.over ?? p.long;
+  return { currency: 'USD', prices: micros(p), over: over ? { above: over.above, prices: micros(over) } : null };
+}
+
 // pass.mjs writes one of these into the ticket's log before each spawn: the permissions preflight is
 // a claude -p call of its own, outside the worker's session, so its result event is not in the log.
 // A null figure is one the preflight did not report. Its time is `at`, not `timestamp`, which
@@ -57,6 +73,24 @@ export const codexPrices = (model) => {
 const PREFLIGHT_EVENT = 'desk_preflight';
 export const preflightLine = ({ usd, turns }, at = new Date()) =>
   `${JSON.stringify({ type: PREFLIGHT_EVENT, total_cost_usd: usd, num_turns: turns, at: at.toISOString() })}\n`;
+// Adds a preflight's line to `<KEY>.log`, the log the worker is about to write, so the batch report
+// counts it with that run; a failed one goes into the log as it stands, and the next spawn moves it aside
+// with that round. A skipped one made no call, so it has no line. A log last written before the ticket
+// joined this queue (`addedAt`) is an earlier admission's, and is moved aside first: a log is dated by its
+// last write (workerLogs, token-log.mjs unrecorded), so a line added to it would date that spend as this
+// admission's. Where that admission's worker still runs (`busy()`), it is left to that worker, whose later
+// writes would go to the moved file and be lost. A `resume` carries on the session the log holds, so its
+// log is never moved. Returns the log's size, the stall check's starting point: the line is not the
+// worker's output.
+export function logPreflight(state, key, cost, { addedAt = null, busy = () => false, resume = false } = {}) {
+  const log = join(state, 'logs', `${key}.log`);
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  if (!cost.skipped) {
+    if (!resume && existsSync(log) && statSync(log).mtimeMs < Date.parse(addedAt ?? '') && !busy()) E.rotateRound(key, { state });
+    appendFileSync(log, preflightLine(cost));
+  }
+  return existsSync(log) ? statSync(log).size : 0;
+}
 // Whether log text `text` holds anything but the preflight lines pass.mjs writes before a spawn: the
 // spawn's own start line (spawn-worker.sh's desk_spawn), or a session's output, a line of stderr
 // included: a worker that ran and died. A fresh round's log
