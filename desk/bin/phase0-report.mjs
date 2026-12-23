@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
-import { workerLogs, ticketCost, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
+import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
@@ -203,20 +203,21 @@ const addQuota = (into, readings) => {
 // `input` `output` `cost` add up every run that recorded its spend, whatever else its ticket did;
 // `acc*` only the accepted tickets whose every run did, which is what the per-ticket figure divides.
 const emptyFigures = () => ({
-  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, input: 0, output: 0, cost: 0,
+  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, unpriced: 0, input: 0, output: 0, cost: 0,
   accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, accHours: [], fixTries: 0, repairs: {},
   parks: 0, answered: 0, denials: {}, reviewRounds: 0, quota: {}, badReadings: 0, starts: 0, spawns: [], ci: {},
 });
 
 // What one queue ticket's logs from `from` show: its spend (`cost` is every run that left a result
-// event plus every preflight), parks, review rounds, denials and readings, and each start as its
+// event or a Codex usage event plus every preflight, `unpriced` the Codex runs that ended with no known
+// dollars), parks, review rounds, denials and readings, and each start as its
 // session (empty when its log names none), the record of that session, or null for none, the desk skill
 // bytes it read and the model its session named. The batch figures and the per-ticket
 // rows both read a ticket through this, so the rows and their carried-in spend add up to the batch.
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   // Each session's starts, in log order.
   const bySession = new Map();
@@ -225,7 +226,11 @@ function ticketFacts(state, t, from, records) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
-    if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
+    if (u) for (const k of ['input', 'output']) x[k] += u[k];
+    // A Codex run's dollars are its usage event's, as its rework's are (rework.mjs logStarts).
+    const codex = codexUsage(text);
+    x.cost += (codex ? codex.usd : u?.cost) ?? 0;
+    if (u && codex && codex.usd == null) x.unpriced += 1;
     const l = logFacts(text);
     const reads = deskReads(text);
     l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
@@ -294,7 +299,7 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     keys.add(t.key);
     f.tickets += 1;
     if (merged) f.accepted += 1;
-    if (c) { f.runs += c.runs; f.unknownRuns += c.unknown; }
+    if (c) { f.runs += c.runs; f.unknownRuns += c.unknown; f.unpriced += x.unpriced; }
     const tries = (t.fix_tries ?? []).filter((y) => inWindow(y.at));
     for (const y of tries) add(f.repairs, { [y.kind ?? 'unknown']: 1 });
     // Per accepted ticket counts only accepted tickets' tries, as fix-tries.mjs counts a try.
@@ -315,9 +320,9 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     f.badReadings += x.badReadings;
     f.starts += x.starts.length;
     f.spawns.push(...x.starts.map((s) => s.record).filter(Boolean));
-    // Spend fully recorded: a worker ran here, every run left a result event, and it is not a cloud
-    // worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
-    if (merged && c && !c.cloud && !c.unknown) {
+    // Spend fully recorded: a worker ran here, every run left a result event and known dollars, and it is
+    // not a cloud worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
+    if (merged && c && costComplete(x)) {
       f.accKnown += 1;
       f.accInput += spent.input;
       f.accOutput += spent.output;
@@ -336,7 +341,7 @@ export function totalOf(list) {
   const f = emptyFigures();
   for (const b of list) {
     if (b.unreadable) continue;
-    for (const k of ['tickets', 'accepted', 'runs', 'unknownRuns', 'input', 'output', 'cost', 'accKnown', 'accInput', 'accOutput', 'accCost',
+    for (const k of ['tickets', 'accepted', 'runs', 'unknownRuns', 'unpriced', 'input', 'output', 'cost', 'accKnown', 'accInput', 'accOutput', 'accCost',
       'fixTries', 'parks', 'answered', 'reviewRounds', 'badReadings', 'starts']) f[k] += b[k];
     for (const k of ['repairs', 'denials', 'ci']) add(f[k], b[k]);
     for (const [r, q] of Object.entries(b.quota)) {
@@ -400,7 +405,7 @@ function admittedFacts(state, t, records) {
   x.c ??= ranInCloud(t) && t.cloud ? ticketCost(state, t) : null;
   return x;
 }
-const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown);
+const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown && !x.unpriced);
 
 // One admitted queue ticket's spend as its per-ticket row records it: { cost, cost_complete }.
 export function ticketSpend(state, t) {
@@ -411,7 +416,7 @@ export function ticketSpend(state, t) {
 // One row per ticket in a batch whose `added_at` falls in [since, until) (epoch ms), with every run
 // it made since, runs after `until` included: a row is the ticket's whole outcome. `cost` is what its
 // runs recorded plus its preflights, never an estimate: `cost_complete` is false when a run left no
-// result event or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
+// result event, a Codex run has no known dollars, or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
 // read, which leaves `ci_reds` null. -> { rows, carriedIn }: `carriedIn` is each ticket admitted
 // before `since` (or with no readable `added_at`) that spent in the window, with that spend as
 // batchFigures() counts it, so the rows' costs plus these equal the batch's `cost` for a window
@@ -632,9 +637,10 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   if (f.unreadable) return [`queue unreadable: ${f.unreadable}`];
   const lines = [`tickets with work or a merge in the window: ${f.tickets}, accepted (PR merged): ${f.accepted}`];
   const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted)` : '';
-  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}`);
+  const unpriced = f.unpriced ? ` (${f.unpriced} Codex run(s) with no known cost)` : '';
+  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}${unpriced}`);
   const left = f.accepted - f.accKnown;
-  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, no log in the window, or a cloud worker)` : '';
+  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, a Codex run with no known cost, no log in the window, or a cloud worker)` : '';
   lines.push(!f.accepted ? 'per accepted ticket: no ticket accepted'
     : !f.accKnown ? `per accepted ticket: ${NR}: no accepted ticket has its spend fully recorded${leftOut}`
       : `per accepted ticket: ${num(f.accInput / f.accKnown)} input tokens · ${num(f.accOutput / f.accKnown)} output tokens · ${usd(f.accCost / f.accKnown)} API-equivalent, over ${f.accKnown} of ${f.accepted}${leftOut}`);

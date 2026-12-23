@@ -36,7 +36,7 @@ const isInit = (d) => d?.type === 'system' && d.subtype === 'init';
 // One log's starts, in order: a new start opens at each init event after the first, with the preflight
 // and start lines written just before it. Each start: { at, stage, ran, preflight (the dollars its
 // preflights reported), model (the one its start line names), result (its last result's total_cost_usd, or
-// a Codex run's usage event's dollars, `unended` where that run left no result event; null with none), end ({ kind, value } of the last park, done or handoff marker it printed, read as
+// a Codex run's usage event's dollars; null with none), unended (it left no result event), end ({ kind, value } of the last park, done or handoff marker it printed, read as
 // harvest reads markers, or null), limited (it was at a usage limit when it ended, as usage-limit.mjs
 // reads one), opened ({ at, stage } as its last start line before it ran gave them: a resume refused before
 // it ran leaves its own start line after them, and `at` and `stage` read that one), text }.
@@ -74,9 +74,10 @@ function logStarts(text) {
       if (d?.type === 'result') s.result = Number(d.total_cost_usd) || 0;
     }
     for (const [k, v] of workerMarkers(s.text)) if (ENDS.has(k)) s.end = { kind: k, value: String(v).trim() };
-    // A Codex run's dollars are its usage event's, as its ledger line's are.
-    const codexUsd = codexUsage(s.text)?.usd;
-    if (codexUsd != null) { s.unended = s.result == null; s.result = codexUsd; }
+    s.unended = s.result == null;
+    // A Codex run's dollars are its usage event's, as its ledger line's are: null where it has no price.
+    const codex = codexUsage(s.text);
+    if (codex) s.result = codex.usd ?? null;
     const u = usageLimit(s.text);
     s.limited = u.last?.kind === 'limit' && !u.last.resumed;
     return s;
@@ -155,7 +156,7 @@ function causeOf(s, prev, sameLog, t, unused) {
     const c = parkClass(prev.end.value).class;
     return { cause: c === 'quota' ? 'usage limit' : c === 'runner or resource' ? 'killed' : 'other', class: c };
   }
-  if (prev.result == null || prev.unended) return { cause: 'killed', class: 'runner or resource' };
+  if (prev.unended) return { cause: 'killed', class: 'runner or resource' };
   return { cause: 'other', class: null };
 }
 
