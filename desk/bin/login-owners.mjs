@@ -6,6 +6,8 @@ import { dayText } from './day-keys.mjs';
 import { machineValue } from './desk-env.mjs';
 import {
   accountOf,
+  groupByAccount,
+  loginAccount,
   numbered,
   ownerOf,
   ownerOfAccount,
@@ -33,11 +35,8 @@ export const ownerRule = (now = Date.now()) => poolingOf(machineValue(LOGIN_OWNE
 // The Claude subscriptions with no owner, numbered, one per account (its first folder): a folder whose
 // account cannot be read stands alone.
 export function unowned(subs) {
-  const seen = new Set();
-  return numbered(subs).filter((s) => s.tool === 'claude' && !ownerOf(subs, s)).filter((s) => {
-    const k = accountOf(s) ?? `${s.tool}:${s.dir}`;
-    return seen.has(k) ? false : (seen.add(k), true);
-  });
+  const none = numbered(subs).filter((s) => s.tool === 'claude' && !ownerOf(subs, s));
+  return groupByAccount(none, (s) => loginAccount(s, accountOf(s))).map((g) => g.items[0]);
 }
 
 // What the rule says, in one line, or null with none: its problem, that pooling ended, or what it permits.
@@ -78,9 +77,9 @@ export const usageNote = (pool, grey, warn) => (pool?.ended || pool?.problem
 
 // How a Claude subscription with no owner is named: "#2 (ben@example.com)", or its folder's name.
 export const unownedName = (s) => `#${s.n} (${accountOf(s) ?? s.name})`;
-export const ownerCommand = (n = '<n>') => `desk-env subscription owner ${n} ${OWNERS.join('|')}`;
+export const OWNER_COMMAND = `desk-env subscription owner <n> ${OWNERS.join('|')}`;
 // The line naming the Claude subscriptions with no owner while a rule is set, or null.
 export function unownedLine(pool, list) {
   if (!pool || pool.problem || !list.length) return null;
-  return `No owner, so not permitted for pooling: ${list.map(unownedName).join(', ')}. Set each: ${ownerCommand()}.`;
+  return `No owner, so not permitted for pooling: ${list.map(unownedName).join(', ')}. Set each: ${OWNER_COMMAND}.`;
 }

@@ -6,7 +6,7 @@ import {
   untrustedByLogin,
 } from './desk-env.mjs';
 import {
-  ownerCommand,
+  OWNER_COMMAND,
   ownerRule,
   unowned,
   unownedName,
@@ -60,6 +60,6 @@ export function loginOwnerItems(r, dir, now = Date.now()) {
 // The item, under row `r` and put off in `dir`, for the Claude subscriptions `list` (login-owners.mjs
 // unowned's) with no owner.
 export const loginOwnerItem = (r, list, dir = r.stateDir) => ({ r, dir, t: { key: OWNER_UNSET }, item: { kind: OWNER_UNSET, repoLevel: true,
-  need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule ${list.length === 1 ? 'does not permit it' : 'permits none of them'} for pooling. Only you know whose each account is: run ${ownerCommand()} for each`,
+  need: `${andList(list.map(unownedName))} ${list.length === 1 ? 'has' : 'have'} no owner, so this computer's login-owners rule ${list.length === 1 ? 'does not permit it' : 'permits none of them'} for pooling. Only you know whose each account is: run ${OWNER_COMMAND} for each`,
   actions: [['done', 'once each has an owner, the next read finds it and drops this item; while any has none, it stays'], ['not-now']],
   since: null } });
