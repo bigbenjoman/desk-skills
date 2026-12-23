@@ -153,10 +153,8 @@ t('the files are the repo\'s own, and none without a cache directory or a repo',
 }
 {
   const w = world([pr(1)]);
-  w.gh.touch(1);
-  w.pass().read(view(1, 'state'));
-  clock -= MIN - 1000;
-  w.pass().read(view(1, 'state'));
+  w.gh.prs[1].updated = clock + MIN - 10 * 1000; // ten seconds before the first pass's change read
+  for (let i = 0; i < 3; i++) w.pass().read(view(1, 'state'));
   t(`a PR updated within ${SETTLE_MS / 1000}s of the change read reads as changed once more, in case GitHub was still to show an update`, w.took().length, 2);
 }
 {
