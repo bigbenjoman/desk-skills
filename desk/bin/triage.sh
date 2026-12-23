@@ -86,7 +86,7 @@ ROUTING="$DESK_SKILLS_DIR/desk-ticket/references/desk-ticket-routing.md"
 ACTIVE="$STATE/triage/$TICKET.json"
 OUT="$ACTIVE"
 PENDING="$STATE/triage/$TICKET.pending.json"
-LOG="$STATE/triage/$TICKET.log"   # both passes' stream-json output: the first pass starts it afresh
+LOG="$STATE/triage/$TICKET.log"   # every call's output, and desk's own lines (triage-log.mjs): the first call starts it afresh
 SETTINGS="$STATE/workers/$TICKET.triage.settings.json"   # per repo, like the worker's
 mkdir -p "$STATE/triage" "$STATE/workers"
 # Every model call this triage makes, recorded in the record as model_calls, and in $CALLS_FILE however
@@ -105,6 +105,10 @@ calls_made() {
     rm -f "$PENDING" "${SEMANTIC:-}" "${CHAL:-}"
   fi
   printf "%s\n" "$CALLS" > "$CALLS_FILE" 2>/dev/null || true
+  # How it ended, for desk-q (desk-q-seen.mjs triageEnd). A limit met before any call is said too.
+  if [ "${TRIAGE_PENDING:-0}" = 1 ] && { [ -f "$LOG" ] || [ "$rc" -eq 3 ]; }; then
+    node "$DESK_RUN_BIN/triage-log.mjs" end "$LOG" "$rc" >/dev/null 2>&1 || true
+  fi
   [ "$CALLS" -gt 0 ] || return 0
   node "$DESK_RUN_BIN/usage-ledger.mjs" triage "$TICKET" "$LOG" "$TRIAGE_START" "$ADMITTED" >> "$LOG" 2>&1 || true
   node "$DESK_RUN_BIN/triage-runs.mjs" append "$STATE" "$TICKET" --started "${TRIAGE_START:-}" --calls "$CALLS" --log "$LOG" \
@@ -210,7 +214,7 @@ semantic_checks() {
   if [ -f "$SEMANTIC_CALLS" ]; then
     n="$(cat "$SEMANTIC_CALLS")"
     CALLS=$((CALLS + n))
-    mv -f "$SEMANTIC_CALLS.log" "$LOG"
+    cat "$SEMANTIC_CALLS.log" >> "$LOG"
   else
     cat "$SEMANTIC_CALLS.log" >&2
   fi
@@ -229,7 +233,8 @@ case "$RULES_RC" in
   *) echo "[triage] $TICKET  the rules did not run (exit $RULES_RC): the model triages it" >&2; rm -f "$RULES" ;;
 esac
 TRIAGE_PENDING=1
-export DESK_TRIAGE_TICKET="$TICKET"
+# triage-route.mjs writes a line for each call and any usage limit to the log as it goes (triage-log.mjs).
+export DESK_TRIAGE_TICKET="$TICKET" DESK_TRIAGE_LOG="$LOG"
 ROUTE_RC=0
 DESK_TRIAGE_ROUTE="$(cd "$MAIN" && node "$DESK_RUN_BIN/triage-route.mjs" resolve)" || ROUTE_RC=$?
 [ "$ROUTE_RC" -eq 0 ] || exit "$ROUTE_RC"

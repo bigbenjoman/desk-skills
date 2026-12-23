@@ -108,9 +108,31 @@ node -e 'console.log(JSON.stringify({timestamp:new Date().toISOString(),type:"ev
 out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1864: the selected subscription already at its limit calls no model" \
   '[ $rc -eq 3 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(cat "$T/state/triage/fix-thing.calls")" = 0 ] && [[ "$out" == *"which resets at"* ]]'
+# DS-1864: what desk-q reads from the log (desk-q-model.mjs), a ticket in no queue: running, waiting or neither.
+seen(){ node --input-type=module -e '
+  const [bin, state] = process.argv.slice(1);
+  const { triagingKeys, triageWaits } = await import(`${bin}/desk-q-model.mjs`);
+  const waits = triageWaits(state, null);
+  console.log(JSON.stringify([triagingKeys(state, null), waits.map((w) => w.key), waits.some((w) => w.resetsAt * 1000 > Date.now())]));' "$B" "$T/state"; }
+check "DS-1864: desk-q shows a triage a limit stopped before any call as waiting, with its reset" '[ "$(seen)" = "[[],[\"fix-thing\"],true]" ]'
+rm -f "$TLOG"
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1)
+check "DS-1864: and with no log from before" '[ "$(seen)" = "[[],[\"fix-thing\"],true]" ]'
 rm -f "$T/home/.codex/sessions/rollout-full.jsonl"
+rm -f "$STUB_LOG".* "$TLOG"
+out=$(LC_STUB_LANE=A LC_STUB_NATIVE_LIMIT=0 bash "$B/triage.sh" --force fix-thing 2>&1)
+check "DS-1864: desk-q shows a triage a limit stopped during a call as waiting, though codex gave no reset" '[ "$(seen)" = "[[],[\"fix-thing\"],false]" ]'
+rm -f "$STUB_LOG".*
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1)
+check "DS-1864: desk-q shows a triage that finished as neither running nor waiting" '[ "$(seen)" = "[[],[],false]" ]'
+grep -v desk_triage_end "$TLOG" > "$T/running.log"; mv "$T/running.log" "$TLOG"
+check "DS-1864: and one with no end written as running" '[ "$(seen)" = "[[\"fix-thing\"],[],false]" ]'
+touch -t 202601010000 "$TLOG"
+DESK_TRIAGE_LOG="$TLOG" node --input-type=module -e 'const { keepFresh } = await import(`${process.argv[1]}/triage-log.mjs`); const stop = keepFresh(20); setTimeout(stop, 200);' "$B"
+check "DS-1864: a call keeps its log fresh while it runs, so a long one still shows" '[ "$(seen)" = "[[\"fix-thing\"],[],false]" ]'
 rm -f "$STUB_LOG".* "$TLOG"; stale
 out=$(LC_STUB_LANE=A LC_STUB_NOREC=0 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1864: desk-q shows a triage that failed as ended at once" '[ $rc -eq 1 ] && [ "$(seen)" = "[[],[],false]" ]'
 check "DS-505 AC3: any other run that writes no record fails as before, though an earlier record was on disk" \
   '[ $rc -eq 1 ] && [ ! -f "$T/state/triage/fix-thing.json" ] && grep -qF "FAIL: fix-thing produced no triage record at $T/state/triage/fix-thing.json" <<< "$out" && [[ "$out" != *"USAGE LIMIT"* ]]'
 check "DS-1657: a run that wrote no record is a row of runs.jsonl too, with no verdict" \
@@ -121,12 +143,17 @@ check "DS-814 AC2: a first pass exiting 124 is held and names the exit" \
   '[ $rc -eq 1 ] && grep -qF "codex exited 124" <<< "$out"'
 # DS-812: a run the API refused with 403 (tests/fixtures/api-refused-403.jsonl, recorded from a real
 # triage behind a Cloudflare block) is named as that, not as the session limit.
-rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG"
+USAGE="$HOME/.desk-autopilot/costs/usage.jsonl"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$USAGE"
 out=$(LC_STUB_LANE=A LC_STUB_REFUSED_AT=0 LC_STUB_REFUSED="$S/fixtures/api-refused-403.jsonl" bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-812 AC4: an empty run whose log holds a 403 names the 403, not the session limit" \
   '[ $rc -eq 1 ] && grep -qF "FAIL: fix-thing produced no triage record: the Claude API refused the call with HTTP 403 (Failed to authenticate. API Error: 403 Attention Required! | Cloudflare). That is the login, not the session limit" <<< "$out" && [[ "$out" != *"can also be the account session limit"* ]] && [[ "$out" != *"USAGE LIMIT"* ]]'
 check "DS-1623 AC2: a triage call, one that failed too, has a usage line with its ticket and the caller triage" \
-  '[ "$(jq -c "select(.caller) | [.ticket, .caller, .session, .usd]" "$HOME/.desk-autopilot/costs/usage.jsonl")" = "[\"fix-thing\",\"triage\",\"f38dff11-cdad-4056-aeeb-44ae8264eef8\",0]" ]'
+  '[ "$(jq -c "select(.caller) | [.ticket, .caller, .runner, .login, .model, .usd, .why, .tokens]" "$USAGE")" = "[\"fix-thing\",\"triage\",\"codex\",\"default\",\"gpt-6.1-sol\",null,\"a Codex call reports no dollars\",{\"input\":1000,\"output\":50,\"cache_read\":200,\"cache_write\":0}]" ] && [ "$(jq -r "select(.caller) | .session" "$USAGE")" = "$(tail -n1 "$RUNS" | jq -r ".sessions[0]")" ]'
+rm -f "$STUB_LOG".* "$TLOG" "$USAGE"
+out=$(LC_STUB_LANE=A LC_STUB_NO_IDENTITY=1 bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864: a call that left no Codex session has a usage line too, its tokens and dollars unknown" \
+  '[ $rc -eq 1 ] && [ "$(jq -c "select(.caller) | [.ticket, .session, .tokens, .usd]" "$USAGE")" = "[\"fix-thing\",null,null,null]" ]'
 # The ticket is dropped and added again while its triage runs.
 entry(){ printf '{"version":1,"tickets":{"fix-thing":{"key":"fix-thing","state":"parked","added_at":"%s"}}}' "$1"; }
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$TLOG" "$HOME/.desk-autopilot/costs/usage.jsonl"; entry 2026-01-01T00:00:00.000Z > "$DESK_QUEUE"

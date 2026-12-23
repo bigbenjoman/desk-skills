@@ -40,6 +40,7 @@ export const COMMANDS = Object.freeze({
   'cache-report.mjs': { '': R },
   'call-login.mjs': { dir: R },
   'candidates.mjs': { '': R },
+  'claude-policy.mjs': { '': W },
   'claude-logins.mjs': { agents: R, 'login-event': R },
   'clears-when.mjs': { '': R },
   'closeout.mjs': { '': W },
@@ -135,6 +136,7 @@ export const COMMANDS = Object.freeze({
   'handoff.mjs': { write: W },
   'harvest.mjs': { '': R },
   'host-actions.mjs': { 'hold-check': R },
+  'host-eligibility.mjs': { rights: W, recheck: W },
   'host-head-run.mjs': { 'compare-pass': R, replay: R, 'cpu-profile': R },
   'install-playwright.sh': { '': W },
   'installed.mjs': { record: W, version: R, running: R, restart: W, prune: W, rollback: W },
@@ -248,6 +250,7 @@ export const COMMANDS = Object.freeze({
   'triage-checker-claude.mjs': { '': R },
   'triage-checker.mjs': { run: W, prompt: R, text: R },
   'triage-inputs.mjs': { hash: R, both: R },
+  'triage-log.mjs': { end: W },
   'triage-rules.mjs': { '': W },
   'triage-route.mjs': { resolve: R, call: R },
   'triage-runs.mjs': { append: W },
@@ -265,6 +268,7 @@ export const COMMANDS = Object.freeze({
   'worker-endpoint.mjs': { deny: W, run: W },
   'worker-settings.mjs': { worker: W, triage: W },
   'worker-stop.mjs': { exit: W },
+  'worker-model.mjs': { '': R, safe: R },
   'worker-tools.mjs': { worker: R, triage: R, none: R },
   // A module, not a command: it names process's argv only to read the running script (launchRefusal),
   // and a direct run of it does nothing.
@@ -315,6 +319,8 @@ export const EXEMPT = Object.freeze({
   'digest.mjs override': ticketAction('the person overrides a decision desk took'),
   'digest.mjs ask-again': ticketAction('the person asks a put-off question again'),
   'digest.mjs promote': hereAction('the person gives the go to promote a commit range to production'),
+  'host-eligibility.mjs rights': hereAction("the person records a dated grant or revocation of a CLI sign-in's right to run unattended"),
+  'host-eligibility.mjs recheck': hereAction("the person rechecks this computer's worker policy and CLI eligibility"),
   'findings-backfill.mjs': hereAction('the person recovers the review rounds the findings log is missing'),
   'gate.mjs decide': hereAction('the person decides a phase gate now'),
   'gate.mjs undo': hereAction("the person removes the labels a phase gate added"),
@@ -366,6 +372,7 @@ export const EXEMPT = Object.freeze({
 // Writing subcommands no person runs: desk's own pass, supervisor, merge driver, workers, hooks, install
 // and skill steps run them as part of their own procedure. The reason names who runs it.
 export const INTERNAL = Object.freeze({
+  'claude-policy.mjs': 'The worker launcher uses this wrapper to pin a verified Claude model and settings.',
   'admission.mjs judge': 'with-lock.sh judges a waiting run',
   'admission.mjs watch': 'with-lock.sh watches a waiting run',
   'admission.mjs grant': 'with-lock.sh admits a run above its floor',
@@ -526,6 +533,7 @@ export const INTERNAL = Object.freeze({
   'ticket-facts.mjs': "triage.sh and the pass fill a ticket's triage record from Jira and GitHub",
   'token-log.mjs record': "spawn-worker.sh's wrapper logs what a worker's round cost",
   'triage-checker.mjs run': 'triage.sh runs the semantic checker',
+  'triage-log.mjs end': 'triage.sh writes how the triage ended as it exits',
   'triage-rules.mjs': 'triage.sh runs the rules first',
   'triage-runs.mjs append': 'triage.sh records each run as it exits',
   'triage.sh': 'the orchestrator and the supervisor triage a ticket',

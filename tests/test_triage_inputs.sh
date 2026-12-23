@@ -315,11 +315,24 @@ jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-t
 rm -f "$STUB_LOG".*; plan
 check "DS-1137 AC3: a record with no inputs hash and a question open is triaged again before plan-batch asks" \
   '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  changed since its triage: triaging it again before asking"* ]] && [[ "$(lc -r .inputs_hash)" =~ ^[0-9a-f]{16}$ ]] && [ "$(lc -c .unknowns)" = "[]" ] && [[ "$out" != *"$ASKQ"* ]]'
-# A changed ticket whose triage fails again is planned on the record it had: one ticket never stops the plan.
+# A changed ticket whose triage fails again is held, its old record left aside: it never starts on a record
+# its ticket has moved past, and one ticket never stops the plan (DS-1864 AC3).
 jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
+cp "$T/state/triage/fix-thing.json" "$T/held-triage.json"
+held_ok(){ [ "$(jq -r '.tickets["fix-thing"].state' "$DESK_QUEUE")" = parked ] && [[ "$(jq -r '.tickets["fix-thing"].park.question' "$DESK_QUEUE")" == "its last triage did not finish"* ]] \
+  && [ ! -f "$T/state/triage/fix-thing.json" ] && cmp -s "$EARLY" "$T/held-triage.json"; }
 rm -f "$STUB_LOG".*; LC_STUB_NOREC=0 plan
-check "DS-1137 AC3: a ticket whose triage fails again is planned on the record it had, and the plan goes on" \
-  '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  triaging it again failed"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" == *"$ASKQ"* ]] && [ "$(lc -c .unknowns)" = "$(jq -cn --arg q "$ASKQ" "[\$q]")" ]'
+check "DS-1864 AC3: a ticket whose triage fails again is held in the plan and the queue, its old record left aside, and the plan goes on" \
+  '[ -f "$STUB_LOG.0" ] && [[ "$out" == *"[plan-batch] fix-thing  triaging it again failed"* ]] && [ "$(printf "%s\n" "$out" | grep -c "BATCH PLAN")" = 1 ] && [[ "$out" == *"HELD FOR TRIAGE (1)"* ]] && [[ "$out" != *"[fix-thing] $ASKQ"* ]] && held_ok'
+rm -f "$STUB_LOG".*; plan
+check "DS-1864 AC3: planning again keeps it held, with no triage run of its own" '[ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"HELD FOR TRIAGE (1)"* ]] && held_ok'
+out=$(LC_STUB_LANE=A LC_STUB_EXTRA="$DROPQ" bash "$B/triage.sh" fix-thing 2>&1); plan
+check "DS-1864 AC3: a triage that finishes frees it" '[[ "$out" != *"HELD FOR TRIAGE"* ]] && [ "$(jq -r ".tickets[\"fix-thing\"].state" "$DESK_QUEUE")" = triaged ]'
+# A triage that stops before it begins sets no record aside, so the plan does.
+jq --arg q "$ASKQ" 'del(.inputs_hash) | .unknowns = [$q]' "$T/state/triage/fix-thing.json" > "$T/hashless.json" && mv "$T/hashless.json" "$T/state/triage/fix-thing.json"
+cp "$T/state/triage/fix-thing.json" "$T/held-triage.json"
+mv "$T/skills/desk-ticket/references/desk-ticket-routing.md" "$T/routing.md"; plan; mv "$T/routing.md" "$T/skills/desk-ticket/references/desk-ticket-routing.md"
+check "DS-1864 AC3: one whose triage stops before it begins is held the same way" '[[ "$out" == *"HELD FOR TRIAGE (1)"* ]] && held_ok'
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$TFILE"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json" "$T/state/triage/fix-thing.earlier.json" "$DESK_QUEUE" "$T/config-plan.md"
 
@@ -372,6 +385,16 @@ chmod +x "$T/parentstub/desk-jira"
 out=$(DESK_CONFIG="$T/config-jira.md" PATH="$T/parentstub:$PATH" node "$B/triage-checker.mjs" text FIX-1 2>&1); rc=$?
 check "DS-1864: the read-only triage receives ticket, comments and parent context from host reads" \
   '[ $rc -eq 0 ] && [[ "$out" == *"Child criteria."*"Child comment."*"Parent FIX-2 (context only"*"Parent description."* ]]'
+# A ticket longer than a pipe holds reaches the prompt whole: its last line is the parent's, or a comment's.
+cp "$TFILE" "$T/short-ticket.md"
+{ cat "$T/short-ticket.md"; for i in $(seq 1 900); do printf 'line %04d %s\n' "$i" "$(printf 'x%.0s' {1..80})"; done; echo 'The last line of the ticket.'; } > "$TFILE"
+want=$(wc -c < "$TFILE" | tr -d ' ')
+got=$(node "$B/triage-checker.mjs" text fix-thing | { sleep 1; wc -c; } | tr -d ' ')
+check "DS-1864: a ticket longer than a pipe buffer is read whole through one" '[ "$want" -gt 80000 ] && [ "$got" -ge "$want" ]'
+rm -f "$STUB_LOG".*
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864: and its last line is in the prompt" '[ $rc -eq 0 ] && P0 | grep -qxF "The last line of the ticket."'
+mv "$T/short-ticket.md" "$TFILE"
 FT="$T/state/triage/fix-thing.json"
 CAT="$T/home/.codex/models_cache.json"
 cp "$CAT" "$T/catalog.json"
@@ -381,7 +404,7 @@ out=$(CODEX_HOME="$T/not-the-pin" LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=C bash
 check "DS-1864 AC1: both lane passes use the fixed coding model on the Codex default" \
   '[ $rc -eq 0 ] && flags_ok 0 && flags_ok 1 && [ "$(logins)" = "$T/home/.codex $T/home/.codex" ] && [ "$(lc .triage_route.model)" = gpt-6.1-sol ] && [ ! -f "$T/claude-called" ]'
 mkdir -p "$T/home/.codex-alt"
-cp "$T/home/.codex/auth.json" "$CAT" "$T/home/.codex-alt/"
+cp "$T/home/.codex/auth.json" "$T/home/.codex/config.toml" "$CAT" "$T/home/.codex-alt/"
 sed '/| `codex` | `default`/a\
 | `codex` | `alt` | `~/.codex-alt` | `unused` |
 ' "$DESK_SUBSCRIPTIONS" > "$T/pinned.md"
@@ -423,6 +446,32 @@ cp "$T/catalog.json" "$CAT"; rm -f "$STUB_LOG".*
 out=$(LC_STUB_RAN_MODEL=other bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1864 AC3: a mismatched native session identity refuses otherwise valid output" \
   '[ $rc -ne 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json"'
+# That mismatch shuts the login (worker-policy.mjs routeGuard) until a person clears it.
+rm -f "$STUB_LOG".* "$T/home/.codex/.desk-model-mismatch"
+# DS-1864: what a call may read. The profile denies the home folder, the desk state and the env files, and
+# opens the checkout, the triage records and the skills; a call codex cannot hold to it is never made.
+printf 'KEY=1\n' > "$T/repo/.env"
+out=$(LC_STUB_LANE=C bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+real(){ (cd "$1" && pwd -P); }
+LIM=$(limits_of "$STUB_LOG.0")
+check "DS-1864: both passes run under a profile that denies the home folder, the desk state and env files" \
+  '[ $rc -eq 0 ] && [ "$LIM" = "$(limits_of "$STUB_LOG.1")" ] && [[ "$LIM" == *"\"extends\"=\":read-only\""* ]] && [[ "$LIM" == *"\"$(real "$T/home")\"=\"deny\""* ]] && [[ "$LIM" == *"\"$(real "$T/home/.codex")\"=\"deny\""* ]] && [[ "$LIM" == *"\"$(real "$T/state")\"=\"deny\""* ]] && [[ "$LIM" == *"\"**/.env\"=\"deny\""* ]] && [[ "$LIM" == *"\"enabled\"=false"* ]]'
+check "DS-1864: and opens the checkout, the triage records and the skills" \
+  '[[ "$LIM" == *"\":workspace_roots\"={\".\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/state/triage")\"=\"read\""* ]] && [[ "$LIM" == *"\"$(real "$T/skills")\"=\"read\""* ]]'
+check "DS-1864: the probe before a call tries the sign-in and the env file under the same profile" \
+  '[ "$(limits_of "$T/probe-argv")" = "$LIM" ] && tr "\0" "\n" < "$T/probe-argv" | grep -qxF "$(real "$T/repo")/.env" && tr "\0" "\n" < "$T/probe-argv" | grep -qF "/.codex/auth.json"'
+cp "$FT" "$T/old-triage.json"
+for box in leak none; do
+  rm -f "$STUB_LOG".*
+  out=$(LC_STUB_SANDBOX=$box LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+  check "DS-1864: with the read limits not holding ($box), no model is called and the ticket is held" \
+    '[ $rc -eq 1 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && cmp -s "$EARLY" "$T/old-triage.json" && [[ "$out" == *"triage is held: "* ]]'
+done
+printf 'model = "gpt-6.1-sol"\nsandbox_mode = "workspace-write"\n' > "$T/home/.codex/config.toml"
+out=$(LC_STUB_LANE=A bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
+check "DS-1864: a config that sets sandbox_mode, which switches the limits off, holds triage and names it" \
+  '[ $rc -eq 1 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"sets sandbox_mode"* ]]'
+printf 'model = "gpt-6.1-sol"\n' > "$T/home/.codex/config.toml"; rm -f "$T/repo/.env"
 rm -f "$STUB_LOG".*
 out=$(LC_STUB_NO_IDENTITY=1 bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-1864 AC3: missing native session identity leaves work held" \
@@ -488,7 +537,9 @@ check "DS-1175 AC5: a disagreement with a rule that did not settle the ticket is
 rm -f "$STUB_LOG".* "$T/checker".* "$T/logins" "$T/semantic-argv".*
 out=$(DESK_CONFIG="$T/config-sem.md" LC_STUB_LOGINS="$T/logins" LC_STUB_LANE=C bash "$B/triage.sh" --force fix-thing 2>&1); rc=$?
 check "DS-1864 AC1: semantic, initial and challenge calls all use the pinned read-only Codex identity" \
-  '[ $rc -eq 0 ] && flags_ok 0 && flags_ok 1 && [ "$(logins)" = "$T/home/.codex $T/home/.codex" ] && [ "$(cat "$T/semantic-login.scope")" = "$T/home/.codex" ] && [ "$(cat "$T/semantic-login.prior-art")" = "$T/home/.codex" ] && [ "$(lc .model_calls)" = 4 ] && [ ! -f "$T/foreign-checker-called" ] && (for kind in scope prior-art; do tr "\0" "\n" < "$T/semantic-argv.$kind" | grep -qx gpt-6.1-sol && tr "\0" "\n" < "$T/semantic-argv.$kind" | grep -qx read-only || exit 1; done)'
+  '[ $rc -eq 0 ] && flags_ok 0 && flags_ok 1 && [ "$(logins)" = "$T/home/.codex $T/home/.codex" ] && [ "$(cat "$T/semantic-login.scope")" = "$T/home/.codex" ] && [ "$(cat "$T/semantic-login.prior-art")" = "$T/home/.codex" ] && [ "$(lc .model_calls)" = 4 ] && [ ! -f "$T/foreign-checker-called" ] && (for kind in scope prior-art; do tr "\0" "\n" < "$T/semantic-argv.$kind" | grep -qx gpt-6.1-sol && [ "$(limits_of "$T/semantic-argv.$kind")" = "$(limits_of "$STUB_LOG.0")" ] || exit 1; done)'
+check "DS-1864: each of the four calls is in the log with its session, tokens and how the triage ended" \
+  '[ "$(grep -c "^{\"type\":\"desk_call\"" "$TLOG")" = 4 ] && [ "$(grep "^{\"type\":\"desk_call\"" "$TLOG" | jq -r .session_id | sort -u | wc -l | tr -d " ")" = 4 ] && [ "$(tail -n 1 "$T/state/triage/runs.jsonl" | jq ".sessions | length")" = 4 ] && grep -qxF "{\"type\":\"desk_triage_end\",\"outcome\":\"finished\"}" "$TLOG"'
 # A kept record (inputs unchanged) asks nothing again and keeps the answers from its triage.
 rm -f "$STUB_LOG".* "$T/checker".*
 out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" LC_STUB_CHECKER=good LC_STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?

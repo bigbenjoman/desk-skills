@@ -385,6 +385,15 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC2: each triage call\'s line carries the ticket key and the caller triage', j([cli.status, U.readCallLog(b.usage).filter((c) => c.caller === 'triage').map((c) => [c.ticket, c.session, c.usd, c.at])]),
     j([0, [['DS-11', 't-1', 0.5, at('16', '09:00')], ['DS-11', 't-2', 0.125, at('16', '09:00')], ['DS-11', 't-3', null, at('16', '09:00')]]]));
 
+  // DS-1864: a triage on Codex leaves desk's own line for each call (triage-log.mjs), one that failed too.
+  // Its dollars are unknown, so the ticket's cost is, never what its other runs alone add up to.
+  const clog = join(b.state, 'triage', 'DS-12.log');
+  const codexCall = (call_id, session_id, tokens) => ({ type: 'desk_call', call_id, session_id, runner: 'codex', login: 'codex-a', model: 'gpt-6.1-sol', effort: 'medium', tokens });
+  write(clog, jsonl([codexCall('c-a', 's-a', { input: 10, output: 5, cache_read: 2, cache_write: 0 }), codexCall('c-b', null, null)]));
+  for (let i = 0; i < 2; i++) U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-12', out: clog, at: at('16', '09:30'), path: b.usage });
+  t('DS-1864: each Codex triage call has one line, its dollars unknown', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-12').map((c) => [c.call, c.runner, c.tokens?.input ?? null, c.usd])),
+    j([['triage:s-a', 'codex', 10, null], ['triage:c-b', 'codex', null, null]]));
+
   // The admission a triage starts in: a live entry's, none for one that has finished or is not there.
   const triaged = (tickets) => {
     const x = batch(tickets);

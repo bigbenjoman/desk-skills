@@ -27,6 +27,7 @@ import * as E from './desk-env.mjs';
 import { isNone, parseCommandItem } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
 import { deskJira, JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
+import { startLog } from './triage-log.mjs';
 import { triageCall, triageRoute } from './triage-route.mjs';
 
 export const VERSION = 1;
@@ -216,14 +217,14 @@ if (isMain) {
   const state = E.stateDir();
   const pending = rest.includes('--pending');
   const out = pending ? join(state, 'triage', `${key}.semantic.pending.json`) : semanticPath(state, key);
-  if (cmd === 'text') {
-    process.stdout.write(readTicket(key, { parentContext: true }));
-    process.exit(0);
-  }
-  if (cmd === 'prompt') {
-    process.stdout.write(promptSection(readJson(out)));
-    process.exit(0);
-  }
+  // Neither ends with process.exit: triage.sh reads both through a pipe, whose write is asynchronous on
+  // macOS, so an exit at once would cut a long ticket short with status 0.
+  if (cmd === 'text') process.stdout.write(readTicket(key, { parentContext: true }));
+  else if (cmd === 'prompt') process.stdout.write(promptSection(readJson(out)));
+  else await run({ key, base, rest, state, pending, out });
+}
+
+async function run({ key, base, rest, state, pending, out }) {
   let raw = null;
   try { raw = E.configValue('triage-semantic-checker'); } catch { /* unread: off */ }
   const checker = checkerOf(raw);
@@ -249,6 +250,7 @@ if (isMain) {
       let name = null;
       try { name = E.ghRepo(); } catch { /* unread: no name */ }
       const route = process.env.DESK_TRIAGE_ROUTE ? JSON.parse(process.env.DESK_TRIAGE_ROUTE) : triageRoute();
+      startLog();
       let calls = 0;
       let limit = null;
       const ask = async (_cmd, request, { timeoutMs }) => {

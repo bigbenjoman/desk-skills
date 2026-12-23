@@ -48,7 +48,8 @@ export DESK_CONFIG="$T/config.md" DESK_HOME="$SRC/desk" DESK_AUTOPILOT_STATE="$T
 # The coding route and its signed-in catalog are synthetic. A second login must never receive a call.
 mkdir -p "$T/home/.codex"
 printf '{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}]}\n' > "$T/home/.codex/models_cache.json"
-printf '{"tokens":{"id_token":"x.eyJlbWFpbCI6ImNvZGV4QGV4YW1wbGUuY29tIn0.x"}}\n' > "$T/home/.codex/auth.json"
+printf '{"auth_mode":"chatgpt","tokens":{"id_token":"x.eyJlbWFpbCI6ImNvZGV4QGV4YW1wbGUuY29tIn0.x"}}\n' > "$T/home/.codex/auth.json"
+printf 'model = "gpt-6.1-sol"\n' > "$T/home/.codex/config.toml"
 printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `codex` | `default` | `~/.codex` | `default` |\n\n## Coding\n\n| Coding default |\n|---|\n| `codex default` |\n' > "$T/subscriptions.md"
 export DESK_SUBSCRIPTIONS="$T/subscriptions.md"
 
@@ -62,6 +63,17 @@ STUB_LOG="$T/argv"
 DESK_STATE="$T/state"
 DESK_QUEUE="$T/queue.json"
 for var in ${!LC_STUB_@}; do export "${var#LC_}=${!var}"; done
+[ "$1" != mcp ] || { echo '[]'; exit 0; }
+# The probe of the read limits: its argv kept, then the probe itself run. This stub has no sandbox, so the
+# denied files are left out of it, as if refused, unless STUB_SANDBOX is `leak`; `none` cannot run one.
+if [ "$1" = sandbox ]; then
+  printf '%s\0' "$@" > "$T/probe-argv"
+  [ "${STUB_SANDBOX:-}" != none ] || { echo "error: profile not enforceable" >&2; exit 1; }
+  while [ "$1" != -- ]; do shift; done; shift
+  if [ "${STUB_SANDBOX:-}" = leak ]; then exec "$@"; else exec "${@:1:5}"; fi
+fi
+# What codex says it started on, which codex-exec.mjs checks before it lets the call run on.
+printf 'model: %s\nprovider: openai\n' "${STUB_START_MODEL:-gpt-6.1-sol}" >&2
 prompt="${@: -1}"
 args=("$@")
 last=''
@@ -75,8 +87,9 @@ if [ -z "${STUB_NO_IDENTITY:-}" ]; then
   mkdir -p "$CODEX_HOME/sessions"
   node -e '
     const [file, prompt, model] = process.argv.slice(1);
-    const events = [{type: "session_meta", payload: {cwd: process.cwd()}},
+    const events = [{type: "session_meta", payload: {id: require("path").basename(file, ".jsonl").slice(8), cwd: process.cwd()}},
       {type: "turn_context", payload: {model, effort: "medium"}},
+      {type: "event_msg", payload: {type: "token_count", info: {total_token_usage: {input_tokens: 1200, cached_input_tokens: 200, output_tokens: 50}}}},
       {type: "response_item", payload: {type: "message", role: "user", content: [{text: prompt}]}}];
     require("fs").writeFileSync(file, events.map(e => JSON.stringify(e)).join("\n") + "\n");
   ' "$CODEX_HOME/sessions/rollout-$$.jsonl" "$prompt" "${STUB_RAN_MODEL:-gpt-6.1-sol}"
@@ -134,11 +147,13 @@ has(){ [ -f "$STUB_LOG.$1" ] && node -e '
   process.exit(a.some((x, i) => x === flag && (val === undefined || a[i + 1] === val)) ? 0 : 1);' "$STUB_LOG.$1" "${@:2}"; }
 
 flags_ok(){ local n="$1"
-  has "$n" exec && has "$n" --sandbox read-only && has "$n" -m gpt-6.1-sol \
+  has "$n" exec && ! has "$n" --sandbox && has "$n" -c 'default_permissions="desk-triage"' && has "$n" -m gpt-6.1-sol \
     && has "$n" -c 'model_reasoning_effort="medium"' && has "$n" -c 'approval_policy="never"' \
-    && has "$n" -c 'model_provider="openai"' && has "$n" -c 'forced_login_method="chatgpt"' && has "$n" -c 'features.multi_agent=false' \
-    && has "$n" -c 'mcp_servers={}' && has "$n" --ignore-user-config && has "$n" --no-subagents \
-    && has "$n" --disable multi_agent_v2 && has "$n" --output-last-message; }
+    && has "$n" -c 'model_provider="openai"' && has "$n" -c 'web_search="disabled"' && has "$n" --no-subagents \
+    && has "$n" --disable multi_agent_v2 && has "$n" --disable multi_agent && has "$n" --disable plugins \
+    && has "$n" --output-last-message; }
+# limits_of <argv file>: the permission profile in that codex call's arguments, as TOML.
+limits_of(){ tr '\0' '\n' < "$1" | grep '^permissions\.desk-triage='; }
 TLOG="$T/state/triage/fix-thing.log"
 
 # The rendered triage settings decide every git call a prompt names. permits <settings> <command>:

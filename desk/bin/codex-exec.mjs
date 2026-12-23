@@ -1,7 +1,6 @@
 // One `codex exec` call, run the way every desk caller runs it: stdin closed, so it never waits on a
 // terminal; its final message read from its --output-last-message file, never from the progress it
-// prints; the model and effort on the command line where the caller names them, so ~/.codex/config.toml's
-// own apply only to one it leaves out; and at
+// prints. Only an explicit, approved model can reach the executable. At
 // the timeout, ended with its whole process group (SIGTERM, then SIGKILL after KILL_GRACE_MS).
 //
 // desk-codex.mjs (the review's read-only calls) and bench-arm3.mjs (the bench's implementation runs)
@@ -12,12 +11,14 @@
 // A review's finder or refuter call with the codex lever off runs this file's review form, the one
 // form a worker may run, since its codex arguments are fixed here and never read from the caller:
 //   node codex-exec.mjs review [--cd <dir>] <prompt>
-// `codex exec --sandbox read-only --skip-git-repo-check`, at ~/.codex/config.toml's model and effort,
+// `codex exec --sandbox read-only --skip-git-repo-check`, on Desk's fixed model,
 // ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
+import { fixedExec, FIXED_MODEL, HOLD, nativeModel, routeGuard } from './worker-policy.mjs';
+import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -29,7 +30,7 @@ import { globToRegExp } from './gate.mjs';
 export const KILL_GRACE_MS = 5000;
 // The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
 // checks it against its login's catalog (codex-catalog.mjs) before any call.
-export const CODEX_MODEL = 'gpt-6.1-sol';
+export const CODEX_MODEL = FIXED_MODEL;
 // A coding run's workspace-write sandbox, the command line's `-c` overrides: only the workspace is
 // writable, with no network, no approval asked, and neither temporary folder codex adds by default.
 // A Codex patch's pre-push checks run under a permission profile instead (codex-publish.mjs
@@ -48,19 +49,33 @@ export function codexVerdict({ code, timedOut, message, tail, error }, timeout) 
   return { ok: true, why: null };
 }
 
-// The exec arguments. `config` items are extra `-c key=value` overrides, after the effort. With no
-// model, ~/.codex/config.toml's (else the login's default) applies, and with no effort its effort does.
+// Build the request. fixedExec refuses missing models and unapproved overrides before spawn. With no
+// `sandbox`, the call must run under a permission profile (codexExec's `profile`).
 export function execArgs({ sandbox, cd = null, model = null, effort, last, prompt, config = [] }) {
-  return ['exec', '--sandbox', sandbox, '--skip-git-repo-check', ...(cd ? ['--cd', cd] : []),
+  return ['exec', ...(sandbox ? ['--sandbox', sandbox] : []), '--skip-git-repo-check', ...(cd ? ['--cd', cd] : []),
     ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...config.flatMap((c) => ['-c', c]),
     '--output-last-message', last, '--', prompt];
 }
 
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
-//      why it did not start (code 127), else null.
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout }) {
-  const r = await groupExec({ bin: 'codex', args, env, cwd, timeout });
+//      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
+//      it runs under in place of a sandbox mode (triage-profile.mjs).
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null }) {
+  const pinned = fixedExec(args, env, cwd, review, profile);
+  const quarantine = pinned && routeGuard(env);
+  if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
+  const since = Date.now();
+  const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine });
+  if (!r.error) {
+    const { reviewCallEvidence, codexHome } = await import('./codex-usage.mjs');
+    const wt = args.includes('--cd') ? args[args.indexOf('--cd') + 1] : cwd ?? process.cwd();
+    const { drift } = reviewCallEvidence({ dir: codexHome(env), wt, since, prompt: args.at(-1), wantModel: pinned[pinned.indexOf('-m') + 1] });
+    if (drift) {
+      quarantine('session route mismatch');
+      return { code: 77, timedOut: false, message: '', tail: HOLD, error: null };
+    }
+  }
   let message = '';
   if (!r.error) try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
   return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error };
@@ -69,15 +84,44 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
 // Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
 // With `out`, its stdout is collected and returned as `stdout`; otherwise it is dropped.
 //   -> Promise<{ code, timedOut, stdout, tail, error }>
-export function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, out = false }) {
+function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, out = false }) {
+  if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
     const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
     let tail = '';
     let stdout = '';
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-4000); });
+    let provider = false;
+    let verified = false;
+    let mismatch = false;
+    let pending = '';
+    const reject = (reason) => {
+      if (mismatch) return;
+      mismatch = true;
+      group('SIGKILL');
+      quarantine?.(reason);
+    };
+    child.stderr.on('data', (d) => {
+      tail = (tail + d).slice(-4000);
+      // The CLI writes tool results to stderr too. Only startup metadata can
+      // attest the route here; later turns are checked in the structured session.
+      if (!quarantine || (verified && provider)) return;
+      const lines = (pending + d).split('\n');
+      pending = lines.pop();
+      if (pending.length > 65536 && (!verified || !provider)) reject('missing startup route');
+      pending = pending.slice(-65536);
+      for (const line of lines) {
+        const field = /^\s*(model|provider):\s*(.*?)\s*$/.exec(line);
+        if (!field) continue;
+        if (field[2] !== (field[1] === 'model' ? args[args.indexOf('-m') + 1] : 'openai')) reject(`startup ${field[1]} mismatch`);
+        else if (field[1] === 'model') verified = true;
+        else provider = true;
+        if (verified && provider) break;
+      }
+    });
     if (out) child.stdout.on('data', (d) => { stdout += d; });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
+    const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject('missing startup route'); }, 10000);
     const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref(); }, timeout * 1000);
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
@@ -86,6 +130,7 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(initTimer);
       for (const [sig, h] of handlers) process.off(sig, h);
       resolve(r);
     };
@@ -93,6 +138,8 @@ export function groupExec({ bin, args, env = process.env, cwd = undefined, timeo
     child.on('close', (code, signal) => {
       // The command itself has closed, but a descendant that ignored the SIGTERM would outlive the
       // grace timer, which is unref'd: end the group now.
+      if (quarantine && code === 0 && (!verified || !provider)) reject('missing startup route');
+      if (mismatch) return settle({ code: 1, timedOut, stdout: '', tail: '', error: HOLD });
       if (timedOut) group('SIGKILL');
       settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
     });
@@ -141,11 +188,12 @@ export function finderRun(review, globs, files) {
 }
 
 // One read-only review call, its final message read from a scratch file removed afterwards. With no
-// model or effort, ~/.codex/config.toml's apply. -> codexExec's result.
-export async function readOnlyCall({ prompt, cd = null, model = null, effort, env, timeout }) {
+// model the policy holds the call. -> codexExec's result.
+export async function readOnlyCall({ prompt, cd = null, model = null, effort, env = process.env, timeout, review = false }) {
+  model ??= nativeModel(env.CODEX_HOME || (env.HOME && join(env.HOME, '.codex')), cd ?? process.cwd());
   const dir = mkdtempSync(join(tmpdir(), 'codex-review-'));
   const last = join(dir, 'last-message.txt');
-  try { return await codexExec({ args: execArgs({ sandbox: 'read-only', cd, model, effort, last, prompt }), last, env, timeout }); }
+  try { return { ...await codexExec({ args: execArgs({ sandbox: 'read-only', cd, model, effort, last, prompt }), last, env, timeout, review }), model }; }
   finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -173,14 +221,19 @@ const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start
 export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
   const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
   const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
+  let fixed;
+  try { if (!go) fixed = fixedClaude(args, env); }
+  catch (e) { return { code: 1, timedOut: false, message: '', tail: '', error: e.message, limit: false, refused: e.message }; }
   const call = go
     ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
-    : { bin, args };
+    : { bin, args: fixed.args };
   try {
-    const r = await groupExec({ ...call, env, cwd: cd ?? undefined, timeout, out: true });
+    const r = await groupExec({ ...call, env: fixed?.env ?? env, cwd: cd ?? undefined, timeout, out: true });
     const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
     let j = null;
     try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
+    const drift = !go && Object.keys(j?.modelUsage ?? {}).some((m) => m !== '<synthetic>' && !fixed.models.includes(claudeModel(m)));
+    if (drift) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD, limit: false, refused: HOLD };
     const failed = j?.is_error === true;
     return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
       tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: j?.api_error_status === 429, refused };
@@ -210,17 +263,34 @@ export function reportCall({ code, timedOut, message, tail, error }, { say, time
 async function review(rest) {
   const say = (m) => process.stderr.write(`codex-exec: ${m}\n`);
   const { cd, prompt } = cdAndPrompt(rest, say, () => { say('usage: codex-exec.mjs review [--cd <dir>] <prompt>'); process.exit(2); });
-  let timeout, E;
-  try { E = await import('./desk-env.mjs'); timeout = E.codexReview().timeout; } catch (e) { say(e.message); process.exit(2); }
+  let timeout, E, model;
+  try { E = await import('./desk-env.mjs'); ({ timeout, finder: { model } } = E.codexReview());
+    if (E.permission('codex-review') === 'no') { say('config §3 codex-review is no'); process.exit(3); } } catch (e) { say(e.message); process.exit(2); }
+  const { codexCallLogin } = await import('./codex-login.mjs');
+  const pick = codexCallLogin({ slug: E.repoSlug() });
+  if (pick.dead || pick.wait || pick.runner !== 'codex') {
+    say(pick.dead ?? pick.wait?.why ?? HOLD);
+    process.exitCode = 1;
+    return;
+  }
+  if (pick.login) say(`on Codex login ${pick.login.name}`);
+  if (pick.label) say(`on subscription ${pick.label}`);
   const since = Date.now();
-  const r = await readOnlyCall({ prompt, cd, timeout });
-  const answered = reportCall(r, { say, timeout });
-  // On codex's own model, so nothing to mismatch: recorded so a review with the lever off has the reading too.
-  if (r.error) return;
-  const U = await import('./codex-usage.mjs');
-  const wt = cd ?? process.cwd();
-  U.recordReviewCall({ dir: U.codexHome(), wt, since, prompt, answered, say,
-    fields: { role: 'review', checkout: wt, login: null, subscription: null, want: null, want_effort: null } });
+  const r = await readOnlyCall({ prompt, cd, model, env: pick.env, timeout, review: true });
+  if (!r.error) {
+    const U = await import('./codex-usage.mjs');
+    const wt = cd ?? process.cwd();
+    const answered = r.code === 0 && !r.timedOut && !!r.message.trim();
+    const { ran, mismatch, drift } = U.recordReviewCall({ dir: U.codexHome(pick.env), wt, since, prompt, answered, say,
+      fields: { role: 'review', checkout: wt, login: pick.login?.name ?? null, subscription: pick.label ?? null, want: r.model, want_effort: null } });
+    if (mismatch) {
+      routeGuard(pick.env)?.('session route mismatch');
+      say(drift?.field === 'provider' ? 'codex session reported a different provider: this call failed' : `codex ran ${drift?.actual ?? ran.model}, not ${r.model}: this call failed`);
+      process.exitCode = 77;
+      return;
+    }
+  }
+  reportCall(r, { say, timeout });
 }
 
 if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));
@@ -233,5 +303,5 @@ else if (isMain) {
     console.error(`codex-exec: ${e.message}`);
     process.exit(2);
   }
-  codexExec({ ...call, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+  codexExec({ ...call, review: false, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
 }

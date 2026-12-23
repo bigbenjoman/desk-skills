@@ -98,6 +98,7 @@ import {
   ledgerTarget,
 } from './queue-ledger.mjs';
 import { FINISHED } from './queue-states.mjs';
+import { callEvents } from './triage-log.mjs';
 import { windowEvents } from './usage-pace.mjs';
 import { REVIEW_AGENTS, REVIEW_ROLES } from './worker-agents.mjs';
 import {
@@ -403,7 +404,8 @@ async function defaultProjects() {
   return (stateDir, file) => join(loginOf(logLoginDir(stateDir, basename(file))).dir, 'projects');
 }
 const NO_SEAT_WHY = 'its transcript was not found, or names a model with no price';
-const CODEX_SEAT_WHY = 'a Codex seat runs outside any Claude session, and its call reports no dollars';
+const CODEX_CALL_WHY = 'a Codex call reports no dollars';
+const CODEX_SEAT_WHY ='a Codex seat runs outside any Claude session, and its call reports no dollars';
 
 // One call's or seat's line, its `id` a hash of what it read so a reading is written once.
 const callLine = (l) => ({ id: `${l.call}:${createHash('sha256').update(JSON.stringify([l.tokens, l.usd])).digest('hex').slice(0, 12)}`, v: 1, ...l });
@@ -523,7 +525,8 @@ function appendNew(path, lines) {
 // queue `queue`'s batch at `at`, about the one ticket `ticket` or none. With `id`, the file is one call's
 // `--output-format json` result, and a file with none is that call's line all the same, its cost unknown.
 // Without one it is a stream-json log, a call for each session it starts; one that died before its session
-// began sent nothing and has no line. Its caller reads the file this once, with no later pass to write a
+// began sent nothing and has no line. A log holding desk's own `desk_call` lines (triage-log.mjs) is a
+// Codex caller's: a line for each, a failed one too, its dollars unknown since Codex reports none. Its caller reads the file this once, with no later pass to write a
 // line a held lock refused, so it takes no lock: one append never splits a line, and a line two writers
 // both wrote is read once (readCallLog). -> the report lines, never a figure. Never throws.
 export function recordCalls({ queue, caller, ticket = null, admitted_at = null, id = null, out, at, path = usageLogPath() }) {
@@ -532,6 +535,12 @@ export function recordCalls({ queue, caller, ticket = null, admitted_at = null, 
     const repo = basename(repoDir);
     let log = '';
     try { log = readFileSync(out, 'utf8'); } catch { /* the call left no output */ }
+    const codex = id ? [] : callEvents(log);
+    if (codex.length) {
+      appendNew(path, codex.map((c) => callLine({ at, repo, batch: batch === STANDING ? null : batch, ticket, admitted_at, caller, call: `${caller}:${c.session_id ?? c.call_id}`,
+        session: c.session_id, runner: c.runner, login: c.login, model: c.model, tokens: c.tokens, usd: null, why: CODEX_CALL_WHY })));
+      return [];
+    }
     const calls = new Map();
     if (id) {
       const result = lastResult(log);

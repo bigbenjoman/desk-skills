@@ -1,5 +1,6 @@
 // Admission follows the coding pin. Only the fixed native Codex coding route is qualified for
 // read-only triage; other harnesses wait for qualification.
+import { randomUUID } from 'node:crypto';
 import { readFileSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,10 +8,13 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { checkLogin, readSubscriptions, repoSubscription } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
-import { CODEX_MODEL, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
+import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
 import { codexReading, reviewCallEvidence } from './codex-usage.mjs';
+import { keepFresh, logCall, logLimit } from './triage-log.mjs';
+import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
+import { nativeConfig } from './worker-policy.mjs';
 
 function codingSubscription() {
   const subs = readSubscriptions(E.subscriptionsPath());
@@ -27,18 +31,24 @@ export function triageUsage() {
 }
 
 function limitError(name, until) {
-  return Object.assign(new Error(`triage stopped at the usage limit on login ${name}${until && until * 1000 > Date.now() ? `, which resets at ${resetText(until)}` : ''}`), { usageLimit: true });
+  const lifts = until && until * 1000 > Date.now() ? until : null;
+  logLimit(lifts);
+  return Object.assign(new Error(`triage stopped at the usage limit on login ${name}${lifts ? `, which resets at ${resetText(lifts)}` : ''}`), { usageLimit: true });
 }
 
 export function triageRoute({ allowFull = false } = {}) {
   const sub = codingSubscription();
   const env = workerEnv(process.env, sub.dir);
+  // The model the subscription's own config pins, as a coding worker reads it (codex-worker.mjs).
+  const { model, sandboxMode } = nativeConfig(sub.dir) ?? {};
+  if (!model) throw new Error('the coding subscription\'s fixed model cannot be verified from its config, catalog and sign-in');
+  if (sandboxMode !== false) throw new Error(`a Codex config for ${sub.name} sets sandbox_mode, which switches off the limits on what triage may read (triage-profile.mjs): take that line out`);
   const catalog = JSON.parse(readFileSync(catalogPath(env), 'utf8'));
-  const matches = catalog.models?.filter((m) => m.slug === CODEX_MODEL) ?? [];
+  const matches = catalog.models?.filter((m) => m.slug === model) ?? [];
   if (matches.length !== 1 || (matches[0].visibility && matches[0].visibility !== 'list') ||
-      matches[0].restricted === true || (matches[0].model && matches[0].model !== CODEX_MODEL) ||
-      (matches[0].upgrade?.model && matches[0].upgrade.model !== CODEX_MODEL)) {
-    throw new Error(`the fixed coding model ${CODEX_MODEL} is missing, substituted or restricted in this subscription's catalog`);
+      matches[0].restricted === true || (matches[0].model && matches[0].model !== model) ||
+      (matches[0].upgrade?.model && matches[0].upgrade.model !== model)) {
+    throw new Error(`the fixed coding model ${model} is missing, substituted or restricted in this subscription's catalog`);
   }
   const login = checkLogin(sub, { env });
   if (login.state !== 'signed in' || !login.email || (sub.account && login.email.toLowerCase() !== sub.account)) {
@@ -48,38 +58,58 @@ export function triageRoute({ allowFull = false } = {}) {
     const until = codexReading(sub).until;
     if (until && until * 1000 > Date.now()) throw limitError(sub.name, until);
   }
-  return { runner: 'codex', name: sub.name, home: sub.dir, account: login.email, model: CODEX_MODEL, effort: CODEX_EFFORT };
+  return { runner: 'codex', name: sub.name, home: sub.dir, account: login.email, model, effort: CODEX_EFFORT };
 }
 
-// Recheck the same route at each launch. Only the host writes the model's final JSON to evidence.
+// The read limits a call from this checkout runs under (triage-profile.mjs).
+function readLimits(route) {
+  const state = E.stateDir();
+  let envFiles = null;
+  try { envFiles = E.configValues('env-files'); } catch { /* unread: the dotenv names alone */ }
+  return triageProfile({ root: process.cwd(), codexHome: route.home, home: E.HOME, states: [...new Set([state, E.repoStateOf(state)])],
+    skills: E.skillsDir(), creds: E.credsDir(), envFiles: envFiles && !E.isNone(envFiles) ? envFiles : [] });
+}
+
+// Recheck the same route and the read limits at each launch. Only the host writes the model's final JSON
+// to evidence. Every call asked of codex is a line of the triage log, whatever came of it.
 export async function triageCall(route, prompt, timeout) {
   if (JSON.stringify(triageRoute()) !== JSON.stringify(route)) throw new Error('the coding route changed during triage');
+  // The limits deny the person's own git config, which git refuses to start without reading.
+  const env = { ...workerEnv(process.env, route.home), GIT_CONFIG_GLOBAL: '/dev/null' };
+  const limits = readLimits(route);
+  const fault = profileFault(limits, env);
+  if (fault) throw new Error(`triage is held: ${fault}`);
   const dir = mkdtempSync(join(tmpdir(), 'desk-triage-'));
   const last = join(dir, 'last.json');
+  const since = Date.now();
+  const stopTouching = keepFresh();
+  let r;
+  let evidence;
   try {
-    const args = execArgs({ sandbox: 'read-only', model: route.model, effort: route.effort, last,
-      prompt, config: ['approval_policy="never"', 'model_provider="openai"', 'forced_login_method="chatgpt"',
-        'features.multi_agent=false', 'mcp_servers={}', 'web_search="disabled"'] });
-    args.splice(1, 0, '--ignore-user-config', '--no-subagents', '--disable', 'multi_agent_v2',
-      '--disable', 'hooks', '--disable', 'plugins', '--disable', 'skill_mcp_dependency_install');
-    const since = Date.now();
-    const r = await codexExec({ args, last, env: workerEnv(process.env, route.home), timeout });
-    if (r.tail) console.error(r.tail);
-    const verdict = codexVerdict(r, timeout);
-    if (!verdict.ok) {
-      let until = null;
-      const end = outcome(r, { label: route.name, signIn: 'codex login', state: () => 'unknown',
-        until: () => (until = codexReading({ dir: route.home }).until), timeout });
-      if (end.kind === 'limit') throw limitError(route.name, until);
-      throw new Error(verdict.why);
-    }
-    const evidence = reviewCallEvidence({ dir: route.home, wt: process.cwd(), since, prompt });
-    if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
-      throw new Error(`the Codex session did not attest to the fixed coding identity (${evidence.ran.model ?? 'unknown model'} at ${evidence.ran.effort ?? 'unknown effort'})`);
-    }
-    console.error(`[triage] Codex ${route.model} at ${route.effort} on ${route.name}: ${evidence.log}`);
-    return r.message;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    const args = execArgs({ sandbox: null, cd: limits.root, model: route.model, effort: route.effort, last, prompt, config: ['approval_policy="never"'] });
+    r = await codexExec({ args, last, env, timeout, profile: limits.overrides });
+  } finally {
+    stopTouching();
+    evidence = reviewCallEvidence({ dir: route.home, wt: limits.root, since, prompt });
+    const use = evidence.use;
+    logCall({ call_id: randomUUID(), session_id: evidence.session, runner: route.runner, login: route.name, model: route.model, effort: route.effort,
+      tokens: use && { input: use.uncached, output: use.output, cache_read: use.cacheRead, cache_write: use.cacheWrite } });
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (r.tail) console.error(r.tail);
+  const verdict = codexVerdict(r, timeout);
+  if (!verdict.ok) {
+    let until = null;
+    const end = outcome(r, { label: route.name, signIn: 'codex login', state: () => 'unknown',
+      until: () => (until = codexReading({ dir: route.home }).until), timeout });
+    if (end.kind === 'limit') throw limitError(route.name, until);
+    throw new Error(verdict.why);
+  }
+  if (!evidence.log || evidence.ran.model !== route.model || evidence.ran.effort !== route.effort) {
+    throw new Error(`the Codex session did not attest to the fixed coding identity (${evidence.ran.model ?? 'unknown model'} at ${evidence.ran.effort ?? 'unknown effort'})`);
+  }
+  console.error(`[triage] Codex ${route.model} at ${route.effort} on ${route.name}: ${evidence.log}`);
+  return r.message;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {

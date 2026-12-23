@@ -122,11 +122,13 @@ if (a[0] === 'agents') {
   console.log(JSON.stringify(live));
   process.exit(0);
 }
-// The version spawn-worker.sh records on each start's spawn line: not a call, so not logged.
+// The version and help spawn-worker.sh records on each start's spawn line (the CLI's supported flags,
+// host-eligibility.mjs): not a call, so not logged.
 if (a[0] === '--version') {
   console.log('2.1.0 (Claude Code)');
   process.exit(0);
 }
+if (a[0] === '--help') process.exit(0);
 // The sign-in check: each config folder is its own account.
 if (a[0] === 'auth') {
   console.log(JSON.stringify({ loggedIn: true, email: (process.env.CLAUDE_CONFIG_DIR ?? 'default').split('/').pop() + '@example.com' }));
@@ -160,8 +162,8 @@ if (prompt.startsWith('Reply with exactly one word: MODEL_OK')) {
   console.log('MODEL_OK');
   process.exit(0);
 }
-// The preflight's reply, as one json result carrying its cost and turns with --output-format json, as
-// the real CLI writes it. While T/preflight-text exists it replies in plain text: a result with no cost.
+// The preflight's reply, as a json result line carrying its cost and turns with --output-format
+// stream-json, as the real CLI writes it. While T/preflight-text exists it replies in plain text: a result with no cost.
 // The usage probe: refused at the weekly limit while T/probe-429 exists, as a real call is. The
 // rejection names no reset time, so the hold lifts on the next probe that succeeds: a known reset is
 // not probed before it (usage-probe.mjs).
@@ -190,7 +192,7 @@ if (prompt.startsWith('Perform these')) {
   const offered = (() => { try { return JSON.parse(fs.readFileSync(at('--agents'), 'utf8')); } catch { return {}; } })();
   const agentsOk = a.includes('--agents') && seats.length > 0 && seats.every((n) => offered[n]?.prompt);
   const reply = [...prompt.matchAll(/^(\w+)=OK or \1=BLOCKED/gm)].map((m) => m[1] + '=' + (/^(W_IN|TOOL\d+|JIRA)\$/.test(m[1]) || (m[1] === 'AGENTS' && agentsOk) ? 'OK' : 'BLOCKED')).join('\n');
-  if (at('--output-format') === 'json' && !fs.existsSync(T + '/preflight-text')) console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 9, total_cost_usd: 0.4321, result: reply }));
+  if (at('--output-format') === 'stream-json' &&!fs.existsSync(T + '/preflight-text')) console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 9, total_cost_usd: 0.4321, result: reply }));
   else console.log(reply);
   process.exit(0);
 }
