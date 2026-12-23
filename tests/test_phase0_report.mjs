@@ -1,11 +1,11 @@
 // suite: phase 0 baseline report and levers row (phase0-report.mjs, desk-env levers)
 // layer: L2
-// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs
+// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs desk/bin/host-eligibility.mjs
 // The report on fixture worker logs (stream-json), fix tries, digest answers, usage readings, spawn
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
 // names and a name desk does not know.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -185,9 +185,9 @@ put('hooks/desk-worker-hints.py', fileOf('hooks/desk-worker-hints.py', { wrapper
 const second = fpLine();
 t('AC2: a changed wrappers part of the hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
 t('AC2: and no other lever\'s, the meter in the same file included',Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
-t('AC4: a failing claude --version is null', claudeVersion(() => ({ status: 1, stdout: '' })), null);
+t('AC4: a failing claude --version is null', claudeVersion(() => null), null);
 t('AC4: a claude that cannot be run is null', claudeVersion(() => { throw new Error('ENOENT'); }), null);
-t('AC4: the version is the first line, trimmed', claudeVersion(() => ({ status: 0, stdout: ' 2.1.0 (Claude Code)\n' })), '2.1.0 (Claude Code)');
+t('AC4: the version is the first line, trimmed', claudeVersion(() => ' 2.1.0 (Claude Code)\n'), '2.1.0 (Claude Code)');
 const noClaude = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'F-2', '--session', 's'],
   { encoding: 'utf8', env: { ...env(noRow), PATH: join(T, 'no-bin'), DESK_HOME: join(T, 'no-desk') }, stdio: ['ignore', 'pipe', 'pipe'] }));
 t('AC4: with no claude on PATH the spawn line is still written, version null', `${noClaude.ticket} ${noClaude.claude_version}`, 'F-2 null');
@@ -698,6 +698,124 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   t('DS-1634 AC4 one off its pin for anything else does not',['finder', 'codex', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).worker_fallback_only}`).join(', '), 'true false, true false, false false');
   t('DS-1633 a ticket off its pin only for a model fallback says so, for the effort lever to keep, and one off it for a finder fallback does not',
     ['fallback', 'finder', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).model_fallback_only}`).join(', '), 'true true, true false, false false');
+}
+
+// ---- DS-1866: each host's worker policy and native CLI eligibility ----------------------------------------
+{
+  const { hostEvidence, checkEligibility, recheck, readRights, rightsFile, historyFile, POLICY_FILES, POLICY_FLAGS } = await import('../desk/bin/host-eligibility.mjs');
+  const { hostname } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const H = join(T, 'hosts');
+  const dirOf = (...p) => { const d = join(H, ...p); mkdirSync(d, { recursive: true }); return d; };
+  // A release's policy files; one rolled back past a policy file lacks it.
+  const release = (name, v, skip = []) => { const d = dirOf(name); for (const f of POLICY_FILES) if (!skip.includes(f)) writeFileSync(join(d, f), `${f} ${v}\n`); return d; };
+  const login = dirOf('claude-login');
+  writeFileSync(join(login, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'worker@example.test' } }));
+  const keyed = dirOf('codex-key');
+  writeFileSync(join(keyed, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' }));
+  const signedOut = dirOf('signed-out');
+  // A fake CLI: its help lists the policy's flags less `drop`, its version `version`.
+  const cli = (drop = [], version = '2.1.0 (Claude Code)') => (name, args) => (args.includes('--help')
+    ? POLICY_FLAGS[name].filter((f) => !drop.includes(f)).map((f) => `  ${f} <value>`).join('\n') : version);
+  const DOC = 'https://example.test/terms#unattended';
+  const ledger = [{ at: iso(30 * DAY_MS), kind: 'grant', runner: 'claude', sign_in: 'subscription', source: DOC, expires_at: iso(-365 * DAY_MS) }];
+  const claudeHost = (o = {}) => hostEvidence({ runner: 'claude', model: 'default', env: { CLAUDE_CONFIG_DIR: login }, run: cli(), dir: release('release-a', 'a'), rights: ledger, now: NOW, name: 'm5-pro', ...o });
+  const a = claudeHost();
+  const b = hostEvidence({ runner: 'codex', model: 'gpt-6.1-sol', env: { AUTOPILOT_CODEX_HOME: keyed }, run: cli(['--no-subagents'], null), dir: release('release-b', 'b'), rights: ledger, now: NOW, name: 'm4-pro' });
+  t('DS-1866 a host record names its host, policy revision, CLI, sign-in, model selection and dated rights',
+    JSON.stringify([a.name, /^[0-9a-f]{16}$/.test(a.policy_revision), a.cli, a.cli_version, a.flags_missing, a.sign_in, a.model_selection, a.rights.status, a.rights.since, a.rights.source, a.unverified]),
+    JSON.stringify(['m5-pro', true, 'claude', '2.1.0 (Claude Code)', [], 'subscription', 'fixed', 'granted', iso(30 * DAY_MS), DOC, []]));
+  t('DS-1866 what a host could not read is unverified, never a guess', JSON.stringify([b.cli_version, b.flags_missing, b.sign_in, b.rights.status, b.unverified]),
+    JSON.stringify([null, ['--no-subagents'], 'api_key', 'absent', ['cli_version', 'rights']]));
+
+  // AC1: two hosts on different releases, in the report.
+  const HS = join(T, 'host-state');
+  mkdirSync(join(HS, 'logs'), { recursive: true });
+  mkdirSync(join(HS, 'workers'), { recursive: true });
+  const hq = join(HS, 'queue.json');
+  writeFileSync(hq, JSON.stringify({ tickets: { 'H-1': { key: 'H-1', state: 'running', added_at: iso(DAY_MS) }, 'H-2': { key: 'H-2', state: 'running', added_at: iso(DAY_MS) } } }));
+  for (const [key, sid, commit, host] of [['H-1', 'h1', 'aaaa1111bbbb2222', a], ['H-2', 'h2', 'cccc3333dddd4444', b]]) {
+    writeFileSync(join(HS, 'logs', `${key}.log`), `${init(sid)}\n${result(1, 10, 10)}\n`);
+    writeFileSync(join(HS, 'workers', `${key}.runs.jsonl`), `${spawnLine({ ticket: key, session: sid, now: new Date(NOW - 3_600_000), installed: { commit }, levers: { on: [], unknown: [] }, claude: null, host })}\n`);
+  }
+  const hostReport = (rights) => report({ ...base, batches: [{ name: 'H', queue: hq, state: HS }], ci: false, rights });
+  const lineOf = (lines, name) => lines.find((l) => l.startsWith(`  ${name}: `)) ?? '';
+  const hr = hostReport(ledger);
+  console.log(hr.slice(hr.findIndex((l) => l.startsWith('hosts'))).map((l) => `      | ${l}`).join('\n'));
+  t('DS-1866 AC1 the two hosts are on different policy revisions', a.policy_revision !== b.policy_revision, true);
+  t('DS-1866 AC1 each host shows its own policy revision and release', [['m5-pro', a, 'aaaa1111bbbb'], ['m4-pro', b, 'cccc3333dddd']].every(([n, h, c]) => lineOf(hr, n).includes(`worker policy ${h.policy_revision} on desk ${c},`)), true);
+  t('DS-1866 AC1 and its own unverified fields', `${/unverified: none;/.test(lineOf(hr, 'm5-pro'))} ${/unverified: cli_version, rights;/.test(lineOf(hr, 'm4-pro'))}`, 'true true');
+  t('DS-1866 AC1 a host whose evidence passes is eligible now, the other held with its reasons',
+    `${/now eligible$/.test(lineOf(hr, 'm5-pro'))} ${/now held \(terms_missing, auth_invalid, flags_unsupported\)$/.test(lineOf(hr, 'm4-pro'))}`, 'true true');
+  const hrows = ticketRows({ queue: hq, state: HS, slug: 'o__r', since: NOW - 7 * DAY_MS }).rows;
+  t('DS-1866 each per-ticket start names its host and policy revision', JSON.stringify(hrows.map((r) => [r.key, r.start_records[0].host, r.start_records[0].policy_revision])),
+    JSON.stringify([['H-1', 'm5-pro', a.policy_revision], ['H-2', 'm4-pro', b.policy_revision]]));
+  has('DS-1866 a report with no host recorded says so', report({ ...base, ci: false, rights: [] }), /^hosts: not recorded \(no start recorded its host\)$/);
+
+  // AC2: each failing piece of evidence holds the route, with no probe and no other route.
+  const signedOutHost = claudeHost({ env: { CLAUDE_CONFIG_DIR: signedOut } });
+  const flagless = [claudeHost({ run: cli(['--strict-mcp-config']) }), claudeHost({ run: () => null })];
+  const mutable = ['claude-fable-5-2', 'sonnet[1m]', 'opencode-go/fable-x'].map((m) => claudeHost({ model: m }));
+  const held =(h, rights = ledger) => checkEligibility(h, { rights, now: NOW }).held.join(',');
+  t('DS-1866 AC2 the passing host is eligible', JSON.stringify(checkEligibility(a, { rights: ledger, now: NOW })),
+    JSON.stringify({ eligible: true, held: [], rights: a.rights, unverified: [] }));
+  t('DS-1866 AC2 missing terms hold the route', held(a, []), 'terms_missing');
+  t('DS-1866 AC2 expired terms hold it', held(a, [{ ...ledger[0], expires_at: iso(DAY_MS) }]), 'terms_expired');
+  t('DS-1866 AC2 a login with no sign-in is invalid auth, as is a Codex key billed per call',
+    `${held(signedOutHost)} | ${held(b)}`, 'terms_missing,auth_invalid | terms_missing,auth_invalid,flags_unsupported');
+  t('DS-1866 AC2 a CLI lacking a policy flag, or whose help cannot be read, holds it', flagless.map((h) => held(h)).join(' | '), 'flags_unsupported | flags_unsupported');
+  t('DS-1866 AC2 a model the CLI could choose holds it, Fable never fixed', mutable.map((h) => held(h)).join(' '), 'model_mutable model_mutable model_mutable');
+  // The check runs where a stub claude and codex on PATH record every call; reading evidence is the control.
+  const stubs = dirOf('stub-bin');
+  const marker = join(H, 'stub-calls');
+  for (const c of ['claude', 'codex']) writeFileSync(join(stubs, c), `#!/bin/sh\necho "${c} $*" >> '${marker}'\n`, { mode: 0o755 });
+  const inChild = (code, arg = '') => spawnSync(process.execPath, ['--input-type=module', '-e', `import * as M from 'file://${join(ROOT, 'desk', 'bin', 'host-eligibility.mjs')}'; ${code}`, arg],
+    { encoding: 'utf8', env: { ...env(noRow), PATH: stubs, DESK_HOME: join(T, 'stub-desk') } });
+  const probes = () => (existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n').length : 0);
+  const quiet = inChild('console.log(JSON.stringify(M.checkEligibility(JSON.parse(process.argv[1]), { rights: [], now: 0 })))', JSON.stringify(a));
+  const checked = probes();
+  inChild("M.hostEvidence({ runner: 'claude', rights: [] })");
+  t('DS-1866 AC2 the check calls no CLI and no probe, where a stub CLI records any', `${JSON.parse(quiet.stdout).held.join(',')} ${checked} ${probes() > 0}`, 'terms_missing 0 true');
+  t('DS-1866 AC2 a held route is given no other route to run on, paid or not', JSON.stringify(Object.keys(checkEligibility(b, { rights: ledger, now: NOW }))), '["eligible","held","rights","unverified"]');
+
+  // Rollback: a release that lacks a policy file has no revision, and its work stays held.
+  const rolled = claudeHost({ dir: release('release-old', 'old', ['native-worker-config.py']) });
+  t('DS-1866 a rolled-back release missing a policy file has no revision, unverified, and is held',
+    JSON.stringify([rolled.policy_revision, rolled.policy_missing, rolled.unverified, held(rolled)]), JSON.stringify([null, ['native-worker-config.py'], ['policy_revision'], 'policy_unverified']));
+
+  // AC3: a documented revocation withdraws eligibility on recheck; the history and the start record stay.
+  const REVOKED = 'https://example.test/terms/2026-12#revocation';
+  const revoked = [...ledger, { at: iso(60_000), kind: 'revoke', runner: 'claude', sign_in: 'subscription', source: REVOKED }];
+  const hist = join(H, 'm5-pro.eligibility.jsonl');
+  const first = recheck(a, { rights: revoked, now: NOW - DAY_MS, file: hist });
+  const after = recheck(a, { rights: revoked, now: NOW, file: hist });
+  t('DS-1866 AC3 a recheck before the revocation is eligible, after it withdrawn', `${first.eligible} ${after.eligible} ${after.held} ${after.rights.source}`, `true false terms_revoked ${REVOKED}`);
+  const rows = readFileSync(hist, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('DS-1866 AC3 the eligibility history keeps both rechecks, each dated, with the policy it judged',
+    JSON.stringify(rows.map((r) => [r.at, r.host, r.policy_revision, r.eligible, r.rights.status])),
+    JSON.stringify([[iso(DAY_MS), 'm5-pro', a.policy_revision, true, 'granted'], [iso(0), 'm5-pro', a.policy_revision, false, 'revoked']]));
+  t('DS-1866 AC3 the start\'s own record still shows the rights it started on', JSON.parse(readFileSync(join(HS, 'workers', 'H-1.runs.jsonl'), 'utf8')).host.rights.status, 'granted');
+  t('DS-1866 AC3 the report reads the revocation: the host is held now', /now held \(terms_revoked\)$/.test(lineOf(hostReport(revoked), 'm5-pro')), true);
+
+  // The CLI: the ledger only grows, and a recheck with no CLI to read is held and recorded.
+  const DH = join(T, 'host-desk-home');
+  const HBIN = join(ROOT, 'desk', 'bin', 'host-eligibility.mjs');
+  const cliEnv = { ...env(noRow), DESK_HOME: DH, PATH: join(T, 'no-bin'), CLAUDE_CONFIG_DIR: login };
+  const run = (...args) => spawnSync(process.execPath, [HBIN, ...args], { encoding: 'utf8', env: cliEnv });
+  const granted = run('rights', 'grant', '--runner', 'claude', '--sign-in', 'subscription', '--source', DOC, '--expires', iso(-30 * DAY_MS));
+  const pulled = run('rights', 'revoke', '--runner', 'claude', '--sign-in', 'subscription', '--source', REVOKED);
+  t('DS-1866 AC3 the rights command appends each grant and revocation, never rewriting one',
+    `${granted.status} ${pulled.status} ${readRights(rightsFile(DH)).map((r) => `${r.kind}:${r.source}`).join(' ')}`, `0 0 grant:${DOC} revoke:${REVOKED}`);
+  t('DS-1866 the rights command refuses a grant with no source', run('rights', 'grant', '--runner', 'claude', '--sign-in', 'subscription').status, 2);
+  // A Codex start records its own login's sign-in; with none named, ~/.codex (here on ChatGPT) is not read in its place.
+  const codexHome = dirOf('home-chatgpt', '.codex');
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  const codexStart = (...extra) => JSON.parse(spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'H-3', '--session', 'h3', '--runner', 'codex', ...extra],
+    { encoding: 'utf8', env: { ...env(noRow), HOME: join(H, 'home-chatgpt'), PATH: join(T, 'no-bin'), DESK_HOME: DH } }).stdout).host.sign_in;
+  t('DS-1866 a Codex start records its own login\'s sign-in, never the default ~/.codex', `${codexStart('--codex-home', keyed)} ${codexStart()}`, 'api_key null');
+  const re = run('recheck');
+  t('DS-1866 AC2 a recheck with no CLI to read is held, exit 1, and recorded', `${re.status} ${JSON.parse(re.stdout).held.join(',')} ${readFileSync(historyFile(hostname(), DH), 'utf8').trim().split('\n').length}`,
+    '1 terms_revoked,flags_unsupported 1');
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
