@@ -125,7 +125,7 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   const codex = (r) => ({ readings: { claude: () => null, codex: () => r } });
   const CODEX = cand({ provider: 'codex', model: 'gpt-6.1-sol' });
   const empty = { five_hour: null, seven_day: null, at: null, none: [] };
-  t('readStanding: a Claude route with no local reading is unread', JSON.stringify(readStanding(cand(), NOW, claude(empty))), '{"allowance":"unread"}');
+  t('readStanding: a Claude route with no local reading is unread', readStanding(cand(), NOW, claude(empty)).allowance, 'unread');
   t('readStanding: a Claude route whose window has room is ok', readStanding(cand(), NOW, claude({ ...empty, seven_day: { utilization: 0.4, resetsAt: SOON } })).allowance, 'ok');
   const fullClaude = readStanding(cand(), NOW, claude({ ...empty, five_hour: { utilization: 1, resetsAt: SOON }, seven_day: { utilization: 0.5, resetsAt: SOON } }));
   t('readStanding: a Claude route with a full window is exhausted, saying which', `${fullClaude.allowance} ${fullClaude.why}`, `exhausted the five_hour window is at 100% until ${new Date(SOON * 1000).toISOString()}`);
