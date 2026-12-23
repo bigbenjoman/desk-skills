@@ -74,6 +74,25 @@ export const startFields = ({ stage, model, effort }) => ({ stage: stage || '0',
 export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
 
+// codex-worker.mjs writes one of these into the log as its run ends: what the run used, read from Codex's
+// own session log. It is no result event, which the pass reads as how a worker ended. `use` is
+// { model, tokens: { input, output, cache_read, cache_write } | null, usd | null, why }, `why` saying why
+// the tokens, or the dollars alone, are unknown.
+const CODEX_USAGE_EVENT = 'desk_codex_usage';
+export const codexUsageEvent = (use, at = new Date()) => JSON.stringify({ type: CODEX_USAGE_EVENT, ...use, at: at.toISOString() });
+// The one its last start left, or null where that start left none (every Claude worker's).
+export function codexUsage(logText) {
+  let use = null;
+  for (const line of String(logText ?? '').split('\n')) {
+    if (!line.includes(CODEX_USAGE_EVENT) && !line.includes(SPAWN_EVENT)) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { continue; }
+    if (d?.type === SPAWN_EVENT) use = null;
+    else if (d?.type === CODEX_USAGE_EVENT) use = d;
+  }
+  return use;
+}
+
 // What a worker log (one run) says of its own start: its session, when it started and its first start's
 // stage, each null unsaid, beside the log's `events` and the `spawn`, `init` and last `result` ones it was read from.
 export function runStart(logText) {
@@ -280,16 +299,22 @@ export const NO_RESULT_WHY = 'a run left no result event in its log';
 export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
 const MODEL_USAGE_KEYS = { input: 'inputTokens', output: 'outputTokens', cache_read: 'cacheReadInputTokens', cache_write: 'cacheCreationInputTokens' };
 const MODEL_USAGE_KINDS = Object.values(MODEL_USAGE_KEYS);
-// One log's tokens by model and kind, from its last result event's modelUsage, or null when it has none.
+// One log's tokens by model and kind, from its last result event's modelUsage, or a Codex run's from its
+// usage event (codexUsage), or null when it has none.
 //   -> { <model id>: { input, output, cache_read, cache_write } } | null
 export function modelTokens(logText) {
+  const codex = codexUsage(logText);
+  if (codex) return codex.tokens && codex.model ? { [codex.model]: codex.tokens } : null;
   const last = lastResult(String(logText ?? ''));
   if (!last?.modelUsage || !Object.keys(last.modelUsage).length) return null;
   return Object.fromEntries(Object.entries(last.modelUsage).map(([m, u]) => [m, Object.fromEntries(TOKEN_KINDS.map((k) => [k, Number(u?.[MODEL_USAGE_KEYS[k]]) || 0]))]));
 }
-// One log's token use from its last result event, with each model's tokens, or null when it has none.
+// One log's token use from its last result event, or a Codex run's from its usage event (codexUsage), with
+// each model's tokens, or null when it has none.
 //   -> { input, output, cache_read, cache_write, models: { <model id>: tokens } }
 export function logTokenUse(logText) {
+  const codex = codexUsage(logText);
+  if (codex) return codex.tokens && { ...codex.tokens, models: codex.model ? { [codex.model]: tokenTotal(codex.tokens) } : {} };
   const last = lastResult(logText);
   if (!last) return null;
   const t = resultTokens(last);

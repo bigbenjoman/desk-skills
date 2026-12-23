@@ -27,7 +27,8 @@
 // for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit or
 // signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
 // said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
-// `<KEY>.codex-final.md`.
+// `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
+// desk_codex_usage event (runUsage), for the usage ledger.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -43,7 +44,8 @@ import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitl
 import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
 import { psArgs, psRows } from './ps-rows.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
-import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { codexRanAt, codexTokens, runSessionLog, sessionLog } from './codex-usage.mjs';
+import { codexUsageEvent } from './worker-cost.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
@@ -271,18 +273,43 @@ function failed(why) {
   return 1;
 }
 
+// What the run that started codex in `wt` at `since` (ms) used, from its session log in the Codex folder
+// `dir` (codex-usage.mjs runSessionLog): its tokens, and its dollars turn by turn, so a request past the
+// model's long-context threshold is priced as one. Unknown, with why, wherever the log does not say.
+//   -> worker-cost.mjs codexUsageEvent's `use`
+const unknownUse = (why) => ({ model: null, tokens: null, usd: null, why });
+export async function runUsage(dir, wt, since, until) {
+  try {
+    const log = runSessionLog(dir, wt, since, until);
+    if (!log) return unknownUse('Codex left no session log for the run');
+    const text = readFileSync(log, 'utf8');
+    const t = codexTokens(text);
+    if (!t || t.uncached + t.cacheRead + t.output === 0) return unknownUse('the run\'s Codex session log holds no token totals');
+    // Imported here: subscription-use.mjs reaches usage-probe.mjs, which reaches this module.
+    const { codexTurns } = await import('./subscription-use.mjs');
+    const { turns } = codexTurns(text, { from: -Infinity, to: Infinity });
+    const unpriced = [...new Set(turns.filter((x) => x.usd == null).map((x) => x.model ?? 'a model its session log does not name'))];
+    const why = unpriced.length ? `no API price is known for ${unpriced.join(', ')}` : turns.length ? null : 'the run\'s Codex session log dates none of its turns, so they have no price';
+    return { model: codexRanAt(text).model, tokens: { input: t.uncached, output: t.output, cache_read: t.cacheRead, cache_write: t.cacheWrite },
+      usd: why ? null : turns.reduce((n, x) => n + x.usd, 0), why };
+  } catch (e) { return unknownUse(`the run's Codex session log could not be read: ${String(e.message).split('\n')[0]}`); }
+}
+
+// A build that failed before codex started.
+const neverStarted = (why) => { console.log(codexUsageEvent(unknownUse('the run failed before Codex started'))); return failed(why); };
+
 async function run(o) {
   const sub = codexSubscription(o['codex-home']);
   const label = subName(sub);
   const model = nativeModel(sub.dir, o.wt);
-  if (!model) return failed(HOLD);
+  if (!model) return neverStarted(HOLD);
   const final = join(o.state, 'logs', `${o.ticket}.codex-final.md`);
   rmSync(final, { force: true });
   // No stage marker: a stage recorded on the ticket would make its next start a Claude resume at that
   // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
   let ticket;
   try { ticket = ticketText(o.state, o.ticket, deskJira); } catch (e) {
-    return failed(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
+    return neverStarted(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
   }
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
@@ -308,6 +335,7 @@ async function run(o) {
   const exitFile = join(o.state, 'workers', `${o.ticket}.exit.json`);
   const sid = o['session-id'];
   const newer = sid ? supersededBy(runsFile(exitFile), sid) : null;
+  console.log(codexUsageEvent(await runUsage(sub.dir, o.wt, started, newer ? Date.parse(newer.at) : undefined)));
   if (newer) {
     console.log(`[codex-worker] stale: session ${sid} was superseded by ${o.ticket}'s later start ${newer.session}; it writes no park or exit evidence`);
     return 0;

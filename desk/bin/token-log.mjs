@@ -26,7 +26,7 @@ import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
 import { markedLines } from './marked-lines.mjs';
-import { logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
+import { codexUsage, logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
@@ -68,7 +68,8 @@ export function roundLine({ text, repo, batch = null, ticket, session, round = n
   if (preflightUsage(text).n && preflightOnly(text)) return null;
   const u = logUsage(text);
   const t = u && logTokens(text);
-  const byModel = t && logTokenUse(text)?.models;
+  // A Codex run's models come from its usage event, which the figures here do not read.
+  const byModel = t && !codexUsage(text) && logTokenUse(text)?.models;
   return {
     v: 1, at: at.toISOString(), repo, batch, ticket, session, round, caller, model: modelOf(text),
     tokens: t ? { cache_read: t.cacheRead, cache_write: t.cacheWrite, input: t.uncached, output: t.output } : null,

@@ -11,7 +11,9 @@
 // cache_write } with `models` (its tokens by model id, where the log says) and `model_tokens` (each
 // model's tokens by kind, worker-cost.mjs modelTokens, which the quota figures weigh), or null tokens with `why`
 // where the session's log has no result event, never zero, and usd (its session's total_cost_usd,
-// notional on a subscription), preflight_usd and ms, as worker-cost.mjs reads them. Beside those:
+// notional on a subscription), preflight_usd and ms, as worker-cost.mjs reads them. A Codex run's tokens and
+// usd (its turns at API list prices) are its usage event's (worker-cost.mjs codexUsage), and a run on a
+// model with no price keeps its tokens, with null usd and `why` naming the model. Beside those:
 //   id             the line's own id: its ticket, its run and a hash of what it read
 //   run            the session's id and the time its log first started it, so a session resumed in
 //                  another log is another run; one line per repo, ticket and run. A session resumed in
@@ -104,6 +106,7 @@ import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
   batchTickets,
+  codexUsage,
   lastResult,
   logUsage,
   logRound,
@@ -214,6 +217,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   const { events, spawn, init, result, session, started, start_stage } = runStart(logText);
   const use = logTokenUse(logText);
   const usage = logUsage(logText);
+  const codexUse = codexUsage(logText);
   const tokens = use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null;
   const top = use ? tokenRecord([use]).model : null;
   const finders = new Set();
@@ -232,10 +236,10 @@ export function runFacts(logText, { experts = [] } = {}) {
   return {
     session, started, start_stage, effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
-    reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
-    // A result event that names no cost (a failed Codex build's, codex-worker.mjs) is unknown, never zero,
-    // and so is a log whose last start ended with none: the earlier start's total leaves out what it spent.
-    usd: Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === 'desk_spawn') ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
+    reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText), why: text(codexUse?.why),
+    // A Codex run's is its usage event's. A result event that names no cost is unknown, never zero, and so
+    // is a log whose last start ended with none: the earlier start's total leaves out what it spent.
+    usd: codexUse ? codexUse.usd : Number.isFinite(result?.total_cost_usd) && events.lastIndexOf(result) > events.findLastIndex((d) => d.type === 'desk_spawn') ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null, readings: readings.length },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
   };
@@ -323,7 +327,7 @@ export function sessionLine({ repo, batch, t, f, file, round = null, rec, login,
     caller: CALLER, start, launch: launchOf(start, start === 'task' ? triesOf() : [], f.started), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
-    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.tokens ? null : NO_RESULT_WHY,
+    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.why ?? (f.tokens ? null : NO_RESULT_WHY),
     usd: f.usd, preflight_usd: f.preflight_usd, ms: f.ms, windows: f.windows,
     arms: arm.arms, arm_applied: arm.applied, arm_why: arm.why,
     escalated: !!rec?.escalate, escalation: text(rec?.escalate), stopped_mid: f.stopped_mid,
@@ -619,8 +623,8 @@ export function holdsStart(l, s) {
   return !(timeOf(s.at) < timeOf(l.started_at) - START_SLACK_MS || timeOf(s.at) > timeOf(l.ended_at) + START_SLACK_MS);
 }
 
-// A run's dollars, or null where they are not known. A Codex build reports none, and a line written before
-// runFacts read that as unknown holds 0.
+// A run's dollars, or null where they are not known. A Codex build's line written before runFacts read a
+// result event with no cost as unknown holds 0.
 export const runUsd = (l) => (Number.isFinite(l.usd) && !(l.runner === 'codex' && l.usd === 0) ? l.usd + (l.preflight_usd ?? 0) : null);
 
 // Each run's reading among ledger entries `entries`, by run: its latest line, whose place the use cache's

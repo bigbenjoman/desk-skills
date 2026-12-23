@@ -174,6 +174,21 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
 }
 
+// ---- DS-1912: a Codex run's line comes from its usage event, whichever way it ended ------------------------
+{
+  const b = batch({ 'DS-6': { key: 'DS-6', lane: 'A', state: 'done' } });
+  const used = (input) => ({ type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: { input, output: 5, cache_read: 20, cache_write: 0 }, usd: 0.5, why: null });
+  log(b, 'DS-6.log.round1', [spawnEv('x-1', at('10', '08:00')), used(100), { type: 'result', subtype: 'codex_failed', is_error: true }], at('10', '08:30'));
+  log(b, 'DS-6.log.round2', [spawnEv('x-2', at('10', '09:00')), used(300), say('x2', 'AUTOPILOT_PARK: codex patch')], at('10', '09:30'));
+  // Killed before it could say what it used.
+  log(b, 'DS-6.log', [spawnEv('x-3', at('10', '10:00')), { type: 'system', subtype: 'codex_progress' }], at('10', '10:30'));
+  for (const [s, hm] of [['x-1', '08:00'], ['x-2', '09:00'], ['x-3', '10:00']]) record(b, 'DS-6', { at: at('10', hm), session: s, stage: '0', runner: 'codex', subscription: 'codex-a' });
+  await recordAll(b);
+  t('DS-1912 AC6: each Codex run\'s line holds its own tokens and dollars, and one that left none is unknown', j(lines(b).map((l) => [l.session, l.model, l.tokens?.input ?? null, l.usd, l.why])),
+    j([['x-1', 'gpt-6.1-sol', 100, 0.5, null], ['x-2', 'gpt-6.1-sol', 300, 0.5, null], ['x-3', null, null, null, NO_RESULT_WHY]]));
+  t('DS-1912: and each matches its worker log', U.reconcile({ lines: lines(b), logs: U.logsByRun(b.state, b.queue) }).ok, true);
+}
+
 // ---- a start refused after the run ended leaves its preflight in that run's log -------------------------
 {
   const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'triaged' } });
