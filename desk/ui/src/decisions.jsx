@@ -56,11 +56,17 @@ export function Decisions({ snapshot, get = (u, o) => fetch(u, o) }) {
         {!d && !error && <Hold className="h-9 w-full" />}
         {error && <Unanswered error={error} retry={() => readAgain('/api/decisions')} />}
         {d && !d.items.length && <p className="m-0 text-sm text-muted-fg" data-empty="">No decisions taken since {sinceText(d)}.</p>}
-        {groups.map((g) => (
-          <section key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket} in ${g.repo}`} data-group={g.ticket}>
-            <ul className="m-0 flex list-none flex-col gap-2.5 p-0">{g.items.map((i) => <Decision key={i.id} d={i} />)}</ul>
-          </section>
-        ))}
+        {/* A call that says something new can take another line, moving every card under it, so the cards are
+            then drawn afresh together. */}
+        {groups.length > 0 && (
+          <div key={JSON.stringify(d.items)} className="flex flex-col gap-3.5">
+            {groups.map((g) => (
+              <section key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket} in ${g.repo}`} data-group={g.ticket}>
+                <ul className="m-0 flex list-none flex-col gap-2.5 p-0">{g.items.map((i) => <Decision key={i.id} d={i} />)}</ul>
+              </section>
+            ))}
+          </div>
+        )}
       </div>
     </main>
   );

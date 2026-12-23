@@ -9,7 +9,7 @@
 // The window draws its own banner (Banner): late or out of date with Rebuild, which runs levers-view build
 // through desk-ui's rebuild route, and a failed rebuild with Try again. A change levers undo reverses (the
 // page marks it data-undo-repo) gets an Undo, which runs levers undo through the levers route.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
@@ -20,7 +20,8 @@ import './levers.css';
 
 // The static page's key, so a range chosen in either is the one both open on.
 export const RANGE_KEY = 'desk-levers-range';
-const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes']];
+// [the page, its path, its label, the width held for its count where it has one, so a count read later moves no tab].
+const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers', '2ch'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes', '6ch']];
 const MINUTE = 60_000;
 
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -66,7 +67,8 @@ function useBody(ref, html, hash) {
   const [picked, setPicked] = useState({ html: null, kind: '', ba: false, repo: '' });
   const pick = picked.html === html ? picked : { html, kind: '', ba: false, repo: '' };
   const setPick = (f) => setPicked((x) => ({ ...f(x.html === html ? x : { kind: '', ba: false, repo: '' }), html }));
-  useEffect(() => {
+  // Before the body is painted: a view hidden or a bar sized a frame later moves everything under it.
+  useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
     // The page's markup carries a bar's width as a style attribute, which the CSP refuses from markup.
@@ -117,7 +119,7 @@ function Banner({ p, rebuild, run }) {
   if (p.banner_kind === 'old') {
     return (
       <div role="alert" className="banner crit" data-banner="old">
-        {CRIT}<span>Built {p.age.words}, so these numbers are out of date. Nothing has rebuilt Levers since {p.built}.</span>
+        {CRIT}<span>{`Built ${p.age.words}, so these numbers are out of date. Nothing has rebuilt Levers since ${p.built}.`}</span>
         <span className="ba"><WriteButton variant="primary" onClick={run}>Rebuild</WriteButton></span>
       </div>
     );
@@ -125,7 +127,7 @@ function Banner({ p, rebuild, run }) {
   if (p.banner_kind === 'stale') {
     return (
       <div role="status" className="banner warn" data-banner="stale">
-        {WARN}<span>Built {p.age.words}. The supervisor may have stopped, so these numbers may be behind.</span>
+        {WARN}<span>{`Built ${p.age.words}. The supervisor may have stopped, so these numbers may be behind.`}</span>
         <span className="ba"><WriteButton variant="outline" onClick={run}>Rebuild</WriteButton></span>
       </div>
     );
@@ -149,6 +151,9 @@ function copyCommand(b) {
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(b.getAttribute('data-copy')).then(copied, select);
   else select();
 }
+
+// A lever's badges as words, for the tooltip where a narrow window cuts them.
+const badgeWords = (html) => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.badge')].map((b) => b.textContent).join(', ');
 
 // The changes undone from Changes since a build, kept for the window's life (see Levers).
 const GONE = { built: undefined, keys: new Set() };
@@ -175,7 +180,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const { chooseRange, setPick } = useBody(ref, p?.body, hash);
   // Each change levers undo reverses gets its Undo, but one undone on this body.
   const undoKey = (ce) => `${ce.getAttribute('data-undo-repo')}\t${ce.getAttribute('data-undo-lever')}`;
-  useEffect(() => {
+  useLayoutEffect(() => {
     for (const el of ref.current?.querySelectorAll('.ce[data-undo-repo] .cd') ?? []) {
       if (el.querySelector('[data-undo]') || GONE.keys.has(undoKey(el.closest('.ce')))) continue;
       const b = document.createElement('button');
@@ -256,18 +261,19 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         {p?.crumb ? (
           <div className="crumb">
             <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>Levers</a><span aria-hidden="true">›</span><h1>{p.crumb.name}</h1>
-            <span className="flex gap-1.5" dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
+            <span className="bs" title={badgeWords(p.crumb.badges)} dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
           </div>
-        ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
+        ) : <><h1>Levers</h1>{p?.sub && <span className="sub" title={p.sub}>{p.sub}</span>}</>}
         {/* One stamp: the page's build age, or in its place the read's own state (unanswered, Asking). */}
         <div className="end"><ResourceStamp url={`/api/levers/${encodeURIComponent(page)}`} aged={false}>
-          {p ? <span className={`stamp${p.stamp_class}`} data-stamp="">Built {p.built} · {p.age.words}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
+          {/* As wide as its longest, "Built Tue 29 Dec, 08:07 · 30 hours ago", so a newer age doesn't move it. */}
+          {p ? <span className={`stamp inline-block${p.stamp_class}`} style={{ minWidth: '15rem' }} data-stamp="">{`Built ${p.built} · ${p.age.words}`}</span> : unbuilt && <span className="stamp">Building for the first time…</span>}
         </ResourceStamp></div>
       </header>
       <nav className="utabs" aria-label="Levers pages">
-        {TABS.map(([k, to, label]) => (
+        {TABS.map(([k, to, label, wide]) => (
           <a key={k} href={to} className={k === tab ? 'on' : undefined} aria-current={k === tab ? 'page' : undefined} onClick={(e) => { e.preventDefault(); go(to); }}>
-            {label}{count[k] && <span className="c"> {count[k]}</span>}
+            {label}{wide && <span className="c" style={{ minWidth: wide }}>{count[k] && ` ${count[k]}`}</span>}
           </a>
         ))}
       </nav>

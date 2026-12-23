@@ -364,6 +364,14 @@ write_rv_config(){
   echo '| Local review command | `/desk-review` |' >> "$T/config-rv.md"
   echo '| Clean review verdict | `p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0` |' >> "$T/config-rv.md"
 }
+# write_flaky_config <name> <items>: a config that reruns, files tickets in Jira, and has <items> as its
+# Known flaky checks. FLAKY names `e2e` (and the required `test`).
+FLAKY='`e2e: e2e/** playwright.config.ts` `test: src/**` `smoke: smoke/**`'
+write_flaky_config(){
+  sed -e 's/| `ci-rerun` | Rerun CI | `yes` | `no` |/| `ci-rerun` | Rerun CI | `yes` | `yes` |/' -e 's/| Tracker | `none` |/| Tracker | `jira` |/' "$T/config.md" \
+    | awk '{ print } /^\| `pr-ready`/ { print "| `jira-create` | File tickets | `yes` | `yes` |" }' > "$T/$1"
+  echo "| Known flaky checks | $2 |" >> "$T/$1"
+}
 # vp <n> <sha> <counts, or "-" for no review> [<a line of the body>]: PR #n's GraphQL read, with tester's desk-review.
 vp(){
   node -e 'const [f, sha, counts, line] = process.argv.slice(1);

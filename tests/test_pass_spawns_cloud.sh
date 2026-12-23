@@ -25,10 +25,7 @@ spawns_after_opening
 export DESK_QUEUE="$T/queue-cl.json" DESK_AUTOPILOT_STATE="$T/state-cl"
 mkdir -p "$T/state-cl/logs" "$T/state-cl/tickets"
 spawns_cloud_stubs
-# Exercise the existing cloud state machine with a simulated qualified adapter.
-# All subprocesses keep the offline stub. The production hold has separate coverage.
-export DESK_TEST_CLOUD_STUB="$T/stub/claude"
-export NODE_OPTIONS="${NODE_OPTIONS:-} --import=$S/cloud-fixture-hook.mjs"
+spawns_cloud_qualified
 cloud_ticket(){ q add "$1"; q set "$1" state=triaged lane=A "branch=feat/$1" location=cloud
   printf '# %s\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n' "$1" > "$T/state-cl/tickets/$1.md"; }
 q init cl; q set-batch concurrency=2

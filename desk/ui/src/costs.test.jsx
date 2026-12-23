@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NO_HISTORY, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { BillsTab, Budgets, ByCaller, NO_HISTORY, TokensCard, TopTickets, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { Usage } from './usage.jsx';
@@ -171,13 +171,126 @@ describe('Usage: tokens by day and top tickets', () => {
     const tokensCard = screen.getByRole('region', { name: 'Tokens by day' });
     expect((await within(tokensCard).findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read. Try again");
     expect(document.querySelector('[data-tokens-total]')).toBeNull();
-    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+    // Top tickets keeps its place, with the error and none of the last window's tickets.
+    const top = screen.getByRole('region', { name: 'Top tickets by tokens' });
+    expect(within(top).getByRole('alert').textContent).toBe("The server didn't answer, so costs can't be read. Try again");
+    expect(document.querySelector('[data-top]')).toBeNull();
+  });
+
+  it('while the costs are read, each card under the usage holds its place in its own shape', async () => {
+    let answer = null;
+    const base = (url) => {
+      const u = new URL(url, 'http://desk');
+      if (u.pathname === '/api/costs/callers') return json(CALLERS(Number(u.searchParams.get('days'))));
+      return json({ tokens: { ...WINDOW(14, null), by_day: MODELS(14) }, infra: BILLS, budgets: BUDGETS });
+    };
+    const get = vi.fn((url) => (new URL(url, 'http://desk').pathname === '/api/costs' ? new Promise((ok) => { answer = () => ok(base(url)); }) : Promise.resolve(base(url))));
+    render(<Usage snapshot={{ ...SNAP, no_batch: ['desk-skills', 'ai-agents'], subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
+    await waitFor(() => expect(answer).not.toBeNull());
+    const region = (name) => screen.getByRole('region', { name });
+    const holds = (name) => region(name).querySelectorAll('.desk-hold');
+    // The chart: its total's line, the plot, its legend's line.
+    expect(holds('Tokens by day')).toHaveLength(3);
+    // Top tickets: a body as tall as the 10 rows the server lists at most, 2rem each.
+    const body = region('Top tickets by tokens').querySelector('[data-top-body]');
+    expect(body.style.minHeight).toBe('20rem');
+    expect(body.querySelector('[data-top-held]')).not.toBeNull();
+    // By caller: a body as tall as its seven callers, `other` among them, though the answer names six.
+    expect(region('By caller').querySelector('[data-caller-body]').style.minHeight).toBe('14rem');
+    // Budgets: one row for each repo the snapshot names, with a batch or without, counted once.
+    expect(holds('Budgets')).toHaveLength(2);
+    await act(async () => { answer(); });
+    await screen.findByText(/Tokens 10\.3M/);
+    // With three tickets listed the body is the same body, no shorter.
+    expect(region('Top tickets by tokens').querySelector('[data-top-body]')).toBe(body);
+    expect(body.style.minHeight).toBe('20rem');
+    expect(document.querySelector('[data-top-held]')).toBeNull();
+    expect(body.querySelectorAll('[data-top]')).toHaveLength(3);
+    expect(region('By caller').querySelectorAll('[data-caller]')).toHaveLength(6);
+    expect(region('Tokens by day').querySelector('.desk-hold')).toBeNull();
+    expect(region('Budgets').querySelector('.desk-hold')).toBeNull();
   });
 
   it('AC6: with no worker finished since the token log began, the chart says so', async () => {
     openUsage({ empty: true });
     expect((await screen.findByText(NO_HISTORY)).textContent).toBe('Token history starts once workers finish. None have since desk was updated.');
-    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+    const top = screen.getByRole('region', { name: 'Top tickets by tokens' });
+    expect(within(top).getByText('No ticket in this window.')).toBeTruthy();
+    expect(top.querySelector('[data-top-body]').style.minHeight).toBe('20rem');
+  });
+
+  it('DS-1851: with no history, no round or no answer, the message sits in the chart\'s own place', async () => {
+    const place = () => document.querySelector('[data-no-chart]');
+    const card = { days: 14, setDays: vi.fn(), repo: null, setRepo: vi.fn(), repos: [] };
+    const { rerender } = render(<TokensCard {...card} read={{ tokens: { empty: true } }} />);
+    expect(place().textContent).toBe(NO_HISTORY);
+    expect(place().style.aspectRatio).toBe('636 / 230');
+    rerender(<TokensCard {...card} read={{ error: 'No answer.' }} />);
+    expect(within(place()).getByRole('alert').textContent).toBe('No answer.');
+    rerender(<TokensCard {...card} read={{ tokens: { ...WINDOW(14, null), total: { ...WINDOW(14, null).total, rounds: 0 } } }} />);
+    expect(place().textContent).toBe('No worker finished in all repos in the last 14 days.');
+    rerender(<TokensCard {...card} view="caller" callers={{ error: 'No callers.' }} />);
+    expect(within(place()).getByRole('alert').textContent).toBe('No callers.');
+  });
+
+  it('DS-1851: Budgets keeps the height of its rows when their read fails', () => {
+    const body = () => document.querySelector('[data-budgets-body]');
+    const { rerender } = render(<Budgets read={null} held={3} />);
+    const tall = body().style.minHeight;
+    // Three rows, and never less than the failure's own message on three lines.
+    expect(tall).toMatch(/^max\(5\.5rem, calc\(3 \* /);
+    rerender(<Budgets read={{ budgets: null }} held={3} />);
+    expect(within(body()).getByRole('alert')).toBeTruthy();
+    expect(body().style.minHeight).toBe(tall);
+  });
+
+  it('DS-1851: a ticket whose rank changes is drawn afresh, and one that keeps its rank stays', () => {
+    const [a, b, c] = TOP;
+    const row = (key) => document.querySelector(`[data-top="${key}"]`);
+    const { rerender } = render(<TopTickets read={{ tokens: { top: [a, b, c] } }} repos={[]} />);
+    const [first, last] = [row(b.ticket), row(c.ticket)];
+    rerender(<TopTickets read={{ tokens: { top: [b, a, c] } }} repos={[]} />);
+    expect(row(b.ticket)).not.toBe(first);
+    expect(row(c.ticket)).toBe(last);
+  });
+
+  it('DS-1851: a caller whose rank changes is drawn afresh, and one that keeps its rank stays', () => {
+    const [a, b, c] = ['worker', 'triage', 'probe'].map((caller, i) => ({ caller, total: 9e6 - i * 1e6, share: 30, hit: 0.9 }));
+    const row = (key) => document.querySelector(`[data-caller="${key}"]`);
+    const { rerender } = render(<ByCaller read={{ callers: [a, b, c] }} days={14} />);
+    const [first, last] = [row('triage'), row('probe')];
+    rerender(<ByCaller read={{ callers: [b, a, c] }} days={14} />);
+    expect(row('triage')).not.toBe(first);
+    expect(row('probe')).toBe(last);
+  });
+
+  it('DS-1851: a bill whose place by charge changes is drawn afresh, and one that keeps its place stays', () => {
+    const bills = (rows) => <BillsTab read={{ infra: { ...BILLS, stale: [], rows: rows.map(([name, total]) => ({ name, total })) } }} />;
+    const row = (name) => document.querySelector(`[data-bill="${name}"]`);
+    const { rerender } = render(bills([['default', 441], ['studia-web', 110], ['ai-agents', 100]]));
+    const [first, web] = [row('default'), row('studia-web')];
+    rerender(bills([['default', 441], ['ai-agents', 120], ['studia-web', 110]]));
+    expect(row('default')).toBe(first);
+    expect(web.isConnected).toBe(false);
+    expect([...document.querySelectorAll('[data-bill]')].map((r) => r.dataset.bill)).toEqual(['default', 'ai-agents', 'studia-web', 'total']);
+  });
+
+  it('DS-1851: a budget\'s line is drawn afresh when its share changes', () => {
+    const budgets = (used) => <Budgets read={{ budgets: [{ slug: SLUG, name: 'desk-skills', budget_usd: 400, used }] }} held={1} />;
+    const line = () => document.querySelector('[data-budget-line]');
+    const { rerender } = render(budgets(9));
+    const was = line();
+    rerender(budgets(10));
+    expect(line().textContent).toBe('desk-skills · per batch $400 · used 10%');
+    expect(was.isConnected).toBe(false);
+  });
+
+  it('DS-1851: on a first load with no snapshot, the cards wait for the usage over them', async () => {
+    const get = vi.fn(async () => json({ error: { code: 'not_found' } }, 404));
+    const { rerender } = render(<Usage snapshot={null} path="/usage" get={get} go={vi.fn()} />);
+    expect(screen.queryByRole('region', { name: 'Tokens by day' })).toBeNull();
+    rerender(<Usage snapshot={{ ...SNAP, subscriptions: null }} path="/usage" get={get} go={vi.fn()} />);
+    expect(await screen.findByRole('region', { name: 'Tokens by day' })).toBeTruthy();
   });
 });
 
