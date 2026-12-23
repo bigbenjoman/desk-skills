@@ -65,6 +65,24 @@ export function modelPrice(body, model) {
   return { input, output };
 }
 
+// A GET /models body as a source's catalogue rows (models-catalogue.mjs): each model's id as listed and its
+// base prices, whole millionths of a dollar per million tokens. A price the list leaves out is null, and one
+// it writes in a form that cannot be read is NaN, which the catalogue sets aside.  -> [row], or null
+const PRICE_FIELDS = { input: 'input', output: 'output', cache_read: 'input_cache_read', cache_write: 'input_cache_write' };
+export function catalogueRows(body) {
+  if (!Array.isArray(body?.data)) return null;
+  const micros = (v) => {
+    if (v == null) return null;
+    const n = perToken(v), m = n == null ? NaN : Math.round(n * 1e12);
+    return m === 0 && n > 0 ? NaN : m;
+  };
+  return body.data.map((m) => {
+    const prices = Object.fromEntries(Object.entries(PRICE_FIELDS).map(([ours, theirs]) => [ours, micros(m?.pricing?.[theirs])]));
+    const row = { path: m?.id, currency: Object.values(prices).some((p) => p !== null) ? 'USD' : null, ...prices };
+    return { ...row, missing: Object.fromEntries(['currency', ...Object.keys(prices)].filter((f) => row[f] === null).map((f) => [f, 'not_published'])) };
+  });
+}
+
 // The most a call can cost, in cents: every UTF-8 byte of the request's input a token (a byte-level
 // tokeniser emits no more tokens than bytes, where a CJK or emoji character can be several), and
 // max_tokens out.

@@ -8,6 +8,8 @@
 // probe on each. Exit 0 with the list; exit 1 when the CLI gave none (a CLI without the request, an
 // error response, a timeout), and the caller keeps its paid probe.
 import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const ID = 'desk-model-list';
 const TIMEOUT_MS = 30000;
@@ -26,32 +28,42 @@ function listedModels(lines) {
   return null;
 }
 
-function main() {
-  const child = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--setting-sources', '', '--strict-mcp-config'], { stdio: ['pipe', 'pipe', 'ignore'] });
-  let buf = '';
-  let done = false;
-  const finish = (models) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    try { child.stdin.end(); } catch {}
-    child.kill('SIGTERM');
-    if (models?.length) process.stdout.write(`${models.join('\n')}\n`);
-    process.exitCode = models?.length ? 0 : 1;
-  };
-  const timer = setTimeout(() => finish(null), TIMEOUT_MS);
-  child.on('error', () => finish(null));
-  child.stdin.on('error', () => {});
-  child.stdout.on('data', (d) => {
-    buf += d;
-    const lines = buf.split('\n');
-    buf = lines.pop();
-    const models = listedModels(lines);
-    if (models) finish(models);
+// The list, asked of the CLI as `env` finds it.  -> Promise<[value]>, or of null when it gave none
+export function listModels(env = process.env) {
+  return new Promise((resolve) => {
+    const child = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--setting-sources', '', '--strict-mcp-config'], { stdio: ['pipe', 'pipe', 'ignore'], env });
+    let buf = '';
+    let done = false;
+    const finish = (models) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { child.stdin.end(); } catch {}
+      child.kill('SIGTERM');
+      resolve(models?.length ? models : null);
+    };
+    const timer = setTimeout(() => finish(null), TIMEOUT_MS);
+    child.on('error', () => finish(null));
+    child.stdin.on('error', () => {});
+    child.stdout.on('data', (d) => {
+      buf += d;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      const models = listedModels(lines);
+      if (models) finish(models);
+    });
+    child.on('close', () => finish(listedModels([buf])));
+    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: ID, request: { subtype: 'initialize' } })}\n`);
   });
-  child.on('close', () => finish(listedModels([buf])));
-  child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: ID, request: { subtype: 'initialize' } })}\n`);
 }
 
-main();
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  listModels().then((models) => {
+    if (models) process.stdout.write(`${models.join('\n')}\n`);
+    process.exitCode = models ? 0 : 1;
+  });
+}
