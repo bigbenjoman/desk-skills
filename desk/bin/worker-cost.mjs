@@ -50,6 +50,19 @@ export const codexPrices = (model) => {
   return k ? CODEX_PRICES[k] : null;
 };
 
+// The list prices above as a costs.mjs tariff holds them, whole millionths of a dollar per million tokens
+// by kind, or null for a model with none. They carry no date and no tax basis: the caller, who knows when
+// they stood and whether tax is on top, adds those.
+//   -> { currency, prices, over: { above, prices } | null } | null
+export function listPrices(model) {
+  const p = MODEL_PRICES[modelFamily(model)] ?? codexPrices(model);
+  if (!p) return null;
+  const kinds = { input: 'input', cache_read: 'read', cache_write_5m: 'write5m', cache_write_1h: 'write1h', output: 'output' };
+  const micros = (at) => Object.fromEntries(Object.entries(kinds).filter(([, k]) => at[k] != null).map(([kind, k]) => [kind, Math.round(at[k] * 1e6)]));
+  const over = p.over ?? p.long;
+  return { currency: 'USD', prices: micros(p), over: over ? { above: over.above, prices: micros(over) } : null };
+}
+
 // pass.mjs writes one of these into the ticket's log before each spawn: the permissions preflight is
 // a claude -p call of its own, outside the worker's session, so its result event is not in the log.
 // A null figure is one the preflight did not report. Its time is `at`, not `timestamp`, which

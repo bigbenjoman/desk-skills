@@ -56,6 +56,14 @@ t('a Codex model that only starts with a listed id is not priced', W.codexPrices
 t('a model the table lacks has no price', W.codexPrices('gpt-4o'), null);
 t('long context doubles input and halves again output', JSON.stringify(W.CODEX_PRICES['gpt-6.1-sol'].long), '{"above":272000,"input":4,"read":0.2,"output":15}');
 
+// ---- the list prices as costs.mjs costBill takes them
+t('GBP a Claude model\'s prices in millionths, each cache lifetime its own', JSON.stringify(W.listPrices('claude-opus-5-5')),
+  '{"currency":"USD","prices":{"input":4000000,"cache_read":200000,"cache_write_5m":5000000,"cache_write_1h":8000000,"output":20000000},"over":null}');
+t('GBP a Codex model\'s, with its long-context ones and no cache-write price', JSON.stringify(W.listPrices('gpt-6.1-sol-high')),
+  '{"currency":"USD","prices":{"input":2000000,"cache_read":100000,"output":10000000},"over":{"above":272000,"prices":{"input":4000000,"cache_read":200000,"output":15000000}}}');
+t('GBP every listed price is a whole number of millionths', [...Object.keys(W.MODEL_PRICES), ...Object.keys(W.CODEX_PRICES)].every((m) => { const p = W.listPrices(m); return [p.prices, p.over?.prices ?? {}].every((x) => Object.values(x).every((v) => Number.isSafeInteger(v) && v > 0)); }), true);
+t('GBP a model with no list price has none, Fable among them', JSON.stringify([W.listPrices('gpt-4o'), W.listPrices('claude-fable-5')]), '[null,null]');
+
 // ---- AC2: this month's use, by repo and by login
 const NOW = Date.UTC(2026, 10, 20, 12);
 const AT = (d) => new Date(Date.UTC(2026, 10, d, 9)).toISOString();

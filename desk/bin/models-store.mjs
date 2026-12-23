@@ -25,10 +25,14 @@
 //   node models-store.mjs migrate --owner <owner> --repo <slug>...   writes and applies the sidecar for those repos'
 //                                                                    ledger lines; the ledger is only read
 //   node models-store.mjs reverse --owner <owner>                    takes the sidecar out of force, keeping its file
+//   node models-store.mjs cost <costs.json>                          what { usage, fees, tariffs, fx } costs in GBP, as measured and at 0%,
+//                                                                    50% and 95% cache reads (costs.mjs cacheScenarios), as JSON; a tariff with
+//                                                                    no `prices` takes desk's list prices for its route; exit 1 with any unknown
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cacheScenarios } from './costs.mjs';
 import * as E from './desk-env.mjs';
 import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 import { legacyIdentity } from './launched-model.mjs';
@@ -42,6 +46,7 @@ import {
 import { same } from './queue-store.mjs';
 import { modelsDir } from './usage-files.mjs';
 import { usageLogPath } from './usage-ledger.mjs';
+import { listPrices } from './worker-cost.mjs';
 
 // ---- the schema --------------------------------------------------------------------------------------
 const MISSING = ['not_published', 'not_observed', 'not_applicable', 'not_licensed', 'unreadable', 'unresolved'];
@@ -407,10 +412,19 @@ export function reverseLegacy(owner, { usage, history = usageLogPath(), now = Da
 const problemLine = (p) => `${p.code}${p.table ? ` ${p.table}` : ''}${p.id ? ` ${p.id}` : ''}: ${p.detail}`;
 const USAGE = `usage: models-store.mjs check|publish <snapshot.json> --owner <owner>
        models-store.mjs show|reverse --owner <owner>
-       models-store.mjs migrate --owner <owner> --repo <slug> [--repo <slug>...]`;
+       models-store.mjs migrate --owner <owner> --repo <slug> [--repo <slug>...]
+       models-store.mjs cost <costs.json>`;
+
+function cost(file) {
+  const { tariffs = [], ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+  const runs = cacheScenarios({ ...rest, tariffs: tariffs.map((t) => (t.prices ? t : { ...t, ...listPrices(t.route) })) });
+  console.log(JSON.stringify(runs, null, 2));
+  return Object.values(runs).some((r) => r.unknown.length) ? 1 : 0;
+}
 
 function main(argv) {
   const [cmd, ...rest] = argv;
+  if (cmd === 'cost' && rest.length === 1) return cost(rest[0]);
   const words = [], repos = [];
   let owner = null;
   for (let i = 0; i < rest.length; i++) {

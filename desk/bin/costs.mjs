@@ -10,6 +10,9 @@
 // Vercel parsers take what the AWS config and the Vercel API return, propose() matches it to names
 // and merges a saved file, and renderCosts()/parseCosts() are the file. Only `costs write` writes,
 // and /desk-setup costs runs it only after the user confirms the proposal.
+//
+// Beside the file, costBill() and cacheScenarios() work out what tokens cost at dated API tariffs, in
+// GBP. They read and write nothing: the caller gives the tariffs and exchange rates.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
@@ -438,6 +441,166 @@ export function billingUrl(supplier, { team } = {}) {
   if (supplier === 'aws') return 'https://console.aws.amazon.com/costmanagement/home#/cost-explorer';
   if (supplier === 'neon') return 'https://console.neon.tech/';
   return null;
+}
+
+// ---- comparable API costs in GBP -------------------------------------------------------------
+// What given tokens and fees cost at dated tariffs, in the tariff's own currency and in GBP. Every
+// amount is an exact decimal string, never rounded, and one that cannot be known is null with its reason
+// in `missing`, never 0. Prices are whole millionths of the currency, per million tokens
+// (`micro_per_mtok`, as models-store.mjs keeps them); FX and tax rates are decimal strings.
+//   tariff  { route, currency, tax: 'exclusive' | 'inclusive' | null, tax_rate, from, to, source,
+//             prices: { <kind>: micros }, over?: { above, prices } }
+//   fx      { currency, gbp: '<GBP per 1 of it>', from, to, source }
+// Each is in force from `from` up to, not at, `to` (null while it still stands). `over` prices a request
+// whose prompt is past `above` tokens.
+const PROMPT_KINDS = ['input', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'cache_write'];
+// `cache_write` is writes whose cache lifetime was not reported.
+const CHARGED_KINDS = [...PROMPT_KINDS, 'reasoning', 'output'];
+const ALWAYS_COUNTED = ['input', 'cache_read', 'output'];
+export const CACHE_SHARES = Object.freeze([0, 50, 95]);
+
+const whole = (v) => Number.isSafeInteger(v) && v >= 0;
+const isTime = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
+const DECIMAL = /^\d+(?:\.\d+)?$/;
+const isDecimal = (v) => typeof v === 'string' && DECIMAL.test(v);
+// An exact decimal: n / 10^d.
+const decimal = (s) => { const [w, f = ''] = s.split('.'); return { n: BigInt(w + f), d: f.length }; };
+const ZERO = decimal('0'), ONE = decimal('1');
+const times = (a, b) => ({ n: a.n * b.n, d: a.d + b.d });
+const plus = (a, b) => { const d = Math.max(a.d, b.d); return { n: a.n * 10n ** BigInt(d - a.d) + b.n * 10n ** BigInt(d - b.d), d }; };
+function decimalText({ n, d }) {
+  const s = String(n).padStart(d + 1, '0');
+  return d ? `${s.slice(0, -d)}.${s.slice(-d)}`.replace(/\.?0+$/, '') : s; // cut-ok: at the decimal point
+}
+
+const PRICED_KINDS = new Set(CHARGED_KINDS);
+const pricesOk = (p) => !!p && Object.entries(p).every(([k, v]) => PRICED_KINDS.has(k) && whole(v));
+const termsOk = (t) => /^[A-Z]{3}$/.test(t.currency ?? '') && ['exclusive', 'inclusive', null].includes(t.tax) && (t.tax_rate == null || isDecimal(t.tax_rate));
+const intervalOk = (r) => isTime(r.from) && (r.to === null || (isTime(r.to) && Date.parse(r.to) > Date.parse(r.from)));
+function checked(what, list, ok) {
+  for (const r of list) if (!ok(r)) throw new Error(`costs: not a sound ${what}: ${JSON.stringify(r)}`);
+}
+const tariffOk = (t) => !!t.route && termsOk(t) && intervalOk(t) && pricesOk(t.prices) && (t.over == null || (whole(t.over.above) && pricesOk(t.over.prices)));
+const fxOk = (r) => /^[A-Z]{3}$/.test(r.currency ?? '') && isDecimal(r.gbp) && decimal(r.gbp).n > 0n && intervalOk(r);
+
+// The one record of `list` in force for all of `at` to `until`, or why there is none: a span two records
+// share is not split between them.  -> { record } | { why }
+function inForce(list, { at, until }, what) {
+  if (!isTime(at) || (until != null && !isTime(until))) return { why: 'time_unknown' };
+  const start = Date.parse(at), end = until == null ? start : Date.parse(until);
+  const ends = (r) => (r.to === null ? Infinity : Date.parse(r.to));
+  const hit = list.filter((r) => Date.parse(r.from) <= end && ends(r) > start);
+  if (hit.some((a, i) => hit.slice(i + 1).some((b) => Date.parse(a.from) < ends(b) && Date.parse(b.from) < ends(a)))) return { why: `${what}_overlap` };
+  if (hit.length > 1) return { why: `${what}_changed` };
+  const [r] = hit;
+  return r && end >= start && Date.parse(r.from) <= start && ends(r) > end ? { record: r } : { why: `no_${what}` };
+}
+const fxFor = (currency, fx, when, kept) => (currency === 'GBP' ? { rate: ONE, record: null }
+  : (({ record, why }) => ({ rate: record && decimal(record.gbp), record: record ?? null, why }))(kept ? { record: kept } : inForce(fx.filter((r) => r.currency === currency), when, 'fx')));
+
+// One charge from its amount in the source currency (null with `why`), on `terms`' tax basis.
+function charge(kind, tokens, price, amount, why, terms, fx) {
+  const free = amount?.n === 0n;
+  const gbp = free ? ZERO : amount && fx.rate ? times(amount, fx.rate) : null;
+  const tax = free || terms?.tax === 'inclusive' ? ONE : terms?.tax === 'exclusive' && terms.tax_rate != null ? plus(ONE, decimal(terms.tax_rate)) : null;
+  const withTax = gbp && tax ? times(gbp, tax) : null;
+  const missing = { ...(amount ? {} : { amount: why }), ...(gbp ? {} : { gbp: why ?? fx.why }), ...(withTax ? {} : { gbp_with_tax: why ?? (gbp ? 'tax_unknown' : fx.why) }) };
+  const said = (v) => v && decimalText(v);
+  return { kind, tokens, price, amount: said(amount), gbp: said(gbp), gbp_with_tax: said(withTax), missing };
+}
+
+// The tokens charged for by kind, each { n } or { why }. Reasoning the output already counts comes out of
+// it, so it is billed once; where nothing says whether it does, neither is known.
+function chargedTokens(t, prices) {
+  const out = {};
+  for (const k of CHARGED_KINDS) if (t[k] !== undefined || ALWAYS_COUNTED.includes(k)) out[k] = whole(t[k]) ? { n: t[k] } : { why: 'tokens_unknown' };
+  const both = (why) => { out.reasoning = { why }; out.output = { why }; };
+  if (!out.reasoning) { if (prices?.reasoning != null && out.output.n !== 0) out.output = { why: 'reasoning_unknown' }; return out; }
+  if (out.reasoning.n === 0 || t.reasoning_in_output === false) return out;
+  if (t.reasoning_in_output !== true) both('reasoning_basis_unknown');
+  else if (out.reasoning.why || out.output.why) both('tokens_unknown');
+  else if (out.reasoning.n > out.output.n) both('reasoning_over_output');
+  else out.output = { n: out.output.n - out.reasoning.n };
+  return out;
+}
+// The tokens of a prompt, or null where any of its kinds is unknown.
+function promptOf(t) {
+  const kinds = PROMPT_KINDS.filter((k) => t[k] !== undefined || ALWAYS_COUNTED.includes(k));
+  return kinds.every((k) => whole(t[k])) ? kinds.reduce((n, k) => n + t[k], 0) : null;
+}
+// The prices usage `u` runs at under tariff `t`. Several requests' summed prompt past the threshold does
+// not say which of them were past it.
+function pricesFor(t, u) {
+  if (!t.over) return { prices: t.prices };
+  const prompt = promptOf(u.tokens);
+  if (prompt != null && prompt <= t.over.above) return { prices: t.prices };
+  return prompt != null && u.requests === 1 ? { prices: t.over.prices } : { why: 'tier_unknown' };
+}
+
+function usageLine(u, tariffs, fx) {
+  const got = u.basis?.tariff ? { record: u.basis.tariff } : inForce(tariffs.filter((t) => t.route === u.route), u, 'tariff');
+  const t = got.record ?? null;
+  const rate = t ? fxFor(t.currency, fx, u, u.basis?.tariff && u.basis.fx) : { why: got.why, record: null };
+  const at = t ? pricesFor(t, u) : { why: got.why };
+  const charges = Object.entries(chargedTokens(u.tokens, at.prices)).map(([k, { n, why }]) => {
+    const price = at.prices?.[k] ?? (k === 'reasoning' ? at.prices?.output : null) ?? null;
+    const no = why ?? (n === 0 ? null : at.why ?? (price == null ? 'no_price' : null));
+    const amount = no ? null : n === 0 ? ZERO : { n: BigInt(n) * BigInt(price), d: 12 };
+    return charge(k, n ?? null, price, amount, no, t, rate);
+  });
+  return { ...u, basis: { tariff: t, fx: rate.record }, charges };
+}
+function feeLine(f, fx) {
+  const rate = fxFor(f.currency, fx, f, f.basis?.fx);
+  const amount = whole(f.amount) ? { n: BigInt(f.amount), d: 6 } : null;
+  return { ...f, basis: { fx: rate.record }, charges: [charge('fixed_fee', null, null, amount, amount ? null : 'amount_unknown', f, rate)] };
+}
+
+// Charges added up in GBP: `known` is what could be costed, and `total` is null where any part could not.
+function summed(rows) {
+  const of = (field) => {
+    const known = decimalText(rows.reduce((s, { c }) => (c[field] == null ? s : plus(s, decimal(c[field]))), ZERO));
+    return { known, total: rows.some(({ c }) => c[field] == null) ? null : known };
+  };
+  // Amounts before tax and amounts with it do not add up to either.
+  const bases = new Set(rows.filter(({ c }) => c.amount != null && c.amount !== '0').map(({ tax }) => tax));
+  return { gbp: bases.size > 1 ? { known: null, total: null } : of('gbp'), gbp_with_tax: of('gbp_with_tax') };
+}
+
+// What `usage` and `fees` cost.
+//   usage  [{ route, at, until?, requests?, tokens: { input, cache_read, cache_write_5m?, cache_write_1h?,
+//            cache_write?, output, reasoning?, reasoning_in_output? } }]   `input` is the uncached input;
+//            `until` is given where the tokens were spent over a span; `requests` 1 where it is one request
+//   fees   [{ name, at, amount: micros, currency, tax, tax_rate }]   each charged whole, at `at`
+// Each line comes back with its charges and its `basis`, the tariff and rate it was costed at. A line
+// given with a basis keeps it, so a saved bill's lines cost the same whatever the tables say since.
+//   -> { v, lines, fees, by_kind: { <kind>: { gbp, gbp_with_tax } }, total: { gbp, gbp_with_tax }, unknown: [reason] },
+//      each sum { known, total }, `gbp` on the tariffs' own tax basis and null where they differ
+export function costBill({ usage = [], fees = [], tariffs = [], fx = [] }) {
+  checked('tariff', [...tariffs, ...usage.map((u) => u.basis?.tariff).filter(Boolean)], tariffOk);
+  checked('exchange rate', [...fx, ...[...usage, ...fees].map((u) => u.basis?.fx).filter(Boolean)], fxOk);
+  checked('fee', fees, (f) => !!f.name && termsOk(f));
+  const lines = usage.map((u) => usageLine(u, tariffs, fx));
+  const paid = fees.map((f) => feeLine(f, fx));
+  const rows = [...lines.flatMap((l) => l.charges.map((c) => ({ c, tax: l.basis.tariff?.tax ?? null }))), ...paid.flatMap((f) => f.charges.map((c) => ({ c, tax: f.tax })))];
+  const kinds = [...CHARGED_KINDS, 'fixed_fee'].filter((k) => rows.some(({ c }) => c.kind === k));
+  const total = summed(rows);
+  return { v: 1, lines, fees: paid, by_kind: Object.fromEntries(kinds.map((k) => [k, summed(rows.filter(({ c }) => c.kind === k))])), total,
+    unknown: [...new Set([...rows.flatMap(({ c }) => Object.values(c.missing)), ...(total.gbp.known == null ? ['mixed_tax_basis'] : [])])].sort() };
+}
+
+// Tokens `t` as if `share` percent of the same prompt had been read from the cache and the rest were
+// uncached input, with no cache writes: a cached token count that is not whole is rounded down.
+export function atCacheShare(t, share) {
+  const prompt = promptOf(t);
+  const read = prompt == null ? null : Number(BigInt(prompt) * BigInt(share) / 100n);
+  const { output, reasoning, reasoning_in_output } = t;
+  return { input: prompt == null ? null : prompt - read, cache_read: read, output, ...(reasoning === undefined ? {} : { reasoning, reasoning_in_output }) };
+}
+// costBill for the usage as measured and at each of CACHE_SHARES.  -> { measured, cache_0, cache_50, cache_95 }
+export function cacheScenarios({ usage = [], ...rest }) {
+  const at = (share) => costBill({ ...rest, usage: usage.map((u) => ({ ...u, tokens: atCacheShare(u.tokens, share) })) });
+  return { measured: costBill({ ...rest, usage }), ...Object.fromEntries(CACHE_SHARES.map((s) => [`cache_${s}`, at(s)])) };
 }
 
 // ---- what the conversation is shown ----------------------------------------------------------
