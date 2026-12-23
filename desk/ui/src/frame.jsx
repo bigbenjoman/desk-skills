@@ -177,7 +177,8 @@ function Banner({ b, more = null }) {
       {b.sub
         ? <span className="flex min-w-0 flex-col"><span className="truncate">{b.body}</span><span className="truncate text-[12.5px] text-muted-fg">{b.sub}</span></span>
         : <span className="min-w-0 truncate">{b.body}</span>}
-      <span className="ml-auto flex items-center gap-1.5">
+      {/* Never squeezed, so a longer body is cut and the buttons stay where they are. */}
+      <span className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
         {actions.map((a, i) => (
           <button key={a.label} type="button" onClick={a.run}
             className={`inline-flex h-7 items-center rounded-md px-2.5 text-[12.5px] font-medium ${i === 0 ? 'border border-border bg-background' : 'text-muted-fg hover:bg-muted'}`}>{a.label}</button>
@@ -223,9 +224,10 @@ function Pill({ needs, count, broken, onClick }) {
   const { n, current } = count;
   const tip = n == null ? 'Needs-you count pending'
     : `${n ? `${n} need${n === 1 ? 's' : ''} you${needs?.oldest_at ? ` · oldest ${waited(needs.oldest_at)}` : ''}` : 'Nothing needs you'}${current ? '' : ' · being read again'}`;
-  const cls = `inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
+  const cls = `relative inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-xs font-semibold tabular-nums ${broken ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd'
     : n ? 'bg-needs-bg text-needs ring-1 ring-inset ring-needs-bd' : 'font-medium text-muted-fg'}`;
-  const body = <><span aria-hidden="true">◆</span><span data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="">◌</span>}</>;
+  // The ◌ hangs beside the pill, so its coming and going leaves the pill where it is.
+  const body = <><span aria-hidden="true">◆</span><span key={n} data-count="needs"><Field value={n} pending={n == null} width="3ch" /></span>{!current && <span aria-hidden="true" data-not-current="" className="absolute right-full mr-px">◌</span>}</>;
   return onClick
     ? <button type="button" onClick={onClick} title={tip} aria-label={tip} style={noDrag} className={cls}>{body}</button>
     : <span title={tip} aria-label={tip} className={cls}>{body}</span>;
@@ -268,7 +270,7 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
       {search ? <Search compact={compact} open={search} /> : <div />}
       <div className="flex min-w-0 items-center justify-end gap-2.5">
         {asOf != null && <span title="Desk is showing what it last read. It replaces this as the server answers." className="shrink-0"><AsOf at={asOf} /></span>}
-        {compact && m && <span title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" />{m.running}</span>}
+        {compact && m && <span key={m.running} data-count="running" title={machineLine(m)} className="inline-flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-fg tabular-nums"><span className="size-[7px] rounded-full bg-run" /><span className="min-w-[2ch] text-right">{m.running}</span></span>}
         <Pill needs={snapshot?.needs_you} count={inboxCount(snapshot)} broken={broken} onClick={routes.inbox ? () => go('/inbox') : null} />
       </div>
     </header>
@@ -278,14 +280,33 @@ function TitleBar({ title, snapshot, compact, routes, go, search, asOf }) {
 const ITEM = 'relative flex w-full items-center gap-[9px] rounded-md text-left whitespace-nowrap';
 const ON = 'bg-sidebar-accent font-medium before:absolute before:top-[7px] before:bottom-[7px] before:-left-2 before:w-0.5 before:rounded-sm before:bg-foreground';
 
+// Every count here is keyed by what it says: a right-aligned figure that changes its digits is drawn afresh,
+// where the same element would move and score as a layout shift.
 function Counts({ running, needs }) {
   return (
-    <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
+    <span key={`${needs} ${running}`} className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
       {needs > 0 && <span className="text-needs">◆ {needs}</span>}
       {running > 0 && <span className="text-run">● {running}</span>}
     </span>
   );
 }
+
+// `rows` in the order the window already shows them (`was`, the ids drawn last), new ones after them. The
+// server lists repos, and each repo's batches, by newest pass, then by what needs you, so a changed count
+// would otherwise move the rows; each window starts from the server's own order.
+function keptOrder(rows, was) {
+  const at = new Map(was.map((id, i) => [id, i]));
+  const place = (r) => at.get(r.id) ?? was.length;
+  return [...rows].sort((a, b) => place(a) - place(b));
+}
+function useKeptOrder(rows) {
+  const was = useRef([]);
+  const out = keptOrder(rows, was.current);
+  useEffect(() => { was.current = out.map((r) => r.id); });
+  return out;
+}
+// The same for a list drawn once per repo: `children` draws the rows it is given.
+const KeptOrder = ({ rows, children }) => children(useKeptOrder(rows));
 
 // The repos folded in the sidebar, kept across relaunches as their ids: a repo not listed is open.
 const FOLDED_KEY = 'desk.sidebar-folded';
@@ -382,13 +403,13 @@ function UsageFigure({ u, rail = false }) {
   const tip = `Fullest usage window: ${u.pct}%`;
   if (rail) {
     return (
-      <span data-badge="usage" title={tip}
+      <span key={u.pct} data-badge="usage" title={tip}
         className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${u.hot ? 'bg-needs-solid text-[#1c1917]' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
         {u.pct}
       </span>
     );
   }
-  return <span className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
+  return <span key={u.pct} className={`ml-auto text-xs font-medium tabular-nums ${u.hot ? 'text-needs' : 'text-muted-fg'}`} data-badge="usage" data-hot={u.hot ? '' : undefined} title={tip}>{u.pct}%</span>;
 }
 
 // While the server is down (`reach` set) the sidebar and rail show what was kept, at full contrast (the
@@ -406,8 +427,8 @@ function Brand({ compact = false }) {
   );
 }
 
-function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
-  const repos = (snapshot?.repos ?? []).filter((r) => !r.error);
+function Sidebar({ snapshot, sized, path, routes, go, reach, folds, nav: { screens, settings, badge, usage } }) {
+  const repos = useKeptOrder((snapshot?.repos ?? []).filter((r) => !r.error));
   // A repo set up with no batch yet: home lists it by name in no_batch, with nothing to count.
   const idle = (snapshot?.no_batch ?? []).filter((name) => !repos.some((r) => r.name === name));
   const shipped = screens.filter((s) => s.id !== 'repos');
@@ -420,7 +441,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         {s.icon && <span className="text-muted-fg"><Icon name={s.icon} /></span>}
         {s.label}
         {badge[s.id] > 0 && (
-          <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
+          <span key={badge[s.id]} className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
             {s.id === 'inbox' && broken && <span className="font-semibold text-fail" title="Production is broken">!</span>}
             <span className={BADGE_TONE[s.id] ?? 'text-muted-fg'} data-badge={s.id}>{BADGE_TEXT[s.id]?.(badge[s.id]) ?? badge[s.id]}</span>
           </span>
@@ -432,7 +453,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
   const openRepo = (id) => (routes.repos && !inert(reach, `/repos/${id}`) ? () => go(`/repos/${id}`) : null);
   return (
     <nav aria-label="Desk" data-kept={reach ? '' : undefined}
-      className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
+      className="flex w-58 shrink-0 flex-col gap-px overflow-y-auto *:shrink-0 border-r border-border bg-sidebar px-2 pt-2.5 pb-2 text-sm">
       <Brand />
       <ul className="flex flex-col gap-px">{shipped.filter((s) => s.id === 'inbox').map(item)}</ul>
       {routes.repos ? (
@@ -442,7 +463,7 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         </button>
       ) : <div className="px-2 pt-3 pb-1 text-xs font-medium text-muted-fg" id="repos-label">Repos</div>}
       <ul aria-labelledby="repos-label" className="flex flex-col gap-px" data-repos="">
-        {repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
+        {sized && repos.length + idle.length === 0 && <li className="h-7 pl-4 text-[13px] leading-7 text-muted-fg">No repos set up yet</li>}
         {repos.map((r) => {
           const batches = r.batches ?? [];
           const shut = batches.length > 0 && folds.folded.has(r.id);
@@ -453,9 +474,9 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
             <RepoRow key={r.id} name={r.name} title={fullName(r.slug)} running={r.running} needs={r.needs_you} open={openRepo(r.id)} on={on} fold={fold}>
               {fold && (
                 <ul id={fold.controls} hidden={shut} className={shut ? undefined : 'relative flex flex-col gap-px before:absolute before:top-0.5 before:bottom-0.5 before:left-3 before:w-px before:bg-border'}>
-                  {batches.map((b) => (
+                  <KeptOrder rows={batches}>{(shown) => shown.map((b) => (
                     <RepoRow key={b.id} under={r.id} name={underName(b.name, r.name)} title={b.name} running={b.running} needs={b.needs_you} open={openRepo(b.id)} on={atBatch(path, r, b)} />
-                  ))}
+                  ))}</KeptOrder>
                 </ul>
               )}
             </RepoRow>
@@ -463,8 +484,9 @@ function Sidebar({ snapshot, path, routes, go, reach, folds, nav: { screens, set
         })}
         {idle.map((name) => <RepoRow key={`idle ${name}`} name={name} title={`${name} · no batch yet`} running={0} needs={0} open={null} on={false} />)}
       </ul>
-      <ul className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>
-      {settings && <ul className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
+      {/* Rows drawn with no snapshot to go by are drawn afresh once one comes, never pushed down by its repos. */}
+      {sized && <ul key={snapshot ? 'under' : 'early'} className="mt-2 flex flex-col gap-px">{shipped.filter((s) => s.id !== 'inbox').map(item)}</ul>}
+      {sized && settings && <ul key={snapshot ? 'last' : 'early-last'} className="mt-auto border-t border-border pt-2">{item(settings)}</ul>}
     </nav>
   );
 }
@@ -477,7 +499,7 @@ function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
         className={`relative flex h-9 w-10 items-center justify-center rounded-md hover:bg-sidebar-accent disabled:opacity-50 disabled:hover:bg-transparent ${path.startsWith(s.path) ? `${ON} before:-left-1.5` : ''}`}>
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
-          <span data-badge={s.id}
+          <span key={badge[s.id]} data-badge={s.id}
             className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : s.id === 'health' ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
             {countText(badge[s.id])}
           </span>
@@ -511,9 +533,10 @@ function StatusBar({ snapshot, live }) {
 // the app's own banners, and `search` opens the command palette (none: the title bar has no search).
 // While the server is down, `reach(path)` says whether the window loaded the page at `path` before it stopped
 // (null while it answers), and `server` is the server-down banner a page shows then. `asOf` is when the
-// oldest saved copy on screen was read, once past its freshness window (null for none). HistoryScreen
-// owns each visit's scroll position.
-export function Frame({ snapshot, live, path, jumped = null, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
+// oldest saved copy on screen was read, once past its freshness window (null for none). `sized` is whether
+// how many repos there are is settled, so the sidebar's rows under them can be drawn; while the server is
+// down they are drawn whatever it says. HistoryScreen owns each visit's scroll position.
+export function Frame({ snapshot, sized = snapshot != null, live, path, jumped = null, go, routes, title, banners = [], search = null, reach = null, server = null, asOf = null, children }) {
   const width = useWidth();
   const online = useOnline();
   const [hidden, setHidden] = useState(false);
@@ -539,7 +562,7 @@ export function Frame({ snapshot, live, path, jumped = null, go, routes, title, 
     <div className="flex h-full flex-col bg-background text-foreground">
       <TitleBar title={title} snapshot={snapshot} compact={compact} routes={routes} go={go} search={search} asOf={asOf} />
       <div className="flex min-h-0 flex-1">
-        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} folds={folds} />)}
+        {!hidden && (compact ? <Rail {...side} /> : <Sidebar {...side} sized={sized || reach != null} folds={folds} />)}
         <div className="relative flex min-w-0 flex-1 flex-col">
           <Banners list={bannersFor({ snapshot, online, routes, go, now, dismissed, dismiss, system: banners, server })} />
           <div className="min-h-0 flex-1 overflow-auto">{children}</div>
