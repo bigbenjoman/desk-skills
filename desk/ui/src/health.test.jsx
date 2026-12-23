@@ -20,6 +20,59 @@ const line = (id) => document.querySelector(`[data-row="${id}"]`);
 afterEach(cleanup);
 
 describe('Health', () => {
+  it('the summary line keeps its place in the header, before the read stamp and held while unread', async () => {
+    open({ at: at(10, 7), rows: [...PASSING, DESK_OK] });
+    const head = screen.getByRole('heading', { level: 1 }).parentElement;
+    expect(sub()).toBe('');
+    const held = head.children[1];
+    await screen.findByText('All 8 checks pass · checked 10:07');
+    expect(document.querySelector('[data-sub]')).toBe(held);
+    expect(held.title).toBe('All 8 checks pass · checked 10:07');
+    expect(held.nextElementSibling.className).toMatch(/^desk-resource-stamp /);
+  });
+
+  // Each answer in turn, a new one read for every page(rev); `gh` is a passing row under what changes.
+  const inTurn = (answers) => {
+    const get = vi.fn(async () => json({ at: at(10, 7), rows: answers.shift() }));
+    return (rev) => <Health snapshot={{ at: at(10, 8), health: { rev } }} get={get} />;
+  };
+
+  it("DS-1851 when desk's own row says something else, the rows under it are drawn afresh with it, never moved", async () => {
+    const gh = ok('gh', 'desk-skills');
+    const stale = { ...DESK_OK, state: 'stale', text: "desk-skills' supervisor runs old desk code.", run: './install.sh' };
+    const moving = { ...DESK_OK, state: 'moving', text: "desk-skills' merge driver runs old desk code.", since: at(9, 58) };
+    const page = inTurn([[gh, stale], [gh, moving], [gh, { ...moving, since: null }], [gh, DESK_OK]]);
+    const { rerender } = render(page('a'));
+    await screen.findByText(/supervisor runs old/);
+    let was = line('gh');
+    for (const [rev, said] of [['b', 'since 09:58'], ['c', 'checked 10:05'], ['d', /^Desk c47f43ab/]]) {
+      rerender(page(rev));
+      await screen.findByText(said);
+      expect([rev, was.isConnected]).toEqual([rev, false]);
+      was = line('gh');
+    }
+    expect([...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row)).toEqual(['gh', 'desk']);
+  });
+
+  it('DS-1851 a check still failing for another reason, or with another fix, draws the rows under it afresh; a digit moving on does not', async () => {
+    const browser = { id: 'browser', name: 'browser', state: 'failed', why: 'No Chrome', runs: 3, since: at(9, 58), holds: 'holds every spawn', fix: null, run: 'npx playwright install' };
+    const rows = (more, gb = 212) => [{ ...browser, ...more }, ok('disk', `${gb} GB free (floor 20 GB)`), DESK_OK];
+    const page = inTurn([rows({}), rows({ runs: 4 }, 211), rows({ runs: 4, why: "Playwright can't start Chrome, which every spawn needs" }, 211), rows({ runs: 4, fix: 'Install it again' }, 211)]);
+    const { rerender } = render(page('a'));
+    await screen.findByText(/212 GB/);
+    let was = line('disk');
+    rerender(page('b'));
+    await screen.findByText(/failing 4 passes/);
+    expect(line('disk').textContent).toContain('211 GB');
+    expect(line('disk')).toBe(was);
+    for (const [rev, said] of [['c', /which every spawn needs/], ['d', 'Install it again']]) {
+      rerender(page(rev));
+      await screen.findByText(said);
+      expect([rev, was.isConnected]).toEqual([rev, false]);
+      was = line('disk');
+    }
+  });
+
   it('AC1 a failing check is the first row: why, how many passes, what it holds, and its fix to copy', async () => {
     const browser = { id: 'browser', name: 'browser', state: 'failed', why: "Playwright can't start Chrome", runs: 3, since: at(9, 58),
       holds: 'holds every spawn in desk-skills', fix: null, run: 'npx playwright install chromium', repos: ['desk-skills'] };
