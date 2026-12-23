@@ -6724,6 +6724,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // builder, as trustItems builds it for each login untrustedByLogin names.
   const kr = loadRepos(Date.now(), 'kinds1521').find((b) => b.q);
   if (kr) { const ti = NY.trustItem(kr, { name: 'work' }, [{ slug: 'acme__kinds1521', fix: 'claude --trust' }]); SEEN.push({ r: ti.r, t: ti.t, ...ti.item }); }
+  if (kr) { const oi = NY.loginOwnerItem(kr, [{ n: 2, name: 'work', tool: 'claude', account: 'work@example.test' }]); SEEN.push({ r: oi.r, t: oi.t, ...oi.item }); }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.
@@ -6753,6 +6754,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'others-prs': 'reviewing or merging other people\'s PRs',
     'macos-wait': 'the macOS lane passing a newer commit',
     'login-trust': 'answering a login\'s first-run prompt in its checkout',
+    'login-owner': 'saying whose each Claude account is, which only the person knows',
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
@@ -6801,13 +6803,13 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
   };
   // login-trust is built from its builder above, in either part.
-  BUILT[PART].push('login-trust');
+  BUILT[PART].push('login-trust', 'login-owner');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
   // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over.
-  const code = readFileSync(new URL('../desk/bin/needs-you.mjs', import.meta.url), 'utf8');
+  const code = ['needs-you.mjs', 'needs-you-logins.mjs'].map((f) => readFileSync(new URL(`../desk/bin/${f}`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

@@ -32,7 +32,7 @@ import { homedir } from 'node:os';
 import { heldFile } from './build-memo.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
+import { OWNERS, columns, isRealDay, localDay, splitRow, unquote } from './machine.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 
 export const TOOLS = Object.freeze(['claude', 'codex']);
@@ -235,7 +235,8 @@ export function feeUsd(v) {
 // { email }, or null); pinsMigrated: the file has a Repos table, so it alone holds the repos' pins;
 // reviewer: the Reviews table's subscription ({ kind, name }), the reviews default in place of the Codex
 // default, or null; coder: the Coding table's Codex subscription ({ kind, name }), the coding default in
-// place of the Claude default and any OpenCode Go row, or null.
+// place of the Claude default and any OpenCode Go row, or null; owners: the Owners table's rows
+// ({ account, owner }), each Claude account's owner as the person set it.
 // Every row carries `seq`, its place among the subscriptions: the Logins table's order, then the logins
 // desk adds for a tool the file lists none of.
 export function parseSubscriptions(text, { exists = true } = {}) {
@@ -246,6 +247,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   const go = [];
   const goInfo = [];
   let repos = null;
+  const owners = [];
   let reviewer = null;
   let coder = null;
   let seq = 0;
@@ -286,6 +288,14 @@ export function parseSubscriptions(text, { exists = true } = {}) {
       else if (pins.some((p) => p === undefined)) errors.push(`${at}: ${slug}: a pin is <kind> <name> (${KINDS.join(', ')}), a Claude account's email, or -`);
       else if (repos.some((r) => r.slug === slug)) errors.push(`${at}: ${slug} repeats a repo`);
       else repos.push({ slug, coding: pins[0], reviews: pins[1] });
+      return;
+    }
+    if (header.join('|') === OWNERS_HEADER) {
+      const [account, owner] = c.map((x) => x.toLowerCase());
+      if (c.length !== 2 || !EMAIL.test(account ?? '')) errors.push(`${at}: an Owners row wants a Claude account's email and its owner`);
+      else if (!OWNERS.includes(owner)) errors.push(`${at}: ${account}: owner "${c[1]}" is not ${OWNERS.join(' or ')}`);
+      else if (owners.some((o) => o.account === account)) errors.push(`${at}: ${account} repeats an account`);
+      else owners.push({ account, owner });
       return;
     }
     if (header.join('|') === REVIEWER_HEADER) {
@@ -359,7 +369,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   }
   const listed = (r) => logins.some((l) => l.tool === r.tool && l.dir === r.dir) || go.some((o) => o.tool === r.tool && o.dir === r.dir);
   return { exists, accounts, logins: sortLogins(logins), removed: removed.filter((r) => !listed(r)), errors,
-    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, coder, nextSeq: seq };
+    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, coder, owners, nextSeq: seq };
 }
 const sortLogins = (ls) => [...ls].sort((a, b) => KINDS.indexOf(a.tool) - KINDS.indexOf(b.tool));
 // Subscriptions in their numbered order: by `seq`, one without (added since the file was read) last.
@@ -368,6 +378,7 @@ const GO_HEADER = 'name|account|plan|model';
 const REPOS_HEADER = 'repo|coding|reviews';
 const REVIEWER_HEADER = 'reviews default';
 const CODER_HEADER = 'coding default';
+const OWNERS_HEADER = 'account|owner';
 // A Repos cell: null for `-`, { email } for a Claude account, { kind, name }, else undefined.
 function parsePin(v) {
   const s = String(v ?? '').trim();
@@ -427,8 +438,8 @@ export const toolDefault = (subs, tool) => defaultOf(migrateLogins(subs.logins),
 
 const cell = (v) => `\`${String(v).replace(/\|/g, '\\|')}\``;
 // What a write keeps of the file besides its logins and Removed table.
-export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null, coder: subs.coder ?? null });
-export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null } = {}) {
+export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null, coder: subs.coder ?? null, owners: subs.owners ?? [] });
+export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null, owners = [] } = {}) {
   const pinned = logins.some((l) => l.account);
   const rows = bySeq([...logins, ...go]);
   const word = (l) => (l.stored === 'fallback' ? 'unused' : l.stored ?? l.rule);
@@ -493,6 +504,18 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       '| Coding default |',
       '|---|',
       `| ${cell(pinWord(coder))} |`,
+      '',
+    ] : []),
+    ...(owners.length ? [
+      '## Owners',
+      '',
+      `Whose each Claude account is, ${OWNERS.join(' or ')} (\`desk-env subscription owner <n> <owner>\`): every folder signed`,
+      'in to an account has its owner. The machine profile\'s login-owners row says which owners this',
+      'computer\'s repos may draw on, and until when; desk shows it and picks no login by it.',
+      '',
+      '| Account | Owner |',
+      '|---|---|',
+      ...[...owners].sort((a, b) => a.account.localeCompare(b.account)).map((o) => `| ${cell(o.account)} | ${cell(o.owner)} |`),
       '',
     ] : []),
     ...(logins.some((l) => l.fee) ? [
@@ -1254,7 +1277,7 @@ export function subscriptionRoles(subs, slugs = []) {
   const rows = all.map((s) => {
     const on = (role) => repos.filter((r) => r[role].sub?.n === s.n).map((r) => r.slug);
     const role = (k) => (defs[k]?.tool === s.tool && defs[k]?.dir === s.dir ? 'default' : repos.some((r) => r[k].pinned && r[k].sub?.n === s.n) ? 'pinned' : null);
-    return { ...s, coding: role('coding'), reviews: role('reviews'), codingRepos: on('coding'), reviewsRepos: on('reviews') };
+    return { ...s, owner: ownerOf(subs, s), coding: role('coding'), reviews: role('reviews'), codingRepos: on('coding'), reviewsRepos: on('reviews') };
   });
   return { rows, repos };
 }
@@ -1268,7 +1291,7 @@ export function planOf(s) {
   if (s.tool === GO) return s.plan ?? null;
   return (s.tool === 'codex' ? codexAccount(s).plan : claudeAccount(s).plan) ?? s.fee?.plan ?? null;
 }
-export const subscriptionJson = (s) => ({ n: s.n, kind: s.tool, name: s.name, account: accountOf(s), plan: planOf(s), model: s.tool === GO ? s.model ?? null : null,
+export const subscriptionJson = (s) => ({ n: s.n, kind: s.tool, name: s.name, account: accountOf(s), owner: s.owner ?? null, plan: planOf(s), model: s.tool === GO ? s.model ?? null : null,
   coding: s.coding ?? null, reviews: s.reviews ?? null, coding_repos: s.codingRepos ?? [], reviews_repos: s.reviewsRepos ?? [], rule: ruleWord(s), folder: s.folder, source: s.source });
 
 // The command that gives OpenCode Go subscription number `n` the model it codes with.
@@ -1387,6 +1410,24 @@ export function setGoPlan(subs, s, plan, known) {
   return write(subs, { go: subs.go.map((g) => (g.dir === s.dir ? { ...g, plan: named } : g)) });
 }
 
+// The owner of the Claude account `email` (lower-cased) as the Owners table records it, or null.
+export const ownerOfAccount = (subs, email) => (email ? (subs.owners ?? []).find((o) => o.account === String(email).toLowerCase())?.owner ?? null : null);
+// A Claude subscription's owner: its account's, so every folder signed in to one account has one owner.
+export const ownerOf = (subs, s) => (s?.tool === 'claude' ? ownerOfAccount(subs, accountOf(s)) : null);
+// The file's text with Claude subscription `s`'s account owned by `owner`, or with no owner for `-`.
+//   -> { text, account, was: its owner before, or null }
+export function setOwner(subs, s, owner) {
+  noErrors(subs);
+  if (s.tool !== 'claude') throw new Error(`only a Claude subscription takes an owner, and ${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription`);
+  const word = String(owner ?? '').trim().toLowerCase();
+  if (word !== '-' && !OWNERS.includes(word)) throw new Error(`"${owner}" is not an owner: give ${OWNERS.join(', ')} or - for none`);
+  const account = accountOf(s);
+  if (!account) throw new Error(`${subLabel(s)} records no account, and an owner is its account's: sign it in first (${signInCommand(s)})`);
+  const was = ownerOfAccount(subs, account);
+  const owners = (subs.owners ?? []).filter((o) => o.account !== account);
+  return { text: write(subs, { owners: word === '-' ? owners : [...owners, { account, owner: word }] }), account, was };
+}
+
 // OpenCode's model list (GET <GO_MODELS_URL>, public: {"object": "list", "data": [{"id", "type", …}]}):
 // its chat models, each as desk names it, opencode-go/<id>. Throws on any other shape.
 export const GO_MODELS_URL = 'https://opencode.ai/inference/go/v1/models';
@@ -1442,8 +1483,10 @@ export function checkLines(r, path) {
 }
 
 // `desk-env subscription list`: the numbered subscriptions with their roles, then each repo's coding and
-// reviews subscription (subscriptionRoles' result `roles`).
-export function subscriptionLines(subs, roles, path) {
+// reviews subscription (subscriptionRoles' result `roles`). A Claude account's owner shows beside it, as
+// `ben@example.com (work)`; `owners` adds login-owners.mjs's lines on this computer's rule under the table.
+export function subscriptionLines(subs, roles, path, owners = []) {
+  const account = (s) => { const a = accountOf(s); return a ? `${a}${s.owner ? ` (${s.owner})` : ''}` : '-'; };
   const short = (s) => (s ? `#${s.n} ${KIND_LABEL[s.tool]} ${s.name}` : 'none');
   const who = (s) => (s ? `${short(s)}${accountOf(s) ? ` (${accountOf(s)})` : ''}` : 'no subscription');
   const def = (role) => roles.rows.find((s) => s[role] === 'default') ?? null;
@@ -1453,8 +1496,9 @@ export function subscriptionLines(subs, roles, path) {
     ...fileHead(subs, path),
     `Coding uses ${who(def('coding'))}. Reviews use ${who(def('reviews'))}.`,
     '',
-    ...columns(['#', 'KIND', 'NAME', 'ACCOUNT', 'PLAN', 'MODEL', 'CODING', 'REVIEWS'], roles.rows.map((s) => [String(s.n), KIND_LABEL[s.tool], s.name, accountOf(s) ?? '-', planOf(s) ?? '-',
+    ...columns(['#', 'KIND', 'NAME', 'ACCOUNT', 'PLAN', 'MODEL', 'CODING', 'REVIEWS'], roles.rows.map((s) => [String(s.n), KIND_LABEL[s.tool], s.name, account(s), planOf(s) ?? '-',
       s.tool === GO ? s.model ?? 'not set' : 'n/a', role(s, 'coding'), role(s, 'reviews')])),
+    ...(owners.length ? ['', ...owners] : []),
     ...(roles.repos.length ? ['', ...columns(['REPO', 'CODES ON', 'REVIEWED BY', ''], roles.repos.map((r) => [r.slug, repoCell(r.coding), repoCell(r.reviews), r.same ? 'same reviewer' : '']))] : []),
     ...(roles.rows.some((s) => s.tool === GO) ? ['', 'Each OpenCode Go subscription reads its key from its Folder; desk never shows it.',
       ...roles.rows.filter((s) => s.tool === GO).map((s) => `  #${s.n} ${s.name}: ${s.folder}`)] : []),

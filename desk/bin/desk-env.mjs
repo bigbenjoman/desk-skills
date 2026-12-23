@@ -3606,7 +3606,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'subscription plan', 'subscription account', 'subscription owner', 'subscription fallback', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 // The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
 // keys, and pointed at that repo's checkout `root` where one is given.

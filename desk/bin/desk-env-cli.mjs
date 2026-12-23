@@ -1527,10 +1527,23 @@ try {
       if (sub === 'list' && rest.every((a) => a === '--json')) {
         const now = migratedSubs(L, readSubs(L, path), path);
         const roles = L.subscriptionRoles(now, configuredRepos().map((r) => r.slug));
+        const O = await import('./login-owners.mjs');
+        const pool = O.ownerRule();
         if (json) {
           console.log(JSON.stringify({ file: path, exists: now.exists, errors: now.errors, subscriptions: roles.rows.map(L.subscriptionJson),
-            repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })) }, null, 2));
-        } else for (const l of L.subscriptionLines(now, roles, path)) console.log(l);
+            repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })),
+            owners: pool && !pool.problem ? { owner: pool.owner, pooled: pool.owners, until: pool.until, ended: pool.ended, permitted: pool.permitted, unowned: O.unowned(now).map((s) => s.n) } : null }, null, 2));
+        } else for (const l of L.subscriptionLines(now, roles, path, [O.ruleLine(pool), O.unownedLine(pool, pool ? O.unowned(now) : [])].filter(Boolean))) console.log(l);
+        break;
+      }
+      // Whose a Claude account is, recorded on its account so every folder signed in to it shares it.
+      if (sub === 'owner' && rest.length === 2) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        const r = (() => { try { return L.setOwner(read, target, rest[1]); } catch (e) { throw nothing(e.message); } })();
+        console.log(writeWithBackup(path, r.text));
+        const owner = L.ownerOfAccount(L.readSubscriptions(path), r.account);
+        console.log(`${L.subLabel(target)}: ${r.account} is ${owner ? `owned by ${owner}` : 'owned by no one'}${r.was && r.was !== owner ? ` (was ${r.was})` : ''}`);
         break;
       }
       if (sub === 'set' && rest.length === 2) {
@@ -1707,7 +1720,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | fallback [<go,codex|none|on|off>] | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | owner <n> <work|personal|-> | fallback [<go,codex|none|on|off>] | cloud-trust');
       process.exit(2);
       break;
     }
