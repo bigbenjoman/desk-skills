@@ -43,7 +43,7 @@ export const REASONS = [
   // started
   'started',
   // what holds every spawn on this computer (the causes pass/report.mjs heldHoldOf reads, memory harm as memory)
-  'usage', 'pacing', 'memory', 'lock', 'maintenance', 'budget', 'config', 'health', 'spawn-hold', 'github-budget', 'base', 'environment',
+  'usage', 'pacing', 'memory', 'load', 'lock', 'maintenance', 'budget', 'config', 'health', 'spawn-hold', 'github-budget', 'base', 'environment',
   // the slots
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
@@ -221,7 +221,8 @@ export function appendPassDecisions(state, build, { append = appendFileSync } = 
 //   resume(t), handoff(t)  what the ticket would resume or hand off from, if anything (its launch kind)
 //   started(key)           whether the ticket was recorded running this pass (a cloud start returns nothing)
 //   holds()                { spawnHeld, memory, maintenance, lock }: what holds every spawn this pass
-//   rooms()                { machine, repo, memory }: the free worker slots each limit left, as counted
+//   rooms()                { machine, repo, memory, load }: the free worker slots each limit left, as
+//                          counted (`load` the load limit's, Infinity while it holds nothing)
 //   spawned()              the local starts so far, which the machine's and the repo's room are less
 //   loginName(t)           the name of the Claude login a ticket whose row names none runs on
 export function decisionLog({ resume, handoff, started, holds, rooms, spawned, loginName = () => null }) {
@@ -233,11 +234,11 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
     const h = holds();
     return h.spawnHeld ? holdCode(h.spawnHeld) : h.memory ? { reason: 'memory' } : h.maintenance ? { reason: 'maintenance' } : h.lock ? { reason: 'lock' } : null;
   };
-  // What spent a ticket's local slots: that hold, else the machine's worker room or the repo's less the
-  // pass's starts, else the memory reservations, else the batch's own slots.
+  // What spent a ticket's local slots: that hold, else the load limit's room, the machine's worker room or
+  // the repo's less the pass's starts, else the memory reservations, else the batch's own slots.
   const slots = () => {
     const r = rooms(), n = spawned();
-    return passWide() ?? { reason: r.machine - n <= 0 ? 'machine-cap' : r.repo - n <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : 'slots' };
+    return passWide() ?? { reason: r.load - n <= 0 ? 'load' : r.machine - n <= 0 ? 'machine-cap' : r.repo - n <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : 'slots' };
   };
   return {
     decided,
@@ -272,9 +273,9 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
         ];
         const r = rooms();
         // Whichever limit bound a pass with candidates and no start: a hold on every spawn, what stopped the
-        // loop, the machine's worker room, the repo's or memory's room, the batch's own slots, else the
-        // first candidate's reason.
-        const binding = passWide() ?? stopped ?? (r.machine <= 0 ? 'machine-cap' : r.repo <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : full ? 'slots' : candidates[0] ?? null);
+        // loop, the load limit's room, the machine's worker room, the repo's or memory's room, the batch's
+        // own slots, else the first candidate's reason.
+        const binding = passWide() ?? stopped ?? (r.load <= 0 ? 'load' : r.machine <= 0 ? 'machine-cap' : r.repo <= 0 ? 'repo-cap' : r.memory <= 0 ? 'memory' : full ? 'slots' : candidates[0] ?? null);
         return passRecord({ at, repo, batch, candidates, rooms: r, binding, tickets, usageHold, fallback });
       });
       return wrote.ok ? [] : [`pass decisions: this pass's record was not written to ${decisionsPath(state)} (${wrote.why})`];

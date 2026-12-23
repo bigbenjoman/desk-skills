@@ -157,6 +157,11 @@ const g = T('L-7', { resume: 'r' }), h = T('L-8', { fix: { pr: 1 } }), i = T('L-
 const [, l2] = wrote('log2', idle, { eligible: [g, h], heldBack: [i], spawnable: [g] });
 t('log: an idle pass names the repo\'s room as binding, a ticket kept from the loop by its text, and one a collision held back',
   JSON.stringify([l2.binding, l2.rooms, l2.candidates.map((r) => `${r.key}:${r.kind}:${r.reason}`)]), '["repo-cap",{"machine":2,"repo":0,"memory":4},["L-7:resume:unknown","L-8:fix:unknown","L-9:new:collision"]]');
+st.rooms = { machine: 2, repo: 3, memory: 4, load: 0 };
+const loaded = logOf();
+loaded.verdict(g, { type: 'skip', full: true });
+const [, l2b] = wrote('log2b', loaded, { eligible: [g], spawnable: [g] });
+t('log: slots the load limit spent are named as the load\'s, as is the binding limit', `${l2b.candidates[0].reason} ${l2b.binding}`, 'load load');
 st.spawnHeld = PACE_HELD;
 const [, l3b] = wrote('log3', logOf(), { eligible: [g], spawnable: [g] });
 t('log: a hold on every spawn is the unreached ticket\'s reason and the binding limit', `${l3b.candidates[0].reason} ${l3b.binding}`, 'pacing pacing');
