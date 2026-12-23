@@ -31,11 +31,12 @@ Every read of a watched repo that GitHub answers with a 5xx, or with a reply tha
 tried twice more, 2 and then 4 seconds later, before it counts as failed.
 
 It reads each watched repo with an installation token of the read-only `desk-mirror-reader` GitHub
-App (desk-skills secrets `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY`), which the workflow mints in
-one step per owner. A repo whose owner has no such step, or whose token could not be minted (the App
+App (secrets `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY`), which the workflow mints in
+one step per owner. All its secrets are those of the repo running it: studia-ops' on the schedule,
+desk-skills' on a hand dispatch there. A repo whose owner has no such step, or whose token could not be minted (the App
 is not installed there, or the secrets are wrong), is logged as unchecked and fails the run once every
 other repo is checked. It writes (the fallback variable, the cancels and re-runs) only with the
-desk-skills secret `DESK_AWS_FALLBACK_TOKEN`, a fine-grained token with Variables and Actions write on
+secret `DESK_AWS_FALLBACK_TOKEN`, a fine-grained token with Variables and Actions write on
 each watched repo. With no such secret the run fails and changes nothing. Watching a repo of a new
 owner means installing the App there and adding that owner's step to the workflow.
 
@@ -83,7 +84,7 @@ adding that step in desk-skills.
 
 Then set this repo's §4 AWS fallback watch home (`desk-env get aws-watch-home`) to the calling repo,
 so `status` reads its `DESK_AWS_WATCHED_REPOS` and its watchdog's runs. Unset, `status` reads
-desk-skills, which has no scheduled runs. A hand dispatch in desk-skills watches desk-skills'
+desk-skills, which has no scheduled runs, and says so. A hand dispatch in desk-skills watches desk-skills'
 own `DESK_AWS_WATCHED_REPOS`: a repo both watch gets a second issue from an outage it finds.
 
 **Status and off** run from the user's machine with their own `gh` login:

@@ -245,6 +245,12 @@ t('AC7 status: every watched repo, on since when or off, and the last watchdog r
 const st2 = [];
 status({ api: fakeApi({}).api, repos: ['acme/app'], home: 'acme/desk-skills', log: (l) => st2.push(l) });
 t('AC7 status of one repo, before the watchdog has ever run', st2.at(-1), 'cannot read the watchdog\'s runs on acme/desk-skills: gh api -X GET repos/acme/desk-skills/actions/workflows/aws-fallback-watch.yml/runs?per_page=1: Not Found (HTTP 404)');
+const st3 = [];
+status({ api: fakeApi({ [`repos/${HOME_REPO}/actions/workflows/aws-fallback-watch.yml/runs?per_page=1`]: { workflow_runs: [{ created_at: '2026-12-19T17:00:00Z', conclusion: 'success', html_url: 'https://x/run/2' }] } }).api, repos: ['acme/app'], home: HOME_REPO, log: (l) => st3.push(l) });
+t('status of the home with no schedule says its last run was by hand and names the row to set, and no other home\'s does', [st3.slice(-2), st.concat(st2).some((l) => l.includes('dispatched by hand'))], [[
+  'watchdog last ran 2026-12-19T17:00:00Z (success): https://x/run/2',
+  'bigbenjoman/desk-skills runs the watchdog only when dispatched by hand: set §4 AWS fallback watch home to the repo that runs it on a schedule, to read that repo\'s',
+], false]);
 t('DS-1373 AC3 the watchdog\'s home is §4 AWS fallback watch home where it is set', watchHome(() => 'acme/ops'), 'acme/ops');
 t('DS-1373 AC4 with no home set, or no config to read, it is desk-skills', [watchHome(() => null), watchHome(() => ''), watchHome(() => { throw new Error('no config'); })], Array(3).fill('bigbenjoman/desk-skills'));
 t('the default home is the schema row\'s default, the one place it is written', HOME_REPO, 'bigbenjoman/desk-skills');
