@@ -221,11 +221,16 @@ function writePinned(dir, { sub }, n, body) {
   if (!existsSync(join(dir, file))) writeTextAtomic(join(dir, file), data, PRIVATE);
   return { file, sha256: hash };
 }
+// The last file read of each kind, kept parsed while a read finds the same bytes there, so a reader paging
+// through a large snapshot parses and checks it once. `sound` holds those revisionNow found no problem in.
+const lastRead = new Map(), sound = new WeakSet();
 function readPinned(dir, { sub }, pin) {
   if (typeof pin?.file !== 'string' || pin.file !== `${sub}/${basename(pin.file)}`) throw new Error('its pointer names no file');
   const data = readFileSync(join(dir, pin.file));
   if (sha256(data) !== pin.sha256) throw new Error(`${pin.file} is not the file its pointer was written for`);
-  return JSON.parse(data.toString('utf8'));
+  const key = `${join(dir, pin.file)} ${pin.sha256}`;
+  if (lastRead.get(sub)?.key !== key) lastRead.set(sub, { key, body: JSON.parse(data.toString('utf8')) });
+  return lastRead.get(sub).body;
 }
 const writePointer = (dir, { pointer }, body) => writeTextAtomic(join(dir, pointer), `${JSON.stringify(body)}\n`, PRIVATE);
 // What a kind's pointer names now: { state: 'absent' } with none ever written, `unreadable` with why where
@@ -243,10 +248,12 @@ function pinnedNow(dir, kind, owner) {
 // The revision in force, its snapshot checked again as read.
 function revisionNow(dir, owner) {
   const got = pinnedNow(dir, REVISIONS, owner);
-  if (got.state !== 'current') return got;
+  if (got.state !== 'current' || sound.has(got.body)) return got;
   if (got.body?.v !== 1 || !Array.isArray(got.body.retired) || !isObject(got.body.accounts)) return { state: 'unreadable', why: `${got.pin.file} is no revision` };
   const problems = snapshotProblems(got.body.snapshot, owner);
-  return problems.length ? { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` } : got;
+  if (problems.length) return { state: 'unreadable', why: `${got.pin.file}: ${problemLine(problems[0])}` };
+  sound.add(got.body);
+  return got;
 }
 
 // What keeps `snapshot` from being `owner`'s next revision: its own problems, else those it has beside the
