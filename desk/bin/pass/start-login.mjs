@@ -9,7 +9,8 @@
 //   personStall    reports a stall the person must clear
 //   repoCheck, noLoginWhy  the repo login's check and the stall said for it, each once a pass
 // and, for the preflight, `shOut`, `bin`, `main` and `models` (§3b Worker models), and for a limit it
-// meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `usageHold` and `usageStop`.
+// meets, `logPreflight`, `onRepoLogin`, `probeOnce`, `loginReading` (a login's newest usage reading),
+// `usageHold` and `usageStop`.
 import { nativeModel, HOLD } from '../worker-policy.mjs';
 import { repoSlug } from '../desk-env.mjs';
 import { refusedIn } from '../health.mjs';
@@ -18,6 +19,7 @@ import { accountOf, goModelCommand, isGoModel, loginUnusable, numbered, signInCo
 import { limitName } from '../usage-limit.mjs';
 import { modelCap, rememberModelLimit, safeWorkerModel, workerModel } from '../worker-model.mjs';
 import { everyCheckFailed } from './env-outage.mjs';
+import { withReading } from './hold-reading.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -82,7 +84,7 @@ function goPick(ctx, gate = ctx.repoGo) {
     return null;
   }
   if (kind === 'limit') {
-    subscriptionWait(ctx, `new work waits for ${label}, which is ${why}; it never moves to another subscription`);
+    subscriptionWait(ctx, `new work waits for ${label}, which is ${why}; it never moves to another subscription`, goHold(gate));
     return null;
   }
   if (why) {
@@ -111,9 +113,9 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
     noLogin(ctx, `${slug} codes on ${label}, which is signed out, so nothing new starts for ${slug}; ${never}. Sign it in, in another terminal: ${signInCommand(sub)}`);
     return null;
   }
-  const until = (ctx.codexUntil ?? ((s) => codexReading(s).until))(sub);
+  const { until, claude } = (ctx.codexReading ?? codexReading)(sub);
   if (until && until * 1000 > Date.now()) {
-    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${never}`);
+    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${never}`, codexHold(sub, { until, claude }));
     return null;
   }
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
@@ -132,16 +134,22 @@ export function chainPick() {
   return null;
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
-// wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below).
+// wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below), and `hold`
+// (goHold's, codexHold's) is that limit for the pass's decision record (`ctx.subscriptionHold`).
 //   -> the wait's line
-function subscriptionWait(ctx, why) {
+function subscriptionWait(ctx, why, hold) {
   if (!ctx.noLoginWhy) {
     ctx.noLoginWhy = `${repoSlug()}: ${why}`;
     ctx.loginHeld = ctx.noLoginWhy;
+    ctx.subscriptionHold = { ...hold, seen: Date.now() };
     ctx.sayWait('usage-reset', `${ctx.noLoginWhy}. Resumes carry on where they started`);
   }
   return ctx.noLoginWhy;
 }
+// The hold of a Go or Codex subscription at its limit, in the shape pass/hold-reading.mjs holdUsage reads:
+// a Go one from its start gate, a Codex one from codexReading's answer (a refused preflight's is read then).
+const goHold = ({ sub, window = null, resetsAt = null, claude = null }) => ({ vendor: 'go', login: sub, type: window, resetsAt, reading: claude });
+const codexHold = (sub, { until, claude }) => ({ vendor: 'codex', login: sub, type: null, resetsAt: until ?? null, reading: claude ?? null });
 // A blind audit or shadow review reviews on its own fixed model, so on a repo that codes on an OpenCode
 // Go or Codex subscription it starts on the pass's own login, as everything but that repo's coding does,
 // never on the subscription's model and key or its Codex login. `reviewPick` is its first pick;
@@ -269,6 +277,7 @@ export function preflightHitLimit(ctx, t, cost, login, limit = null) {
   ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
   ctx.usageHold.preflight ??= t.key;
   ctx.usageHold.login ??= login;
+  if (ctx.loginReading) ctx.usageHold = withReading(ctx.usageHold, ctx.loginReading);
   ctx.usageStop = true;
   report.stalled.push(`${t.key}: its preflight was refused at ${limitName(ctx.usageHold.type)} — not failed, and nothing else spawns until the limit lifts`);
 }
@@ -285,8 +294,9 @@ export function limitPreflight(ctx, key, pick, run) {
   // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
   // login's limit is probed, and new work never moves to another subscription.
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.
-  if (pre.limit && pick.chain && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); Claude is at its limit too`) };
-  if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
+  if (pre.limit && pick.chain && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); Claude is at its limit too`, goHold({ sub: pick.go })) };
+  if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`,
+    codexHold(pick.codex, (ctx.codexReading ?? codexReading)({ dir: pick.codex.folder }))) };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   if (!pre.limit) return { pre, pick, wait: null };
@@ -304,7 +314,7 @@ export function goWaitWhy(ctx, pick) {
   const full = ctx.goFullWhy(pick.go);
   if (!full) return null;
   ctx.repoGo = { ...ctx.repoGo, why: full, kind: 'limit' };
-  return subscriptionWait(ctx, `new work waits, as ${full}; it never moves to another subscription`);
+  return subscriptionWait(ctx, `new work waits, as ${full}; it never moves to another subscription`, goHold({ ...ctx.repoGo, sub: pick.go }));
 }
 export const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
   : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);

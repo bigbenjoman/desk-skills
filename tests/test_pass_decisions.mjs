@@ -1,9 +1,11 @@
 // suite: pass decisions (one record per pass: each candidate, whether it started, and the one reason it did not)
 // layer: L1
+// covers: desk/bin/pass-decisions.mjs desk/bin/pass/hold-reading.mjs
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendPassDecisions, decisionLog, decisionsPath, holdCode, launchKind, launchOutcome, notingEnd, passRecord, REASONS, scrub, verdictRow, whyCode, HOLD_CHARS } from '../desk/bin/pass-decisions.mjs';
 import { PACE_HELD } from '../desk/bin/pass/eligibility.mjs';
+import { storedReading, withReading } from '../desk/bin/pass/hold-reading.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -160,6 +162,64 @@ const [, l3b] = wrote('log3', logOf(), { eligible: [g], spawnable: [g] });
 t('log: a hold on every spawn is the unreached ticket\'s reason and the binding limit', `${l3b.candidates[0].reason} ${l3b.binding}`, 'pacing pacing');
 mkdirSync(decisionsPath(join(root, 'log4')), { recursive: true });
 t('AC6 log: a line that cannot be written is one line naming the file', /^pass decisions: this pass's record was not written to .*pass-decisions\.jsonl \(/.test(logOf().write(join(root, 'log4'), { at: AT, repo: 'acme__w', eligible: [], heldBack: [], spawnable: [], tickets: [] })[0]), true);
+}
+
+// DS-1829: the login and reading a usage hold relied on, the fallback order's decision, and each start's login.
+{
+const NOW = Date.parse(AT), RESET = Math.floor(NOW / 1000) + 2 * 86400;
+const iso = (s) => new Date(s * 1000).toISOString();
+const win = (pct, resetsAt) => ({ utilization: pct / 100, resetsAt });
+const reading = { five_hour: win(1, Math.floor(NOW / 1000) + 3600), seven_day: win(4, RESET + 9), at: NOW - 754_000, none: [] };
+const hold = (more = {}) => ({ type: 'seven_day', resetsAt: RESET, login: { name: 'login-5', account: 'ben@example.com' }, reading, seen: NOW, ...more });
+const usage = (h) => JSON.stringify(passRecord({ at: AT, usageHold: h }).usage);
+t('AC1 the record carries the login\'s label, the window, percent used, the hold\'s reset and the reading\'s age in seconds', usage(hold()),
+  JSON.stringify({ login: 'login-5', vendor: 'claude', window: 'seven_day', pct: 4, resets_at: iso(RESET), reading_age_s: 754 }));
+t('AC1 with no reading the percent and age are null, never 0', usage(hold({ reading: null })), JSON.stringify({ login: 'login-5', vendor: 'claude', window: 'seven_day', pct: null, resets_at: iso(RESET), reading_age_s: null }));
+t('AC1 a window read from an older log is aged from that log', JSON.parse(usage(hold({ reading: { ...reading, older: { seven_day: NOW - 9_000_000 } } }))).reading_age_s, 9000);
+const windowOf = (h) => JSON.parse(usage(hold({ type: 'unknown', ...h }))).window;
+t('AC1 a limit of no known type is on the window resetting with it, the one full, the 7-day one past 5 hours, else the fuller',
+  [windowOf({ resetsAt: reading.five_hour.resetsAt }), windowOf({ resetsAt: null, reading: { ...reading, five_hour: win(100, RESET) } }), windowOf({}), windowOf({ resetsAt: null })].join(), 'five_hour,five_hour,seven_day,seven_day');
+t('AC1 a model\'s own weekly limit is named, with that limit\'s figures', usage(hold({ type: 'seven_day_opus', reading: { ...reading, others: { seven_day_opus: win(97, RESET) } } })),
+  JSON.stringify({ login: 'login-5', vendor: 'claude', window: 'seven_day', limit: 'seven_day_opus', pct: 97, resets_at: iso(RESET), reading_age_s: 754 }));
+t('AC1 and none where the reading lacks it, never the whole week\'s', JSON.parse(usage(hold({ type: 'seven_day_opus' }))).pct, null);
+t('AC1 a pass no limit held carries neither field', ['usage' in passRecord({ at: AT }), 'fallback' in passRecord({ at: AT })].join(), 'false,false');
+
+// withReading: one the hold carries stands; with none now, the one kept for the same login does.
+const fresh = { ...reading, at: NOW - 1000 };
+const base = { type: 'seven_day', resetsAt: RESET, login: { name: 'login-5' } };
+const first = withReading(base, () => fresh, null, NOW);
+t('AC1 a hold is given its login\'s reading as it is set', JSON.stringify([first.reading.at, first.seen]), JSON.stringify([NOW - 1000, NOW]));
+t('AC1 and keeps it, however late it is asked again', JSON.stringify([withReading(first, () => { throw new Error('read again'); }, null, NOW + 60_000)].map((h) => [h.reading.at, h.seen])[0]), JSON.stringify([NOW - 1000, NOW]));
+const kept = storedReading(first);
+const later = (login, read = () => ({ at: null })) => withReading({ ...base, login: { name: login } }, read, kept, NOW + 86_400_000).reading?.at ?? null;
+t('AC1 with no reading on a later pass the kept one stands for the same login only', JSON.stringify([later('login-5'), later('login-6'), later('login-5', () => { throw new Error('unreadable'); })]), JSON.stringify([NOW - 1000, null, NOW - 1000]));
+t('AC1 a hold with no reading keeps none', storedReading({ ...base, reading: null }), null);
+
+// AC2: the fallback order's decision, its reasons from the fixed list.
+t('AC2 the decision and each skipped vendor\'s reason code', JSON.stringify(passRecord({ at: AT, fallback: { decision: 'hold', skipped: [{ vendor: 'go', reason: 'not_permitted', why: 'ben@example.com' }, { vendor: 'codex', reason: 'stale_reading' }] } }).fallback),
+  '{"decision":"hold","skipped":[{"vendor":"go","reason":"not_permitted"},{"vendor":"codex","reason":"stale_reading"}]}');
+
+// AC3: a start's row names what its queue row says it started on; a held one names none.
+const queued = [
+  { key: 'S-1', login: { name: 'login-5', config_dir: '/l/5', email: 'ben@example.com' } },
+  { key: 'S-2', login: { name: 'own', email: 'ben@example.com', go: { n: 6, name: 'plus', label: '#6 Go Plus' } } },
+  { key: 'S-3', login: { name: 'own', email: 'ben@example.com', codex: { n: 2, name: 'pro', label: '#2 Codex Pro' } } },
+  { key: 'S-4', login: null },
+  { key: 'S-5', login: { name: 'stale' }, cloud: { session: 's', login: { name: 'login-6', email: 'ben@example.com' } } },
+  { key: 'S-6', login: { name: 'ben@example.com' } },
+  { key: 'S-7', login: { name: 'login-5' } },
+];
+const log = decisionLog({ resume: () => false, handoff: () => false, started: () => true, holds: () => ({}), rooms: () => ({}), spawned: () => 0, loginName: () => 'default' });
+for (const x of queued.slice(0, 6)) if (x.cloud) log.cloud(x); else log.launched(x, 'spawned');
+log.launched(queued[6], 'usage_limit');
+const dir = join(root, 'ds1829');
+log.write(dir, { at: AT, repo: 'acme__w', batch: null, eligible: queued, heldBack: [], spawnable: queued, tickets: queued, usageHold: hold({ login: { name: 'ben@example.com' } }), fallback: { decision: 'none', skipped: [] } });
+const [line] = lineOf(dir);
+t('AC3 each start names its login and vendor: Claude, Go, Codex, the pass\'s own where the row names none, and a cloud session\'s',
+  line.candidates.slice(0, 5).map((r) => `${r.login}/${r.vendor}`).join(' '), 'login-5/claude plus/go pro/codex default/claude login-6/claude');
+t('AC3 one that did not start names none', 'login' in line.candidates[6] || 'vendor' in line.candidates[6], false);
+t('AC4 no email anywhere in the line, though the queue rows hold one and a login is named by one', /@/.test(readFileSync(decisionsPath(dir), 'utf8')), false);
+t('AC4 that login is still named, as an email taken out', [line.candidates[5].login, line.usage.login].join(), '<email>,<email>');
 }
 
 rmSync(root, { recursive: true, force: true });

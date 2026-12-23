@@ -19,10 +19,12 @@ const iso = (secs) => (secs == null ? null : new Date(secs * 1000).toISOString()
 //   subs       the subscriptions file as read
 //   goGate(sub)     -> go-usage.mjs goStartGate's { why, kind, resetsAt } for that Go row
 //   codexState(sub) -> { unusable: why it cannot start | null, until: epoch seconds | null } for that Codex login
+//                      (each with `claude`, the reading it was judged on)
 //   goConfig  the repo's parsed config; null only for a machine-wide reader with no repo config
-// -> { pick: { vendor, sub, label, gate? } | null, skipped: [{ vendor, why, at }] } where `at` (ISO or
-// null) is when a vendor at its own limit is back.
-export async function walkChain({ fallback, subs, goGate, codexState, goConfig = null, now = Date.now() }) {
+//   since     when the decision now standing was recorded (ISO), or null
+// -> { pick: { vendor, sub, label, gate? } | null, skipped: [{ vendor, why, at, code }] } where `at` (ISO or
+// null) is when a vendor at its own limit is back, and `code` one of SKIP_REASONS.
+export async function walkChain({ fallback, subs, goGate, codexState, goConfig = null, since = null, now = Date.now() }) {
   const skipped = [];
   for (const vendor of fallback?.order ?? []) {
     const sub = fallbackSubscription(subs, vendor);
@@ -30,7 +32,7 @@ export async function walkChain({ fallback, subs, goGate, codexState, goConfig =
     if (before) { skipped.push({ vendor, ...before }); continue; }
     // eslint-disable-next-line no-await-in-loop
     const gate = vendor === 'go' ? await goGate(sub) : null;
-    const s = vendorSkip(vendor, sub, { gate, codex: vendor === 'codex' ? codexState(sub) ?? {} : null, goConfig, now });
+    const s = vendorSkip(vendor, sub, { gate, codex: vendor === 'codex' ? codexState(sub) ?? {} : null, goConfig, since, now });
     if (s) { skipped.push({ vendor, ...s }); continue; }
     const label = subTitle(sub);
     return { pick: vendor === 'go' ? { vendor, sub, label, gate: { ...gate, sub, why: null, kind: null } } : { vendor, sub, label }, skipped };
@@ -42,20 +44,36 @@ export async function walkChain({ fallback, subs, goGate, codexState, goConfig =
 // read too. With neither `gate` (goStartGate's { why, kind, resetsAt }) nor `codex` (codexState's
 // { unusable, until }) nor the repo's parsed `goConfig` it judges only what needs no reading.
 // A machine-wide reader passes no goConfig and surfaces the pass's recorded skip instead, which a
-// row's skip marks `kind: 'config'`. -> { why, at, kind? } | null
-export function vendorSkip(vendor, sub, { gate = null, codex = null, goConfig = null, now = Date.now() } = {}) {
-  if (!sub) return { why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null };
+// row's skip marks `kind: 'config'`. `code` is the skip's one of SKIP_REASONS, for the pass's decision
+// record: a limit judged on a reading no newer than `since`, the decision now standing, is
+// `stale_reading`, by the test that keeps a recorded hold (limit-chain-run.mjs freeSince).
+// -> { why, at, code, kind? } | null
+export const SKIP_REASONS = ['not_permitted', 'no_subscription', 'limited', 'stale_reading'];
+export function vendorSkip(vendor, sub, { gate = null, codex = null, goConfig = null, since = null, now = Date.now() } = {}) {
+  if (!sub) return { why: `no ${vendor === 'go' ? 'OpenCode Go' : 'Codex'} subscription on this computer`, at: null, code: 'no_subscription' };
   const label = subTitle(sub);
+  const atLimit = (reading) => (reading?.at != null && since && reading.at <= Date.parse(since) ? 'stale_reading' : 'limited');
   if (vendor === 'go') {
-    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null };
+    if (!isGoModel(sub.model)) return { why: `${label} has ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model chosen'}`, at: null, code: 'not_permitted' };
     const row = goConfig ? goModelWhy(sub.model, goConfig) : null;
-    if (row) return { why: row, at: null, kind: 'config' };
-    if (gate?.why) return { why: `${label} ${gate.kind === 'limit' ? 'is ' : 'has '}${gate.why}`, at: gate.kind === 'limit' ? iso(gate.resetsAt ?? null) : null };
+    if (row) return { why: row, at: null, code: 'not_permitted', kind: 'config' };
+    // A key refused or missing is a subscription that cannot be used here, as a signed-out login is.
+    if (gate?.why && gate.kind !== 'limit') return { why: `${label} has ${gate.why}`, at: null, code: 'no_subscription' };
+    if (gate?.why) return { why: `${label} is ${gate.why}`, at: iso(gate.resetsAt ?? null), code: atLimit(gate.claude) };
     return null;
   }
-  if (codex?.unusable) return { why: `${label} ${codex.unusable}`, at: null };
-  if (codex?.until && codex.until * 1000 > now) return { why: `${label} is at its usage limit until ${resetText(codex.until)}`, at: iso(codex.until) };
+  if (codex?.unusable) return { why: `${label} ${codex.unusable}`, at: null, code: 'no_subscription' };
+  if (codex?.until && codex.until * 1000 > now) return { why: `${label} is at its usage limit until ${resetText(codex.until)}`, at: iso(codex.until), code: atLimit(codex.claude) };
   return null;
+}
+
+// What the pass's decision record says of the order: the vendor new coding work goes to, `hold` with every
+// vendor in it full, else `none` (Claude), and each vendor passed over with its code. Null where the order
+// was not consulted: the repo takes no part in it, or no limit is on its Claude login.
+//   decision  decideChain's result; the rest as decideChain takes them
+export function chainRecord({ applies, claude, walk, decision }) {
+  if (!walk && !(applies && claude)) return null;
+  return { decision: decision.chain?.vendor ?? (decision.state.hold ? 'hold' : 'none'), skipped: (walk?.skipped ?? []).map(({ vendor, code }) => ({ vendor, reason: code })) };
 }
 
 // This pass's decision, as fallback-state.mjs records it, and the line a switch says (null when
