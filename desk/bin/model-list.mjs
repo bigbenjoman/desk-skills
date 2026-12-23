@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { FetchRefused } from './bounded-fetch.mjs';
 
 const ID = 'desk-model-list';
 const TIMEOUT_MS = 30000;
@@ -28,25 +29,30 @@ function listedModels(lines) {
   return null;
 }
 
-// The list, asked of the CLI as `env` finds it.  -> Promise<[value]>, or of null when it gave none
-export function listModels(env = process.env) {
-  return new Promise((resolve) => {
+// The list, asked of the CLI as `env` finds it.  -> Promise<[value]>, or of null when it gave none; one that
+// prints more than `maxBytes` before it answers is a FetchRefused
+export function listModels(env = process.env, maxBytes = Infinity) {
+  return new Promise((resolve, reject) => {
     const child = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--setting-sources', '', '--strict-mcp-config'], { stdio: ['pipe', 'pipe', 'ignore'], env });
     let buf = '';
+    let size = 0;
     let done = false;
-    const finish = (models) => {
+    const finish = (models, refused = null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       try { child.stdin.end(); } catch {}
       child.kill('SIGTERM');
-      resolve(models?.length ? models : null);
+      if (refused) reject(refused);
+      else resolve(models?.length ? models : null);
     };
     const timer = setTimeout(() => finish(null), TIMEOUT_MS);
     child.on('error', () => finish(null));
     child.stdin.on('error', () => {});
     child.stdout.on('data', (d) => {
+      size += d.length;
+      if (size > maxBytes) return finish(null, new FetchRefused('response_too_large'));
       buf += d;
       const lines = buf.split('\n');
       buf = lines.pop();

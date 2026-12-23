@@ -23,7 +23,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
-import { readCatalog } from './codex-catalog.mjs';
+import { catalogPath, readCatalog } from './codex-catalog.mjs';
 import { GATEWAY_URL, PRICE_FIELDS, catalogueRows } from './gateway-broker.mjs';
 import { PROVIDER_OF } from './logins.mjs';
 import { listModels } from './model-list.mjs';
@@ -61,12 +61,18 @@ const FRESH_MS = 36 * HOUR;
 
 // ---- the feeds ------------------------------------------------------------------------------------------
 const listed = (paths) => catalogueRows({ data: paths.map((id) => ({ id })) });
-// The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool:
-// { list, at }, `at` when its provider gave it, in ms, which for a list the tool keeps is before it was read.
+async function codexList(env) {
+  if (statSync(catalogPath(env), { throwIfNoEntry: false })?.size > MAX_BYTES) throw new FetchRefused('response_too_large');
+  const { models, fetched_at } = readCatalog(env);
+  return { list: models, at: Date.parse(fetched_at) };
+}
+// The only addresses a refresh reads. One with `read` is a list on this computer, read by its own tool under the
+// same byte limit: { list, at }, `at` when its provider gave it, in ms, which for a list the tool keeps is
+// before it was read.
 export const FEEDS = Object.freeze({
   gateway: { provider: 'vercel-ai-gateway', url: `${GATEWAY_URL}/models`, rows: catalogueRows },
-  codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: async (env) => { const { models, fetched_at } = readCatalog(env); return { list: models, at: Date.parse(fetched_at) }; } },
-  claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: async (env, clock) => ({ list: await listModels(env), at: clock() }) },
+  codex: { provider: PROVIDER_OF.codex, url: 'local:codex-catalog', rows: listed, read: codexList },
+  claude: { provider: PROVIDER_OF.claude, url: 'local:claude-model-list', rows: listed, read: async (env, clock) => ({ list: await listModels(env, MAX_BYTES), at: clock() }) },
 });
 
 // ---- what may be kept -------------------------------------------------------------------------------------

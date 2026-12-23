@@ -216,7 +216,7 @@ t('a snapshot with one live route is published', publish(c.owner, { v: 1, owner:
 }, { subs: SUBS, now: T0 }), { rev: 1, problems: [] });
 const routeHeld = () => readModels(c.owner, { subs: SUBS, now: c.now }).routes[0].held;
 // Codex's own list, fetched now unless `fetched` says when.
-const codexFile = (slugs, fetched) => writeFileSync(join(HOME, '.codex', 'models_cache.json'), JSON.stringify({ fetched_at: fetched, models: slugs.map((slug, priority) => ({ slug, priority })) }));
+const codexFile = (slugs, fetched, pad) => writeFileSync(join(HOME, '.codex', 'models_cache.json'), JSON.stringify({ fetched_at: fetched, pad, models: slugs.map((slug, priority) => ({ slug, priority })) }));
 const codexList = (...slugs) => codexFile(slugs, isoAt(c.now));
 t('a route no source has listed is not a catalogue\'s to hold', routeHeld(), []);
 codexList('gpt-x', 'gpt-y');
@@ -276,11 +276,20 @@ t('and a new revision never takes a number already used', (await c.refresh('code
 }
 
 // ---- the Claude CLI's list
-const cli = (models) => { writeFileSync(join(FAKES, 'claude'), `#!/bin/sh\nread -r line\necho '{"type":"control_response","response":{"subtype":"success","request_id":"desk-model-list","response":{"models":${JSON.stringify(models)}}}}'\n`); chmodSync(join(FAKES, 'claude'), 0o755); };
+const cli = (models, first = '') => { writeFileSync(join(FAKES, 'claude'), `#!/bin/sh\nread -r line\n${first}echo '{"type":"control_response","response":{"subtype":"success","request_id":"desk-model-list","response":{"models":${JSON.stringify(models)}}}}'\n`); chmodSync(join(FAKES, 'claude'), 0o755); };
 cli([{ value: 'opus' }, { value: 'claude-fable-5-2' }]);
 t('the Claude CLI\'s list is a feed, and a Fable model on it is never eligible', [(await c.refresh('claude')).status, c.read('claude').rows.map((r) => [r.path, r.held])], ['published', [['opus', []], ['claude-fable-5-2', ['prohibited_model']]]]);
 cli([]);
 t('a CLI that gives none leaves the list as it was', [(await c.refresh('claude')).code, paths(c.read('claude'))], ['list_unreadable', ['opus', 'claude-fable-5-2']]);
+{
+  const kept = c.files();
+  const large = { status: 'rejected', code: 'response_too_large', http: null, retry_at: null };
+  cli([{ value: 'haiku' }], 'head -c 6000000 /dev/zero | tr "\\0" " "\necho\n');
+  t('AC2 a CLI that prints too much is rejected, and changes nothing', [await c.refresh('claude'), c.files()], [large, kept]);
+  codexFile(['gpt-x'], isoAt(c.now), ' '.repeat(5 * 1024 * 1024));
+  t('AC2 so is a Codex list that is too large', [await c.refresh('codex'), c.files()], [large, kept]);
+  codexList('gpt-x', 'gpt-z');
+}
 
 // ---- a licensed import
 const d = desk({ rights: null });
