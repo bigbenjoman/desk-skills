@@ -152,6 +152,9 @@ function copyCommand(b) {
   else select();
 }
 
+// A lever's badges as words, for the tooltip where a narrow window cuts them.
+const badgeWords = (html) => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('.badge')].map((b) => b.textContent).join(', ');
+
 // The changes undone from Changes since a build, kept for the window's life (see Levers).
 const GONE = { built: undefined, keys: new Set() };
 
@@ -258,9 +261,9 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         {p?.crumb ? (
           <div className="crumb">
             <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>Levers</a><span aria-hidden="true">›</span><h1>{p.crumb.name}</h1>
-            <span className="flex gap-1.5" dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
+            <span className="bs" title={badgeWords(p.crumb.badges)} dangerouslySetInnerHTML={{ __html: p.crumb.badges }} />
           </div>
-        ) : <><h1>Levers</h1>{p?.sub && <span className="sub">{p.sub}</span>}</>}
+        ) : <><h1>Levers</h1>{p?.sub && <span className="sub" title={p.sub}>{p.sub}</span>}</>}
         {/* One stamp: the page's build age, or in its place the read's own state (unanswered, Asking). */}
         <div className="end"><ResourceStamp url={`/api/levers/${encodeURIComponent(page)}`} aged={false}>
           {/* As wide as its longest, "Built Tue 29 Dec, 08:07 · 30 hours ago", so a newer age doesn't move it. */}

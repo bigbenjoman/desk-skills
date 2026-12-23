@@ -219,7 +219,7 @@ function ReposTable({ subs, picks, onAdd }) {
       <tr key={r.slug} className="h-10 border-t border-border" data-repo={r.name}>
         <td className="px-3 font-medium">{r.name}</td>
         <td className="px-3"><RepoMenu r={r} subs={subs} pick={(to) => picks.pick(r, to)} onAdd={onAdd}><RunsOn r={r} /></RepoMenu></td>
-        <td key={`share ${pct}`} className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pct == null ? '—' : `${pct}%`}</td>
+        <td key={`share ${pct}`} className={`px-3 text-right tabular-nums ${tone && tone !== 'done' ? TEXT[tone] : pct == null ? 'text-muted-fg' : ''}`}>{pctText(pct)}</td>
         <td className="px-3">{now_}</td>
       </tr>,
     );

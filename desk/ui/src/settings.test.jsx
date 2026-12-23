@@ -41,11 +41,17 @@ afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); delet
 describe('the repo list while it is read', () => {
   const SNAP = { repos: [{ name: 'studia-web' }, { name: 'studia-zendesk' }], no_batch: ['studia-zendesk', 'ai-agents'] };
   const held = () => document.querySelectorAll('[data-repo-held]');
+  // A fetch over TABLE whose repo list waits until `answer` is called.
+  const holdList = () => {
+    const { '/api/settings/repos': list, ...rest } = TABLE;
+    const others = serve(rest);
+    let answer;
+    const read = new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); });
+    return { get: vi.fn((url) => (url === '/api/settings/repos' ? read : others(url))), answer };
+  };
 
   it('holds a row in the repo list for each repo the snapshot names, until the list is read', async () => {
-    let answer;
-    const { '/api/settings/repos': list, ...rest } = TABLE;
-    const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
+    const { get, answer } = holdList();
     render(<Harness path="/settings/install" get={get} snapshot={SNAP} />);
     const nav = screen.getByRole('navigation', { name: 'Settings' });
     expect(held()).toHaveLength(3);
@@ -74,9 +80,7 @@ describe('the repo list while it is read', () => {
   });
 
   it('Mute a repo holds a row for each of them too, and never says no repo is set up before the list is read', async () => {
-    let answer;
-    const { '/api/settings/repos': list, ...rest } = TABLE;
-    const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
+    const { get, answer } = holdList();
     render(<Harness path="/settings/notifications" get={get} snapshot={SNAP} />);
     const mute = within(screen.getByRole('region', { name: 'Mute a repo' }));
     expect(document.querySelectorAll('[data-mute-held]')).toHaveLength(3);
@@ -93,9 +97,7 @@ describe('the repo list while it is read', () => {
   });
 
   it('with no snapshot and no list, what sits under the repos waits, and nothing says no repo is set up', async () => {
-    let answer;
-    const { '/api/settings/repos': list, ...rest } = TABLE;
-    const get = vi.fn((url) => (url === '/api/settings/repos' ? new Promise((ok) => { answer = () => ok(new Response(JSON.stringify(list))); }) : serve(rest)(url)));
+    const { get, answer } = holdList();
     render(<Harness path="/settings/notifications" get={get} />);
     expect(screen.queryByRole('button', { name: /Desk install/ })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Mute a repo' })).toBeNull();
