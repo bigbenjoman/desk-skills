@@ -627,12 +627,12 @@
         "path": "plugins/python-development/skills/async-python-patterns/"
       },
       "pin": {
-        "commit": "1f8ac5288",
-        "date": "2026-10-15"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (2 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "b3f7c8db592f92e423b2989a7abad7c5483307e2ed9540565b995d1e1dcaf969"
+      "tree_sha256": "4355bb5d7d665cf4ac752a5e421c3fbaa0c7d49caba203ef428f808c8189e490"
     },
     "data-quality-frameworks": {
       "source": {
