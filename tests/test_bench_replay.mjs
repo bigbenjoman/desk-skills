@@ -151,6 +151,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   modelUsage: { 'claude-haiku-4-5': { inputTokens: 5, outputTokens: 7, cacheCreationInputTokens: 0, cacheReadInputTokens: 20 } } }));
 `);
 chmodSync(join(bin, 'claude'), 0o755);
+writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
 const usageFile = join(dir, 'usage.json');
 const RESET = Math.floor(Date.now() / 1000) + 3 * 24 * 3600;
 const setUsage = (used) => writeFileSync(usageFile, JSON.stringify({ used, reset: RESET }));
@@ -160,7 +161,7 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(D
 const run = (args, name) => {
   rmSync(log, { force: true });
   return spawnSync(process.execPath, [SCRIPT, '--state', state, '--out', join(dir, name), '--seed', '7', ...args], { cwd: dir, encoding: 'utf8', env: {
-    ...env, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, STUB_USAGE: usageFile, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, `usage-${name}`),
+    ...env, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, STUB_USAGE: usageFile, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, `usage-${name}`),
   } });
 };
 
@@ -236,10 +237,11 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   modelUsage: { 'claude-haiku-4-5': { inputTokens: 9, outputTokens: 40, cacheCreationInputTokens: 0, cacheReadInputTokens: 1500 } } }));
 `);
   chmodSync(join(fbin, 'claude'), 0o755);
+  writeFileSync(join(fbin, 'codex'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
   setUsage(0.1);
   rmSync(log, { force: true });
   const fr = spawnSync(process.execPath, [SCRIPT, '--state', fstate, '--out', join(dir, 'fixture-out'), '--seed', '7', '--sample', '10', '--days', '30'], { cwd: dir, encoding: 'utf8', env: {
-    ...env, PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture'),
+    ...env, PATH: `${fbin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: fbin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture'),
   } });
   const run4 = JSON.parse(readFileSync(join(dir, 'fixture-out', 'replay.json'), 'utf8'));
   const replayed = run4.results.preflight;
@@ -251,7 +253,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   // A verdict Haiku gives differently from the recorded one is a mismatch, named by its check.
   rmSync(log, { force: true });
   const flip = spawnSync(process.execPath, [SCRIPT, '--state', fstate, '--out', join(dir, 'fixture-flip'), '--seed', '7', '--sample', '10', '--days', '30'], { cwd: dir, encoding: 'utf8', env: {
-    ...env, PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, STUB_FLIP: '1', DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture-flip'),
+    ...env, PATH: `${fbin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: fbin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, STUB_FLIP: '1', DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture-flip'),
   } });
   const flipped = JSON.parse(readFileSync(join(dir, 'fixture-flip', 'replay.json'), 'utf8')).results.preflight.flatMap((x) => x.model.compared);
   t('DS-1441 AC2 a check Haiku answers differently is caught as a mismatch on that check', [flip.status, flipped.length, flipped.filter((x) => !x.match).map((x) => x.key)], [0, 31, ['DENY', 'DENY', 'DENY']]);

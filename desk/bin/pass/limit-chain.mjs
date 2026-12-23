@@ -5,7 +5,7 @@
 // OpenCode Go or Codex, is unchanged. Usage pacing is not a limit, so it never starts the chain.
 // pass.mjs walks the order, decides, records the decision (fallback-state.mjs) and says each switch.
 import { fallbackSubscription, isGoModel, subTitle } from '../logins.mjs';
-import { resetText } from '../usage-limit.mjs';
+import { limitName, resetText } from '../usage-limit.mjs';
 
 // The repo takes part in the chain: it codes on the Claude default (desk-env thisRepoSubscription,
 // source 'default'), with a Claude login to code on.
@@ -56,11 +56,13 @@ export function vendorSkip(vendor, sub, { gate = null, codex = null, now = Date.
 // nothing switched).
 //   applies    chainApplies(repoSub)
 //   fallback   desk-env vendorFallback()
-//   claude     the batch's hold on the repo's Claude login (pass.mjs USAGE_HOLD: { type, resetsAt }),
+//   claude     the batch's hold on the repo's Claude login (pass.mjs USAGE_HOLD: { type, resetsAt, login }),
 //              or null when Claude is not at its limit
 //   walk       walkChain's result, or null where it was not walked
 //   prev       fallback-state.mjs readFallbackState()
-// -> { state: { active, since, claude_back_at, hold, skipped }, chain: walk.pick | null, line }
+// -> { state: { active, since, claude_back_at, claude_login?, hold, skipped }, chain: walk.pick | null, line }
+// `claude_login` is the folder of the login the limit is on (null: the default folder), recorded while
+// the order is engaged and the hold names its login.
 export function decideChain({ applies, fallback, claude, walk, prev, now = Date.now() }) {
   const at = new Date(now).toISOString();
   const claudeBack = claude ? iso(claude.resetsAt ?? null) : null;
@@ -77,10 +79,10 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
     hold = { first_back: first };
   }
   const since = active ? (prev?.active === active && prev.since ? prev.since : at) : hold ? (prev?.hold && prev.since ? prev.since : at) : null;
-  const state = { active, since, claude_back_at: engaged ? claudeBack : null, hold, skipped };
+  const state = { active, since, claude_back_at: engaged ? claudeBack : null, ...(engaged && claude.login ? { claude_login: claude.login.configDir ?? null } : {}), hold, skipped };
   const was = prev?.active ?? null;
   const skippedText = skipped.length ? ` (skipped: ${skipped.map((s) => s.why).join('; ')})` : '';
-  const claudeText = `Claude is at its usage limit${claudeBack ? ` until ${resetText(claude.resetsAt)}` : ''}`;
+  const claudeText = `Claude is at ${limitName(claude?.type)}${claudeBack ? ` until ${resetText(claude.resetsAt)}` : ''}`;
   let line = null;
   if (active && active !== was) line = `fallback: ${claudeText}: new coding work goes to ${pick.label}${skippedText}`;
   else if (hold && (was || !prev?.hold)) line = `fallback: ${claudeText} and every vendor in the order is full${skippedText}: new work waits, first back ${hold.first_back.vendor}${hold.first_back.at ? ` at ${resetText(Date.parse(hold.first_back.at) / 1000)}` : ''}`;

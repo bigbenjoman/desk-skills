@@ -200,7 +200,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
     report.failed.push(`${key}: ${line}`);
   };
   ctx.attempts += 1;
-  const model = models.off ? '' : models[tierFor({ key })];
+  const model = models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
@@ -210,7 +210,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const pre = preflight(ctx, key, wt, workerEnv);
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
+  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -234,7 +234,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   made[made.length - 1].session = sid;
   // A try on the repo's OpenCode Go subscription keeps it and the model it runs on, so a resume runs
   // there too, with its key file, as a ticket's row does (resumeBaseFix, start-local.mjs resumeKilled).
-  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, ...(pick.go ? { go: pick.go, model: workerEnv.AUTOPILOT_MODEL } : {}) });
+  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...(pick.go ? { go: pick.go } : {}) });
   // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
   flushQueue();
   report.spawned.push(`${key} port=${port} model=${workerEnv.AUTOPILOT_MODEL || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
@@ -277,7 +277,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // so the next starts on another Claude login would carry its work around that login's limit.
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
-  const model = go ? ctx.bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
+  const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
@@ -297,7 +297,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     const onTaskLogin = sameLogin(taskLogin(ctx), login);
     if (!go || onTaskLogin || !ctx.REPO_LOGIN) {
       if (!go && !onTaskLogin) { const noted = ctx.probeOnce(login)?.limit ?? null; if (noted) ctx.noteLimit(login, noted); }
-      preflightHitLimit(ctx, { key }, pre.cost, login);
+      preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails);
       return undefined;
     }
     ctx.logPreflight(key, pre.cost);
@@ -323,7 +323,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const refused = spawnRefusal(spawned.out);
   if (refused) return fail(refused);
   leaseToWorker(key, port, spawned.out);
-  ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, ...clear };
+  ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
   flushQueue();
   report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(ctx.bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);

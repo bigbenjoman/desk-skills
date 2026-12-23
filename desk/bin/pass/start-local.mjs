@@ -62,7 +62,9 @@ import {
   refreshTicket,
 } from '../ticket-refresh.mjs';
 import { parseVerdict } from '../undraft.mjs';
+import { limitName } from '../usage-limit.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { safeWorkerModel } from '../worker-model.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -105,7 +107,7 @@ export async function resumeKilled(ctx, t) {
   const boot = t.resume === 'reboot' ? rebootReady(t).why : null;
   if (boot) t = { ...t, resume_why: boot };
   const n = (t.resumes ?? 0) + (usage || maint || boot || budget ? 0 : 1);
-  const ended = usage ? 'exited at the usage limit' : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
+  const ended = usage ? `exited at ${limitName(t.usage_paused?.type)}` : maint ? 'stopped for the maintenance window' : boot ? 'stopped for a planned reboot'
     : budget ? 'stopped at the per-worker budget' : 'killed before it finished';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   const fail = (why) => {
@@ -135,7 +137,7 @@ export async function resumeKilled(ctx, t) {
     return undefined;
   }
   // The model its session started on, and the drawn model it fell back from, if it did.
-  const model = t.model && t.model !== 'default' ? t.model : '';
+  let model = safeWorkerModel(t.model);
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
@@ -151,8 +153,9 @@ export async function resumeKilled(ctx, t) {
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
+  model = workerEnv.AUTOPILOT_MODEL;
   if (pre.limit) {
-    preflightHitLimit(ctx, t, pre.cost, login);
+    preflightHitLimit(ctx, t, pre.cost, login, pre.limitDetails);
     return undefined;
   }
   if (pre.failure) {
@@ -187,7 +190,7 @@ export async function resumeKilled(ctx, t) {
   // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
   // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
   const logBytes = existsSync(log) ? statSync(log).size : 0;
-  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
+  if (recordUnlessTalk(t.key, t.worktree, () => recordRunning(t.key, ['resume=null', 'usage_paused=null', `model=${model}`, `resumes=${n}`, `port=${port}`, 'idle_passes=0', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
     `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
   'no worker was resumed; it waits to resume on the next pass')) !== true) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
@@ -203,7 +206,7 @@ export async function resumeKilled(ctx, t) {
   // Its prompt told it of the refresh's Decisions entry, so a handoff before the next review does not
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
-  report.spawned.push(`${t.key} resumed ${usage ? 'after the usage limit lifted' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
+  report.spawned.push(`${t.key} resumed ${usage ? (t.resume_why?.startsWith('switching model after ') ? `on ${model} after ${limitName(t.usage_paused?.type)}` : `after ${limitName(t.usage_paused?.type)} lifted`) : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
     : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
@@ -478,7 +481,7 @@ export async function spawnHandoff(ctx, t, pick) {
   const tier = tierFor(t);
   // The text-model lever moves it, where the ticket's pin carries one (pass.mjs textModel).
   const text = stage === '7' && models.text;
-  const tierBase = models.off ? '' : models[tier];
+  const tierBase = models[tier];
   const drawn = stage === '7' ? textModel(t, tierBase) : null;
   const base = drawn?.base ?? (text ? models.text : tierBase);
   const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env, ...(text || drawn ? { AUTOPILOT_TEXT_STEP: '1' } : {}) };
@@ -510,7 +513,7 @@ export async function spawnHandoff(ctx, t, pick) {
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
     return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
+      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.standard === models.high ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
     `no Stage ${stage} session was started; the handoff waits for the next pass`);
   });
   if (recorded === 'held') logPreflight(t.key, pre.cost);

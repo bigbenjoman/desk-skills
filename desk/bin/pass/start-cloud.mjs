@@ -3,6 +3,7 @@
 // cloud PR steps. Each takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the
 // pass's state and helpers by their pass.mjs names (STATE, DRY and MAIN as its state, dry and main).
 import { readTriage } from '../batch-state.mjs';
+import { claudeHold } from '../worker-policy.mjs';
 import {
   CLOUD_NO_EFFORT,
   CLOUD_NO_ENV_FLAG,
@@ -280,6 +281,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     notInCloud(noCloud);
     return;
   }
+  if (!DRY && claudeHold()) { park(claudeHold()); return; }
   // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
   let handedOn = null;
   if (handoff) {
@@ -502,6 +504,10 @@ export function sendCloudFix(ctx, t) {
   const desk = deskTarget(readInstalled());
   if (desk.why) {
     sayWait('step', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not sent to its cloud session ${where}, since ${desk.why}. It stays queued; the next pass tries again`);
+    return;
+  }
+  if (claudeHold()) {
+    sayWait('step', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} waits for its cloud session's adapter to be qualified (${claudeHold()}); its existing session is kept`);
     return;
   }
   const behind = c.desk !== desk.commit;

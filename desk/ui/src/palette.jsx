@@ -32,7 +32,9 @@ function indexOf(snapshot, routes) {
       }
     }
   }
-  const listed = routes.repos ? repos.map((r) => ({ id: `r ${r.slug}`, kind: 'repo', repo: r, open: `/repos/${r.id}`, url: null })) : [];
+  // Each repo's Queue, then each named batch's, so a repo's batches never push another repo off the list.
+  const queues = [...repos, ...repos.flatMap((r) => r.batches ?? [])];
+  const listed = routes.repos ? queues.map((r) => ({ id: `r ${r.id}`, kind: 'repo', repo: r, open: `/repos/${r.id}`, url: null })) : [];
   return { tickets, prs, repos: listed };
 }
 

@@ -26,6 +26,7 @@ import {
   UPLOAD_STEP,
   registryView,
 } from '../desk/bin/pass/shared.mjs';
+import { resetText } from '../desk/bin/usage-limit.mjs';
 import { waitOnly } from '../desk/bin/worker-cost.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -786,6 +787,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   log.raw = Buffer.from(log.text);
   const as = advance(snap(ticket('U-1', { log_bytes: log.raw.length, idle_passes: 4 }), log, { sessions: [{ sessionId: 'sid-U-1', pid: 3 }] }));
   t('a worker at the limit is held, and its quiet passes are not a stall', j([as.find((a) => a.type === 'hold')?.limit, sets(as)]), j([{ kind: 'limit', type: 'five_hour', resetsAt: reset, resumed: false }, ['idle_passes=0']]));
+  const switched = advance(snap(ticket('U-1', { log_bytes: log.raw.length, idle_passes: 4, resume_limits: 1 }), log, { sessions: [{ sessionId: 'sid-U-1', pid: 3 }] }));
+  t('DS-1856 a resumed worker with only the old cap in its log keeps its stall clock', switched.some((a) => a.type === 'hold') || sets(switched).includes('idle_passes=0'), false);
   const exited = advance(snap(ticket('U-2', { log_bytes: log.raw.length }), { ...log, path: '/state/logs/U-2.log' }), { lifted: true });
   t('one that exited at the limit, once it lifts, is queued to resume in its own session', sets(exited).includes('resume=usage'), true);
   t('and until it lifts nothing moves it', j(finishes(advance(snap(ticket('U-3', { log_bytes: log.raw.length }), log))).map((a) => a.type)), '["worker-head"]');
@@ -797,6 +800,20 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const us = (s, answers) => drive(decideUsageLimit, { tickets: {}, holds: [], stored: null, preLogin: null, repoLogin: repo, now: NOW, ...s }, answers).actions;
   const tickets = { A: { key: 'A', state: 'running' }, B: { key: 'B', state: 'done', usage_paused: { type: 'five_hour' } } };
   const holds = [{ key: 'A', limit, was: null, login: repo }, { key: 'B', limit, was: null, login: repo }];
+  const fable = { type: 'seven_day_fable', resetsAt: NOW / 1000 + 86400 };
+  const modelHeld = us({ tickets: { A: { ...tickets.A, model: 'default' } }, holds: [{ ...holds[0], limit: fable }] }, { 'resume-model': true });
+  t('DS-1856 AC3 a Fable cap holds no Opus start or resume', types(modelHeld).includes('usage-hold'), false);
+  t('DS-1856 AC4 the paused worker resumes on Opus on its own login', j(modelHeld.find((a) => a.type === 'resume-model')), j({ type: 'resume-model', key: 'A', model: 'opus', limit: fable, login: repo }));
+  const modelOther = us({ tickets, holds: [{ ...holds[0], login: other, limit: fable }] }, { 'resume-model': true });
+  t('DS-1856 AC6 a model cap never moves a worker to another Claude login', types(modelOther).includes('move-login'), false);
+  const modelWaiting = us({ tickets: { A: { key: 'A', state: 'triaged', resume: 'usage', session_id: 's', usage_paused: { type: fable.type, resets_at: fable.resetsAt } } }, holds: [{ ...holds[0], login: other, limit: fable }], waiting: [{ key: 'A', login: other }] });
+  t('DS-1856 AC6 a model-cap resume waiting for a slot keeps its login on later passes too', types(modelWaiting).includes('move-login'), false);
+  t('DS-1856 AC6 a queued model-cap resume keeps its model label', modelWaiting.some((a) => a.type === 'set' && a.fields.includes('usage_paused=null')), false);
+  const modelPre = us({ stored: { preflight: 'P', type: 'seven_day_fable', model: 'fable', resets_at: fable.resetsAt }, preLogin: repo });
+  t('DS-1856 AC3 a stored Fable hold blocks no workers', types(modelPre).includes('usage-hold'), false);
+  const modelFull = us({ tickets, holds: [{ ...holds[0], limit: { ...fable, type: 'seven_day_opus' } }] });
+  t('DS-1907 an Opus cap holds starts', types(modelFull).includes('usage-hold'), true);
+  t('DS-1907 and its worker waits, never moved to a smaller model', types(modelFull).includes('resume-model'), false);
   const held = us({ tickets, holds });
   t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',
@@ -825,6 +842,21 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('with both logins at a limit each worker waits on its own, and the default\'s holds the batch', j([types(bothFull).includes('move-login'), lines(bothFull, 'paused').length, bothFull.at(-1)?.type]), j([false, 2, 'usage-hold']));
   // A snapshot that still carries the removed paused-login-move (moves) moves nothing either.
   t('DS-1838 AC3 a stale moves flag in the snapshot moves nothing', types(us({ tickets, holds: [{ ...holds[0], login: other }], moves: true }, { 'move-login': () => 'placed' })).includes('move-login'), false);
+  t('with no login known for new sessions nothing moves', types(us({ tickets, holds: [{ ...holds[0], login: other }], repoLogin: null })).includes('move-login'), false);
+  // The default is login-6 now, and workers are paused on login-5 at its limit, with a stored
+  // hold left on login-5. None holds the batch and none moves, each staying paused on login-5.
+  {
+    const login5 = { dir: '/home/.claude-logins/login-5', name: 'login-5' };
+    const login6 = { dir: '/home/.claude-logins/login-6', name: 'login-6' };
+    const at = { ...limit, resetsAt: NOW / 1000 + 3600 };
+    const paused = { tickets: { A: { key: 'A', state: 'running' }, C: { key: 'C', state: 'running' }, W: { key: 'W', state: 'triaged', resume: 'usage', session_id: 's' } },
+      holds: [{ key: 'A', limit: at, was: null, login: login5 }, { key: 'C', limit: at, was: null, login: login5 }], waiting: [{ key: 'W', login: login5 }],
+      stored: { type: 'five_hour', resets_at: at.resetsAt, preflight: null, login_dir: login5.dir }, repoLogin: login6 };
+    const stay = us(paused, { 'move-login': () => 'placed' });
+    t('DS-1848 AC4 workers paused on login-5 stay paused there: no move to login-6, and no hold on the batch',
+      j([types(stay).filter((x) => ['move-login', 'usage-hold', 'lifted'].includes(x)), stay.find((a) => a.type === 'keep-holds')?.keys, lines(stay, 'paused')]),
+      j([[], ['A', 'C'], [`A on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`, `C on the 5-hour usage limit until ${resetText(at.resetsAt)}, then it resumes`]]));
+  }
   // AC2: a worker paused on a Claude login an older desk used as the fallback waits there too,
   // whether the login is retired by its stored `fallback` row or by the ticket's row (login.fallback).
   const spare = { dir: '/home/.claude-logins/spare', name: 'spare' };

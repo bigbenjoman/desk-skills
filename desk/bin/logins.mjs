@@ -609,11 +609,13 @@ export const scratchEnding = (dir) => basename(dir).match(/\.(lock|tmp|bak)$/i)?
 export function notALogin(tool, dir) {
   const scratch = scratchEnding(dir);
   if (scratch) return `its name ends in ${scratch}`;
-  const signedIn = tool === 'claude'
-    ? existsSync(join(dir, '.credentials.json')) || !!readJson(join(dir, '.claude.json'))?.oauthAccount
-    : existsSync(join(dir, 'auth.json'));
-  return signedIn ? null : 'it holds no sign-in';
+  return holdsSignIn(tool, dir) ? null : 'it holds no sign-in';
 }
+// Whether login folder `dir` holds a sign-in, as notALogin reads it. `claudeJson` is the Claude login's
+// .claude.json where it is not in the folder (~/.claude.json for the default login).
+export const holdsSignIn = (tool, dir, claudeJson = join(dir, '.claude.json')) => (tool === 'claude'
+  ? existsSync(join(dir, '.credentials.json')) || !!readJson(claudeJson)?.oauthAccount
+  : existsSync(join(dir, 'auth.json')));
 
 // The account a login spends, as grouping reads it: two logins signed in to one account share that
 // account's limits, so readings, holds and the logins check group them by it. Its email is the one its

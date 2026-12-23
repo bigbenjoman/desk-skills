@@ -43,7 +43,7 @@ t('DS-1463 AC2 the rows that stay opt-in, each with its day and reason', [...opt
     ['lock-exit-resume', '2026-12-12', 'desk (DS-1149)'],
     ['vendor-fallback', '2026-12-16', 'Ben (DS-1724)']]);
 t('DS-1463 AC2 the rest of the default-off rows are new', BEHAVIOURS.filter((r) => r.default === 'off' && !r.isNew).length + BEHAVIOURS.filter((r) => r.isNew).length, BEHAVIOURS.filter((r) => r.default === 'off').length);
-t('DS-1463 AC2 sixteen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 16);
+t('DS-1463 AC2 seventeen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 17);
 t('DS-1838 AC3 paused-login-move is no behaviour row, nor a machine lever', [behaviourOf('paused-login-move'), ON_OFF_KEYS.includes('paused-login-move')], [null, false]);
 const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);

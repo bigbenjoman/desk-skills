@@ -276,7 +276,9 @@ re-running a ticket from scratch.
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
   Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
-  return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`.
+  return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
+  login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
+  old one hold nothing: the next pass writes the record lifted and clears the hold.
 - **A queue from before subscriptions is cleaned up on its first pass.** A record a pass from before
   left, of a login set aside at its limit or of a ticket waiting to move to another login, is
   cleared, and that ticket resumes its own session on its own login, as a paused worker does.
