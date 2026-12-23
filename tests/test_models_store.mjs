@@ -150,6 +150,16 @@ t('nor is its record given a new id', steps(noThird, (s) => { third({})(s); s.ro
 t('but it can come back as itself', steps(noThird, third({})), [3, []]);
 t('a key field that was not known is filled in under the same id, with a raised version', [steps((s) => { Object.assign(s.routes[2], { region: 'eu', version: 2, missing: {} }); }), steps((s) => { Object.assign(s.routes[2], { region: 'eu', missing: {} }); })], [[2, []], [null, ['version_not_raised']]]);
 t('a pool is not another account\'s later', publish(OWNER, change((s) => { Object.assign(s.windows[0], { used: 60, version: 2 }); }), { ...opts, subs: parseSubscriptions(subsText('b@x.io').replace('| a@x.io |', '| b@x.io |')) }).problems.map((p) => p.code), ['identity_changed']);
+// One Go login, whose account is `first` when revision 1 is published and `then` when it is read and revision 2 is.
+const accountStep = (first, then) => {
+  const usage = join(T, `account-${Math.random()}`), one = (s) => { s.entitlements.splice(2, 1); };
+  const as = (account) => parseSubscriptions(subsText().replace('| one | a@x.io |', `| one | ${account} |`));
+  publish(OWNER, change(one), { ...opts, usage, subs: as(first) });
+  const read = readModels(OWNER, { ...opts, usage, subs: as(then) }).routes[0].held;
+  return [read, publish(OWNER, change(one), { ...opts, usage, subs: as(then) }).rev, readModels(OWNER, { ...opts, usage, subs: as('b@x.io') }).routes[0].held];
+};
+t('an account first read after its pool was published is that pool\'s from then on', accountStep('-', 'a@x.io'), [[], 2, ['pool_changed']]);
+t('one that can no longer be read holds its route, refuses no revision and is not forgotten', accountStep('a@x.io', '-'), [['account_unread'], 2, ['pool_changed']]);
 
 // ---- AC3: the sidecar for the ledger's recorded names, and its reversal
 const LEDGER = join(T, 'costs', 'usage.jsonl');

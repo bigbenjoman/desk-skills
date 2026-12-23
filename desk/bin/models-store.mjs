@@ -9,7 +9,7 @@
 //
 //   revisions/<rev>-<hash>.json   a published revision, never rewritten: { v, owner, snapshot, retired, accounts },
 //                                 `retired` every record an earlier revision held and this one does not,
-//                                 `accounts` a hash of the account each pool is the allowance of
+//                                 `accounts` a hash of the account each pool is the allowance of, once read
 //   current.json                  the revision in force: { v, owner, rev, file, sha256, at }
 //   crosswalk/<n>-<hash>.json     a sidecar giving the usage ledger's recorded model names their identities
 //   crosswalk.json                the sidecar last applied, and whether it is `applied` or `reversed`
@@ -159,9 +159,9 @@ export function snapshotProblems(snapshot, owner, { subs = null, was = null } = 
 // Every record revision `was` or one before it held, as last published.  -> [{ table, record }]
 const everRecorded = (was) => [...tablesOf(was.snapshot).flatMap(([table, rows]) => rows.map((record) => ({ table, record }))), ...was.retired];
 
-// The account each listed subscription spends, hashed, by its kind and name.
-const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, sha256(`${a.kind} ${a.key}`)])));
-// The account each entitled pool is the allowance of, hashed.  -> { <pool id>: hash }
+// The account each listed subscription spends, hashed, by its kind and name; none where it cannot be read.
+const accountHashes = (subs) => new Map((subs.errors.length ? [] : subscriptionPools(subs)).filter((a) => a.account).flatMap((a) => a.names.map((n) => [`${a.kind} ${n}`, sha256(`${a.kind} ${a.account}`)])));
+// The account each entitled pool is the allowance of, hashed, where it can be read.  -> { <pool id>: hash }
 function poolAccounts(entitlements, subs) {
   const hashes = accountHashes(subs);
   return Object.fromEntries(entitlements.map((e) => [e.pool_id, hashes.get(`${e.subscription?.kind} ${e.subscription?.name}`)]).filter(([, h]) => h));
@@ -258,13 +258,14 @@ export function publish(owner, snapshot, { usage, subs = readSubscriptions(E.sub
 // ---- the read model ------------------------------------------------------------------------------------
 const over = (t, now) => t != null && Date.parse(t) <= now;
 // Why entitlement `e` lets nothing run at `now`, by the windows that limit its route's model. An expiry
-// nobody knows is no proof it still stands, nor is its pool's reading once its login is on another account.
-function heldBy(e, windows, sub, moved, now) {
+// nobody knows is no proof it still stands, nor is its pool's reading once its login's account (`spends`) is
+// not the one the pool was published for (`published`), or can no longer be read.
+function heldBy(e, windows, sub, spends, published, now) {
   return [
     ...(e.status === 'active' ? [] : [`entitlement_${e.status}`]),
     ...(e.expires_at == null ? ['expiry_unknown'] : over(e.expires_at, now) ? ['entitlement_expired'] : []),
     ...(!sub ? ['subscription_unlisted'] : sub.rule === 'off' ? ['subscription_off'] : []),
-    ...(sub && moved ? ['pool_changed'] : []),
+    ...(sub && published && spends !== published ? [spends ? 'pool_changed' : 'account_unread'] : []),
     ...(!windows.length || windows.some((w) => w.used == null || w.stale) ? ['pool_unread'] : []),
   ];
 }
@@ -284,8 +285,8 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
   const entitlements = s.entitlements.map((e) => {
     const sub = listed.find((x) => x.tool === e.subscription.kind && x.name === e.subscription.name) ?? null;
     const mine = windows.filter((w) => w.pool_id === e.pool_id && (w.model_ids === null || w.model_ids.includes(modelOf.get(e.route_id))));
-    const moved = accounts.get(`${e.subscription.kind} ${e.subscription.name}`) !== got.body.accounts[e.pool_id];
-    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, moved, now) };
+    const spends = accounts.get(`${e.subscription.kind} ${e.subscription.name}`);
+    return { ...e, plan: sub ? planOf(sub) : null, held: heldBy(e, mine, sub, spends, got.body.accounts[e.pool_id], now) };
   });
   const routes = s.routes.map((r) => {
     const mine = entitlements.filter((e) => e.route_id === r.id);
