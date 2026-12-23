@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Usage } from './usage.jsx';
@@ -87,6 +87,71 @@ describe('Usage & costs', () => {
     expect(within(hero).getByRole('heading').textContent).toBe('Claude ben@studia.example (default) · 7d 88% · resets Tue 08:00');
     expect(hero.querySelector('[data-pace]').textContent).toBe('At this pace: 100% Mon 14:00, 18 h before reset.');
     expect(within(hero).getByText('Watch')).toBeTruthy();
+  });
+
+  it('DS-1851 a newer reading draws the hero line and the probe stamp afresh, so nothing in them moves along', () => {
+    const { rerender } = draw(subscriptions({ d7: 9, at: NOW - 60 * MIN }));
+    const parts = () => ['[data-hero-line]', '[data-stamp]'].map((q) => document.querySelector(q));
+    const before = parts();
+    rerender(<Usage snapshot={snapshotOf(subscriptions({ d7: 12 }))} path="/usage" get={noWrite} />);
+    expect(parts().every(Boolean)).toBe(true);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
+  });
+
+  it('DS-1851 the cards under the usage are drawn afresh as what is over them changes its height, and stay when it does not', () => {
+    const at = (subs) => <Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />;
+    const spend = () => document.querySelector('[data-spend]');
+    const { rerender } = render(at({ error: 'it is locked' }));
+    const failed = spend();
+    rerender(at(subscriptions()));
+    const read = spend();
+    expect([read === failed, failed.isConnected]).toEqual([false, false]);
+    rerender(at(subscriptions({ d7: 90 })));
+    expect(spend()).toBe(read);
+    rerender(at({ error: 'it is locked' }));
+    expect(read.isConnected).toBe(false);
+    const again = spend();
+    rerender(at(null));
+    expect(again.isConnected).toBe(false);
+  });
+
+  it('DS-1851 a subscription card draws its badge afresh when it says something new', () => {
+    const { rerender } = draw(subscriptions());
+    const rule = () => document.querySelector('[data-sub="work-2"] [data-rule]');
+    const was = rule();
+    const subs = subscriptions();
+    subs.claude[1] = { ...subs.claude[1], badge: 'Unused', pinned: [] };
+    rerender(<Usage snapshot={snapshotOf(subs)} path="/usage" get={noWrite} />);
+    expect(rule().textContent).toBe('Unused');
+    expect(was.isConnected).toBe(false);
+  });
+
+  it('DS-1851 with no 7-day reading yet, the hero holds the height of the figure and bar to come', () => {
+    const subs = subscriptions();
+    subs.claude[0].reading = null;
+    draw(subs);
+    expect(screen.getByText(/^No 7-day reading yet/).className).toContain('min-h-19');
+  });
+
+  it("DS-1851 a card's middle button is as wide whether it turns the subscription off, on or to unused", () => {
+    const wide = (name) => within(screen.getByRole('article', { name })).getByRole('button', { name: /^(Turn off|Turn on|Set to unused)$/ });
+    draw(subscriptions());
+    const [on, off] = [wide('ops@studia.example'), wide('ben@personal.example')];
+    expect([on.textContent, off.textContent]).toEqual(['Turn off', 'Set to unused']);
+    expect(on.className).toBe(off.className);
+    expect(on.className).toContain('min-w-28');
+    expect(document.querySelector('[data-actions]').className).toContain('@max-[20rem]:min-h-16');
+  });
+
+  it("DS-1851 the line under Subscriptions and each card's note keep two lines, whole in their tooltips, however long they are", () => {
+    draw(subscriptions());
+    const line = screen.getByText(/^Each repo runs on this computer's default/);
+    const notes = [...document.querySelectorAll('[data-note]')];
+    expect(notes.length).toBe(4);
+    for (const p of [line, ...notes]) {
+      expect(p.className).toContain('line-clamp-2 h-[2lh]');
+      expect(p.title).toBe(p.textContent);
+    }
   });
 
   it('AC2 lists each repo with its subscription, and ops@studia.example reads Pinned · 2 repos', () => {
@@ -444,6 +509,57 @@ describe('the Subscriptions tab', () => {
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
   });
 
+  it('DS-1851 AC2: with no snapshot yet, the tables wait for the parts it draws over them, and are drawn afresh if one comes later', async () => {
+    const s = serveSubs();
+    const at = (snapshot, sized) => <Usage snapshot={snapshot} sized={sized} path="/usage/subscriptions" get={s.get} />;
+    const body = () => document.querySelector('[data-subs-body]');
+    const { rerender } = render(at(null, false));
+    await act(async () => { await Promise.all(s.get.mock.results.map((r) => r.value.catch(() => {}))); });
+    expect(s.get.mock.calls.some(([url]) => url === '/api/subscriptions')).toBe(true);
+    expect(body()).toBeNull();
+    // The server answered without a snapshot, or is down: nothing is left to wait for.
+    rerender(at(null, true));
+    await screen.findByRole('heading', { name: 'Repos' });
+    const early = body();
+    rerender(at({ ...snapshotOf(tabSubs()), fallback_chain: CHAIN() }, true));
+    await screen.findByRole('heading', { name: 'When Claude is full' });
+    expect(early.isConnected).toBe(false);
+    const drawn = body();
+    rerender(at({ ...snapshotOf(tabSubs()), fallback_chain: CHAIN() }, true));
+    expect(body()).toBe(drawn);
+  });
+
+  it('DS-1851 AC2: a tab whose list cannot be read says so without waiting for the snapshot', async () => {
+    render(<Usage snapshot={null} sized={false} path="/usage/subscriptions" get={serveSubs({ down: true }).get} />);
+    await waitFor(() => expect(document.querySelector('[data-server-down]')).toBeTruthy());
+  });
+
+  it('DS-1851 the line of defaults stays on one line as the worker count joins it: the read stamp takes only the room it leaves', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const roles = document.querySelector('[data-roles]');
+    expect(roles.className).toContain('min-w-0 truncate');
+    expect(roles.title).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+    expect(roles.nextElementSibling.className).toBe('desk-resource-stamp flex-[1_0_0%]!');
+  });
+
+  it('DS-1851 each select keeps its text on one line, whole in its title, in a width the text does not set', async () => {
+    const s = serveSubs({ repos: apiRepos().map((r) => ({ ...r, same_reviewer: true })) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const model = rowOf(6).querySelector('[data-model-select]');
+    expect(model.title).toBe('kimi-k3.1-pro');
+    expect(model.className).toContain('w-full');
+    expect(model.firstElementChild.className).toContain('truncate');
+    const pins = [...document.querySelectorAll('[data-pin]')];
+    expect(pins).toHaveLength(6);
+    for (const pin of pins) {
+      expect(pin.title).toBe(text(pin));
+      expect(pin.firstElementChild.className).toContain('truncate');
+      expect(pin.closest('[data-pin-wide]').className).toMatch(/\bw-54\b.*\bshrink-0\b/);
+    }
+  });
+
   it('AC2 Use for coding makes the row the default and a toast says who finishes where, with Undo', async () => {
     const s = serveSubs({ rows: codingOnOne(), role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: { local: 2, cloud: 1 } } }) });
     await subsTab(s);
@@ -632,6 +748,16 @@ describe("a Go subscription's model", () => {
     const menu = await openModels();
     expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read Try again");
     expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
+    // However long the reason, it wraps inside the window, though the cell the menu sits in cuts its own text.
+    expect(menu.className).toMatch(/\bwhitespace-normal\b/);
+    expect(menu.style.maxWidth).toBe('420px');
+  });
+
+  it("DS-1851 a menu near the window's edge is no wider than the room beside it", async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    vi.spyOn(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus model' }), 'getBoundingClientRect').mockReturnValue({ top: 100, bottom: 128, left: window.innerWidth - 312, right: window.innerWidth - 200 });
+    expect((await openModels()).style.maxWidth).toBe('300px');
   });
 });
 
