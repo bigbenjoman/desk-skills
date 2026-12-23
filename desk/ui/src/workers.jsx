@@ -5,7 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { HeadLine, Hold, Unanswered } from './loading.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
@@ -269,7 +269,7 @@ const modelLine = (w, log) => [modelWord(log?.model) ?? modelWord(w?.model), log
 function Mini({ label }) {
   const n = Number.parseInt(String(label ?? ''), 10);
   return (
-    <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+    <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-0.5">
       {Array.from({ length: 10 }, (_, i) => <i key={i} className={`block h-1.5 w-1 rounded-[1px] ${i < n ? 'bg-run opacity-55' : i === n ? 'bg-run' : 'bg-border'}`} />)}
     </span>
   );
@@ -308,6 +308,7 @@ function Tile({ w, log, now, open, get, held, stopped }) {
   const last = lastOf(w, log);
   // Paused at a usage limit: the same tile, with a pause glyph and its limit and resume time for the live marks.
   const paused = !held && w.usage_paused ? w.usage_paused : null;
+  const pausedText = paused ? ` · ${pauseWords(paused, now).limit} · ${pauseWords(paused, now).resumes}` : '';
   const lines = tlog(log, paused ? PAUSED_LINES : TLOG_LINES);
   const s = useStop(w, get, stopped);
   const trigger = useRef(null);
@@ -317,48 +318,55 @@ function Tile({ w, log, now, open, get, held, stopped }) {
     <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={paused ? '' : undefined}
       className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
       <div className="flex items-center gap-2">
-        {held ? <span className="text-needs" aria-label="held">◆ held</span>
-          : paused ? <span className="flex text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
-            : <span className="text-run" aria-label="running">●</span>}
-        <span className="font-mono font-semibold">{w.key}</span>
-        <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
-        <span className="grow" />
+        {/* The running and paused marks take the same width, so a pause leaves the key where it is, and each is drawn
+            afresh, as they differ in height. */}
+        {held ? <span key="held" className="text-needs" aria-label="held">◆ held</span>
+          : paused ? <span key="paused" className="flex w-3 shrink-0 justify-center text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
+            : <span key="running" className="flex w-3 shrink-0 justify-center text-run" aria-label="running">●</span>}
+        <span className="shrink-0 font-mono font-semibold">{w.key}</span>
+        <span className="max-w-[40%] shrink-0 truncate text-[12.5px] text-muted-fg" title={w.repo}>{w.repo}</span>
+        {/* The stage ends the line and is cut where there is no room, so a longer or shorter one moves nothing. */}
         <Mini label={label} />
-        <span className="text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
+        <span className="min-w-0 truncate text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
       </div>
       <div className="-mt-1 text-xs text-muted-fg tabular-nums">
         {[since != null && `${took(now - since)} in stage`, start != null && `${took(now - start)} total`].filter(Boolean).join(' · ')}
       </div>
-      <div data-tlog="" className="flex min-h-[86px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
+      {/* Held at TLOG_LINES lines of 18 px, plus the box's 18 px of padding and border, so a log arriving moves no tile.
+          A pause note keeps to the two lines PAUSED_LINES leaves it, with room held above it for lines not read yet. */}
+      <div data-tlog="" style={{ minHeight: TLOG_LINES * 18 + 18 }} className="flex flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
         {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${(paused ? TLOG_PAUSED : TLOG)[cls] ?? ''}`}>{text}</div>)
           : !paused && <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
-        {paused && <div data-pause-note="" className="font-sans text-[12.5px]">{pauseNote(w, now)}</div>}
+        {paused && <div data-pause-note="" title={pauseNote(w, now)} style={{ marginTop: (PAUSED_LINES - lines.length) * 18 }} className="line-clamp-2 font-sans text-[12.5px]">{pauseNote(w, now)}</div>}
       </div>
+      {/* Each form of the last line opens with its own mark, so each is drawn afresh in the other's place. */}
       {held ? (
-        <div className="flex items-center gap-1.5 text-xs">
+        <div key="held" className="flex items-center gap-1.5 text-xs">
           <span data-state-line="" className="text-needs">{heldLine(held, label)}</span>
           <span className="grow" /><button type="button" className={GHOST} onClick={open}>Open</button>
         </div>
       ) : stuck != null ? (
-        <div className="flex items-center gap-1.5 text-[12.5px] text-needs">
-          <Icon name="hourglass" size={14} /><span>No activity for {Math.floor(stuck / 60000)} min. It may be stuck.</span>
+        <div key="stuck" className="flex items-center gap-1.5 text-[12.5px] text-needs">
+          {/* Two lines of it are no taller than the button beside them, so a longer time that wraps grows no tile. */}
+          <Icon name="hourglass" size={14} /><span key={Math.floor(stuck / 60000)} className="min-w-0 leading-[14px]">{`No activity for ${Math.floor(stuck / 60000)} min. It may be stuck.`}</span>
           <span className="grow" /><button type="button" className={OUTLINE} onClick={open}>Look closer</button>
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 text-xs">
+        <div key={paused ? 'paused' : 'live'} className="flex items-center gap-1.5 text-xs">
           {paused ? (
             <>
-              <span className="flex text-muted-fg" aria-hidden="true"><Icon name="pause" size={12} /></span>
-              <span data-state-line="" className="shrink-0 text-muted-fg"><span className="font-medium text-foreground">Paused</span>{` · ${pauseWords(paused, now).limit} · ${pauseWords(paused, now).resumes}`}</span>
+              <span className="flex shrink-0 text-muted-fg" aria-hidden="true"><Icon name="pause" size={12} /></span>
+              <span data-state-line="" className="shrink-0 text-muted-fg"><span className="font-medium text-foreground">Paused</span>{pausedText}</span>
             </>
           ) : (
             <>
-              <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
-              <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
+              <span className="size-[7px] shrink-0 rounded-full bg-done" aria-hidden="true" />
+              {/* As wide as "last activity 1440 min ago", so a newer time leaves the model where it is. */}
+              <span className="min-w-36 shrink-0 whitespace-nowrap text-done tabular-nums">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
             </>
           )}
-          {modelLine(w, log) && <span className="truncate text-muted-fg">· {modelLine(w, log)}</span>}
-          <span className="grow" />
+          {/* Drawn afresh as a pause's words before it change. */}
+          <span key={`model${pausedText}`} className="min-w-0 grow truncate text-muted-fg">{modelLine(w, log) && <>· {modelLine(w, log)}</>}</span>
           {canStop && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
           <button type="button" className={GHOST} onClick={open}>Open</button>
         </div>
@@ -425,8 +433,8 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
   return (
     <div className="flex min-h-full flex-col">
       <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
-        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
-        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed)}</span>
+        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1>
+        <HeadLine line={headerLine(snapshot?.machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
       </header>
       <div className="flex grow flex-col gap-4 p-5">
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}

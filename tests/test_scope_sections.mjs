@@ -421,6 +421,23 @@ for (const f of ['desk/bin/base-gate.mjs', 'desk/bin/with-lock.sh']) {
   t(`${f} selects test_batch_e2e.sh or runs everything`, d.scope === 'full' || d.suites.includes('test_batch_e2e.sh'), true);
 }
 t('a suite with claims: imports claims nothing it only names, only what it imports', [...real.claims].filter(([, s]) => s.has('test_scope_sections.mjs')).map(([p]) => p).sort(), ['tests/scope_sections.mjs', 'tests/scratch.mjs']);
+// The day part of desk-q's memory suite inherits every path its parent claims.
+for (const path of ['tests/test_desk_q_memory.mjs', 'desk/bin/desk-q.mjs', 'tests/lib/desk_q_memory_child.mjs']) {
+  t(`DS-1857 ${path} runs both memory parts`, ['test_desk_q_memory.mjs', 'test_desk_q_memory_day.mjs'].filter((s) => decide(M(path), real).suites.includes(s)), ['test_desk_q_memory.mjs', 'test_desk_q_memory_day.mjs']);
+}
+
+for (const [parent, child] of [
+  ['test_supervisor.sh', 'test_supervisor_batches.sh'],
+  ['test_merge_driver_repo.sh', 'test_merge_driver_repo_features.sh'],
+  ['test_merge_driver_reruns.sh', 'test_merge_driver_updates.sh'],
+  ['test_pass_spawns_recovery.sh', 'test_pass_spawns_settlements.sh'],
+]) {
+  t(`DS-1857 editing ${parent} runs ${child}`, decide(M(`tests/${parent}`), real).suites.includes(child), true);
+  for (const [path, suites] of real.claims) {
+    if (suites.has(parent)) t(`DS-1857 ${path} runs ${child}`, decide(M(path), real).suites.includes(child), true);
+  }
+}
+
 // DS-1418: both parts of a split suite claim its modules and its file, so a pull request reaching either part runs both.
 t('DS-1418 both intake suites claim desk/bin/intake.mjs and tests/test_intake.sh', ['desk/bin/intake.mjs', 'tests/test_intake.sh'].map((p) => ['test_intake.sh', 'test_intake_features.sh'].filter((s) => real.claims.get(p)?.has(s) || `tests/${s}` === p)), [['test_intake.sh', 'test_intake_features.sh'], ['test_intake.sh', 'test_intake_features.sh']]);
 t('DS-1418 both needs-you suites claim desk/bin/needs-you.mjs, and editing test_needs_you.mjs runs both', [['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => real.claims.get('desk/bin/needs-you.mjs')?.has(s)), ['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => decide(M('tests/test_needs_you.mjs'), real).suites.includes(s))], [['test_needs_you.mjs', 'test_needs_you_part2.mjs'], ['test_needs_you.mjs', 'test_needs_you_part2.mjs']]);
