@@ -179,7 +179,8 @@ t('and so is another account beside one that cannot be read', sharedStep('-', 'b
 // ---- AC3: the sidecar for the ledger's recorded names, and its reversal
 const LEDGER = join(T, 'costs', 'usage.jsonl');
 mkdirSync(dirname(LEDGER), { recursive: true });
-const line = (n, model, more = {}) => ({ v: 1, id: `L${n}`, repo: 'acme__web', model, runner: 'opencode-go', effort: 'high', started_at: '2026-12-10T00:00:00Z', ...more });
+const line = (n, model, more = {}) => ({ v: 1, id: `L${n}`, repo: 'acme__web', model, runner: 'opencode-go', effort: 'high', started_at: '2026-12-10T00:00:00Z', usd: 7391.25, tokens: { output: 86420753 }, ...more });
+const figures = (s) => ['7391.25', '86420753'].filter((n) => s.includes(n));
 const LINES = [
   line(1, 'opencode-go/glint/glint-3'), line(2, 'glint'), line(3, 'glint-latest', { started_at: '2026-11-10T00:00:00Z' }), line(4, 'glint-latest'),
   line(5, 'claude-fable-5', { runner: 'claude' }), line(6, null), line(7, 'glint-3', { effort: null }), line(8, 'secret-model', { repo: 'employer__app' }),
@@ -196,6 +197,7 @@ t('AC3 a name is resolved only where one model answers to it, at the line\'s own
   ['opencode-go/glint/glint-3', 'resolved', null, false], ['glint', 'unresolved', 'ambiguous_name', true], ['glint-latest', 'resolved', null, false], ['glint-latest', 'model_only', 'unknown_route', true],
   ['claude-fable-5', 'unresolved', 'unknown_name', true], [null, 'unresolved', 'not_recorded', true], ['glint-3', 'model_only', 'effort_not_recorded', true]]);
 t('another repo\'s model names are not copied', JSON.stringify(tree()).includes('secret-model'), false);
+t('no dollar or token figure of a ledger line is kept', [figures(history).length, figures(JSON.stringify(tree()))], [2, []]);
 t('a second sidecar is refused while one is applied', throws(() => migrateLegacy(OWNER, { repos: ['acme__web'], now: NOW })), 'a sidecar is already applied: reverse it first');
 t('a line whose recorded name is not the one the sidecar holds is held', [identityIn(readCrosswalk(OWNER), { ...LINES[0], model: 'glint-3' }).reason, identityIn(readCrosswalk(OWNER), line(99, 'glint-3')).held], ['not_in_crosswalk', true]);
 
@@ -238,6 +240,7 @@ t('migrate prints its counts', cli('migrate', '--owner', 'solo', '--repo', 'acme
 t('reverse says what stays unresolved', cli('reverse', '--owner', 'solo'), [0, '{"unresolved":5,"history_intact":true}']);
 const shown = JSON.parse(execFileSync(process.execPath, [BIN, 'show', '--owner', 'solo'], { encoding: 'utf8', cwd: T }));
 t('show gives the snapshot and the reversed sidecar', [shown.state, shown.counts, shown.crosswalk.state, shown.crosswalk.unresolved.length], ['current', { models: 2, routes: 3, pools: 2 }, 'reversed', 5]);
+t('and prints no dollar or token figure of a ledger line', figures(JSON.stringify(shown)), []);
 t('no owner is a usage error', cli('show')[0], 2);
 t('no model CLI was started by any of it', existsSync(CALLS), false);
 
