@@ -230,8 +230,9 @@ export function* decideBaseSync(s) {
     const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
     // Its Go subscription refused the start after the pass recorded it running (worker-endpoint.mjs
     // runWorker): no worker ran, so its try ends spending none, and the next waits for Go at the pass's
-    // start gate. Read before `recent` would have the pass take the new log as a worker's and move log_bytes past it.
-    const unstarted = reg.read && !sidLive && !said ? startFailure(Buffer.from(raw ?? '').subarray(bf.log_bytes ?? 0).toString()) : null;
+    // start gate. The line alone says so, so it is read on the first pass that sees it, the registry unread
+    // or the log new: a pass that took the try as live would move log_bytes past it.
+    const unstarted = !sidLive && !said ? startFailure(Buffer.from(raw ?? '').subarray(bf.log_bytes ?? 0).toString()) : null;
     const goWait = waitsForGo(unstarted);
     const unspent = movedOff || goWait;
     const outcome = goWait ? `was refused at its start: ${unstarted}`
