@@ -328,10 +328,8 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
-  untrustedByLogin,
   userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
@@ -476,12 +474,7 @@ import {
   NAMED_MAX_BYTES,
   saveNamedFixtures,
 } from './live-read.mjs';
-import {
-  claudeAccount,
-  readSubscriptions,
-  repoSubscription,
-  untrustedRepos,
-} from './logins.mjs';
+import { claudeAccount } from './logins.mjs';
 import {
   lostAt,
   readRearm,
@@ -520,6 +513,12 @@ import {
   parkHolder,
   pushClaim,
 } from './needs-you-holds.mjs';
+import {
+  OWNER_UNSET,
+  TRUST,
+  loginOwnerItems,
+  trustItems,
+} from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import * as NO from './needs-you-only.mjs';
 import * as NYOff from './needs-you-put-off.mjs';
@@ -2351,28 +2350,9 @@ function signinItems(batches, only = null) {
   });
 }
 
-// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
-// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
-// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
-// every repo it has still to trust, with the command for each. It is listed in a batch of its first
-// repo, else the first; done records nothing: the first read that finds them all answered drops it.
-const TRUST = 'login-trust';
-export function trustItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
-  let untrusted;
-  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
-  return untrusted.flatMap(({ login, repos }) => {
-    const mine = (b) => repos.some((x) => x.slug === b.slug);
-    if (only && !only.some(mine)) return [];
-    return [trustItem(live.find(mine) ?? live[0], login, repos)];
-  });
-}
-// One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
-export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
-  need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
-  actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
-  since: null } });
+// ---- the machine's Claude logins (needs-you-logins.mjs): a login yet to trust repos' checkouts, and
+// the subscriptions with no owner while an owner rule is set -----------------------------------------
+export { loginOwnerItem, loginOwnerItems, trustItem, trustItems } from './needs-you-logins.mjs';
 
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
@@ -2477,6 +2457,12 @@ function machineCount(s) {
   return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
 }
 export const leaseTrialCount = (repos, now = Date.now()) => machineCount(leaseTrialItems(repos, null, now)[0]);
+// The subscriptions with no owner (needs-you-logins.mjs loginOwnerItems): the machine's item, listed and
+// counted as the lease trial's is (machineHome), and put off in desk's home.
+function ownerUnsetItems(repos, named, now) {
+  return loginOwnerItems(() => machineHome(repos, now), deskHome(), now).filter((s) => !named || named.slug === s.r.slug);
+}
+export const loginOwnerCount = (repos, now = Date.now()) => machineCount(ownerUnsetItems(repos, null, now)[0]);
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);
@@ -3508,6 +3494,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of ownerUnsetItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3680,7 +3667,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket === OWNER_UNSET || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)
@@ -4433,6 +4420,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === 'routed') return say(true, `noted: the next pass that reads their answer on ${i.ticket} brings it back to you and drops this item; done records nothing.`);
   if (i.kind === SIGNIN) return say(true, 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.');
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
+  if (i.kind === OWNER_UNSET) return say(true, 'noted: the next read checks the owners again; once every Claude subscription has one this item goes; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
   if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once the upload queue works; done records nothing.');

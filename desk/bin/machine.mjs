@@ -232,6 +232,34 @@ export function fullUntilOf(raw) {
   const until = m ? Date.parse(m[2]) : NaN;
   return m && Number.isFinite(until) ? { login: m[1], until } : null;
 }
+// Which owners' Claude subscriptions this computer's repos may draw on: `owner=<this computer's owner>`,
+// optionally `owners=<owner>,<owner>` pooled until the day `until=YYYY-MM-DD`, from which only its own
+// owner's are. Read for what desk shows; no start picks a login by it.
+export const LOGIN_OWNERS_KEY = 'login-owners';
+export const OWNERS = Object.freeze(['work', 'personal']);
+// `owner=work owners=work,personal until=2027-01-04` -> { owner, owners, until } (until null where the
+// rule names no end); unset or `off` -> null; anything else -> { problem }.
+export function loginOwnersOf(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || v === 'off') return null;
+  const bad = (why) => ({ problem: `\`${LOGIN_OWNERS_KEY}\` is "${v}": ${why}` });
+  const parts = {};
+  for (const entry of v.split(/\s+/)) {
+    const m = /^(owner|owners|until)=(\S+)$/.exec(entry);
+    if (!m) return bad(`"${entry}" is not owner=, owners= or until=`);
+    if (parts[m[1]] != null) return bad(`${m[1]}= is given twice`);
+    parts[m[1]] = m[2];
+  }
+  const word = (w) => OWNERS.includes(w);
+  if (!parts.owner) return bad('want owner=<owner>, the owner of this computer');
+  if (!word(parts.owner)) return bad(`"${parts.owner}" is not an owner: want ${OWNERS.join(' or ')}`);
+  const owners = parts.owners ? parts.owners.split(',').filter(Boolean) : [parts.owner];
+  const other = owners.find((w) => !word(w));
+  if (other) return bad(`"${other}" is not an owner: want ${OWNERS.join(' or ')}`);
+  if (!owners.includes(parts.owner)) return bad(`owners= leaves out ${parts.owner}, this computer's own owner`);
+  if (parts.until && !isRealDay(parts.until)) return bad(`until= wants a day as YYYY-MM-DD, not "${parts.until}"`);
+  return { owner: parts.owner, owners: [...new Set(owners)], until: parts.until ?? null };
+}
 // The subscription accounts another computer also spends (allowance-runs.mjs): `<account>[ until
 // <YYYY-MM-DD>]`, comma-separated, or off. A run on one before its date has a window reading that moves
 // for both computers.  -> { accounts: [{ account, until (ms, or null for no end) }], problem }
@@ -249,6 +277,8 @@ export function sharedAccountsOf(raw) {
   return { accounts, problem: null };
 }
 const BENCH_RULES = Object.freeze({
+  [LOGIN_OWNERS_KEY]: { text: true, problem: (v) => loginOwnersOf(v)?.problem ?? null,
+    why: 'owner=<owner> [owners=<owner>,<owner> until=YYYY-MM-DD]: the owner of this computer, and the owners whose Claude subscriptions its repos may draw on until that day, from which only its own owner\'s; shown in desk-q Usage and desk-env subscription list, never used to pick a login; off when unset' },
   [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
     why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
   [BENCH_CAP_KEY]: { ok: (n) => n > 0, want: 'a positive number of points of the weekly allowance',
@@ -360,7 +390,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_REPAIR_LANE_KEY, 'repairs get no lane of their own'],[LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [VENDOR_FALLBACK_KEY, 'Claude\'s repos wait for its reset'], [VENDOR_ORDER_KEY, 'the order reads as go,codex'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn'], ['github-mirror-reads', 'every PR read stays live'], [DIRECT_READS_KEY, 'background reads outside the mirror are sent and logged'], [LOGIN_OWNERS_KEY, 'no owner rule is read']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

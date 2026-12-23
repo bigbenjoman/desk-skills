@@ -19,6 +19,7 @@ import { readLogFile } from './harvest.mjs';
 import { seededRandom as rng } from './seeded-random.mjs';
 import { quantile as interpolated } from './quantile.mjs';
 import { parsedFile } from './parse-cache.mjs';
+import { MONTHS as MON, WEEKDAYS as DOW } from './day-keys.mjs';
 
 export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
@@ -316,8 +317,6 @@ export const HALF_LIFE_DAYS = 7;
 // The user's check-ins: a ticket waiting on them is dated at the next one when they press c.
 export const CHECKIN_HOURS = [8, 17];
 export const HOUR = 3_600_000, DAY = 86_400_000;
-const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // The history lines that merged in the last WINDOW_DAYS before `now`, each with a usable duration.
 export function recentHistory(lines, now) {
