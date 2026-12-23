@@ -7,7 +7,8 @@
 // report goes to <out>/report.md, and each arm's figures to one line of the machine's
 // bench-results.jsonl in the desk usage dir (resultsLine), which the levers gate reads. <blind> (default <out>/blind) is bench-blind.mjs's folder: its
 // joined.json holds the blind scores, and until it exists every score reads "not scored". Its
-// judge.json, which `bench-blind.mjs judge` writes, names the judge in the row under the scores.
+// judge.json, which `bench-blind.mjs judge` writes, names the judge in the row under the scores; where
+// a second judge scored (judge-claude.json), each arm's cell names the judge its scores came from.
 // <baseline> (default <out>/phase0-baseline.txt) is phase0-report.mjs's output saved to a file: its
 // total section gives the baseline column, which reads "no baseline" when there is none. <plans>
 // (default <out>/plans.json) is the plan table, written by hand from each provider's own page: it
@@ -172,9 +173,12 @@ export const meanScore = (list) => (list.length ? { mean: list.reduce((s, x) => 
 // <blind>/joined.json, or null before the join has run.
 export const readJoined = (blind) => { const file = join(blind, 'joined.json'); return existsSync(file) ? readJson(file, 'the joined scores') : null; };
 // <blind>/judge.json, or null when no judge command scored the sheets.
-export const readJudge = (blind) => { const file = join(blind, 'judge.json'); return existsSync(file) ? readJson(file, 'the judge record') : null; };
+export const readJudge = (blind, file = 'judge.json') => { const path = join(blind, file); return existsSync(path) ? readJson(path, 'the judge record') : null; };
 // Who scored the sheets, as the report names them: "scored blind by ChatGPT (codex 0.98.0)".
 export const judgedBy = (j) => `scored blind by ${j.judge} (${j.tool} ${j.version})`;
+// The record of the judge an arm's scores name (joined.json's `judge`, where two judges scored), of
+// `records`; an arm whose scores name none was scored by the first.
+const judgeFor = (f, records) => records.find((j) => j.judge === f.judge) ?? (f.judge ? null : records[0]);
 
 // The plan table: what each plan costs a month and how big its windows are.
 //   { rates: [{ currency, toGBP, read }],
@@ -363,6 +367,7 @@ export function armFigures(tasks, arm, scores) {
     checks,
     notRun: runs.filter((r) => r.status === 'not run').map((r) => ({ task: r.task, why: r.why })),
     score: meanScore(list),
+    judge: list.map((s) => s.judge).find(Boolean) ?? null,
     tokens, tokensOver: withTokens.length, perRun,
     quotaAccepted: byAccount(accepted),
     quotaAll: byAccount(ran),
@@ -387,7 +392,7 @@ export function checksCell({ checks: c }) {
 }
 
 // The table's rows: [label, baseline cell, (figures) -> arm cell].
-function rows(baseline, judge) {
+function rows(baseline, judges) {
   const b = baseline.ok ? baseline.b : null;
   const none = NO_BASELINE;
   const perTicket = (k) => (!b ? none : b.perTicket ? `${num(b.perTicket[k])} (mean over ${b.perTicket.over} ticket(s))` : b.perTicketWhy);
@@ -398,7 +403,7 @@ function rows(baseline, judge) {
     ['Checks the PR added or changed, passed', b ? '—' : none, checksCell],
     ['Runs failed (not counted)', b ? '—' : none, (f) => String(f.failed)],
     ['Mean blind score (1 to 5)', b ? '—' : none, (f) => (f.score ? `${f.score.mean.toFixed(2)} (${f.score.n} scored)` : NOT_SCORED)],
-    ...(judge ? [['Blind score judge', b ? '—' : none, () => judgedBy(judge)]] : []),
+    ...(judges.length ? [['Blind score judge', b ? '—' : none, (f) => { const j = judgeFor(f, judges); return j ? judgedBy(j) : `scored blind by ${f.judge}`; }]] : []),
     ['£ per accepted task', b ? '—' : none, (f) => f.value.perTask],
     ['Accepted tasks per 5-hour window', b ? '—' : none, (f) => f.value.perWindow],
     ...TOKEN_KINDS.map(([k, label]) => [`Median ${label} tokens per accepted task`, k === 'output' ? perTicket('output') : b ? '—' : none, tok(k)]),
@@ -421,14 +426,15 @@ function rows(baseline, judge) {
   ];
 }
 
-function table(figures, baseline, judge) {
+function table(figures, baseline, judges) {
   const out = [`| Figure | Phase 0 baseline | ${figures.map((f) => cell(f.arm)).join(' | ')} |`, `|---|---|${figures.map(() => '---|').join('')}`];
-  for (const [label, base, armCell] of rows(baseline, judge)) out.push(`| ${label} | ${cell(base)} | ${figures.map((f) => cell(armCell(f))).join(' | ')} |`);
+  for (const [label, base, armCell] of rows(baseline, judges)) out.push(`| ${label} | ${cell(base)} | ${figures.map((f) => cell(armCell(f))).join(' | ')} |`);
   return out;
 }
 
 // The markdown report. -> { text, compared, figures }
-export function renderReport({ out, run, joined, judge = null, baseline, plans = { ok: false, path: null, why: 'no plan table was given' }, now = Date.now() }) {
+export function renderReport({ out, run, joined, judge = null, secondJudge = null, baseline, plans = { ok: false, path: null, why: 'no plan table was given' }, now = Date.now() }) {
+  const judges = [judge, secondJudge].filter(Boolean);
   const figures = run.arms.map((a) => armFigures(run.tasks, a, joined?.arms && Object.hasOwn(joined.arms, a) ? joined.arms[a] : null));
   for (const f of figures) f.value = armValue(f, plans, now);
   const same = figures.every((f) => f.ran.join('\n') === figures[0].ran.join('\n'));
@@ -439,6 +445,7 @@ export function renderReport({ out, run, joined, judge = null, baseline, plans =
     : `Phase 0 baseline: ${NO_BASELINE}: ${baseline.why}. Produce one in the repo the tasks came from with \`${PRODUCE(baseline.path)}\`, then write this report again.`, '');
   if (!joined) text.push(`Blind scores: ${NOT_SCORED}. Score the sheets \`bench-blind.mjs export\` wrote with \`bench-blind.mjs judge\`, then run \`bench-blind.mjs join\`.`, '');
   else if (joined.left_out?.length) text.push(`Blind scores: ${joined.left_out.length} sheet(s) left out, none of their scores counted: ${joined.left_out.map((l) => `${l.task} (${l.why})`).join('; ')}.`, '');
+  if (joined?.same_vendor?.length) text.push(`Blind scores: ${[...new Set(joined.same_vendor.map((s) => s.arm))].join(', ')} scored by a judge of its own vendor. Run \`bench-blind.mjs judge --judge claude\`, then \`bench-blind.mjs join\` again.`, '');
   text.push('## Tasks', '', `| Task | ${run.arms.map(cell).join(' | ')} |`, `|---|${run.arms.map(() => '---|').join('')}`);
   const taskCell = (r) => (!r ? '—' : typeof r.checks?.passed === 'number' ? `${r.status} (${r.checks.passed} of ${r.checks.of} added checks)` : r.status);
   for (const t of run.tasks) text.push(`| ${cell(t.task)} | ${run.arms.map((a) => cell(taskCell(t.runs.find((r) => r.arm === a)))).join(' | ')} |`);
@@ -460,10 +467,10 @@ export function renderReport({ out, run, joined, judge = null, baseline, plans =
     text.push('');
   }
   text.push('## Arms', '');
-  if (same) text.push(...table(figures, baseline, judge));
+  if (same) text.push(...table(figures, baseline, judges));
   else {
     text.push(`No comparison between arms: they did not run the same tasks (${figures.map((f) => `${f.arm} ran ${f.ran.length}`).join(', ')}). Each arm stands beside the baseline on its own.`);
-    for (const f of figures) text.push('', `### ${f.arm}`, '', ...table([f], baseline, judge));
+    for (const f of figures) text.push('', `### ${f.arm}`, '', ...table([f], baseline, judges));
   }
   text.push('', ...pricesSection(figures, figures.map((f) => f.value), plans));
   text.push('A failed run is in neither tasks accepted nor tasks run. Quota points are the rise in the account\'s weekly use during a run, other work on that account included.');
@@ -511,7 +518,7 @@ export function writeReport(o, { results = resultsPath() } = {}) {
   const run = loadRun(o.out, loadAddedChecks(o.tasks));
   const joined = readJoined(o.blind);
   const plans = loadPlans(o.plans);
-  const r = renderReport({ out: o.out, run, joined, judge: readJudge(o.blind), baseline: loadBaseline(o.baseline), plans });
+  const r = renderReport({ out: o.out, run, joined, judge: readJudge(o.blind), secondJudge: readJudge(o.blind, 'judge-claude.json'), baseline: loadBaseline(o.baseline), plans });
   const path = join(o.out, 'report.md');
   const line = resultsLine({ report: path, plans: plans.path, figures: r.figures, baselineArm: o.baselineArm ?? null });
   writeFileSync(path, r.text);

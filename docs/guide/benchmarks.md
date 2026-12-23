@@ -227,12 +227,22 @@ missing, with nothing written, when codex is not installed or not signed in. It 
 `judge.json`, so the report names the judge and its codex version. Do not score sheets with a
 Claude subagent.
 
+A run with an arm on Codex needs a second judge, since ChatGPT would be scoring its own vendor's
+work. `judge --judge claude` sends the same sheets, each alone in an empty folder, to a read-only
+`claude -p` session with no settings but rules that keep it from reading the export folder, and so
+`key.json`. Its scores go to `scores-claude.csv` beside `judge-claude.json`, and `scores.csv` is
+left as it is. Claude's scores count only for the arms on Codex.
+
 `join` then attaches the scores to the arms through the key and writes `joined.json`. A sheet with
-a missing, out-of-range or unknown score is listed and none of its scores count:
+a missing, out-of-range or unknown score is listed and none of its scores count. Where
+`scores-claude.csv` is there, a letter whose arm ran on Codex takes Claude's score and every other
+letter takes ChatGPT's, so no arm is scored by its own vendor; each score names its judge, and the
+report names each arm's judge under its score. Without it, a Codex arm's scores are ChatGPT's, and
+`joined.json` and the report list them as scored by their own vendor:
 
 ```
 node ~/.claude/desk/bin/bench-blind.mjs export --tasks <tasks.json> [--out <dir>] [--dest <dir>] [--rubric <file>]
-node ~/.claude/desk/bin/bench-blind.mjs judge --tasks <tasks.json> [--out <dir>] [--dest <dir>]
+node ~/.claude/desk/bin/bench-blind.mjs judge --tasks <tasks.json> [--out <dir>] [--dest <dir>] [--judge chatgpt|claude]
 node ~/.claude/desk/bin/bench-blind.mjs join --tasks <tasks.json> [--out <dir>] [--dest <dir>]
 ```
 

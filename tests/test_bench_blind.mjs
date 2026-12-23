@@ -1,7 +1,7 @@
 // suite: bench blind (diffs exported under random letters, scores joined back to arms)
 // layer: L2
 // covers: desk/bin/bench-rubric.md
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -191,10 +191,10 @@ writeFileSync(join(codexHome, 'AGENTS.md'), '{}');
 writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
 writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
 writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
-const judgeRun = (dest, env) => {
+const judgeRun = (dest, env, ...more) => {
   const log = join(dir, `${dest}.log`);
   writeFileSync(log, '');
-  const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest)],
+  const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest), ...more],
     { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}:${process.env.PATH}`, STUB_LOG: log, ...env } });
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { ...res, calls };
@@ -244,6 +244,53 @@ writeFileSync(join(malformed, 'scores.csv'), badCsv);
 r = judgeRun('malformed', {});
 t('DS-1226 a scores.csv line that is not task,letter,score is refused before any codex call', [r.status, /line \d+ of .*scores\.csv is not task,letter,score/.test(r.stderr), r.calls.length].join(), '2,true,0');
 t('DS-1226 and the file is left as it was, never repaired', readFileSync(join(malformed, 'scores.csv'), 'utf8') === badCsv && badCsv.includes(',,stray') && !existsSync(join(malformed, 'judge.json')), true);
+
+// A second judge, Claude, for the arms ChatGPT may not score: here a stub on PATH that scores every letter 5.
+writeFileSync(join(stubDir, 'claude'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === '--version') { console.log('2.1.0 (Claude Code)'); process.exit(0); }
+const at = (f) => a[a.indexOf(f) + 1];
+const prompt = a[a.length - 1];
+const cd = process.cwd();
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ cd, files: fs.readdirSync(cd), settings: a.includes('--settings') ? at('--settings') : null, sources: at('--setting-sources'), tools: at('--tools'), prompt }) + '\\n');
+if (prompt.includes('CLAUDE_OK')) { console.log(JSON.stringify({ result: process.env.STUB_MODE === 'signed-out' ? 'Please run /login' : 'CLAUDE_OK' })); process.exit(0); }
+const task = prompt.match(/for task (.+)\\.\\n/)[1];
+const letters = prompt.match(/the letters ([A-Z, ]+)\\./)[1].split(', ');
+console.log(JSON.stringify({ result: 'task,letter,score\\n' + letters.map((l) => task + ',' + l + ',5').join('\\n') }));
+`, { mode: 0o755 });
+const two = exportTo('two');
+judgeRun('two', {});
+const chatgptCsv = readFileSync(join(two, 'scores.csv'), 'utf8');
+r = judgeRun('two', {}, '--judge', 'claude');
+const claudeSheets = r.calls.filter((c) => !c.prompt.includes('CLAUDE_OK'));
+t('DS-1836 AC3 --judge claude scores every sheet with claude', [r.status, /scored blind by Claude \(claude 2\.1\.0\): 4 sheet\(s\) scored, 0 left blank/.test(r.stdout), claudeSheets.length].join(), '0,true,4');
+t('DS-1836 AC3 each of its sessions holds only its sheet, in a folder of its own', claudeSheets.every((c) => c.files.join() === 'sheet.md') && new Set(claudeSheets.map((c) => c.cd)).size === 4, true);
+t('DS-1836 AC3 it reads with no settings but rules that deny the export folder, so the key', r.calls.every((c) => c.sources === '' && c.tools === 'Read,Grep,Glob' && JSON.parse(c.settings).permissions.deny.includes(`Read(/${two}/**)`)), true);
+t('DS-1836 AC3 its scores go to their own file, and ChatGPT\'s stay as they were', [readFileSync(join(two, 'scores.csv'), 'utf8') === chatgptCsv, readFileSync(join(two, 'scores-claude.csv'), 'utf8').trim().split('\n').slice(1).every((l) => l.endsWith(',5'))].join(), 'true,true');
+const cj = JSON.parse(readFileSync(join(two, 'judge-claude.json'), 'utf8'));
+t('DS-1836 AC3 judge-claude.json names Claude and its version', `${cj.judge} ${cj.tool} ${cj.version} ${cj.scored.length}`, 'Claude claude 2.1.0 4');
+// The key says which arm ran on Codex: only the join reads it.
+const twoKey = keyOf({ blind: two });
+for (const sheetKey of Object.values(twoKey.tasks)) for (const e of Object.values(sheetKey)) if (e.arm === 'bravo') e.model = 'gpt-6.1-sol';
+writeFileSync(join(two, 'key.json'), JSON.stringify(twoKey));
+r = run('join', '--tasks', judged.set, '--dest', two);
+let twoJoined = JSON.parse(readFileSync(join(two, 'joined.json'), 'utf8'));
+t('DS-1836 AC3 an arm on Codex takes Claude\'s scores', JSON.stringify(twoJoined.arms.bravo.scores.map((s) => [s.score, s.judge])), '[[5,"Claude"],[5,"Claude"],[5,"Claude"]]');
+t('DS-1836 AC3 every other arm takes ChatGPT\'s', twoJoined.arms.alpha.scores.length === 4 && twoJoined.arms.alpha.scores.every((s) => s.judge === 'ChatGPT' && s.score < 5) && !twoJoined.same_vendor, true);
+rmSync(join(two, 'scores-claude.csv'));
+r = run('join', '--tasks', judged.set, '--dest', two);
+twoJoined = JSON.parse(readFileSync(join(two, 'joined.json'), 'utf8'));
+t('DS-1836 AC3 with no second judge, a Codex arm\'s scores are listed as its own vendor\'s', [twoJoined.same_vendor.length, twoJoined.same_vendor.every((s) => s.arm === 'bravo'), /scored by its own vendor \(ChatGPT\): bravo\. Run bench-blind\.mjs judge --judge claude/.test(r.stdout)].join(), '3,true,true');
+const soClaude = exportTo('claude-signed-out');
+r = judgeRun('claude-signed-out', { STUB_MODE: 'signed-out' }, '--judge', 'claude');
+t('DS-1836 a claude that cannot answer exits 3 and scores no sheet', [r.status, /claude is not signed in/.test(r.stderr), r.calls.length, existsSync(join(soClaude, 'scores-claude.csv'))].join(), '3,true,1,false');
+r = judgeRun('two', {}, '--judge', 'kimi');
+t('DS-1836 a judge that is neither is refused', [r.status, /--judge must be one of chatgpt, claude, not kimi/.test(r.stderr)].join(), '2,true');
+const k2 = { tasks: { x: { A: { arm: 'p', model: 'claude-opus-5-5', change: true }, B: { arm: 'q', model: 'gpt-6.1-sol', change: true }, C: { arm: 'k', model: 'opencode-go/kimi-k3.1-pro', change: true } } } };
+t('DS-1836 AC3 each letter\'s score is the judge\'s of another vendor', JSON.stringify(joinScores(k2, 'x,A,3\nx,B,4\nx,C,2\n', 'x,A,1\nx,B,2\nx,C,1\n').arms),
+  '{"p":{"scores":[{"task":"x","score":3,"judge":"ChatGPT"}]},"q":{"scores":[{"task":"x","score":2,"judge":"Claude"}]},"k":{"scores":[{"task":"x","score":2,"judge":"ChatGPT"}]}}');
+t('DS-1836 AC3 a Codex letter Claude left blank leaves the sheet out', joinScores(k2, 'x,A,3\nx,B,4\nx,C,2\n', 'x,A,1\nx,B,\nx,C,1\n').left_out[0].why, 'letter B has no score');
 
 t('DS-1226 parseReply takes a fenced reply with a header', JSON.stringify([...parseReply('```\ntask,letter,score\nx,A,4\nx,B, 2\n```', 'x', ['A', 'B'])]), '[["A","4"],["B","2"]]');
 t('DS-1226 parseReply refuses a missing letter', parseReply('x,A,4\n', 'x', ['A', 'B']), null);

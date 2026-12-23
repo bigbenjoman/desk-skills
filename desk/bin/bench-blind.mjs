@@ -2,7 +2,7 @@
 // and the scores joined back to the arms only once they are all in.
 //
 //   node bench-blind.mjs export --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]
-//   node bench-blind.mjs judge  --tasks <file.json> [--out <dir>] [--dest <dir>]
+//   node bench-blind.mjs judge  --tasks <file.json> [--out <dir>] [--dest <dir>] [--judge chatgpt|claude]
 //   node bench-blind.mjs join   --tasks <file.json> [--out <dir>] [--dest <dir>]
 //
 // <out> is bench.mjs's output folder (bench-out beside the task set by default), and its run.json
@@ -21,9 +21,15 @@
 // (`codex --version`) and answers a call (`codex login status` proves nothing on a seat out of usage),
 // and writes nothing when either fails, exit 3. It writes judge.json, which names the codex version
 // for bench-report.mjs. Exit 1 when a sheet was left blank.
+// `judge --judge claude` is the second judge, for a run with an arm on Codex, whose work ChatGPT may
+// not score: the same sheets, each alone in an empty folder, go to a read-only `claude -p` session that
+// may not read <dest>, and its scores go to scores-claude.csv beside judge-claude.json. scores.csv is
+// left as it is.
 // join reads scores.csv through key.json, writes joined.json (each arm's scores) and lists
 // each sheet left out for a missing, out-of-range or unknown score; none of a left-out sheet's
-// scores count.
+// scores count. Where scores-claude.csv is there, a letter whose arm is on Codex takes Claude's score
+// and every other letter ChatGPT's, so no score is its own vendor's, and each score names its judge.
+// Without it, a Codex arm's scores are ChatGPT's and joined.json lists them under same_vendor.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -31,14 +37,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTasks } from './skill-eval.mjs';
-import { readOnlyCall } from './codex-exec.mjs';
+import { claudeReviewCall, readOnlyCall } from './codex-exec.mjs';
 import { isolateHome } from './bench-arm3.mjs';
-import { accountFor } from './bench-quota.mjs';
+import { accountFor, armVendor } from './bench-quota.mjs';
 import { notComparable } from './bench-report.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
+const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>] [--judge chatgpt|claude]';
 export const PLACEHOLDER = '[redacted]';
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LEVELS = 'low|medium|high|xhigh|max';
@@ -48,7 +54,7 @@ const FAMILY = /(?<![A-Za-z0-9])(?:claude[-_ ]?)?(?:opus|sonnet|haiku|fable)(?:[
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (!['export', 'judge', 'join'].includes(cmd)) throw new Error(USAGE);
-  const names = { '--tasks': 'tasks', '--out': 'out', '--dest': 'dest', ...(cmd === 'export' ? { '--rubric': 'rubric' } : {}) };
+  const names = { '--tasks': 'tasks', '--out': 'out', '--dest': 'dest', ...(cmd === 'export' ? { '--rubric': 'rubric' } : {}), ...(cmd === 'judge' ? { '--judge': 'judge' } : {}) };
   const o = { cmd };
   for (let i = 0; i < rest.length; i++) {
     const key = names[rest[i]];
@@ -60,6 +66,10 @@ export function parseArgs(argv) {
   o.out = resolve(o.out || join(dirname(resolve(o.tasks)), 'bench-out'));
   o.dest = resolve(o.dest || join(o.out, 'blind'));
   if (o.rubric) o.rubric = resolve(o.rubric);
+  if (cmd === 'judge') {
+    o.judge ??= 'chatgpt';
+    if (!Object.hasOwn(JUDGES, o.judge)) throw new Error(`--judge must be one of ${Object.keys(JUDGES).join(', ')}, not ${o.judge}`);
+  }
   return o;
 }
 
@@ -158,8 +168,14 @@ export const JUDGE_TIMEOUT_S = 600;
 const PROBE_TIMEOUT_S = 120;
 const SHEET_FILE = 'sheet.md';
 export const JUDGE_NAME = 'ChatGPT';
+// Each judge: its vendor, whose arms it may not score, and the files its scores and record go to.
+export const JUDGES = Object.freeze({
+  chatgpt: Object.freeze({ name: JUDGE_NAME, tool: 'codex', vendor: 'codex', scores: 'scores.csv', record: 'judge.json' }),
+  claude: Object.freeze({ name: 'Claude', tool: 'claude', vendor: 'claude', scores: 'scores-claude.csv', record: 'judge-claude.json' }),
+});
+const CLAUDE_PROBE_PROMPT = 'Reply with exactly: CLAUDE_OK';
 
-// Thrown when codex cannot judge at all: nothing is written, exit 3.
+// Thrown when the judge's tool cannot judge at all: nothing is written, exit 3.
 class CodexMissing extends Error {}
 
 const lastLine = (s) => s.trim().split('\n').slice(-1)[0] || 'no error text';
@@ -189,6 +205,46 @@ export async function codexProbe(env = process.env) {
   if (r.code === 0 && r.message.includes('CODEX_OK')) return;
   const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CODEX_OK'}: ${lastLine(r.tail)}`;
   throw new CodexMissing(`codex is not signed in, or its seat has no usage left: a test call failed (${why}), so no sheet was scored`);
+}
+
+// `claude --version` -> its version, e.g. "2.1.0" from "2.1.0 (Claude Code)". Throws CodexMissing.
+export function claudeVersion(env = process.env) {
+  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const v = r.error || r.status !== 0 ? '' : r.stdout.trim().split(/\s+/)[0];
+  if (!v) throw new CodexMissing(`claude is not installed: \`claude --version\` failed (${r.error?.message ?? lastLine(`${r.stderr}${r.stdout}`)}), so no sheet was scored`);
+  return v;
+}
+
+// One read-only claude session in a fresh, empty folder holding only `files`, removed afterwards, with
+// `deny` its only settings. -> claudeReviewCall's result
+async function claudeSession(files, prompt, timeout, env, deny) {
+  const cd = mkdtempSync(join(tmpdir(), 'bench-judge-'));
+  try {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(cd, name), text);
+    return await claudeReviewCall({ prompt, cd, deny, env, timeout });
+  } finally { rmSync(cd, { recursive: true, force: true }); }
+}
+
+// A judge's sessions: { version, probe() throws CodexMissing, ask(files, prompt, timeout), end() }.
+// ChatGPT's run in a home without the person's skills or instructions; Claude's load no settings but
+// rules that keep the export folder, and so key.json, from being read.
+function openJudge(judge, o, env) {
+  if (judge.tool === 'codex') {
+    const version = codexVersion(env);
+    const iso = isolateHome(accountFor('codex', env).login.dir, env);
+    return { version, probe: () => codexProbe(iso.env), ask: (files, prompt, timeout) => freshSession(files, prompt, timeout, iso.env), end: iso.end };
+  }
+  const version = claudeVersion(env);
+  const real = (d) => { try { return realpathSync(d); } catch { return d; } };
+  const deny = [...new Set([o.dest, real(o.dest)])].flatMap((d) => [`Read(/${d})`, `Read(/${d}/**)`]);
+  const ask = (files, prompt, timeout) => claudeSession(files, prompt, timeout, env, deny);
+  const probe = async () => {
+    const r = await ask({}, CLAUDE_PROBE_PROMPT, PROBE_TIMEOUT_S);
+    if (r.code === 0 && r.message.includes('CLAUDE_OK')) return;
+    const why = r.error ? `it did not start: ${r.error}` : r.timedOut ? `it timed out after ${PROBE_TIMEOUT_S}s` : `it ${r.code ? `exited ${r.code}` : 'did not answer CLAUDE_OK'}: ${lastLine(r.tail)}`;
+    throw new CodexMissing(`claude is not signed in, or its login has no usage left: a test call failed (${why}), so no sheet was scored`);
+  };
+  return { version, probe, ask, end: () => {} };
 }
 
 export function judgePrompt(task, letters) {
@@ -227,9 +283,12 @@ function scoreRows(csv) {
   return rows;
 }
 
-// Scores every sheet with codex, one fresh session each, and writes scores.csv and judge.json.
-// `say` is told of each sheet as it goes. -> { version, scored, left_blank: [{task, why}] }
+// Scores every sheet with the judge `o.judge` names (ChatGPT with none), one fresh session each, and
+// writes that judge's scores file and record. The rows to score are scores.csv's, whoever judges.
+// `say` is told of each sheet as it goes. -> { judge, version, scored, left_blank: [{task, why}] }
 export async function judgeBlind(o, { env = process.env, say = () => {}, timeout = JUDGE_TIMEOUT_S, now = () => new Date() } = {}) {
+  const judge = JUDGES[o.judge ?? 'chatgpt'];
+  const { tool } = judge;
   const csvFile = join(o.dest, 'scores.csv');
   let csv;
   try { csv = readFileSync(csvFile, 'utf8'); } catch (e) { throw new Error(`cannot read the scores ${csvFile}: ${e.message}. Run bench-blind.mjs export first`); }
@@ -242,38 +301,50 @@ export async function judgeBlind(o, { env = process.env, say = () => {}, timeout
     const file = join(o.dest, 'sheets', `${task}.md`);
     try { return [task, readFileSync(file, 'utf8')]; } catch (e) { throw new Error(`cannot read the sheet ${file}: ${e.message}`); }
   }));
-  const version = codexVersion(env);
+  const session = openJudge(judge, o, env);
+  const { version } = session;
   const scores = new Map();
   const leftBlank = [];
-  const iso = isolateHome(accountFor('codex', env).login.dir, env);
   try {
-    await codexProbe(iso.env);
+    await session.probe();
     for (const task of order) {
       const letters = rows.filter(([t]) => t === task).map(([, l]) => l);
       let why = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
-        const r = await freshSession({ [SHEET_FILE]: sheets.get(task) }, judgePrompt(task, letters), timeout, iso.env);
+        const r = await session.ask({ [SHEET_FILE]: sheets.get(task) }, judgePrompt(task, letters), timeout);
         const got = r.code === 0 ? parseReply(r.message, task, letters) : null;
         if (got) { for (const [l, s] of got) scores.set(`${task},${l}`, s); why = null; break; }
-        why = r.error ? `codex did not start: ${r.error}` : r.timedOut ? `codex timed out after ${timeout}s` : r.code ? `codex exited ${r.code}: ${lastLine(r.tail)}`
+        why = r.error ? `${tool} did not start: ${r.error}` : r.timedOut ? `${tool} timed out after ${timeout}s` : r.code ? `${tool} exited ${r.code}: ${lastLine(r.tail)}`
           : `the reply was not one ${task},<letter>,<score> line for each of ${letters.join(', ')}`;
       }
       if (why) { leftBlank.push({ task, why: `${why} (asked twice)` }); say(`left blank ${task}: ${why} (asked twice)`); }
       else say(`scored ${task}`);
     }
-  } finally { iso.end(); }
-  writeFileSync(csvFile, `${['task,letter,score', ...rows.map(([t, l]) => `${t},${l},${scores.get(`${t},${l}`) ?? ''}`)].join('\n')}\n`);
+  } finally { session.end(); }
+  writeFileSync(join(o.dest, judge.scores), `${['task,letter,score', ...rows.map(([t, l]) => `${t},${l},${scores.get(`${t},${l}`) ?? ''}`)].join('\n')}\n`);
   const scored = order.filter((t) => !leftBlank.some((b) => b.task === t));
-  writeFileSync(join(o.dest, 'judge.json'), `${JSON.stringify({ judge: JUDGE_NAME, tool: 'codex', version, sandbox: 'read-only', at: now().toISOString(), scored, left_blank: leftBlank }, null, 2)}\n`);
-  return { version, scored, left_blank: leftBlank };
+  writeFileSync(join(o.dest, judge.record), `${JSON.stringify({ judge: judge.name, tool, version, sandbox: 'read-only', at: now().toISOString(), scored, left_blank: leftBlank }, null, 2)}\n`);
+  return { judge, version, scored, left_blank: leftBlank };
 }
 
+// The judge a letter's score is taken from once both have scored: Claude for an arm on ChatGPT's
+// vendor, ChatGPT for every other, so no arm is scored by its own vendor.
+const judgeOf = (e) => (armVendor({ model: e.model }) === JUDGES.chatgpt.vendor ? JUDGES.claude : JUDGES.chatgpt);
+
 // key + the scores.csv text -> { arms: {name: {scores: [{task, score, at: the scored run's}]}},left_out: [{task, why}], no_change: [{task, arm}] }
-export function joinScores(key, csv) {
+// With `claudeCsv`, scores-claude.csv's text, each letter's row is read from its judgeOf's file alone
+// and its score carries `judge`. Without it, `same_vendor` lists each { task, arm } ChatGPT scored on
+// its own vendor, where there is one.
+export function joinScores(key, csv, claudeCsv = null) {
+  const cross = claudeCsv != null;
   const given = new Map();
   const problems = new Map();
-  const note = (task, why) => problems.set(task, [...(problems.get(task) ?? []), why]);
-  for (const { n, task, letter, score, ok } of scoreRows(csv)) {
+  const note = (task, why) => { const all = problems.get(task) ?? []; if (!all.includes(why)) problems.set(task, [...all, why]); };
+  const entry = (task, letter) => (Object.hasOwn(key.tasks, task) && Object.hasOwn(key.tasks[task], letter ?? '') ? key.tasks[task][letter] : null);
+  // A row for a letter the other judge scores is not read; one that names no letter of the key is, so it is listed.
+  const from = (text, judge) => scoreRows(text).filter((r) => { const e = r.ok ? entry(r.task, r.letter) : null; return !e || judgeOf(e) === judge; });
+  const read = cross ? [...from(csv, JUDGES.chatgpt), ...from(claudeCsv, JUDGES.claude)] : scoreRows(csv);
+  for (const { n, task, letter, score, ok } of read) {
     if (!ok) { note(task || `line ${n}`, `line ${n} is not task,letter,score`); continue; }
     const sheetKey = Object.hasOwn(key.tasks, task) ? key.tasks[task] : null;
     if (!sheetKey) { note(task, `task ${task} is not in the export`); continue; }
@@ -285,6 +356,7 @@ export function joinScores(key, csv) {
   }
   const arms = Object.create(null);
   const noChange = [];
+  const sameVendor = [];
   for (const sheetKey of Object.values(key.tasks)) for (const e of Object.values(sheetKey)) arms[e.arm] ??= { scores: [] };
   for (const [task, sheetKey] of Object.entries(key.tasks)) {
     for (const [letter, e] of Object.entries(sheetKey)) {
@@ -294,16 +366,21 @@ export function joinScores(key, csv) {
       else if (!/^[1-5]$/.test(s)) note(task, `letter ${letter}'s score ${s} is not a whole number from 1 to 5`);
     }
     if (problems.has(task)) continue;
-    for (const [letter, e] of Object.entries(sheetKey)) if (e.change) arms[e.arm].scores.push({ task, score: Number(given.get(task).get(letter)), at: e.at });
+    for (const [letter, e] of Object.entries(sheetKey)) {
+      if (!e.change) continue;
+      arms[e.arm].scores.push({ task, score: Number(given.get(task).get(letter)), at: e.at, ...(cross ? { judge: judgeOf(e).name } : {}) });
+      if (!cross && judgeOf(e) !== JUDGES.chatgpt) sameVendor.push({ task, arm: e.arm });
+    }
   }
-  return { arms, left_out: [...problems].map(([task, why]) => ({ task, why: why.join('; ') })), no_change: noChange };
+  return { arms, left_out: [...problems].map(([task, why]) => ({ task, why: why.join('; ') })), no_change: noChange, ...(sameVendor.length ? { same_vendor: sameVendor } : {}) };
 }
 
 export function joinBlind(o) {
   const key = readJson(join(o.dest, 'key.json'), 'the key');
   let csv;
   try { csv = readFileSync(join(o.dest, 'scores.csv'), 'utf8'); } catch (e) { throw new Error(`cannot read the scores ${join(o.dest, 'scores.csv')}: ${e.message}`); }
-  const joined = joinScores(key, csv);
+  const second = join(o.dest, JUDGES.claude.scores);
+  const joined = joinScores(key, csv, existsSync(second) ? readFileSync(second, 'utf8') : null);
   const path = join(o.dest, 'joined.json');
   writeFileSync(path, `${JSON.stringify(joined, null, 2)}\n`);
   return { path, joined };
@@ -323,14 +400,15 @@ if (isMain) {
       console.log(`key: ${join(r.dest, 'key.json')} (do not open it until every score is in)`);
     } else if (o.cmd === 'judge') {
       const r = await judgeBlind(o, { say: (m) => console.log(m) });
-      console.log(`scored blind by ${JUDGE_NAME} (codex ${r.version}): ${r.scored.length} sheet(s) scored, ${r.left_blank.length} left blank`);
+      console.log(`scored blind by ${r.judge.name} (${r.judge.tool} ${r.version}): ${r.scored.length} sheet(s) scored, ${r.left_blank.length} left blank`);
       for (const b of r.left_blank) console.log(`left blank ${b.task}: ${b.why}`);
-      console.log(`scores: ${join(o.dest, 'scores.csv')}; judge: ${join(o.dest, 'judge.json')}`);
+      console.log(`scores: ${join(o.dest, r.judge.scores)}; judge: ${join(o.dest, r.judge.record)}`);
       if (r.left_blank.length) process.exitCode = 1;
     } else {
       const { path, joined } = joinBlind(o);
       for (const [arm, a] of Object.entries(joined.arms)) console.log(`${arm}: ${a.scores.length} score(s)`);
       for (const l of joined.left_out) console.log(`left out ${l.task}: ${l.why}`);
+      if (joined.same_vendor) console.log(`scored by its own vendor (${JUDGE_NAME}): ${[...new Set(joined.same_vendor.map((s) => s.arm))].join(', ')}. Run bench-blind.mjs judge --judge claude, then join again`);
       console.log(`joined: ${path}`);
     }
   } catch (e) {
