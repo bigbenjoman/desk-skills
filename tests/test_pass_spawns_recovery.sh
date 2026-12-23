@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: pass: spawns (refused spawn writes, the lock queue, person use, kept worktrees, recoveries, read-only clones, links, post-merge steps)
+# suite: pass: spawns (refused spawn writes, the lock queue, person use, kept worktrees)
 # layer: L3
 # budget: 550 DS-1857 (43 of 86 pass launch sites times the unsplit 663 CPU s CI p90, plus 20% and fixture allowance)
 # pass.mjs deciding what starts and what it settles itself: a spawn whose state=running write the queue

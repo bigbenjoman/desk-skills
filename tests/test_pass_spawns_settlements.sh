@@ -14,8 +14,8 @@
 # shellcheck source=pass_spawns_setup.sh
 . "$(dirname "$0")/pass_spawns_setup.sh"
 # The recoveries start from where the opening and cloud sections left the suite: X-1's batch with its
-# running X-9, which the person-use checks read through x1field; the cloud workers' stub claude and gh,
-# which RR-4's and RR-6's cloud starts run with; and a login that trusts the checkout, so those go to the cloud.
+# running X-9, which holds one of the repo's worker slots; the cloud workers' stub claude and gh, and a
+# login that trusts the checkout, for the cloud ticket among the read-only clones.
 spawns_after_opening; spawns_cloud_stubs; spawns_cloud_qualified; spawns_trust_checkout
 
 # ---- DS-397: routine recoveries the pass settles by script, with no decider and no person -----------
