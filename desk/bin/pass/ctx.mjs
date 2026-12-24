@@ -18,8 +18,8 @@ export function refusedLine(args, refused, why) {
 }
 
 // One queue.mjs command from release `bin` as its own process, the ticket ledger naming the pass as its
-// writer: -> spawnSync's result.
-export const queueCommand = (bin) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, [LEDGER_BY_ENV]: 'pass' } });
+// writer: -> spawnSync's result. `more()` is what each run adds to its environment (child-reads.mjs childEnv).
+export const queueCommand = (bin, more = () => ({})) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...more(), [LEDGER_BY_ENV]: 'pass' } });
 
 // The context. `writer()` is the pass's queue writer (queue-writer.mjs: apply, view, flush), read at
 // each write, as the pass opens it only once record mode has restored the queue. `run(args)` runs a

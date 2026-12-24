@@ -85,10 +85,11 @@ export function conflictFiles(ctx, branch) {
 }
 // Whether anyone but the user's own handle, and not a bot, has reviewed or commented on PR n: the line
 // between §3 pr-conflict-unreviewed and pr-conflict-reviewed, read as a draft's is (undraft.mjs). Unread,
-// it counts as reviewed. Read live (`fresh`), never from the mirror: it decides which row lets a push go.
+// it counts as reviewed. Read live, or as GitHub has just said it still is (`proven`), never from the
+// mirror: it decides which row lets a push go, and is asked every pass while a PR waits on that row.
 export function humanSeen(ctx, n) {
   let v = null;
-  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { fresh: true, tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
+  try { v = JSON.parse(ctx.sh('gh', ['pr', 'view', String(n), '--repo', ctx.GH_REPO, '--json', 'reviews,comments'], { proven: true, tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return true; }
   if (!v || typeof v !== 'object') return true;
   return humanReviewed(v, ctx.conflictHandle);
 }

@@ -253,7 +253,7 @@ export function fileEvidenceFix(ctx, g) {
   const a = admitFix(ctx, fix);
   return a.ok ? { fix } : { fix, why: a.why };
 }
-// Admitted unattended, as intakeAdmit is: --assign no answers §3 jira-assign-self `ask` (at `yes`
+// Admitted unattended, as intakeAdmit is, and tried again every pass while it is refused: --assign no answers §3 jira-assign-self `ask` (at `yes`
 // desk-jira create has already assigned the fix).
 export function admitFix(ctx, key) {
   ctx.flushQueue();
