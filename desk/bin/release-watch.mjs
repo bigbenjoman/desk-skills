@@ -517,12 +517,12 @@ export function watchRelease({ dir, src, at = new Date(), clock = () => +at, wai
   } finally { own.release(); }
 }
 
-// Judges the releases still open on `rows`, as read at `now`. Nothing while a pin holds: a release was
-// rolled back by hand while the rows were read. -> the lines
+// Judges the releases still open on `rows`, as read at `now`. Nothing while a pin holds or a rollback is
+// unfinished: a release was rolled back by hand while the rows were read. -> the lines
 function judge({ rows, now, ...act }) {
   const { dir, home, clock } = act;
   const s = readWatch(dir);
-  if (s.pinned) return [];
+  if (s.pinned || unfinished(s)) return [];
   s.judged ??= {};
   const lines = [];
   for (const rel of openReleases(s, readReleases(dir), now).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
@@ -649,8 +649,13 @@ export function manualRollback(argv, { dir, src, home = E.deskHome(), now = Date
       return { code: 1, text: `nothing rolled back: ${arg} is not a release with one before it (releases kept: ${kept})` };
     }
     const s = readWatch(dir);
-    // One killed part way is finished by running it again, or by the next check.
-    if (s.pinned?.tripped === tripped && !unfinished(s)) {
+    // One killed part way is finished by running it again, or by the next check, and before any other is
+    // begun: the watch state keeps one.
+    const left = unfinished(s);
+    if (left && left.tripped !== tripped) {
+      return { code: 1, text: `nothing rolled back: the rollback of release ${short(left.tripped)} was stopped part way. The next pass finishes it, or desk-q rollback ${short(left.tripped)} does now` };
+    }
+    if (s.pinned?.tripped === tripped && !left) {
       return { code: 1, text: `nothing rolled back: release ${short(tripped)} is already rolled back, with ${short(s.pinned.commit)} pinned${s.pinned.pr ? ` until revert PR #${s.pinned.pr} merges or is closed` : ''}` };
     }
     const why = { metric: 'asked by hand', evidence: `desk-q rollback ${arg}` };

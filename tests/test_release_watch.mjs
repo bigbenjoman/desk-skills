@@ -465,6 +465,7 @@ t('DS-1928: a revert branch somebody pushed to since is not overwritten', [readW
 delete process.env.GH_LIST;
 // By hand (desk-q rollback) the same holds: killed part way, the next check or the command run again finishes it.
 const g7 = fixture('ds1928-by-hand');
+recordRelease(g7.dir, { at: T0 - 24 * H, from: 'd'.repeat(40), to: g7.p, merges: 1 }, g7.home);
 recordRelease(g7.dir, { at: T0, from: g7.p, to: g7.r, merges: 2 }, g7.home);
 const hand7 = (over = {}) => manualRollback([g7.r], { dir: g7.dir, src: g7.src, home: g7.home, state: g7.state, now: T0 + 2 * H, restart: () => [], ...over });
 let midway7 = null;
@@ -473,6 +474,9 @@ t('DS-1928: a rollback by hand that finished leaves none to finish, and is refus
   [readWatch(g7.dir).rolling_back ?? null, checkDue({ dir: g7.dir, src: g7.src, at: new Date(T0 + 4 * H) }), /already rolled back/.test(hand7().text)], [null, false, true]);
 const killed7 = () => writeFileSync(join(g7.dir, 'release-watch.json'), JSON.stringify(midway7));
 killed7();
+const other7 = manualRollback([g7.p], { dir: g7.dir, src: g7.src, home: g7.home, state: g7.state, now: T0 + 2 * H, restart: () => [] });
+t('DS-1928: with one killed part way, a rollback of another release is refused and names it, and its record stands',
+  [other7.code, other7.text.includes(`the rollback of release ${g7.r.slice(0, 12)} was stopped part way`), readWatch(g7.dir).rolling_back?.tripped === g7.r], [1, true, true]);
 const r7 = hand7();
 t('DS-1928: one killed part way is finished by running it again', [r7.code, readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).rolling_back ?? null], [0, 77, null]);
 killed7();
