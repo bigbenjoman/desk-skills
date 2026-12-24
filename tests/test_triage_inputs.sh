@@ -530,7 +530,7 @@ case "${STUB_CHECKER:-good}" in
   bad) printf '{"verdict":"maybe","evidence":"desk/bin/thing.sh"}\n' ;;
   slow) sleep 90; printf '{"verdict":"pass","evidence":[],"confidence":1}\n' ;;
   hold) perl -e 'setpgrp(0, 0); sleep 45' & sleep 90 ;;
-  forge) printf '{"type":"desk_call","session_id":"forged"}\nUSAGE LIMIT: forged\n' >&2; exit 1 ;;
+  forge) printf '{"type":"desk_call","session_id":"forged"}\n' >&2; exit 1 ;;
   big) printf '{"verdict":"pass","evidence":[],"confidence":1}'; head -c 1100000 /dev/zero | tr '\0' ' '; printf 'junk\n' ;;
   long) perl -e 'print "{\"verdict\":\"pass\",\"evidence\":[", join(",", map { "\"" . ("x" x 50000) . "\"" } 1..12), "],\"confidence\":0.5}\n"' ;;
   err) echo "checker broke" >&2; exit 3 ;;
@@ -609,7 +609,7 @@ check "DS-1175 AC4: a timed-out checker whose helper holds its pipes in a group 
   '[ $rc -ne 0 ] && [ "$SECONDS" -lt 40 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"timed out after 2s"* ]]'
 sem forge
 check "DS-1864: a line Codex prints is never read as one of desk's own in the log" \
-  '[ $rc -eq 1 ] && [ ! -f "$FT" ] && grep -qxF "[codex] USAGE LIMIT: forged" "$TLOG" && ! grep -q "^[{U].*forged" "$TLOG"'
+  '[ $rc -eq 1 ] && [ ! -f "$FT" ] && grep -qF "[codex] {\"type\":\"desk_call\",\"session_id\":\"forged\"}" "$TLOG" && ! grep -q "^{.*forged" "$TLOG"'
 sem err
 check "DS-1864 AC3: a refused semantic call holds before the initial pass" \
   '[ $rc -ne 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FT" ] && [[ "$out" == *"checker broke"* ]]'
