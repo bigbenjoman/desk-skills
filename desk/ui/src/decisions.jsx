@@ -13,7 +13,7 @@ import { Evidence } from './health.jsx';
 import { clock } from './system.jsx';
 import { stateOf, TAG_TONE } from './ticket.jsx';
 import { ticketPath, workerPath } from './routes.js';
-import { decoded, stageName } from './words.js';
+import { capital, decoded, stageName } from './words.js';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
 
@@ -41,7 +41,7 @@ function whereNow(snapshot, repo, ticket) {
   const moved = ASKS.has(row.state) && (row.group === 'putoff' || row.group === 'waiting');
   const [, word, tone] = stateOf(moved ? { state: row.group } : row);
   const stage = typeof row.stage === 'string' ? row.stage : row.stage?.label;
-  return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TAG_TONE[tone] ?? 'neutral', running: row.state === 'running' };
+  return { stage: stage ? stageName(stage) : 'Not reported', word: capital(word), tone: TAG_TONE[tone] ?? 'neutral', running: row.state === 'running' };
 }
 
 function Decision({ d, now, snapshot, go, routes }) {

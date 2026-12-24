@@ -21,6 +21,7 @@ import { client, INBOX_KEY, rememberAnswer, ticketUrl, useSaved } from './resour
 import { usePreload } from './preload.js';
 import { AnswerHelp, Blank, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
+import { capital } from './words.js';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -1034,7 +1035,7 @@ export function quietLine(running, nextPass, nextCheckin) {
   const pass = nextPass ? `the next pass is at ${clock(nextPass)}` : null;
   const checkin = nextCheckin ? `the next check-in is at ${clock(nextCheckin)}` : null;
   const then = [pass, checkin].filter(Boolean).join(', and ');
-  return then ? `${w} ${then[0].toUpperCase()}${then.slice(1)}.` : w;
+  return then ? `${w} ${capital(then)}.` : w;
 }
 
 // The toast after e: the item put off, with Undo (⌘Z) and a bar that drains over the 10 s it is offered.
