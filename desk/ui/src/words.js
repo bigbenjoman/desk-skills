@@ -6,5 +6,7 @@ export const runningSplit = (running, paused, whole) => (paused > 0 ? `${Math.ma
 export const listed = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 // A desk-ticket stage marker as the screen says it: "4/9 verify" -> "4/9 Verify".
 export const stageName = (label) => String(label ?? '').replace(/^(\S+)\s+(\S)/, (_, n, c) => `${n} ${c.toUpperCase()}`);
+// A path's segment as its name, or as it came where it does not decode.
+export const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 // A commit as the window shows it: its first 8 characters.
 export const short = (sha) => String(sha ?? '').slice(0, 8);
