@@ -41,7 +41,7 @@ export function sourceNotice(s, now) {
   if (status === 'limited') return say(`the provider is limiting requests (429). ${lastGood(s)} ${!s.retry_at ? 'Refresh it later.' : past(s.retry_at, now) ? 'The wait is over, so refresh it now.' : `Retry after ${readText(s.retry_at)}.`}`);
   if (status === 'refused') return say(`${isRight(s) ? 'Desk has no licence in force to use it' : 'the provider refused Desk’s sign-in'}. ${lastGood(s)} Confirm the approved harness and terms.`);
   const first = fromTool(s) ? ` Open ${fromTool(s)} and sign in, then refresh it.` : null;
-  if (status === 'failed') return say(`refresh failed, because ${FAILED[s.code] ?? 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no copy it can use.'}${first ?? (s.code === 'unreadable' ? ' Move its damaged record away, then refresh it.' : '')}`);
+  if (status === 'failed') return say(`refresh failed, because ${FAILED[s.code] ?? 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no copy it can use.'}${first ?? (s.code === 'unreadable' ? ' Its routes stay held until it is restored from a backup.' : '')}`);
   if (status === 'stale') return say(`${HELD[s.code] ?? 'this copy is out of date'}. ${lastGood(s)}${first ?? ' Refresh it before using its routes.'}`);
   return null;
 }
@@ -83,6 +83,7 @@ export function ageText(iso, now) {
 export function nextCheck(s, now) {
   const status = statusOf(s, now);
   if (status === 'missing') return s.kind === 'scores' ? 'When a set is imported' : s.kind === 'outcomes' ? 'When its ledger is matched' : s.kind === 'quota' ? 'When a plan covers a route' : 'When first refreshed';
+  if (s.code === 'unreadable') return 'Once it is restored';
   if (status !== 'ok') return s.retry_at && !past(s.retry_at, now) ? `After ${readText(s.retry_at)}` : 'Now';
   return s.until ? `By ${readText(s.until)}` : s.kind === 'outcomes' ? 'When its ledger is next matched' : 'On release';
 }
@@ -95,15 +96,15 @@ export function methodOf(s) {
 // The command that reads source `s` or imports it, for `owner`, where one is due; null where none does.
 const BIN = '~/.claude/desk/bin';
 export function commandOf(s, owner, now) {
-  if (['ok', 'unread'].includes(statusOf(s, now)) || ['quota', 'outcomes'].includes(s.kind)) return null;
+  if (s.code === 'unreadable' || ['ok', 'unread'].includes(statusOf(s, now)) || ['quota', 'outcomes'].includes(s.kind)) return null;
   const to = `--owner ${owner ?? '<owner>'}`;
   if (FEED[s.id]) return `node ${BIN}/models-catalogue.mjs refresh ${s.id} ${to}`;
   return `node ${BIN}/models-${['scores', 'speeds'].includes(s.kind) ? 'benchmarks' : 'catalogue'}.mjs import <file.json> ${to}`;
 }
-// What has to be done before that command can work, or null.
+// What has to be done before that command can work, or in its place, or null.
 export function beforeCommand(s) {
+  if (s.code === 'unreadable') return 'Restore the owner’s models folder from a backup. A refresh never replaces a damaged copy, since that would forget what it holds back.';
   if (['quota', 'outcomes', 'scores', 'speeds'].includes(s.kind)) return null;
-  if (s.code === 'unreadable') return `First move its damaged record, catalogue/${s.id}.json, out of the owner’s models folder.`;
   if (s.status === 'refused' && isRight(s) && FEED[s.id]) return 'First record its licence and attribution in the owner’s sources.json.';
   return fromTool(s) ? `First open ${fromTool(s)} and sign in, so it writes its list again.` : null;
 }

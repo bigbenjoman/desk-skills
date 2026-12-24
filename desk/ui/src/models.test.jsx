@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
 import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
-import { sourceNotice } from './models-sources.js';
+import { commandOf, sourceNotice } from './models-sources.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
@@ -57,7 +57,7 @@ const sourcesBody = (wrong = {}) => {
   return { v: 1, rev: JSON.stringify(wrong).length, asOf: ago(0), stale: false, state: 'current', items, next: null, total: items.length };
 };
 const serve = ({ ranked = rankedBody, local = localBody, sources = sourcesBody } = {}) => vi.fn(async (url) => {
-  if (url === '/api/sources') return json(sources());
+  if (url.startsWith('/api/sources')) return json(sources());
   const q = new URL(url, 'http://desk').searchParams;
   return json(q.get('view') === 'local' ? local() : ranked(q.get('order')));
 });
@@ -347,7 +347,7 @@ describe('AC7 eight agents on one Mac', () => {
 
   it('its coding indexes are credited from its own read, whatever became of the ranked one', async () => {
     const get = vi.fn(async (url) => (url.includes('view=local') ? json(localBody()) : json({ error: { code: 'read', message: 'no' } }, 500)));
-    render(<Models path="/models/local" go={() => {}} get={get} snapshot={null} />);
+    render(<Models path="/models/local" go={() => {}} get={get} snapshot={snap(1)} />);
     await screen.findByText('Nano is the only scored model that passes');
     expect(document.querySelector('[data-credit]').textContent).toContain('Coding index from Example Bench, for the hosted model.');
   });
@@ -376,7 +376,7 @@ describe('AC7 eight agents on one Mac', () => {
 
 describe('AC8 the states', () => {
   it('while the scores load it says so, and ranks nothing', () => {
-    render(<Models path="/models" go={() => {}} get={() => new Promise(() => {})} snapshot={null} />);
+    render(<Models path="/models" go={() => {}} get={() => new Promise(() => {})} snapshot={snap(1)} />);
     expect(screen.getByRole('status').textContent).toBe('Loading model scores…');
     expect(rows()).toEqual([]);
   });
@@ -406,7 +406,7 @@ describe('AC8 the states', () => {
 
   it('a read the server refuses says why and offers another try', async () => {
     const get = vi.fn(async () => json({ error: { code: 'read', message: 'The catalogue is locked.' } }, 500));
-    render(<Models path="/models" go={() => {}} get={get} snapshot={null} />);
+    render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
     expect((await screen.findByRole('alert')).textContent).toBe('The catalogue is locked. Try again');
     const before = get.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -513,6 +513,60 @@ describe('DS-1890 AC1 the last good copy', () => {
     render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
     await waitFor(() => expect(notices().kept).toContain(`Offline. Showing the last good copy, read ${when(new Date(readAt).toISOString())}.`));
   });
+
+  // A window whose fetch keeps each answer it gave (App.jsx useKeptReads), then loses the server.
+  const keeping = (up = serve()) => {
+    const kept = new Map(), readAt = NOW - 3 * HOUR, state = { down: false };
+    const get = async (url) => {
+      if (state.down && !kept.has(url)) throw new TypeError('fetch failed');
+      if (!state.down) kept.set(url, await (await up(url)).text());
+      return new Response(kept.get(url), { status: 200, headers: state.down ? { [KEPT_HEADER]: String(readAt) } : {} });
+    };
+    return { get, state, readAt };
+  };
+
+  it('a copy read again from what the window kept still stands in for an order never read, with its own date', async () => {
+    client.clear();
+    const { get, state, readAt } = keeping();
+    const first = render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
+    await waitFor(() => expect(names()).toHaveLength(3));
+    first.unmount();
+    state.down = true;
+    render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
+    await waitFor(() => expect(notices().kept).toMatch(/^Offline\./));
+    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    await waitFor(() => expect(notices().kept).toContain(when(new Date(readAt).toISOString())));
+    expect(names()).toHaveLength(3);
+  });
+
+  it('one owner’s copy is never shown as another’s, kept by the window or held by it', async () => {
+    client.clear();
+    const { get, state } = keeping();
+    const at = (scope) => <Models path="/models" go={() => {}} get={get} snapshot={{ models: { v: 1, rev: 1, scope, sources: 'a' } }} />;
+    const { rerender } = render(at('acme'));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    state.down = true;
+    rerender(at('employer'));
+    expect(names()).toEqual([]);
+    expect(await screen.findByText('The server didn\'t answer.')).toBeTruthy();
+    expect(names()).toEqual([]);
+  });
+
+  it('a local read that fails is never given a ranked catalogue in its place', async () => {
+    client.clear();
+    const up = serve(), get = async (url) => { if (url.includes('view=local')) throw new TypeError('fetch failed'); return up(url); };
+    const { rerender } = render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
+    await waitFor(() => expect(names()).toHaveLength(3));
+    rerender(<Models path="/models/local" go={() => {}} get={get} snapshot={snap(1)} />);
+    expect(await screen.findByText('The server didn\'t answer.')).toBeTruthy();
+  });
+
+  it('nothing is read before the snapshot says whose models they are', () => {
+    const get = serve();
+    render(<Models path="/models" go={() => {}} get={get} snapshot={null} />);
+    expect(screen.getByText('Loading model scores…')).toBeTruthy();
+    expect(get).not.toHaveBeenCalled();
+  });
 });
 
 describe('DS-1890 AC2 what limits a row', () => {
@@ -582,7 +636,8 @@ describe('DS-1890 AC3 what is announced', () => {
   it('what each code means, and the step that mends it, is said as itself', () => {
     const say = (id, status, code) => sourceNotice(source(id, id === 'gateway' ? 'tariffs' : 'models', { status, code, good_at: null, until: null }), NOW).text;
     expect(say('codex', 'failed', 'list_unreadable')).toBe('Codex model list: refresh failed, because its own list on this Mac couldn’t be read. Desk holds no copy it can use. Open Codex and sign in, then refresh it.');
-    expect(say('gateway', 'failed', 'unreadable')).toBe('Vercel AI Gateway prices: refresh failed, because the saved copy doesn’t match its own record. Desk holds no copy it can use. Move its damaged record away, then refresh it.');
+    expect(say('gateway', 'failed', 'unreadable')).toBe('Vercel AI Gateway prices: refresh failed, because the saved copy doesn’t match its own record. Desk holds no copy it can use. Its routes stay held until it is restored from a backup.');
+    expect(commandOf(source('gateway', 'tariffs', { status: 'failed', code: 'unreadable' }), 'acme', NOW)).toBeNull();
     expect(say('gateway', 'stale', 'rights_changed')).toContain('its recorded licence changed after this copy was read.');
   });
 
@@ -612,7 +667,7 @@ describe('DS-1890 AC3 what is announced', () => {
     await waitFor(() => expect(live().textContent).toMatch(/^Refresh complete\. Desk’s saved catalogue was read on \d+ \w+ \d{4}, \d\d:\d\d UTC\.$/));
     expect([button.textContent, document.activeElement]).toEqual(['Refresh', button]);
     expect(get.mock.calls.length).toBe(before + 3);
-    expect(get.mock.calls.every(([url, o]) => (url.startsWith('/api/models?') || url === '/api/sources') && (o?.method ?? 'GET') === 'GET')).toBe(true);
+    expect(get.mock.calls.every(([url, o]) => /^\/api\/(models|sources)\?(.*&)?owner=acme$/.test(url) && (o?.method ?? 'GET') === 'GET')).toBe(true);
   });
 });
 

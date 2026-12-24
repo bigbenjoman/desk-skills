@@ -23,12 +23,15 @@ import { useNow } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
 const VIEWS = [['ranked', '/models', 'Ranked'], ['efforts', '/models/efforts', 'Effort levels'], ['local', '/models/local', '8 local agents']];
-const REGISTRY = '/models/sources', SOURCES_URL = '/api/sources';
+const REGISTRY = '/models/sources';
 const viewOf = (path) => (path === REGISTRY ? 'sources' : VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked');
 const ORDERS = [['balance', 'Balanced', 'Best balance'], ['quality', 'Best quality', 'Best quality'], ['cost', 'Lowest cost', 'Best on a budget'], ['speed', 'Fastest', 'Best for speed']];
-// Every harness together: the index scores each model in one of its own, and each row says which.
-const urlOf = (query) => `/api/models?${query}&harness=any&limit=200`;
-const IN_ANY_ORDER = /^\/api\/models\?order=/;
+// Every harness together: the index scores each model in one of its own, and each row says which. Each url names its owner,
+// so nothing kept of one owner's is ever drawn as another's.
+const urlOf = (query, owner) => `/api/models?${query}&harness=any&limit=200${owner ? `&owner=${encodeURIComponent(owner)}` : ''}`;
+const sourcesOf = (owner) => `/api/sources${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`;
+// The catalogue in whichever order it is asked for: another order's copy stands in for one that cannot be read.
+const readList = readTrusted(readPages, (url) => url.replace(/([?&]order=)[^&]*/, '$1'));
 const MAX_PICKED = 4;
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
@@ -460,21 +463,27 @@ function Registry({ items, owner, now }) {
 }
 
 // ---- the screen ----------------------------------------------------------------------------------------
-export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
+// Nothing is read until the snapshot says whose models they are, and another owner's start afresh.
+export function Models(props) {
+  if (props.snapshot) return <Screen key={props.snapshot.models?.scope ?? ''} {...props} />;
+  return <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}<Loading /></main>;
+}
+const TITLE = <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>;
+
+function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const view = viewOf(path);
   const now = useNow();
   const [order, setOrder] = useKept('models-order', 'balance');
-  const owner = snapshot?.models?.scope ?? null;
-  const again = `${owner} ${snapshot?.models?.rev} ${snapshot?.models?.sources}`;
+  const owner = snapshot.models?.scope ?? null;
+  const again = `${snapshot.models?.rev} ${snapshot.models?.sources}`;
   const failed = "desk can't read the model catalogue.";
-  const readList = useMemo(() => readTrusted(readPages, owner, IN_ANY_ORDER), [owner]);
   // Only the Ranked view goes by the order chosen: the others are about the balance.
-  const rankedUrl = urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = urlOf('view=local');
+  const rankedUrl = urlOf(`order=${view === 'ranked' ? order : 'balance'}`, owner), localUrl = urlOf('view=local', owner), sourcesUrl = sourcesOf(owner);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readList });
-  const sources = useRead(get, SOURCES_URL, again, "desk can't read where its figures come from.");
+  const sources = useRead(get, sourcesUrl, again, "desk can't read where its figures come from.");
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
-  const [read, url] = { local: [local, localUrl], sources: [sources, SOURCES_URL] }[view] ?? [ranked, rankedUrl];
+  const [read, url] = { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
   const none = read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
@@ -489,7 +498,7 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const [refreshed, setRefreshed] = useState(null);
   const refresh = async () => {
     if (refreshing) return;
-    const urls = [rankedUrl, localUrl, SOURCES_URL];
+    const urls = [rankedUrl, localUrl, sourcesUrl];
     setRefreshing(true);
     setRefreshed(null);
     await Promise.all(urls.map(readAgain));
@@ -500,7 +509,7 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
       <header className="flex flex-wrap items-center gap-2.5">
-        <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>
+        {TITLE}
         <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
           className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>
         {/* A read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}

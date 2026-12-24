@@ -39,7 +39,7 @@ const SAVED = [
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
   /^\/api\/models\?[^/]*$/,
-  /^\/api\/sources$/,
+  /^\/api\/sources(\?[^/]*)?$/,
   /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
@@ -100,19 +100,19 @@ export async function readPages(get, url, { waitMs = 1000 } = {}) {
   }
 }
 
-// `read` for a snapshot whose answer says whether it can be trusted (`state`), read as `scope`'s. With one that cannot,
-// or none, the last the window holds that could stays, with when it was read: `url`'s own (this throws), else the newest
-// whose url is `like` it, given as a kept copy (`why` as useRead's `unanswered`). Only one of the same scope does, or of any
-// while `scope` is not known yet (null).
-export const readTrusted = (read, scope, like = null) => async (get, url) => {
+// `read` for a snapshot whose answer says whether it can be trusted (`state`). With one that cannot, or none, the last the
+// window holds that could stays, with when it was read: `url`'s own (this throws), else the newest of a url that is the
+// same to `plain`, given as a kept copy (`why` as useRead's `unanswered`).
+export const readTrusted = (read, plain) => async (get, url) => {
   let d = null, error = null;
-  try { d = { ...await read(get, url), scope }; } catch (e) { error = e; }
+  try { d = await read(get, url); } catch (e) { error = e; }
   if (d && d.body?.state !== 'unreadable') return d;
   error ??= Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
-  const held = client.getQueryCache().getAll().filter((q) => q.state.data?.body?.state === 'current' && (scope === null || q.state.data.scope === scope));
+  const at = (q) => q.state.data.readAt ?? q.state.dataUpdatedAt;
+  const held = client.getQueryCache().getAll().filter((q) => q.state.data?.body?.state === 'current' && plain(q.queryKey[0]) === plain(url));
   if (held.some((q) => q.queryKey[0] === url)) throw error;
-  const other = like && held.filter((q) => like.test(q.queryKey[0]) && !q.state.data.kept).sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
-  if (other) return { ...other.state.data, kept: true, why: d ? 'unreadable' : 'offline', readAt: other.state.dataUpdatedAt };
+  const other = held.sort((a, b) => at(b) - at(a))[0];
+  if (other) return { ...other.state.data, kept: true, why: d ? 'unreadable' : 'offline', readAt: at(other) };
   if (d) return d;
   throw error;
 };
