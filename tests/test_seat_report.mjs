@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seatRounds, seatFigures, renderReport, replayRecall, MIN_REVIEWS } from '../desk/bin/seat-report.mjs';
-import { seatUsage } from '../desk/bin/seat-usage.mjs';
+import { seatRows, seatUsage } from '../desk/bin/seat-usage.mjs';
 import { scratch } from './scratch.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'seat-report.mjs');
@@ -101,6 +101,8 @@ const log = [
 const u = seatUsage(log);
 t('seat-usage sums a seat\'s calls, re-runs included, by its review and role', JSON.stringify([...u.get('abc1234-run111')].sort(([a], [b]) => a.localeCompare(b))),
   JSON.stringify([['codex', { input: 900, output: 80 }], ['security', { input: 15, output: 10 }]]));
+t('DS-1874 seat-usage gives the same seats as rows, for the usage ledger\'s line', JSON.stringify(seatRows(log).sort((a, b) => a.role.localeCompare(b.role))),
+  JSON.stringify([{ review: 'abc1234-run111', role: 'codex', input: 900, output: 80 }, { review: 'abc1234-run111', role: 'security', input: 15, output: 10 }]));
 t('seat-usage credits no call outside a desk-review seat, nor a codex refuter', u.size, 1);
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

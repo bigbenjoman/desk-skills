@@ -272,6 +272,11 @@ projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-e
 prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
 and starts from before the evidence existed as historical, their routes `unknown`.
 `DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+`usage-ledger.mjs outcomes <KEY>`, which only a person runs, joins each attempt once with its memory lease, the model its init event proved, its stages, time, tokens and dollars, its review seats and its result, and
+gives each merged PR once at the head that merged. It reads this repo's records only and prints no
+prompt, login or account. An attempt's `held` list says why it may not count as verified work: no init event
+(`model_unverified`), a result that came after a later start (`stale_result`), a cost or result not
+recorded. The ticket's cost is unknown while any part of it is. Terminal only: it holds ledger figures.
 `node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
@@ -368,8 +373,8 @@ share only": only the tickets that run here draw an arm of it, and each other ti
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
 per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only
-in the repo's own environment, `claude --cloud --environment <id>` with the id config §3b "Cloud
-environment" names: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
+in the repo's own environment, the id config §3b "Cloud environment" names, passed as
+`--environment` unless it is an `env_…` id the login saved as its default: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
 every ticket stays local and says why, and a plan refuses where another repo at `cloud` names the same
 id. A start whose `--environment` is refused is never made again without it: that ticket, and every
 cloud-able one after it that pass, runs here, naming the refusal. A ticket stays local,

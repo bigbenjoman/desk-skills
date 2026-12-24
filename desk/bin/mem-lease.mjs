@@ -62,6 +62,10 @@ export function memBudget(pool, { wanted = 0 } = {}) {
   return { room: fits, line: head + tail };
 }
 
+// The id of the reservation this pass took for each key (pass.mjs memHeld), null where it reserved
+// nothing: handed to the worker with it, and named in its launch evidence.
+export const memLeases = new Map();
+
 // Reserves a worker's share for `key` under the pass's pid, for PICK_TTL, until handToWorker moves it
 // to the worker. -> {} where nothing is reserved (the kind off, no ceiling, the store unreadable),
 // { id } once reserved, { refused } where the kind on refuses it under the store lock (a session or

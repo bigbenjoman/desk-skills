@@ -94,8 +94,8 @@ desk gives) and the §4 Database URL variable names the environment's `db` adds.
 a new config has no row to read, and a changed one still holds the old name. Show the `SET` line for
 the person to set as printed. Every `VARS` name is printed without a value, and the person fills those
 in: never write or ask for a value yourself. Then say two things. First, the row must name the
-environment's `env_…` id (`<name> (<id>): <provides>`, step 1's 1a): every session starts with
-`claude --cloud --environment <id>`, and with no id every ticket stays on this computer. The
+environment's `env_…` id (`<name> (<id>): <provides>`, step 1's 1a): every session starts in
+that environment, and with no id every ticket stays on this computer. The
 environment is this repo's alone, holding only its variables. Second, each session first checks `DESK_CLOUD_ENV` and stops with
 `wrong cloud environment: <name>` if it started anywhere else.
 
