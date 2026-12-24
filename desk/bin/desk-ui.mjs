@@ -283,7 +283,7 @@ import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import * as Owners from './subscription-owners.mjs';
-import { claudeAccount, goKeysFolder, loginEnv, numbered, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
@@ -1248,8 +1248,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!n) return;
     let r;
     try {
-      const subs = readSubscriptions(E.subscriptionsPath()), s = numbered(subs).find((x) => x.n === Number(n));
-      if (s && Owners.subscriptionOwners({ subs, now: clock() }).restricted(s.tool, s.name)) return refuse(res, ...notYours(n));
+      if (Owners.subscriptionOwners({ now: clock() }).numbered(Number(n))) return refuse(res, ...notYours(n));
     } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     try { r = await deskEnvJson(['subscription', 'models', n, '--json']); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     return r.json ? send(res, 200, r.json) : refuse(res, ...deskRefusal(r.ran));

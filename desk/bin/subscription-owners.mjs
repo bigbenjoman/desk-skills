@@ -14,7 +14,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { claudeLogins } from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
-import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, sameAccount, subscriptionPools } from './logins.mjs';
+import { defaultLogin, GO, goKeyPath, goRow, KIND_LABEL, login, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, sameAccount, subscriptionPools, withBenchGo } from './logins.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { readModels } from './models-store.mjs';
 
@@ -78,18 +78,23 @@ const unfiled = (kind, name, dir) => (kind === GO ? goRow({ name, dir, source: '
 //        a restricted one, or while whose every login is cannot be told, none of yours, mayName(text): whether it
 //        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
 //        cannot be read and is not known to be yours }
-export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
+// `subs` is the file as readSubscriptions gives it, which the snapshots are read against; what is judged and numbered
+// is what `desk-env subscription list` lists (desk-env.mjs readSubs), the bench's OpenCode Go key with it.
+export function subscriptionOwners({ subs: file = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
+  const benchKey = E.benchGoKeyFile();
+  const subs = withBenchGo(file, benchKey);
   const pools = subscriptionPools(subs);
   const { owner } = sessionOwner();
   const others = othersHere();
   const shut = new Set();
   const all = numbered(subs);
-  const listed = new Set(all.map((s) => keyOf(s.tool, s.name)));
+  // The bench's row is not listed under its name, which is only its key file's.
+  const listed = new Set(all.filter((s) => s.source !== 'bench').map((s) => keyOf(s.tool, s.name)));
   const alone = !!others && !others.length;
-  const known = (!alone && owner && namedBy(owner, subs, now)) || new Set();
+  const known = (!alone && owner && namedBy(owner, file, now)) || new Set();
   let unlisted = [], untold = false;
   if (!alone) {
-    const theirs = (others ?? []).map((o) => namedBy(o, subs, now));
+    const theirs = (others ?? []).map((o) => namedBy(o, file, now));
     untold = !others || theirs.includes(null);
     for (const { kind, names } of pools) {
       const keys = names.map((n) => keyOf(kind, n));
@@ -113,11 +118,15 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
     if (held.some((o) => o.tool === s.tool && sameFolder(o.dir, s.dir))) return true;
     if (known.has(keyOf(s.tool, s.name)) && (named || s.name === 'default' || !unplaced.has(s.tool))) return false;
     if (held.some((o) => o.tool === s.tool && sameAccount(o, s))) return true;
-    if (all.some((o) => o.tool === s.tool && known.has(keyOf(o.tool, o.name)) && sameAccount(o, s))) return false;
+    if (all.some((o) => o !== s && o.tool === s.tool && known.has(keyOf(o.tool, o.name)) && sameAccount(o, s))) return false;
     return untold || namedTheirs(s.tool, s.name) || (!named && unplaced.has(s.tool));
   };
   // A tool the file lists no login of has its own folder's numbered (logins.mjs parseSubscriptions).
-  for (const s of all) if (s.source === 'default' && mayBeTheirs(s)) shut.add(keyOf(s.tool, s.name));
+  for (const s of all) if (['default', 'bench'].includes(s.source) && mayBeTheirs(s)) shut.add(keyOf(s.tool, s.name));
+  // Any write of the file keeps the bench's row in it, under that same name, so a listed row at the bench's key file
+  // is another owner's too while theirs has no row, unless your own snapshot names it.
+  const benchDir = benchKey && withBenchGo({ removed: [] }, benchKey).go[0].dir;
+  for (const s of all) if (benchDir && s.tool === GO && s.source === 'file' && unplaced.has(GO) && !known.has(keyOf(GO, s.name)) && sameFolder(s.dir, benchDir)) shut.add(keyOf(GO, s.name));
   const [theirs, mine] = [all.filter(isShut), all.filter((s) => !isShut(s))];
   const removed = subs.removed.map((r) => unfiled(r.tool, r.name, r.dir));
   held = [...theirs, ...removed.filter((r) => mayBeTheirs(r, true))];
@@ -139,7 +148,7 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
   const named = namesAny([...held, ...foundTheirs, ...unlisted], [...mine, ...foundMine], { shared: true });
   const namesTheirs = namesAny([...held, ...foundTheirs, ...unlisted], [...mine, ...foundMine]), namesMine = namesAny([...mine, ...foundMine], []);
   const names = (text) => text != null && (namesTheirs(text) || ((untold || unplaced.size > 0) && !namesMine(text)));
-  const yours = [...new Set([...known, ...mine.map((s) => keyOf(s.tool, s.name))])];
+  const yours = [...new Set([...known, ...mine.filter((s) => s.source !== 'bench').map((s) => keyOf(s.tool, s.name))])];
   const isYours = (e) => yours.some((k) => ` ${withKinds(e)} `.split(k).slice(1).some((rest) => /^(?:[\s:,;]|$)/.test(rest)));
   const mayName = (text) => named(text) || (!alone && (String(text ?? '').match(FILE_ERROR) ?? []).some((e) => quotesRow(withKinds(e)) && !isYours(e)));
   return { restricted: (kind, name) => shut.has(keyOf(kind, name)), hides, reaches, numbered: (n) => (n == null ? foundTheirs.length > 0 : theirs.some((s) => s.n === n)),

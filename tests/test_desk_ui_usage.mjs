@@ -604,6 +604,52 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     writeFileSync(pointer, '{');
     t('DS-1884 where another owner\'s snapshot cannot be read, all but the session\'s own stay restricted', (await list()).subscriptions.filter((r) => !r.restricted).map((r) => r.n), [1, 3]);
     writeFileSync(pointer, was);
+
+    // The bench's OpenCode Go key, which desk lists as a subscription named after its key file while no row holds it.
+    // employer's snapshot names theirs-go, whose key file is the bench's, under its own name and under another.
+    const beforeGo = snapOf(), providers = join(env.DESK_USAGE_DIR, 'bench-providers.json');
+    const goFile = (base) => beforeGo.replaceAll('`work-kimi`', '`theirs-go`').replace('work-kimi.key', `${base}.key`);
+    const bench = (base) => writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://opencode.example/anthropic', key_file: join(keys, `${base}.key`) } } }));
+    const lines = (text, change) => text.split('\n').flatMap(change).join('\n');
+    const noRow = (text) => lines(text, (l) => (l.includes('`theirs-go`') ? [] : [l]));
+    const badRow = (text) => lines(text, (l) => [l.startsWith('| `opencode-go` | `theirs-go` |') ? l.replace('`unused`', '`secret`') : l]);
+    writeFileSync(env.DESK_SUBSCRIPTIONS, goFile('work-kimi'));
+    const withGo = JSON.parse(JSON.stringify({ v: 1, owner: 'employer', ...none, models: [e.model(2, 'secret-model')], routes: [e.route(13, 2, 'anthropic', 'secret/path', 'high'), e.route(14, 2, 'openai', 'secret/codex', 'high'), { ...e.route(15, 2, 'opencode-go', 'secret/go', 'high'), harness: 'opencode' }],
+      pools: [e.pool(22, 'anthropic'), e.pool(23, 'openai'), e.pool(24, 'opencode-go')], entitlements: [e.draws(33, 13, 22, 'claude', 'work'), e.draws(34, 14, 23, 'codex', 'cx1'), e.draws(35, 15, 24, 'opencode-go', 'theirs-go')] }));
+    t('DS-1884 the made-up snapshot naming an OpenCode Go one is sound', publish('employer', withGo, { now: FIXED }).problems, []);
+    key('theirs-go', 'good-key\n');
+    for (const base of ['work-kimi', 'theirs-go']) {
+      bench(base);
+      for (const [how, text] of [['cannot be read', badRow(goFile(base))], ['was deleted', noRow(goFile(base))]]) {
+        writeFileSync(env.DESK_SUBSCRIPTIONS, text);
+        const l = await list(), row = l.subscriptions.find((s) => s.n === 8);
+        t(`DS-1884 AC3 another owner's OpenCode Go one found by the bench's key ${base} is restricted where its row ${how}`,
+          [l.subscriptions.length, row?.kind, row?.restricted, row?.name, /work-kimi|theirs-go/.test(JSON.stringify(l))], [8, 'opencode-go', true, null, false]);
+        t(`DS-1884 control: and your own OpenCode Go one is not, where that row ${how}`, l.subscriptions.find((s) => s.name === 'gmail')?.restricted, undefined);
+        const who = { kind: 'opencode-go', name: base };
+        for (const [name, method, path, body] of [['its detail', 'GET', '/api/subscriptions/8'], ['its models', 'GET', '/api/subscriptions/8/models'],
+          ['setting its model', 'PUT', '/api/subscriptions/8/model', { model: 'opencode-go/kimi-k3.1-pro', ...who }], ['making it a default', 'POST', '/api/subscriptions/8/role', { role: 'coding', ...who }],
+          ['pinning a repo to it', 'PUT', '/api/repos/ai-agents/coding', { subscription: 8, ...who }], ['adding it by name', 'POST', '/api/subscriptions', who]]) {
+          const r = await api(method, path, body);
+          t(`DS-1884 AC3 ${name} is refused for bench key ${base} where its row ${how}, and changes nothing`, [r.status, r.json?.error?.code, /work-kimi|theirs-go/.test(JSON.stringify(r.json)), snapOf() === text], [403, 'restricted', false, true]);
+        }
+      }
+      // A write to one of yours keeps the bench's row in the file, under its key file's name.
+      const wrote = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro', ...GMAIL });
+      t(`DS-1884 AC3 and stays so once a write to yours has listed it as ${base}`, [wrote.status, snapOf().includes(`| \`opencode-go\` | \`${base}\` |`), (await list()).subscriptions.find((s) => s.n === 8)?.restricted, (await api('GET', '/api/subscriptions/8')).status], [200, true, true, 403]);
+    }
+    // With employer's snapshot naming no OpenCode Go one, the bench's is anyone's; unread, it may be theirs.
+    writeFileSync(pointer, was);
+    writeFileSync(env.DESK_SUBSCRIPTIONS, noRow(goFile('work-kimi')));
+    bench('work-kimi');
+    t('DS-1884 control: a bench key no snapshot can be naming is shown', (await list()).subscriptions.filter((r) => r.restricted).map((r) => r.n), [2, 4]);
+    writeFileSync(pointer, '{');
+    t('DS-1884 AC3 and is restricted where another owner\'s snapshot cannot be read', [(await list()).subscriptions.find((r) => r.n === 8)?.restricted, (await api('GET', '/api/subscriptions/8/models')).status], [true, 403]);
+    writeFileSync(pointer, was);
+    rmSync(providers);
+    rmSync(join(keys, 'theirs-go.key'));
+    writeFileSync(env.DESK_SUBSCRIPTIONS, beforeGo);
+
     rmSync(modelsDir('employer'), { recursive: true });
     t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, await drawn().then((x) => [x.claude.length, x.codex.length])], [false, 200, [3, 2]]);
   }
