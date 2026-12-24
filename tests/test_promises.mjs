@@ -32,6 +32,11 @@ import {
   watchPlan,
   watchTick,
 } from '../desk/bin/promises.mjs';
+import {
+  keyOf,
+  mapping,
+  parseWorkflow,
+} from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 import {
   mkdirSync,
@@ -271,6 +276,17 @@ for (const d of [MAINT, WATCHED]) rmSync(d, { recursive: true });
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+// The AWS fallback watch runs on a schedule in studia-ops only, so only its runs there keep the promise.
+const watchIn = (minutesAgo) => check([flow('aws-fallback-watch')], { ...ctx, gh: (args) => {
+  const m = minutesAgo[args[args.indexOf('--repo') + 1]];
+  return m == null ? [] : [{ createdAt: new Date(now - m * 60_000).toISOString(), conclusion: 'success' }];
+} })[0].state;
+t('DS-1918 AC1 the watch running in studia-ops keeps the promise though the home repo\'s runs stopped', watchIn({ 'Sophos-Education/studia-ops': 10, 'o/home': 80 }), 'ok');
+t('DS-1918 AC1 the longest gap its schedule leaves, 34 minutes, is inside the window', watchIn({ 'Sophos-Education/studia-ops': 35 }), 'ok');
+t('DS-1918 AC1 the watch stopped in studia-ops breaks it though the home repo has a run', watchIn({ 'Sophos-Education/studia-ops': 80, 'o/home': 10 }), 'late');
+const cronsOf = (workflow) => (mapping(parseWorkflow(readFileSync(join(root, '.github/workflows', workflow), 'utf8')).on.block).schedule?.block ?? []).filter((l) => keyOf(l)?.key === 'cron');
+t('DS-1918 AC1 every scheduled flow read in the home repo has a schedule here',
+  FLOWS.map((f) => f.evidence).filter((e) => e.kind === 'workflow' && e.repo === '<home-repo>' && !e.event && !cronsOf(e.workflow).length).map((e) => e.workflow), []);
 // A GitHub that filters by --status as gh does, over 40 newer failed or cancelled runs and one older that passed.
 const mainRuns = [...Array.from({ length: 40 }, (_, i) => ({ createdAt: new Date(now - (i + 1) * 600_000).toISOString(), conclusion: i % 2 ? 'failure' : 'cancelled' })),
   { createdAt: '2026-12-08T09:00:00Z', conclusion: 'success' }];

@@ -124,6 +124,10 @@
 //                                                     a follow item claimed for a person, not a session:
 //                                                     shown as checking (<person>) until it is done, or for
 //                                                     §3b Release idle claims after (hours) from the claim
+//                                                     Either way a check's claim lapses after 7 days: it is
+//                                                     the person's again, saying the claim lapsed unrun
+//   needs-you.mjs claimed [<repo>] [--by <session>]   every claimed check, oldest claim first, with its repo,
+//                                                     whole text, who claimed it, when and how long ago
 //
 // Two items are the repo's rather than a ticket's, and are named in place of one: `unset:<key>`, every
 // ticket parked naming a §3 row the repo's config does not set (done requeues them once it is set), and
@@ -507,7 +511,11 @@ import {
   offHeadResume,
 } from './needs-you-draft.mjs';
 import {
+  CLAIM_MAX_DAYS,
   claimAfter,
+  claimedChecks,
+  claimedJson,
+  claimedLine,
   dropHold,
   heldPast,
   holdingOf,
@@ -515,6 +523,7 @@ import {
   parkClaim,
   parkHolder,
   pushClaim,
+  withLapsed,
 } from './needs-you-holds.mjs';
 import {
   CODEX_STOP,
@@ -1772,7 +1781,7 @@ const gatedFollow = (t) => t.follow_on.some((s) => gateOf(s) !== 'merge');
 // the same reason, is a person's step that waits a set time after the merge (followDelayMs), `…:later:<id>`.
 const stepId = (s) => createHash('sha1').update(String(s.step)).digest('hex').slice(0, 6);
 const ownItem = (x) => (x.checked ? 'checked' : followDelayMs(x.s) > 0 ? 'later' : null);
-function followItems(r, reads = null) {
+function followItems(r, reads = null, register = readRegister(r.stateDir)) {
   const items = followsOf(r).flatMap((t) => {
     const { ready, waiting } = followSplit(r, t, Date.now(), reads);
     const groups = GATES.flatMap((g) => {
@@ -1785,7 +1794,7 @@ function followItems(r, reads = null) {
     }));
   });
   saveFollowGit();
-  return items;
+  return items.map((f) => withLapsed(f, register));
 }
 const GATE_WORDS = { main: 'the default branch has', production: 'production runs' };
 // The session-claim helpers live in needs-you-holds.mjs, and are still exported from here for their callers.
@@ -1803,7 +1812,7 @@ export function followCheckText(item) {
 // `off`, where one is given.   -> [{ r, t, item }]
 export function followChecks(r, register = readRegister(r.stateDir), now = Date.now(), off = null) {
   if (!r?.q) return [];
-  return followItems(r).flatMap((f) => {
+  return followItems(r, null, register).flatMap((f) => {
     const st = lookupItem(register, putOffKey(f.r, f.t, f.item)).status;
     if (st === 'put_off') off?.push(f);
     if (st === 'put_off' || st === 'dismissed') return [];
@@ -3111,7 +3120,7 @@ function putOffKey(r, t, item) {
   if (PARK_KINDS.includes(item.kind)) return { ticket: t.key, cause: 'park', subject: t.park?.question ?? '', question: t.park?.question ?? '', inputs: t.park?.inputs ?? {} };
   // A step: what waits on it in every batch of the repo, not its need, which names only those passed.
   if (item.kind === 'step') return offAs(t, 'step', { ticket: t.key, waiting: item.waiting.join(', ') });
-  if (item.kind === 'follow') return offAs(t, 'follow-on', { ticket: item.ticket, steps: item.need });
+  if (item.kind === 'follow') return offAs(t, 'follow-on', { ticket: item.ticket, steps: item.rawNeed ?? item.need });
   // A usage hold is the same hold while its limit and reset stand: a new one brings it back.
   if (item.kind === 'usage') return offAs(t, 'usage', { ticket: t.key, limit: String(r.q?.usage_hold?.type ?? ''), resets: String(r.q?.usage_hold?.resets_at ?? '') });
   // A ticket newly held behind it brings it back.
@@ -3488,7 +3497,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const item = r && !r.error ? templatesItem(r, templatesRecord(slug)) : null;
     if (item) repoItem(r, { key: TEMPLATES }, item, item.since);
   }
-  if (only) for (const l of [items, offList]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
+  if (only) for (const l of [items, offList, checking]) l.splice(0, l.length, ...l.filter((i) => i.t.key === only));
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
@@ -3514,7 +3523,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     try { resume = itemOf(r, x).actions.find(([a]) => a === 'resume') ?? null; } catch { /* no item: no resume offered */ }
     return [{ r, t: x.t, session: h.session, need: one(String(x.t.park?.question ?? '')), resume }];
   }));
-  return { repos, scope, items, named, putOff, off, offList, moving, checking, waiting, held, usage, claimed };
+  return { repos, scope, items, named, putOff, off, offList, moving, checking, waiting, held, usage, claimed, only };
 }
 
 // An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
@@ -3558,18 +3567,20 @@ const dependantsText = (keys) => `(one root holds ${keys.length} items, ${andLis
 const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.length ? ` (${missingText(i.contract.missing)})` : ''}`;
 
 // A follow item every check of which a session can run or read (followWho): listed under For a session,
-// never as the person's.
-export const forSession = (i) => i.kind === 'follow' && i.who === 'agent';
+// never as the person's, unless a session's claim on it lapsed unrun (withLapsed).
+export const forSession = (i) => i.kind === 'follow' && i.who === 'agent' && !i.lapsed;
 const sessionText = (c) => `For a session: ${c.length} check${c.length === 1 ? '' : 's'} after merge a session can run or read; claim one (claim <item> --by <session>), or say done once it has run.`;
 const fyiText = (c) => `For your information: ${c.length} item${c.length === 1 ? '' : 's'} desk counts as nothing for you to do; done or gone clears one.`;
 // A check session `me` claimed that something waits on (holdingOf) comes first in its own list, under a
 // line naming what it holds, so the session that took it on sees what its claim keeps waiting.
 const heldByText = (i, now) => [`Claimed by you, holding ${i.holding.flow}:`,
   `${i.r.word} ${i.t.key} ${i.kind} ${since(now - i.holding.since)} | ${i.need} | ${holdingText(i.holding, now)}: check it, then record ${i.r.word} ${i.t.key} done, and it goes ahead`];
+// A list of one item (`only`) gives a claimed check whole, as `claimed` does, whoever claimed it.
+const claimedText = (i, now) => claimedLine(i, since(now - Date.parse(i.claim.at)), i.holding ? holdingText(i.holding, now) : '');
 export function listText(c, now = Date.now(), me = process.env.CLAUDE_CODE_SESSION_ID || null) {
-  const first = me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
-  if (first.length) c = { ...c, checking: c.checking.filter((i) => !first.includes(i)) };
-  const top = first.flatMap((i) => heldByText(i, now));
+  const first = c.only ? claimedChecks(c, followItems, now) : me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
+  if (first.length) c = { ...c, checking: c.only ? [] : c.checking.filter((i) => !first.includes(i)) };
+  const top = first.flatMap((i) => (c.only ? claimedText(i, now) : heldByText(i, now)));
   const body = listBody(c, now);
   return top.length ? [...top, body].join('\n') : body;
 }
@@ -3689,6 +3700,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
+    checking: claimedChecks(c, followItems, now).map(claimedJson),
     claimed: (c.claimed ?? []).map((i) => ({ batch: i.r.word, key: i.t.key, session: i.session, question: i.need,
       actions: i.resume ? [actionJson(i, [i.resume[0], null, i.resume[2]])] : [] })),
     usage: (c.usage ?? []).map(({ r, text }) => ({ batch: r.word, key: USAGE_ITEM, text, resets_at: usageResetIso(r) })), github_facts: NM.facts() };
@@ -4500,7 +4512,7 @@ export function claim({ word = null, item, session = null, person = null, now = 
     if (i.parked) return { ok: false, line: `${i.r.repo} ${i.t.key} is a parked ticket, which a session takes on (--by <session>), not a person, so nothing was claimed.` };
     addClaim({ item: i.t.key, person, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
     const { hours } = claimHoursOf(i.r.slug);
-    return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed for ${person}. desk-q shows it as checking (${person}) and leaves it out of your count until it is done${hours > 0 ? `, or for ${hours} hours (§3b Release idle claims after)` : ''}.` };
+    return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed for ${person}. desk-q shows it as checking (${person}) and leaves it out of your count until it is done${hours > 0 ? `, or for ${hours} hours (§3b Release idle claims after)` : ''}, and for ${CLAIM_MAX_DAYS} days at most.` };
   }
   // A park the orchestrator holds, or that waits on the person's approval, is settled only by its
   // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
@@ -4513,7 +4525,14 @@ export function claim({ word = null, item, session = null, person = null, now = 
   const { hours } = claimHoursOf(i.r.slug);
   const until = hours > 0 ? `, or session ${session} has been idle past §3b Release idle claims after (${hours} hours)` : '';
   if (i.parked) return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it under Waiting as being handled by ${session} and leaves it out of your count until it is answered${until}.` };
-  return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}.` };
+  return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed by session ${session}. desk-q shows it as checking (${session}) and leaves it out of your count until it is done${until}, and for ${CLAIM_MAX_DAYS} days at most.` };
+}
+
+// Every claimed check (claimedChecks) as lines, each whole (claimedLine), and only `by`'s where given.
+export function claimedList({ word = null, by = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
+  const { named, scope } = scopeOf(repos, word);
+  const all = claimedChecks({ named, scope, repos }, followItems, now).filter((i) => !by || [i.claim.session, i.claim.person].includes(by));
+  return all.length ? all.map((i) => claimedText(i, now)).join('\n') : `No check after merge is claimed${by ? ` by ${by}` : ''}${named ? ` in ${named.name}` : ''}.`;
 }
 
 // ask's flags after the repo and text: { until, options, recommend, applyBy, neverDefault }, or null where
@@ -4600,7 +4619,8 @@ export function run(argv, { reads } = {}) {
       const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
+    } else if (cmd === 'claimed' && NO.claimedArgs(rest)) lines.push(claimedList(NO.claimedArgs(rest)));
+    else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [--live | --mirror] [--item <KEY>] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person> | claimed [<repo>] [--by <session>]\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }
