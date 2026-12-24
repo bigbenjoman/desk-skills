@@ -35,7 +35,11 @@ Before you start running steps, take the item on, so desk-q shows it as `checkin
 leaves it out of the user's count meanwhile: `node ~/.claude/desk/bin/needs-you.mjs claim <repo>
 <item> --by <your session id>`. The claim ends with `done`, or once your session has been idle past
 §3b Release idle claims after (hours). On a check the batch's archive waits on, it also ends once it
-has held that wait for those hours, however active your session is. Your own `needs-you.mjs list`
+has held that wait for those hours, however active your session is. Any claim still not `done` after 7
+days lapses at the next pass: the check goes to the user's own list, whoever could run it, saying the
+claim lapsed unrun. To read what you claimed, run `needs-you.mjs claimed [<repo>] --by <your session
+id>`, which gives each check's whole text and age, oldest first, or `needs-you.mjs list --item <item>`
+for one. Your own `needs-you.mjs list`
 shows such a claim first, under `Claimed by you, holding <what waits>`, with how long it has waited.
 Claim only an item you are about to run: while the claim lasts it is off the user's list, so a step
 you then leave to them is asked in this session.
