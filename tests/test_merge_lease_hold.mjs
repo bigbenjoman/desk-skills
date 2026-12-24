@@ -75,6 +75,29 @@ function holdLease(dir, mode, label) {
   acquire({ kind: 'merge', key: `${R}@main`, units: 1, ttl: 60, label, pid: c.pid, wait: 0 }, { env: envOf(mode), dir });
 }
 
+// A run's claim on the PR's branch keeps the hold from merging it, whatever commit the run was claimed at.
+{
+  const claims = (state, o = {}) => (dir) => {
+    mkdirSync(join(dir, 'claims'));
+    writeFileSync(join(dir, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 4, claims: [{ id: 'C-1', epoch: 4, repo: R, repo_dir: S, branch: 'feat/T-1', ticket: 'T-1', activity: 'fix', head: '2'.repeat(40), pr: null,
+      pool: 'p', debit: { week: 1 }, slots: { process: 1, test: 0 }, state, owner: { pid: 1, start: 'x' }, expires_at: MERGED_AT, ended_at: MERGED_AT, outcome: 'done', spend: {}, ...o }] }));
+  };
+  const held = run({ pre: claims('held') });
+  t('DS-1893 AC3 a branch a run still holds is not merged, and the lease is let go', [held.code, held.calls.length, events(held.dir), held.lines.some((l) => l.includes('NOT merged: claim C-1:4 (T-1 fix, held) still holds feat/T-1'))], [3, 0, 'grant release', true]);
+  t('DS-1893 one that names the PR is refused with no branch known', run({ ticket: null, pre: claims('running', { branch: 'other', pr: 501 }) }).code, 3);
+  t('DS-1893 an ended claim, another branch\'s and another repo\'s let the merge go', [run({ pre: claims('ended') }).code, run({ pre: claims('running', { branch: 'other' }) }).code, run({ pre: claims('running', { repo: 'acme/other' }) }).code], [0, 0, 0]);
+  // A run that pushed past the commit it was claimed at, before its PR was known.
+  t('DS-1893 AC3 with no branch known, a claim that names no PR may be on it, and refuses the merge', [run({ ticket: null, pre: claims('held') }).code, run({ ticket: null, pre: claims('held', { pr: 7 }) }).code], [3, 0]);
+  for (const mode of ['shadow', 'off']) {
+    const back = run({ mode, pre: claims('held') });
+    const kept = JSON.parse(readFileSync(join(back.dir, 'claims', 'claims.json'), 'utf8')).claims[0].state;
+    t(`DS-1893 rolled back to ${mode}, a held run's work is still not merged and its claim still holds`, [back.code, back.calls.length, kept], [3, 0, 'held']);
+  }
+  const torn = (dir) => { mkdirSync(join(dir, 'claims')); writeFileSync(join(dir, 'claims', 'claims.json'), '{'); };
+  const on = run({ pre: torn });
+  t('DS-1893 claims that cannot be read refuse the merge in every mode', [on.code, on.calls.length, events(on.dir), run({ mode: 'shadow', pre: torn }).code, run({ mode: 'off', pre: torn }).code], [4, 0, 'grant release', 4, 4]);
+}
+
 // AC5: the stacked merge holds the lease until GitHub reports the PR merged.
 {
   const r = run({ merges: 3 });
@@ -223,7 +246,7 @@ function holdLease(dir, mode, label) {
   t('AC8 Stage 7: an unreadable store does not merge and names the reset command', has('**Exit 4**') && has('merges wait for the lease store') && has('desk-env lease reset --reason <why>'), true);
   t('Stage 7: the release names the owner the take printed, on every path out of the hold', has('leases.mjs release <lease> --pid <owner>') && has('Release it on every other path out of the hold too: a refused claim'), true);
   const open = read('skills/desk-pr/references/opening.md');
-  t('AC3 desk-pr: arming takes the lease and the ledger check, released once the arming call returns', open.includes('merge-lease.mjs take … --owner claude') && open.includes('released once the arming call returns') && open.includes('With it `off`, arm or merge as before.'), true);
+  t('AC3 desk-pr: arming takes the lease and the ledger check, released once the arming call returns', open.includes('merge-lease.mjs take … --owner claude') && open.includes('released once the arming call returns') && open.includes('With it `off`, the same `take` runs first, takes no lease, and still refuses a PR whose branch a run\'s claim holds; then arm or merge as before.'), true);
   const lane = read('skills/desk-clearance/references/phase-6-merge-lane.md');
   t('AC4 clearance: the lane records its merge in the ledger before releasing', lane.includes('record the merge in the ledger before releasing the lease') && lane.includes('queue.mjs merged <TICKET> --pr <n> --head <branch> --head-sha <head> --base <base> --by "session <your session name>"'), true);
   t('AC4 clearance: every flag the quoted queue.mjs merged passes is one it takes', takes(quoted(lane, 'queue.mjs merged'), new Set(QUEUE_COMMANDS.merged)), true);

@@ -188,6 +188,10 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
   return { state: state({ low, last: c }), change: c, why: c.why };
 }
 
+// The `kind` slots (process or test) left of `cap` once each of `claims` has its own: those that still hold
+// (run-claims.mjs), one whose run is in doubt included, as it may still be filling them.
+export const claimRoom = (cap, claims, kind) => Math.max(0, cap - claims.reduce((n, c) => n + c.slots[kind], 0));
+
 // What one job whose model runs on another computer reserves: its worker's place and memory where the
 // worker runs, and its agent's place and context on the inference host. They are two reservations, each
 // counted against its own computer and released on its own, so the cap above never counts a model's memory.

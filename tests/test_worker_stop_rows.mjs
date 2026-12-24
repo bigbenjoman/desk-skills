@@ -134,6 +134,18 @@ t('the history keeps every session\'s row, which the next spawn\'s fresh exit fi
     'h1:m5-pro:aaaa000011112222 h2:m4-pro:- h3:-:-');
 }
 
+{
+  // A session a later start superseded ends late: the exit file is the later session's by then.
+  const ldir = scratch('worker-stop-late-');
+  const lfile = join(ldir, 'L.exit.json');
+  writeFileSync(join(ldir, 'L.runs.jsonl'), ['old', 'new'].map((session) => `${JSON.stringify({ ticket: 'L', session, desk_commit: null })}\n`).join(''));
+  recordExit(lfile, 'new', 0, AT);
+  recordExit(lfile, 'old', 143, AT);
+  writeStopRow(lfile, 'old', KILLED);
+  t('DS-1893 AC3 a superseded session\'s late exit and stop row leave its successor\'s record as it was', readFileSync(lfile, 'utf8'), `{"session":"new","code":0,"at":"${AT}"}\n`);
+  t('DS-1893 AC3 and its stop row is still in the history', j(readFileSync(stopsFile(lfile), 'utf8').trim().split('\n').map((l) => JSON.parse(l).session)), j(['old']));
+}
+
 // The command spawn-worker.sh's wrapper runs.
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'worker-stop.mjs');
 writeStopRow(file, 's5', KILLED);
