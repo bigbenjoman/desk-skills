@@ -42,7 +42,7 @@ const failing = readFileSync(0, 'utf8').split('\n').filter(Boolean).map((l) => {
 // The jobs each of `names` waits on, at any depth, by name, from the workflow file holding all of them.
 function needs(names) {
   for (const { text } of readWorkflows({ repo, ref: head, run: gh, cache: workflowsCache(cacheDir) })) {
-    const jobs = new Map(profileJobs(text).map((j) => [j.job, j]));
+    const jobs = new Map(profileJobs(text).jobs.map((j) => [j.job, j]));
     const byName = new Map([...jobs.values()].map((j) => [j.name, j]));
     if (!names.every((n) => byName.has(n))) continue;
     const under = (j, seen = new Set()) => {

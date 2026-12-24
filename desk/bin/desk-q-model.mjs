@@ -285,6 +285,7 @@ import {
   budgetOn,
   budgetTries,
   conflictTriesMade,
+  noRerunAt,
   personCall,
   prInConflict,
   stuckLeft,
@@ -1026,8 +1027,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     // change it (t.no_rerun). Else the pass sends a fix try left at once (fix-tries.mjs fixCall), so the PR waits on
     // that worker, and it is the person's only once the tries are spent (issue-1747, 19:52). After both, the pass
     // records it stuck once the new head's reruns are spent (t.stuck, above); until then the driver may merge it.
-    const noRerun = t.no_rerun?.head === ps.head && red.every((n) => t.no_rerun?.checks?.includes(n));
-    if ((!ctx.rerunsRun || noRerun) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
+    if ((!ctx.rerunsRun || red.every((n) => noRerunAt(t, ps.head).has(n))) && triesLeft) return merging([checksFailed(red.length), FAIL], [` · a worker repairs it next, ${tryOf(t, ctx)}`, null]);
     if (!ctx.rerunsRun) return needs({ code: 'red', names: red }, [checksFailed(red.length), FAIL], [' · fix or re-run it', null]);
     const names = red.length > 2 ? `${red[0]} +${red.length - 1}` : red.join(', ');
     // The driver reruns no check more than RERUNS_MAX times at a head, so past that it is red, not flaky.

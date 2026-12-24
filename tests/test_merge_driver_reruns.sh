@@ -327,9 +327,9 @@ frloop(){ out=$(DESK_CONFIG="$T/config-fixed.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_D
 check "DS-1934 AC3: a PR red only on a listed plan step and the tests job reporting it is not rerun, and starts no cooldown" \
   '[ $rc -eq 0 ] && ! grep -q "run rerun.*29340" "$T/gh.log" && [ ! -e "$SD/cooldown-2934" ] && [ ! -e "$SD/reruns-2934-$(sha1934 2934)" ]'
 check "DS-1934 AC3: it is recorded on its ticket at that head, for the pass to send its fix try" \
-  '[ "$(qf T-2934 .no_rerun | jq -c .)" = "{\"head\":\"$(sha1934 2934)\",\"checks\":[\"plan\",\"tests\"]}" ]'
+  '[ "$(qf T-2934 .no_rerun | jq -c .)" = "{\"head\":\"$(sha1934 2934)\",\"checks\":[\"tests\",\"plan\"]}" ]'
 check "DS-1934 AC3: and the log says why" \
-  'echo "$out" | grep -qF "#2934 red at e29340000 on what a rerun cannot change: \"plan\" failed at \"The script line counts do not rise\", \"tests\" reports plan — not rerunning; the next pass sends it to a fix worker, or reports it stuck"'
+  'echo "$out" | grep -qF "#2934 red at e29340000 on what a rerun cannot change: \"tests\" reports plan, \"plan\" failed at \"The script line counts do not rise\" — not rerunning; the next pass sends it to a fix worker, or reports it stuck"'
 check "DS-1934 AC4: a plan job that failed at checkout is rerun as before" 'grep -q "run rerun 29350 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2935 .no_rerun)" = null ]'
 check "DS-1934: with another job red beside it, it is rerun as before" 'grep -q "run rerun 29360 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2936 .no_rerun)" = null ]'
 check "DS-1934: a listed step the runner killed (exit 137) is rerun" 'grep -q "run rerun 29370 --repo acme/widgets --failed" "$T/gh.log" && [ "$(qf T-2937 .no_rerun)" = null ]'

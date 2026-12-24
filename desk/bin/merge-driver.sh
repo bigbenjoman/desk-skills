@@ -2287,6 +2287,11 @@ held_rerun(){ # held_rerun <n> <sha> <gate json> <gate state> <key>
   stale_base "$1" "$2" "$3" "$5" || fixed_red "$1" "$2" "$3" "$5" || rerun "$1" "$2" "$3"
 }
 
+# The gate's red checks but its §4 State checks, one a line: the name, a tab and its run id.
+red_runs(){ # red_runs <gate json>
+  printf '%s' "$1" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")'
+}
+
 # A red PR whose red checks include one red on the base where it branched and green on the base since
 # is red on the base it was built on: a rerun replays its old merge commit and fails the same way.
 # Where §3 pr-update-branch is yes, its branch is updated from the base instead, decided as the pass's
@@ -2299,8 +2304,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   [ "$UPDATE_PERM" = yes ] && [ -n "$4" ] && [ -z "$EPIC_KEY" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.gate.pending | length')" = 0 ] || return 1
   local said rc=0 list at
-  said=$(printf '%s' "$3" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")' \
-    | node "$DESK_RUN_BIN/stale-base.mjs" "$REPO" "$BASE_BRANCH" "$4" "$2" 2>/dev/null) || rc=$?
+  said=$(red_runs "$3" | node "$DESK_RUN_BIN/stale-base.mjs" "$REPO" "$BASE_BRANCH" "$4" "$2" 2>/dev/null) || rc=$?
   if [ "$rc" = 3 ]; then log "#$1 at ${2:0:9}: $said"; return 0; fi
   [ "$rc" = 0 ] && [ -n "$said" ] || return 1
   list=$(printf '%s\n' "$said" | paste -sd ',' - | sed 's/,/, /g')
@@ -2329,8 +2333,7 @@ fixed_red(){ # fixed_red <n> <sha> <gate json> <key>
   [ -z "$EPIC_KEY" ] || return 1
   [ "$(printf '%s' "$3" | jq -r '.gate.pending | length')" = 0 ] || return 1
   local said="" was="" now
-  said=$(printf '%s' "$3" | jq -r '[.gate.stateFailing[]?.name] as $s | .gate.failing[] | select(.name as $n | $s | index($n) | not) | [.name, (.runId // "" | tostring)] | join("\t")' \
-    | node "$DESK_RUN_BIN/no-rerun.mjs" "$REPO" "$BASE_BRANCH" "$2" 2>/dev/null) || said=""
+  said=$(red_runs "$3" | node "$DESK_RUN_BIN/no-rerun.mjs" "$REPO" "$BASE_BRANCH" "$2" 2>/dev/null) || said=""
   [ -z "$4" ] || was=$(jq -c --arg k "$4" '.tickets[$k].no_rerun // empty' "$DESK_QUEUE" 2>/dev/null)
   if [ -z "$said" ]; then
     [ -z "$was" ] || node "$Q" set "$4" no_rerun=null >/dev/null 2>&1 || true

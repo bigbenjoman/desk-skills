@@ -50,7 +50,7 @@ export function lengthProblems(counts, lines, base = { counts: {}, lines: {} }) 
 
 // The counts the head raises above the base's, one message each.
 export const raised = (base, head) => Object.entries(head).filter(([p, n]) => p in base && n > base[p])
-  .map(([p, n]) => `${COUNTS_PATH} raises ${p} from ${base[p]} at the base to ${n}`);
+  .map(([p, n]) => `${COUNTS_PATH} raises ${p} from ${base[p]} at the base to ${n}: leave the count, as ${MODULE_HINT}`);
 
 // Warnings and failures by mode: in `warn`, over-length and raised counts are warnings.
 export const sort = (mode, { soft, hard }) => (mode === 'fail' ? { warnings: [], failures: [...soft, ...hard] } : { warnings: soft, failures: hard });

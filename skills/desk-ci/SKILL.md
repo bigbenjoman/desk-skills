@@ -115,7 +115,7 @@ no-rerun-steps: [The baseline does not grow]   # optional: CI steps whose result
 ```
 
 - `no-rerun-steps` is for a step that compares the pull request with its base, by its `name:`. Autopilot
-  sends a red one to a fix worker with no rerun (`desk-autopilot`, `references/merging.md`). It needs no
+  sends a red one to a fix worker with no rerun (`desk-autopilot/references/merging.md`). It needs no
   AWS runner.
 
 - A label set whose labels are all declared, with or without `self-hosted`, is the repo's cloud

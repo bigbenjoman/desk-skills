@@ -27,8 +27,8 @@ const T = scratch('desk-base-checks-test-');
 const W = join(T, 'work'), BIN = join(T, 'bin'), HOME = join(T, 'home');
 for (const d of [W, BIN, HOME]) mkdirSync(d);
 
-// The fake gh answers `pr list` with gh.json, and fails where there is none.
-writeFileSync(join(BIN, 'gh'), `#!/bin/sh\nexec cat "${join(T, 'gh.json')}"\n`);
+// The fake gh answers `pr list` with gh.json through the -q filter it was given, and fails where there is none.
+writeFileSync(join(BIN, 'gh'), `#!/bin/sh\nfor a; do [ "$p" = -q ] && q=$a; p=$a; done\nexec jq -r "$q" "${join(T, 'gh.json')}"\n`);
 chmodSync(join(BIN, 'gh'), 0o755);
 const openPrs = (prs) => writeFileSync(join(T, 'gh.json'), JSON.stringify(prs));
 const QUEUE = join(T, 'queue.json');
@@ -82,7 +82,13 @@ t('AC1 with what is wrong', [
   `dead-baseline: ${DEAD} gains an entry: module desk/bin/b.mjs`,
   'promises: docs/guide/zz-new.md: a new promise with no flow registry row: "The supervisor repaints the shed every 9 minutes."',
 ].filter((l) => !broken.stdout.includes(l)), []);
-t('AC1 and how to fix it', BASE_CHECKS.filter((c) => !broken.stdout.includes(`${c.name}: ${c.fix}`)), []);
+t('AC1 and how to fix it, said once', [
+  'new code goes in a module under desk/bin/pass/ or beside the script',
+  'prose-baseline: The prose baseline only shrinks: fix each reference, ',
+  'dead-baseline: The dead-code baseline only shrinks: delete the module or export, ',
+  'promises: Add a row to FLOWS in desk/bin/promises.mjs for each new promise, ',
+].map((l) => broken.stdout.split(l).length - 1), [1, 1, 1, 1]);
+t('AC1 and the last line names each, with no count of its lines', /^static checks: prose-baseline, line-counts, dead-baseline, promises failed, in /m.test(broken.stdout), true);
 
 branch('feat/uncommitted', 'origin/main');
 put(P, lines(503));

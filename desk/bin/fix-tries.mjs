@@ -315,7 +315,7 @@ export const baseHeldAt = (t, head) => {
 };
 // The checks the merge driver recorded at this head as red in a way no rerun changes (merge-driver.sh
 // fixed_red, `no_rerun`): their fix try waits on no rerun, and they are the PR's own, never an outage's.
-const noRerunAt = (t, head) => new Set(head && t?.no_rerun?.head === head ? t.no_rerun.checks : []);
+export const noRerunAt = (t, head) => new Set(head && t?.no_rerun?.head === head ? t.no_rerun.checks : []);
 // Whether a split (againstBase) leaves a fix try a check the hold names at this head: it has passed on
 // the base, so the try is owed now, with no rerun first.
 const releasedIn = (t, head, split) => {

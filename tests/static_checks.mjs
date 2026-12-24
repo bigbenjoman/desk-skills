@@ -179,13 +179,15 @@ if (isMain()) {
     names = [...names, ...base.results.map((r) => r.name)];
   }
   const failed = results.filter((r) => r.problems.length);
-  for (const { name, problems, fix } of failed) {
-    for (const p of problems) console.log(`${name}: ${p}`);
-    console.log(`${name}: ${fix ?? CHECKS[name].fix}`);
+  // A check against the base says how to fix it in its own output, so its lines are no count of problems.
+  const fixOf = (r) => r.fix ?? CHECKS[r.name]?.fix;
+  for (const r of failed) {
+    for (const p of r.problems) console.log(`${r.name}: ${p}`);
+    if (fixOf(r)) console.log(`${r.name}: ${fixOf(r)}`);
   }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(failed.length
-    ? `static checks: ${failed.map((r) => `${r.name} (${r.problems.length})`).join(', ')} failed, in ${secs}s`
+    ? `static checks: ${failed.map((r) => (fixOf(r) ? `${r.name} (${r.problems.length})` : r.name)).join(', ')} failed, in ${secs}s`
     : `static checks: ${names.length ? `${names.join(', ')} passed` : 'none run'}, in ${secs}s`);
   process.exit(failed.length ? 1 : 0);
 }
