@@ -44,11 +44,16 @@ export function writePinned(dir, { sub }, n, body) {
   if (!existsSync(join(dir, file))) writeTextAtomic(join(dir, file), data, PRIVATE);
   return { file, sha256: hash };
 }
+// The last file read of each kind, kept parsed while a read finds the same bytes there, so a reader paging
+// through a large one parses it once. Its readers share the body, so none may change it.
+const lastRead = new Map();
 export function readPinned(dir, { sub }, pin) {
   if (typeof pin?.file !== 'string' || pin.file !== `${sub}/${basename(pin.file)}`) throw new Error('its pointer names no file');
   const data = readFileSync(join(dir, pin.file));
   if (sha256(data) !== pin.sha256) throw new Error(`${pin.file} is not the file its pointer was written for`);
-  return JSON.parse(data.toString('utf8'));
+  const key = `${join(dir, pin.file)} ${pin.sha256}`;
+  if (lastRead.get(sub)?.key !== key) lastRead.set(sub, { key, body: JSON.parse(data.toString('utf8')) });
+  return lastRead.get(sub).body;
 }
 export const writePointer = (dir, { pointer }, body) => writePrivate(join(dir, pointer), body);
 // What a kind's pointer names now: { state: 'absent' } with none ever written, `unreadable` with why where
