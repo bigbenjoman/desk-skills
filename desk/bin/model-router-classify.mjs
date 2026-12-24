@@ -39,6 +39,7 @@ import { GO } from './bench-quota.mjs';
 import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { SAFE_ID, expandHome, queueFile, stateDir } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
+import { isObject as plain, within as only } from './models-common.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const PROVIDER = GO;
@@ -151,8 +152,7 @@ export function decode(text) {
   };
 }
 
-export const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
-export const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
+export { only, plain };
 // `router` is the recommendation policy, which model-router.mjs reads and checks on its own, `observe`
 // the shadow observer's (model-router-observe.mjs) and `chance` the measured chance's (model-router-chance.mjs).
 const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe', 'chance'];
