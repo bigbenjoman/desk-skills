@@ -518,6 +518,10 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t('DS-1884 AC3 a write that replaces it as the default does not name it', [took.status, took.json?.was, hidden.test(JSON.stringify(took.json)), /cx1/.test(took.json?.stdout ?? '')], [200, null, false, false]);
     writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replaceAll('`cx2`', '`work`'));
     t('DS-1884 AC3 nor where a login of yours of another kind has its name', O.ownWords({ exit: 0, stdout: 'claude personal: default; work: unused\n', stderr: '' }, O.subscriptionOwners({ now: FIXED })).stdout, '');
+    const refusal = (stderr) => O.ownWords({ exit: 1, stdout: '', stderr }, O.subscriptionOwners({ now: FIXED })).stderr;
+    t('DS-1884 AC3 nor does a refusal that lists the logins with no kind', /work/.test(refusal('logins: no claude login "x": the logins are personal, work, spare, or a folder under ~/.claude-logins\n')), false);
+    t('DS-1884 AC3 nor one that gives its kind', /work/.test(refusal('#2 claude work is signed out\n')), false);
+    t('DS-1884 control: a refusal that gives your own login\'s kind is shown', [refusal('#5 codex work is signed out\n'), refusal('no codex login "work"\n')], ['#5 codex work is signed out\n', 'no codex login "work"\n']);
     writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replace('| `codex` | `work` |', '| `codex` | `cx2` |'));
     t('DS-1884 control: a write naming only your own keeps desk-env\'s words', O.ownWords({ exit: 0, stdout: '#1 claude personal workers\n', stderr: '' }, owners).stdout, '#1 claude personal workers\n');
     t('DS-1884 AC3 the snapshot every window gets leaves them out, and the account a repo on one names', [mine.claude.map((x) => x.name), mine.codex.map((x) => x.name), hidden.test(JSON.stringify(mine))], [['personal', 'spare'], ['cx2'], false]);

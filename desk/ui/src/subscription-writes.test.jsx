@@ -249,6 +249,17 @@ describe('adding a subscription', () => {
     expect(within(sheet).getByRole('alert').textContent).toBe("No sign-in after 10 minutes~/.claude-logins/login-4 isn't signed in yet. Run the command again, type /login, then check.");
   });
 
+  it.each([
+    ['one of yours', { email: 'ben@studia.example', same_as: 'work-1' }, 'Same account as work-1login-4 is signed in to ben@studia.example, which work-1 already uses. Sign in with a different account.'],
+    ["another owner's, unnamed", { email: null, same_as: null }, "Same account as another owner's subscriptionlogin-4 is signed in to an account that another owner's subscription already uses. Sign in with a different account."],
+  ])('DS-1884 AC3 a sign-in to an account already in use says whose: %s', async (_, who, said) => {
+    const s = server((url, b) => (b?.op === 'add' ? ok('', ADD) : json({ name: 'login-4', folder: ADD.folder, state: 'failed', why: 'same', ...who })));
+    const sheet = await open(s);
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Check now' }));
+    await flush();
+    expect(within(sheet).getByRole('alert').textContent).toBe(said);
+  });
+
   it('AC11 a sign-in that fails shows desk\'s output as written', async () => {
     const out = 'logins: claude login-4 could not be checked: claude exited 1\n';
     const s = server((url, b) => (b?.op === 'add' ? ok('', ADD) : json({ name: 'login-4', folder: ADD.folder, state: 'failed', why: 'check', exit: 1, stdout: '', stderr: out })));

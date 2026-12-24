@@ -1418,6 +1418,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // { state: 'waiting' | 'signed-in' | 'failed', … }. Waiting until the folder is signed in, for at most
   // ADD_WAIT_MS; signed in, it is added as unused: pinned to its account where the file pins accounts
   // (logins pin, as desk-q does), else listed unused while the file does not list it (logins.mjs addWrite).
+  // Signed in to another owner's account, `same_as` and `email` are null: neither login nor account is named.
   async function checkAdded(res, path, { name, tool, rule }) {
     if (rule !== undefined) return refuse(res, 400, 'body', 'Send {op: "check", tool, name} and nothing else.');
     if (tool !== 'claude' && tool !== 'codex') return refuse(res, 400, 'tool', 'tool is claude or codex, as the add named it.');
@@ -1426,13 +1427,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // Only this attempt is ended: an add made while its check ran has replaced it, and stays.
     const end = () => { if (adding.get(tool) === a) adding.delete(tool); };
     const base = { name: a.name, folder: a.folder };
+    let owners;
+    try { owners = Owners.subscriptionOwners({ now: clock() }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     // --folder lists the new folder whatever its check found, so a check that errors is shown, not waited on.
     const checked = await run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json', '--folder', a.name], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
     let list = null;
     try { list = JSON.parse(checked.stdout).logins; } catch { /* not JSON */ }
     if (checked.exit !== 0 || !Array.isArray(list)) {
       end();
-      return send(res, 200, { ...base, state: 'failed', why: 'check', exit: checked.exit, stdout: checked.stdout, stderr: checked.stderr });
+      const { exit, stdout, stderr } = Owners.ownWords(checked, owners);
+      return send(res, 200, { ...base, state: 'failed', why: 'check', exit, stdout, stderr });
     }
     const l = list.find((x) => x.tool === a.tool && x.configDir === a.dir);
     const signedIn = l && (l.state === 'signed in' || (l.state === 'not set up' && l.liveEmail));
@@ -1441,7 +1445,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (clock() - a.at >= ADD_WAIT_MS) { end(); return send(res, 200, { ...base, state: 'failed', why: 'timeout' }); }
       return send(res, 200, { ...base, state: 'waiting', since: a.at });
     }
-    if (l.sameAs) { end(); return send(res, 200, { ...base, state: 'failed', why: 'same', email: l.liveEmail ?? l.email, same_as: l.sameAs }); }
+    if (l.sameAs) {
+      end();
+      const theirs = owners.restricted(a.tool, l.sameAs);
+      return send(res, 200, { ...base, state: 'failed', why: 'same', email: theirs ? null : l.liveEmail ?? l.email, same_as: theirs ? null : l.sameAs });
+    }
     const { addWrite } = await import('./logins.mjs');
     const listed = l.pinnable ? null : addWrite(a.tool, l.name, l);
     const write = l.pinnable ? ['logins', 'pin', a.tool, l.name] : listed ? ['logins', ...listed] : null;
@@ -1449,7 +1457,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const done = { ...base, email: l.liveEmail ?? l.email, plan: l.plan ?? null, ran: write ? ['desk-env', ...write].join(' ') : null };
     if (!write) { feed.changed(); return send(res, 200, { ...done, state: 'signed-in' }); }
     let ran;
-    try { ran = await deskEnvWrite(path, write); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    try { ran = Owners.ownWords(await deskEnvWrite(path, write), owners); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     if (ran.exit !== 0) return send(res, 200, { ...done, state: 'failed', why: 'write', exit: ran.exit, stdout: ran.stdout, stderr: ran.stderr });
     return send(res, 200, { ...done, state: 'signed-in' });
   }

@@ -5,7 +5,7 @@
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, with DESK_UI_TEST_BIN
 // holding a desk-env.mjs stub that records its argv and answers as ctl.json says, and a stub in place of
 // osascript, so no Terminal opens and nothing touches your real subscriptions or configs.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
 import { call as callPort, freePort } from './local-http.mjs';
@@ -160,6 +160,31 @@ await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl(listing([{ tool: 'claude', name: 'login-2', configDir: dir, state: 'not set up', liveEmail: 'ben@studia.example', pinnable: false, sameAs: 'work-1' }]));
 const same = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC11 signed in to an account another login has fails, naming it', [same.json?.state, same.json?.why, same.json?.same_as, same.json?.email], ['failed', 'same', 'work-1', 'ben@studia.example']);
+// DS-1884 AC3: the same, where work-1 is another owner's: only their (made-up) Models snapshot names it.
+{
+  const { publish } = await import('../desk/bin/models-store.mjs');
+  const { modelsDir } = await import('../desk/bin/usage-files.mjs');
+  const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const at = new Date(clock - 60_000).toISOString();
+  const rec = (n, fields) => ({ id: id(n), version: 1, owner: 'employer', captured_at: at, ...fields });
+  const made = publish('employer', { v: 1, owner: 'employer', aliases: [], windows: [], observations: [],
+    models: [rec(1, { publisher: 'glint', release: 'pro', weight_licence: 'MIT', lifecycle: 'active' })],
+    routes: [rec(2, { model_id: id(1), provider: 'anthropic', path: 'glint/pro', harness: 'claude', harness_version: '1', effort: 'high', tools: ['Bash'], context: 200000, region: 'eu' })],
+    pools: [rec(3, { provider: 'anthropic' })],
+    entitlements: [rec(4, { route_id: id(2), pool_id: id(3), subscription: { kind: 'claude', name: 'work-1' }, source: 'subscriptions file', status: 'active', observed_at: at, expires_at: new Date(clock + 86_400_000).toISOString() })] }, { now: clock });
+  t('DS-1884 the made-up snapshot is sound', made.problems, []);
+  const ownerFile = join(process.env.DESK_CONFIG_ROOT, 'models-owner');
+  writeFileSync(ownerFile, 'acme\n');
+  await post('/api/logins', { op: 'add', tool: 'claude' });
+  t('DS-1884 AC3 signed in to another owner\'s account fails, naming neither their login nor its account', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).json,
+    { name: 'login-2', folder: '~/.claude-logins/login-2', state: 'failed', why: 'same', email: null, same_as: null });
+  await post('/api/logins', { op: 'add', tool: 'claude' });
+  ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: claude work-1 could not be checked\n' } });
+  const failed = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
+  t('DS-1884 AC3 nor does a check that fails name it', [failed.json?.why, /work-1/.test(JSON.stringify(failed.json))], ['check', false]);
+  rmSync(ownerFile);
+  rmSync(modelsDir('employer'), { recursive: true });
+}
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: the subscriptions file has rows desk cannot read\n' } });
 const bad = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });

@@ -24,19 +24,32 @@ function namedBy(owner, subs, now) {
 
 // What a line of text can call subscription `s`: its name, its label and each account it is recorded on.
 const wordsOf = (s) => [s.name, s.account, loginAccount(s).email, s.tool === 'codex' ? loginLabelOf(s) : null].filter(Boolean).map((w) => w.toLowerCase());
-// Whether a text names one of `theirs`: by kind and name, or by a word that is not also one of `mine`'s.
-function namesAny(theirs, mine) {
-  const own = new Set(mine.flatMap(wordsOf));
-  const words = [...new Set(theirs.flatMap((s) => [keyOf(s.tool, s.name).toLowerCase(), ...wordsOf(s).filter((w) => !own.has(w))]))];
+// Whether a text names one of `theirs`: by kind and name, or by a word that is not also one of `mine`'s. With
+// `shared`, also by a word that is, unless mine's kind comes before it (`codex work`, `codex login "work"`).
+function namesAny(theirs, mine, { shared = false } = {}) {
+  const kindsBy = (list) => {
+    const by = new Map();
+    for (const s of list) for (const w of wordsOf(s)) by.set(w, (by.get(w) ?? new Set()).add(s.tool));
+    return by;
+  };
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const own = kindsBy(mine);
+  const words = theirs.map((s) => esc(keyOf(s.tool, s.name)));
+  for (const [w, kinds] of kindsBy(theirs)) {
+    if (!own.has(w)) { words.push(esc(w)); continue; }
+    if (!shared) continue;
+    const only = [...own.get(w)].filter((k) => !kinds.has(k)).map(esc);
+    words.push(only.length ? `(?<!\\b(?:${only.join('|')}) (?:login )?["\`]?)${esc(w)}` : esc(w));
+  }
   if (!words.length) return () => false;
-  const any = new RegExp(`(?<![\\w@.-])(?:${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\w@-]|\\.\\w)`, 'i');
+  const any = new RegExp(`(?<![\\w@.-])(?:${words.join('|')})(?![\\w@-]|\\.\\w)`, 'i');
   return (text) => text != null && any.test(String(text));
 }
 
 // Each listed subscription's allowance and whether it is another owner's.
 //   -> { restricted(kind, name), numbered(n): whether subscription #n is, pool(kind, name): the number of the
 //        first login on its account, names(text): whether a text names a restricted one, mayName(text): whether it
-//        holds a word that could be one's, though a login of yours of another kind has it too }
+//        could name one, by a word a login of yours of another kind has too }
 export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
   const pools = subscriptionPools(subs);
   const { owner } = sessionOwner();
@@ -56,8 +69,9 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
   const isShut = (s) => shut.has(keyOf(s.tool, s.name));
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));
   const first = new Map(pools.flatMap(({ kind, names }) => names.map((n) => [keyOf(kind, n), Math.min(...names.map((x) => at.get(keyOf(kind, x))))])));
-  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), numbered: (n) => all.some((s) => s.n === n && isShut(s)),
-    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(all.filter(isShut), all.filter((s) => !isShut(s))), mayName: namesAny(all.filter(isShut), []) };
+  const [theirs, mine] = [all.filter(isShut), all.filter((s) => !isShut(s))];
+  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), numbered: (n) => theirs.some((s) => s.n === n),
+    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(theirs, mine), mayName: namesAny(theirs, mine, { shared: true }) };
 }
 
 // A subscription row (GET /api/subscriptions) as another owner's reads: its number, its kind and which
@@ -66,10 +80,10 @@ export const restrictedRow = (s) => ({ n: s.n, kind: s.kind, name: null, account
   coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label: KIND_LABEL[s.kind] ?? s.kind, model_label: 'n/a', pool: s.n });
 
 // A desk-env command's output ({ exit, stdout, stderr }) as this owner may read it: desk-env names the default or
-// the pin a write replaced, so an output naming another owner's subscription is left out. It can name one with no kind, so a
-// success, which the window never shows, is left out where it only may name one; a refusal, which it shows, is not.
+// the pin a write replaced, so an output naming another owner's subscription is left out. It can name one with no
+// kind, as a refusal's list of the logins does, so an output that only may name one is left out too.
 const WITHHELD = "Desk's answer names a subscription that belongs to another owner, so it is not shown.\n";
-export const ownWords = (ran, owners) => ({ ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.names(ran.stderr) ? WITHHELD : ran.stderr });
+export const ownWords = (ran, owners) => ({ ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.mayName(ran.stderr) ? WITHHELD : ran.stderr });
 
 // The snapshot's `subscriptions` (desk-q-json subscriptionsJson) without another owner's: their rows, the waits on
 // them, and the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one).

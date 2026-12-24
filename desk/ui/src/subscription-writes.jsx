@@ -267,7 +267,9 @@ function AddState({ state, add, waited, waitMin }) {
   }
   const folder = state.folder ?? add?.folder ?? 'The new folder';
   const [title, text] = state.why === 'timeout' ? [`No sign-in after ${waitMin} minutes`, `${folder} isn't signed in yet. Run the command again${add?.then ? `, type ${add.then}` : ''}, then check.`]
-    : state.why === 'same' ? ([`Same account as ${state.same_as}`, `${state.name} is signed in to ${state.email}, which ${state.same_as} already uses. Sign in with a different account.`])
+    : state.why === 'same' ? (state.same_as
+      ? [`Same account as ${state.same_as}`, `${state.name} is signed in to ${state.email}, which ${state.same_as} already uses. Sign in with a different account.`]
+      : ["Same account as another owner's subscription", `${state.name} is signed in to an account that another owner's subscription already uses. Sign in with a different account.`])
       : state.why === 'open' ? ["Couldn't start adding a subscription", state.message]
         : ["Couldn't add the subscription", strip([state.stderr, state.stdout].filter(Boolean).join('\n')) || `desk-env exited ${state.exit ?? 'with no code'}.`];
   return <Refusal title={title}>{text}</Refusal>;
