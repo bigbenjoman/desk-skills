@@ -392,18 +392,40 @@ export function addClaim({ item, session = null, person = null, ticket = null, a
   const question = claimQuestion(item);
   return addPutOff({ key: questionKey(question), question, ticket, at, claim: person ? { item, person } : { item, session } }, dir);
 }
-// The item's claim, { item, session, at } (or { item, person, at } for a person's), or null.
-export function claimOf(register, item) {
+const claimEntry = (register, item) => {
   const e = register?.ok ? register.entries.get(questionKey(claimQuestion(item))) : null;
   return e?.claim ? { ...e.claim, at: e.at } : null;
+};
+// The item's claim, { item, session, at } (or { item, person, at } for a person's), or null: one that
+// lapsed (lapseClaim) is none.
+export function claimOf(register, item) {
+  const c = claimEntry(register, item);
+  return c && !c.lapsed ? c : null;
+}
+// The item's claim that lapsed unrun, as claimOf gives one with `lapsed`, when it did, or null. A new
+// claim on the item, or done, ends it.
+export function lapsedClaimOf(register, item) {
+  const c = claimEntry(register, item);
+  return c?.lapsed ? c : null;
 }
 // Every claim in the register, each as claimOf gives it.
-export const claimsIn = (register) => (register?.ok ? [...register.entries.values()].filter((e) => e.claim).map((e) => ({ ...e.claim, at: e.at })) : []);
+export const claimsIn = (register) => (register?.ok ? [...register.entries.values()].filter((e) => e.claim && !e.claim.lapsed).map((e) => ({ ...e.claim, at: e.at })) : []);
 export function clearClaim(item, dir = stateDir(), at = new Date().toISOString()) {
   const reg = readRegister(dir);
-  if (!claimOf(reg, item)) return false;
+  if (!claimEntry(reg, item)) return false;
   append(dir, { key: questionKey(claimQuestion(item)), cleared: at });
   return true;
+}
+// Records that claim `c` (as claimsIn gives it) lapsed unrun. Read again under the register's lock, so an
+// item claimed again or recorded done since `c` was read is left as it is. -> whether it was recorded.
+export function lapseClaim(c, dir = stateDir(), at = new Date().toISOString()) {
+  return locked(dir, () => {
+    const reg = readRegister(dir, { write: false });
+    const cur = reg.ok ? reg.entries.get(questionKey(claimQuestion(c.item))) : null;
+    if (!cur?.claim || cur.claim.lapsed || cur.at !== c.at || cur.claim.session !== c.session || cur.claim.person !== c.person) return false;
+    appendFileSync(notNowPath(dir), `${JSON.stringify({ ...cur, claim: { ...cur.claim, lapsed: at } })}\n`);
+    return true;
+  });
 }
 
 // What a migration of `dir`'s register moves, or moved, and what it leaves: { ok, migrated, entries,

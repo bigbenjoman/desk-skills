@@ -5,7 +5,12 @@
 import { isHeld, sessionClaim, spinePark } from './batch-state.mjs';
 import { claimHoursOf, claimLive, transcriptOf } from './claims.mjs';
 import { followOnPending } from './harvest.mjs';
-import { claimOf, clearClaim, readRegister } from './not-now.mjs';
+import {
+  claimOf,
+  clearClaim,
+  lapsedClaimOf,
+  readRegister,
+} from './not-now.mjs';
 
 const FOLLOW = 'follow:';
 
@@ -37,6 +42,27 @@ export function holdingOf(q, key) {
 // claim or the start of the wait, whichever is later. 0 never releases it.
 export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
   && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// How long a claim on a check after merge can last, however active its session is and whatever §3b
+// "Release idle claims after (hours)" says: the next pass lapses an older one (pass/check-claims.mjs).
+export const CLAIM_MAX_DAYS = 7;
+export const claimExpired = (c, now = Date.now()) => now - (Date.parse(c.at) || 0) > CLAIM_MAX_DAYS * 24 * 3600e3;
+export const claimerText = (c) => (c.session ? `session ${c.session}` : c.person);
+// Follow item `f`, { r, t, item }, with `item.lapsed` and a line saying so where its last claim lapsed
+// unrun. `rawNeed` keeps its need as it was, so an item put off stays put off when a claim on it lapses.
+export function withLapsed(f, register) {
+  const lapsed = lapsedClaimOf(register, f.t.key);
+  if (!lapsed) return f;
+  const { need } = f.item, end = ' Then say done.', who = claimerText(lapsed);
+  const line = ` ${lapsed.session ? `Session ${lapsed.session}` : who} claimed it on ${String(lapsed.at).slice(0, 10)}, and the claim lapsed unrun after ${CLAIM_MAX_DAYS} days.`;
+  return { ...f, item: { ...f.item, lapsed, rawNeed: need, need: need.endsWith(end) ? `${need.slice(0, -end.length)}${line}${end}` : `${need}${line}` } };
+}
+// A claimed check `i` as a line: its repo, who claimed it, when and how long ago (`age`), then its whole
+// text and, where something waits on it, `holding` in words.
+export const claimedLine = (i, age, holding = '') => `${i.r.word} ${i.t.key} (${i.r.repo}) claimed by ${claimerText(i.claim)} ${age} ago, at ${i.claim.at} | ${i.need}${holding ? ` | ${holding}` : ''}`;
+// The same as data, for list --json's `checking`.
+export const claimedJson = (i) => ({ repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket: i.ticket, question: i.need,
+  session: i.claim.session ?? null, person: i.claim.person ?? null, claimed_at: i.claim.at, holding: i.holding?.flow ?? null });
+
 // A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
 // desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
 export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
