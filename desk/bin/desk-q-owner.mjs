@@ -2,7 +2,7 @@
 // nothing moves until someone acts, so a screen that draws the bare state says "needs you" of a step
 // another person takes. Every screen that labels one ticket reads it here instead, by the owner the Queue
 // lists it under For your information for (needs-you.mjs handedTo).
-import { isHeld } from './batch-state.mjs';
+import { isHeld, unfinishedPark } from './batch-state.mjs';
 import {
   LABEL,
   STATE_SGR,
@@ -41,8 +41,9 @@ export function stalledItem(r, t) {
 
 // Whether what ticket `t` of batch `r` waits on is the person's whoever it is assigned to, as its needs-you item's
 // kind is none of step-owner.mjs HANDED_KINDS: a draft they put back, a worker that stopped, a handoff no pass
-// respawns, a ticket never admitted, a worktree in use, a hold, and a question on blockers outside the batch.
-export const personsOwn = (r, t) => (prRow(t) ? heldDraft(t) : ['failed', 'queued'].includes(t.state) || !!worktreeBusy(t) || (isHeld(t) && !heldAsks(t))
+// respawns, a ticket never admitted, a worktree in use, a hold, and a question on blockers outside the batch. So is a
+// park on a triage that did not finish, which only a drop from their queue settles.
+export const personsOwn = (r, t) => (prRow(t) ? heldDraft(t) : ['failed', 'queued'].includes(t.state) || !!worktreeBusy(t) || unfinishedPark(t) || (isHeld(t) && !heldAsks(t))
   || !!stalledOf(r, t) || (outsideOf(t).length > 0 && (t.open_questions ?? 0) > 0));
 
 // Who but the person takes ticket `t` of batch `r`, by name, or null, on lines about it from elsewhere (a ticket held behind it, a

@@ -2909,7 +2909,7 @@ function deadRootItems(batches, inScope = batches) {
 // information (step-owner.mjs handed), but for a park collect groups under one of the person's config rows.
 function itemOf(r, x, reads = null, finds = reads) {
   const item = itemFor(r, x, reads, finds), t = x.t;
-  if (!SO.HANDED_KINDS.includes(item.kind)) return item;
+  if (!SO.HANDED_KINDS.includes(item.kind) || OW.personsOwn(r, t)) return item;
   return SO.handed(r, t, item, { w: x.pr ? prWhy(r, t) : null, assignee: triageOf(r, t.key)?.assignee, text: x.pr ? '' : parkText(r, t), mine: () => item.kind === 'parked' && ownRowPark(r, t) });
 }
 // The stuck PRs' items (pass/stuck-prs.mjs), each handed as its ticket's own item is, but for a held ticket,

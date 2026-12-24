@@ -26,7 +26,7 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none',
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SKILLS_DIR: join(T, 'skills'), NO_COLOR: '1' });
 
-const { SPINE_APPROVAL_PREFIX } = await import(join(BIN, 'batch-state.mjs'));
+const { SPINE_APPROVAL_PREFIX, unfinishedParkText } =await import(join(BIN, 'batch-state.mjs'));
 const SLUG = 'acme__own';
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const table = (rows) => `| Field | Value |\n|---|---|\n${Object.entries(rows).map(([k, v]) => `| ${k} | \`${v}\` |\n`).join('')}\n`;
@@ -67,7 +67,9 @@ Object.assign(tickets, {
   'L-3': parked('Which month does the invoice start in?'), 'L-4': parked('Which month does the receipt start in?'),
   'P-1': parked(`${SPINE_APPROVAL_PREFIX}: PR #51`), 'P-2': parked(`${SPINE_APPROVAL_PREFIX}: PR #52`),
   // On Chris's tickets, but the person's: a stopped worker, and a hold on a ticket outside the batch.
-  'F-1': { state: 'failed', lane: 'A', failed: { why: 'its worker gave up' } },
+  // A triage that did not finish is cleared by a drop from the person's own queue.
+  'T-1': parked(unfinishedParkText('T-1')),
+  'F-1': { state: 'failed',lane: 'A', failed: { why: 'its worker gave up' } },
   'O-1': { state: 'triaged', lane: 'A', open_questions: 1, outside_blockers: [{ key: 'EXT-1', category: 'new' }] },
   // Two handoffs no pass respawns, as their last worker's log says it is done (one Chris's, one the person's), a
   // ticket held behind Chris's, the same of Chris's with a question open, and one of theirs in a blocker cycle.
@@ -102,7 +104,7 @@ Object.assign(tickets, {
 });
 tickets['B-5'].pr_status.isDraft = true;
 const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings" };
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'T-1', 'F-1','O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -234,6 +236,7 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
   }
   t('DS-1861 AC2 a reviewer who opened the PR is not named as one who can approve it', approverOf('acme__cr-named', { pr_status: { author: 'mousedown' } }), 'your approval');
 }
+t('DS-1861 AC2 so is a park on a triage that did not finish, its drop recommended', [itemOn('T-1').kind, !!itemOn('T-1').fyi, itemOn('T-1').actions?.[0][0], page('T-1').owner, N.itemOwner(batch, 'T-1'), N.theirTicket(batch, r.q.tickets['T-1'])], ['session', false, 'drop', null, null, false]);
 t('DS-1861 AC2 so is one its blocker cycle holds, with nothing to requeue', [itemOn('Y-1').kind, !!itemOn('Y-1').fyi, itemOn('Y-1').actions?.[0][0]], ['handoff', false, 'done']);
 t('DS-1861 AC2 every lookup agrees, a pass\'s with no screen read among them', ['G-1', 'Y-1'].map((k) => [page(k).owner, page(k).in_inbox, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k])]), Array(2).fill([null, true, null, false]));
 t('DS-1861 AC2 its page gives the requeue, and a ticket held behind it names the person', [screenOf('G-1').includes('queue.mjs requeue G-1'), said(screenOf('G-1')), rowText('H-7')], [true, [true, false], 'behind G-1, which needs you']);
