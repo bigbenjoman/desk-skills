@@ -155,6 +155,13 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   const held = JSON.parse(readFileSync(waiting.q, 'utf8'));
   held.tickets['W-5'] = { key: 'W-5', state: 'parked', park: { question: 'held by orchestrator: behind E-10', since: now }, held_by: 'E-10', held_outside: 'E-10' };
   writeFileSync(waiting.q, JSON.stringify(held));
+  // A close-out note for a ticket whose own PR is still open: it waits, asking every pass.
+  held.tickets['W-6'] = { ...parked('W-6', 'b52', { kind: 'none' }), draft_pr: 52 };
+  writeFileSync(waiting.q, JSON.stringify(held));
+  writeFileSync(join(views, '52.json'), JSON.stringify(view(52)));
+  const note = join(st, 'closed-out', 'W-6.json');
+  mkdirSync(dirname(note), { recursive: true });
+  writeFileSync(note, JSON.stringify({ ticket: 'W-6', how: 'done', pr: null, at: iso(Date.now()), queue: waiting.q }));
   const epicRead = join(archive, 'promotion-read.json');
   // A preview database made for PR 13, and screenshots of W-1, whose open PR 11 does not name it: each asks
   // whether its PR is still open every pass.
@@ -178,6 +185,9 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   t('DS-1915 the first pass read the PR of the preview database and that of the screenshots, and both are still kept',
     [[11, 13].map((n) => reads(one).filter((l) => l.startsWith(`pr view ${n} `) && l.includes('--jq .state')).length), existsSync(join(st, 'images', 'W-1', 'a.png')), existsSync(join(st, 'preview-db', '13.json'))], [[1, 1], true, true]);
   t('DS-1915 the archived epic\'s PR was asked for again, and answered from the kept read', existsSync(epicRead) && JSON.parse(readFileSync(epicRead, 'utf8')).state, 'CLOSED');
+  const waits = (r) => /W-6 is not recorded done: its PR #52 is still open/.test(r.out);
+  t('DS-1915 AC1 a close-out note waiting on its ticket\'s open PR reads it live once, and the next pass still waits on the kept read',
+    [reads(one).filter((l) => l.startsWith('pr view 52 ') && l.includes('--jq .state')).length, waits(one), waits(two), existsSync(note)], [1, true, true, true]);
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
   writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
   const three = pass(waiting);

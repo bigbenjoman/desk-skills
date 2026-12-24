@@ -1139,6 +1139,8 @@ import {
 import { withBaseSyncLock } from './promotion-owner.mjs';
 import {
   STANDING_ROW,
+  promotionFor,
+  promotionInputs,
   promotionRef,
   standingOn,
   standingPromotion,
@@ -1659,7 +1661,18 @@ const PR_TICK = new PRR.PrTick(readTick(process.env[TICK_ENV], GH_REPO), TICKED 
 // Which PRs changed since a read kept on disk, and those reads (pass/pr-changes.mjs), last of all: only for a
 // pass the supervisor started, with mirror reads off.
 const KEPT_IN = TICKED ? E.cacheDir() : null;
-const { changes: PR_CHANGES, kept: KEPT } = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
+const KEPT_HERE = keptIn(KEPT_IN, GH_REPO, { branchOf: (n) => PRR.branchIn(PR_TICK, prListsNow, n) });
+const { changes: PR_CHANGES, kept: KEPT } = KEPT_HERE;
+const isHere = (repo) => repo.toLowerCase() === GH_REPO.toLowerCase();
+// Another repo's reads are kept on that repo's own change read.
+const keptOf = (repo) => (isHere(repo) ? KEPT_HERE : cached(`kept:${repo}`, () => keptIn(KEPT_IN, repo)));
+// PR `n`'s `fields` in `repo`, for a step that asks every pass while it waits; this repo's are kept by readOrThrow itself.
+const keptPr = (n, fields, repo = GH_REPO) => {
+  const args = ['pr', 'view', String(n), '--repo', repo, '--json', fields], read = (a) => readOrThrow(`gh pr view ${n}`, 'gh', a);
+  return JSON.parse(isHere(repo) ? read(args) : keptOf(repo).through(args, read));
+};
+// A view with a PR's body (promotion.mjs promotionFor), which is kept only on a change read just made.
+const keptBody = (repo, args, read) => keptOf(repo).through(args, read, { proven: true });
 // What PRR.heldAnswer answers from, and what PRR.onBranchPr and openPrsNow read live through (the shared lists only with a tick).
 const HELD = { repo: GH_REPO, own: PR_READS, tick: PR_TICK, kept: KEPT }, LIVE = { repo: GH_REPO, tick: PR_TICK, lists: () => (TICKED ? prListsNow() : null) };
 // `fresh: true` on a read that decides a write: it is always made, as the PR may have changed since
@@ -3023,8 +3036,9 @@ function recordCloseouts(only = null) {
     const stale = t?.added_at && Date.parse(t.added_at) > Date.parse(c.at);
     const how = `closed out ${only?.by ?? 'from an interactive session'} (${c.how === 'done' ? 'moved to Done' : 'merged'}${c.pr ? `, PR #${c.pr}` : ''})`;
     if (t?.state === 'running' && !stale) { report.advanced.push(`${t.key}: ${how} while its worker runs; recorded once the worker ends`); continue; }
-    // Its own PR still open, read live: never recorded done while it is, and the note waits for its merge.
-    const open = t && t.state !== 'done' && !stale ? openPrOf(t, { pr: c.pr, how: c.how }) : null;
+    // Its own PR still open: never recorded done while it is, and the note waits for its merge. Read live, or
+    // as an earlier pass read it where GitHub has just said it is unchanged since.
+    const open = t && t.state !== 'done' && !stale ? openPrOf(t, { pr: c.pr, how: c.how, ...(TICKED ? { read: (n) => FACTS.state(n, { proven: true }) } : {}) }) : null;
     if (open != null) { report.clears.push(`${t.key}: ${how}, but ${openPrRefusal(t.key, open)}`); continue; }
     if (t && t.state !== 'done' && !stale) {
       const before = report.failed.length;
@@ -3231,9 +3245,7 @@ const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git
 // A PR's head and checks, from the mirror with mirror reads on (pr-read.mjs checksView); hoisted for the advance loop.
 function prChecksRead(n) { return PRR.checksView(n, { repo: GH_REPO, run: (o) => readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup'], o) }); }
 const clearsRead = {
-  // Another repo's is kept between passes on that repo's own change read; this repo's, by readOrThrow.
-  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => JSON.parse(cached(`kept:${repo}`, () => keptIn(repo === GH_REPO ? null : KEPT_IN, repo)).through(
-    ['pr', 'view', String(n), '--repo', repo, '--json', 'state,isDraft,mergedAt'], (args) => readOrThrow(`gh pr view ${n}`, 'gh', args)))),
+  pr: (n, repo = GH_REPO) => cached(`pr:${repo}#${n}`, () => keptPr(n, 'state,isDraft,mergedAt', repo)),
   checks: (n) => cached(`checks:${n}`, () => prChecksRead(n)), // the latest run of each check
   // The attempt of the run a check's job ran in: statusCheckRollup carries no attempt, and lists only
   // a re-run's latest. Null where it cannot be read, so the note leaves it out.
@@ -4594,6 +4606,7 @@ const MAINT = await maintenance({
   selfQueue: QUEUE_FILE,
   // This pass's view, so a handoff harvested above and not yet written still holds the release.
   selfView: queue(),
+  view: keptPr,
   running: runningWorkers(queue()),
   // A ticket's worker it stopped leaves its stop row, as one the advance loop kills does: the resume
   // deletes the exit file. One with no log yet printed no marker.
@@ -10284,7 +10297,7 @@ if (!DRY && PROMOTION_REF && !STANDING_ON) {
   try {
     const u = urgentPromotion({
       inputs: { slug: SLUG, root: E.repoRoot(), ghRepo: GH_REPO, def: REPO_DEFAULT, ref: PROMOTION_REF, staging: E.configValues('staging') },
-      state: STATE, dir: digestDir(), merged,
+      state: STATE, dir: digestDir(), merged, kept: keptBody,
     });
     if (u) push.push(u.push);
   } catch (e) { lines.push(`promotion: the production-broken check could not run: ${e.message}`); }
@@ -10297,7 +10310,7 @@ if (!DRY && PROMOTION_REF && !E.batchName() && STANDING_ON) {
   } catch (e) { lines.push(`promotion: the standing item could not be read: ${e.message}`); }
 }
 if (CHECKIN.ok && !DRY) {
-  const d = await checkin({ times: CHECKIN.times, self: SLUG, list: digestRepos({ self: { slug: SLUG, batch: E.batchName(), state: STATE, queue: QUEUE_FILE, self: true } }) });
+  const d = await checkin({ times: CHECKIN.times, self: SLUG, promote: (r) => promotionFor({ ...promotionInputs(r.slug), kept: keptBody }), list: digestRepos({ self: { slug: SLUG, batch: E.batchName(), state: STATE, queue: QUEUE_FILE, self: true } }) });
   if (d.status === 'sent') lines.push(`check-in ${d.slot}: ${d.questions} question(s), ${d.decisions} decision(s) — ${d.page}${d.push ? '' : ' (nothing new: no push)'}`);
   if (d.push) push.unshift(d.push);
   askLines.push(...(d.ledger ?? []));

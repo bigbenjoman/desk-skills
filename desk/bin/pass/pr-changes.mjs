@@ -36,17 +36,18 @@ const rowsOf = (body) => (Array.isArray(body) && body.every((p) => Number.isInte
 
 export const changesDir = (dir, repo) => repoCachePath(dir, 'pr-changes', repo);
 // The change reads of `repo` and the reads kept on them, in its files under the cache directory `dir`:
-// { changes, kept }, both null with no directory, and `through(args, read)`: what `gh args` prints, from
-// what is kept or else `read(args)`, which is then kept. `more` goes to prChanges and keptReads.
+// { changes, kept }, both null with no directory, and `through(args, read, opts)`: what `gh args` prints,
+// from what is kept (`opts` as keptReads takes them) or else `read(args)`, which is then kept. `more` goes
+// to prChanges and keptReads.
 export function keptIn(dir, repo, more = {}) {
   const at = changesDir(dir, repo);
   const changes = at && prChanges({ repo, path: join(at, 'newest.json'), ...more });
   const kept = at && keptReads({ repo, path: join(at, 'reads.json'), changes, ...more });
-  return { changes, kept, through(args, read) {
-    const had = kept?.before(args);
+  return { changes, kept, through(args, read, opts) {
+    const had = kept?.before(args, opts);
     if (had !== undefined) return had;
     const out = read(args);
-    kept?.after(args, out);
+    kept?.after(args, out, opts);
     return out;
   } };
 }

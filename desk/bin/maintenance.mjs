@@ -650,23 +650,25 @@ const atStage7 = (t) => /^7(\/|$)/.test(String(t.stage ?? '')) || (t.stage == nu
 const awaitingStage7 = (t) => t?.handoff === 'pending' && String(t.handoff_stage) === '7' && !runsInCloud(t);
 const stage7Rows = (q) => [...runningWorkers(q), ...Object.values(q?.tickets ?? {}).filter((t) => !runningHere(t) && awaitingStage7(t))];
 
-// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not.
-function prMerged(slug, n) {
+// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not. A pass's `view`
+// (pass.mjs keptPr) answers it where given: an open one only waits, and a merged one stays merged.
+function prMerged(slug, n, view) {
   let repo = null;
   try { repo = E.repoConfigValue(slug, 'gh-repo'); } catch { /* no config: the slug names it */ }
   repo ??= slug.includes('__') ? slug.replace('__', '/') : null;
-  return !!repo && ghMerged(repo, n)?.merged === true;
+  if (!repo || !view) return !!repo && ghMerged(repo, n)?.merged === true;
+  try { return view(n, 'state', repo).state === 'MERGED'; } catch { return false; }
 }
 // Why a Stage 7 row can no longer push, so the release does not wait on it, or null: its PR has merged,
 // or it runs here and holds no worker by the rule desk-q and the audit share (workerLive: the registry
 // does not list its session and its log in `state` is not still being written), or the registry lists
 // its session with a pid that has exited. The registry is read once, and only for a running row; one
 // that cannot be read keeps every running row.
-export function stage7Gone() {
+export function stage7Gone(view = null) {
   let reg; let sids;
   return (t, slug, state) => {
     const pr = t.result?.pr ?? t.draft_pr ?? t.pr;
-    if (pr != null && prMerged(slug, pr)) return `PR #${pr} merged`;
+    if (pr != null && prMerged(slug, pr, view)) return `PR #${pr} merged`;
     if (!runningHere(t) && !t.base_fix) return null;
     reg ??= readRegistry();
     if (!Array.isArray(reg?.live)) return null;
@@ -718,8 +720,9 @@ export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
   return { head, failed: n?.sha && head === n.sha ? { ...n } : null };
 }
 
-// One step of the auto-release. -> {lines}
-export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource() } = {}) {
+// One step of the auto-release. `view(n, fields, repo)` is a pass's read of a PR it asks about every time
+// (pass.mjs keptPr); null reads each live. -> {lines}
+export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource(), view = null } = {}) {
   const none = { lines: [] };
   if (!src || !existsSync(src)) return none;
   mkdirSync(dir, { recursive: true });
@@ -847,10 +850,10 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     }
     // A release the release watch rolled back keeps the previous one pinned until main carries the revert.
     const watch = await releaseWatch();
-    const pinned = watch.pinBlocks({ dir, src, to });
+    const pinned = watch.pinBlocks({ dir, src, to, view });
     if (pinned) return blocked(pinned, to);
 
-    const gone = stage7Gone();
+    const gone = stage7Gone(view);
     const ignored = [];
     const o = othersRunning(selfQueue, {
       self: true, selfView, rows: stage7Rows,
@@ -918,7 +921,7 @@ export async function maintenance(opts = {}) {
   const m = await windowStep({ ...opts, dir, at });
   const lines = [...m.lines];
   if (!m.hold && !HOLDING.includes(readState(dir)?.phase)) {
-    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null })).lines);
+    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null, view: opts.view ?? null })).lines);
     lines.push(...(await releaseWatch()).watchRelease({ dir, src: releaseSource(), at }).lines);
   }
   // The release watch's last rollback is pushed too, where §3b Push notification allows.
