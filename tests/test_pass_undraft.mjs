@@ -259,6 +259,9 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const past = run(['src/card.tsx']);
   t('a widening round past triage\'s files is the person\'s scope question, not a fix try', j([past?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(past?.why ?? '')]), j(['stuck', true]));
   t('the out-of-scope files are read for that PR at its head and ticket', asked[0], '701@true@A');
+  // The gaps this pass reads are not on the ticket yet when its line is said.
+  const said = (body) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], { causeOf: () => ({ cause: 'others-step', who: 'Chris Anthony' }) }), { 'pr-view': view([review(body)]) }).actions.find((a) => /DRAFT —/.test(a.line ?? ''));
+  t('DS-1861 AC2 a draft\'s review gaps are the person\'s on anyone\'s ticket, from the pass that first reads them', said(`${marker(ALL_ZERO.replace('gaps=0', 'gaps=1'))}\n\n### Requirement gaps\n- PERSON'S CALL · AC2: "x" — a call. Recommended: y\n`)?.cause, 'step');
   const inside = run([]);
   t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }

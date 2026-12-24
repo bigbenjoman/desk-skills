@@ -24,10 +24,7 @@ import {
   approvalOnly,
   peopleLogin,
 } from './feedback-options.mjs';
-import {
-  reviewGapsHeld,
-  stuckAtHead,
-} from './fix-tries.mjs';
+import { gapsOnOpenPr } from './fix-tries.mjs';
 import { approvalFiles } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
@@ -100,9 +97,15 @@ export function approverOf(slug, t) {
     const who = reviewersOf(slug).map((p) => `${p.name}'s`);
     return who.length ? `${who.join(' or ')} approval` : 'approval from someone other than you, who opened it';
   }
-  const v = row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
+  const v = approverRow(slug);
   if (!v) return 'approval from a person with approval rights';
-  return isPerson(v) ? 'your approval' : `${nameOf(v) || v}'s approval`;
+  return onlyMe(slug, v) ? 'your approval' : `${nameOf(v) || v}'s approval`;
+}
+const approverRow = (slug) => row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
+// Whether people row value `v` names the person, as "you", by a §1 name or by their login, and no one else.
+function onlyMe(slug, v) {
+  const login = myLogin(slug), names = myNames(slug);
+  return !!v && (isPerson(v) || names.some((n) => isPerson(v, n)) || same(peopleLogin(v), login)) && !peopleIn(v, { login, names }).length;
 }
 
 // A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere.
@@ -298,13 +301,16 @@ function answeredItem(item, end) {
     need: `${ended(item.need)} Your account opened it, so its approval is not yours to give: ${askNext}.` };
 }
 
-// Whether what holds ticket t's PR (`w`, prWhy's, less a merge hold) only the person settles, whoever has the
-// ticket: review gaps, which desk settles on their own comment or needs-you answer alone (fix-tries.mjs
-// acceptancesAtHead), and an approval config gives them on a PR their account did not open.
+// Whether what holds ticket t's open PR (`w`, prWhy's) only the person settles, whoever has the ticket: review
+// gaps, which desk settles on their own comment or needs-you answer alone (fix-tries.mjs acceptancesAtHead), and
+// an approval config gives them on a PR their account did not open. A line that gives no reason (`w` with no
+// code) is about another step.
 function onlyMine(slug, t, w) {
-  if (w.code === 'hold' || t.pr_status == null) return false;
-  if (reviewGapsHeld(t, w.stuck ?? stuckAtHead(t))) return true;
-  return !ownPr(slug, t) && wanted(t, false) && isPerson(row(slug, 'code-reviewer') ?? row(slug, 'product-owner')) && !(t.pr_status.approvals ?? []).some((a) => same(a, myLogin(slug)));
+  const ps = t.pr_status;
+  if (!w.code || !ps || ps.state === 'MERGED' || Number(ps.pr) !== Number(t.result?.pr)) return false;
+  if (['stuck', 'draft'].includes(w.code) && gapsOnOpenPr(w.stuck ? { ...t, stuck: { why: w.stuck.why } } : t)) return true;
+  if (ownPr(slug, t) || !onlyMe(slug, approverRow(slug)) || (ps.approvals ?? []).some((a) => same(a, myLogin(slug)))) return false;
+  return w.code === 'approval' || (w.code === 'hold' ? !!holdApproval(t.merge_blocked) : !!approvalAsk(t, w));
 }
 // The kinds of ticket item whose step an assignee takes, and those whose words can name credentials. The
 // rest (a stopped worker, a busy worktree, a held start) are what the person does to their own queue.

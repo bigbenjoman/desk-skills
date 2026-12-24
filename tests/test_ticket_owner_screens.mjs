@@ -35,7 +35,7 @@ write(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
   `## 1. Who you are\n\n${table({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}## 2. Paths\n\n${table({ 'Primary repo root': join(T, 'checkout') })}`
   + '## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| `autopilot-merge` | `no` |\n| `pr-merge-green` | `no` |\n\n'
   + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `4890` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n\n'
-  + `## 4. Repo\n\n${table({ 'Person-step labels': 'ops-step', 'Required checks': 'unit', 'Code reviewer': 'you' })}`);
+  + `## 4. Repo\n\n${table({ 'Person-step labels': 'ops-step', 'Required checks': 'unit', 'Code reviewer': 'Avery Dev (@acme-dev)' })}`);
 
 const NOW = Date.now();
 const minsAgo = (m) => new Date(NOW - m * 60_000).toISOString();
@@ -172,9 +172,17 @@ const itemOn = (key) => N.collect({ repos, now: NOW }).items.find((i) => i.t.key
 t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s ticket, its requeue recommended', ['G-1', 'G-2'].map((k) => [itemOn(k).kind, !!itemOn(k).fyi, itemOn(k).actions?.[0][0], /printed AUTOPILOT_DONE/.test(itemOn(k).need)]),
   Array(2).fill(['handoff', false, 'requeue', true]));
 {
-  const { prCause } = await import(join(BIN, 'step-owner.mjs'));
-  const on = (k) => [!!itemOn(k).need, !!itemOn(k).fyi, page(k).owner, N.itemOwner(batch, k), prCause(SLUG, r.q.tickets[k], { assignee: 'Chris Anthony' })];
-  t('DS-1861 AC2 review gaps, and an approval config gives the person, stay theirs on anyone\'s ticket, in every lookup', ['A-1', 'A-2', 'A-3', 'A-4'].map(on), Array(4).fill([true, false, null, null, 'step']));
+  const { prCause, handed, heldWait } = await import(join(BIN, 'step-owner.mjs'));
+  const on = (k) => [!!itemOn(k).need, !!itemOn(k).fyi, page(k).owner, N.itemOwner(batch, k), N.handedTo(r, { t: r.q.tickets[k], k: 'needs', pr: true })];
+  t('DS-1861 AC2 review gaps, and an approval config gives the person, stay theirs on anyone\'s ticket, in every lookup', ['A-1', 'A-2', 'A-3', 'A-4'].map(on), Array(4).fill([true, false, null, null, null]));
+  // The same PRs where the step is not the gaps or the approval: the assignee's again.
+  const of = (k, w, ps = {}) => handed({ slug: SLUG }, { ...r.q.tickets[k], pr_status: { ...r.q.tickets[k].pr_status, ...ps } }, { need: 'x', actions: [] }, { w, assignee: 'Chris Anthony' }).owner ?? 'the person';
+  const gaps = { code: 'stuck', stuck: { why: r.q.tickets['A-1'].stuck.why, checks: [], outside: [] } }, approval = { code: 'approval', text: 'x' };
+  t('DS-1861 AC2 a step that is neither is the assignee\'s: a merged PR\'s, a conflict beside an approval, one they approved, a line about something else',
+    [of('A-1', gaps, { state: 'MERGED' }), of('A-4', { code: 'conflict' }), of('A-4', approval, { approvals: ['acme-dev'] }), of('A-1', {}), of('A-1', gaps), of('A-4', approval)], [...Array(4).fill('Chris Anthony'), 'the person', 'the person']);
+  t('DS-1861 AC2 a pass\'s line on such a PR says so only where it is about the gaps', [prCause(SLUG, r.q.tickets['A-1'], { assignee: 'Chris Anthony' }).who, prCause(SLUG, r.q.tickets['A-1'], { assignee: 'Chris Anthony' }, { why: gaps.stuck.why, checks: [] })], ['Chris Anthony', 'step']);
+  t('DS-1861 AC2 a merge hold wanting a code owner\'s approval is the person\'s where config gives them approvals, and any other hold the assignee\'s',
+    ['merge hold: a code owner must approve it — `infra/**`', HOLD].map((hold) => heldWait(SLUG, { hold, t: r.q.tickets['A-4'], rec: { assignee: 'Chris Anthony' } })?.who ?? 'the person'), ['the person', 'Chris Anthony']);
 }
 t('DS-1861 AC2 so is one its blocker cycle holds, with nothing to requeue', [itemOn('Y-1').kind, !!itemOn('Y-1').fyi, itemOn('Y-1').actions?.[0][0]], ['handoff', false, 'done']);
 t('DS-1861 AC2 every lookup agrees, a pass\'s with no screen read among them', ['G-1', 'Y-1'].map((k) => [page(k).owner, page(k).in_inbox, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k])]), Array(2).fill([null, true, null, false]));

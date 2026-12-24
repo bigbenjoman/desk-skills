@@ -4947,7 +4947,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const items = () => Object.fromEntries(N.collect({ word: 'ds580' }).items.map((i) => [i.t.key, i]));
   const p1 = items()['PO-1'];
   t('DS-580 AC3 a person-only park marks no action recommended', `${p1?.kind} ${p1?.actions.map((a) => a[0]).join()} ${p1?.actions.some((a) => a[1])}`, 'parked resume,drop,not-now false');
-  t('DS-580 AC3 its need names the step only a person or another account takes', p1?.need, `a step only a person or another account takes:${STEP} (${PO})`);
+  t('DS-580 AC3 its need names the step only a person or another account takes', p1?.need, `a step only a person or another account takes: ${STEP} (${PO})`);
   t('DS-580 AC7 a park asking the worker a question still recommends resume', `${items()['Q-1']?.actions[0][0]} ${!!items()['Q-1']?.actions[0][1]}`, 'resume true');
   t('DS-580 AC7 a call only the person makes ("only you can decide") still recommends resume', `${items()['Q-2']?.actions[0][0]} ${!!items()['Q-2']?.actions[0][1]}`, 'resume true');
   const rq = N.record({ word: 'ds580', ticket: 'Q-2', action: 'resume', text: 'use A', reads });
