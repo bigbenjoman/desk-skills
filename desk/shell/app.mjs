@@ -231,7 +231,7 @@ const ROUTE_TABLE = {
   workers: [[], [id, id]],
   usage: [[]], levers: [[]], health: [[]], decisions: [[]],
   conversations: [[], [id]],
-  models: [[], [oneOf('efforts', 'local')]],
+  models: [[], [oneOf('efforts', 'local', 'sources')]],
   // Settings' sections (desk/ui/src/settings.jsx sectionOf).
   settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };

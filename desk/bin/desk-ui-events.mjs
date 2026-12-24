@@ -11,9 +11,9 @@
 // (desk-ui-probes.mjs) calls the feed's changed() after each round.
 //   repo      { slug, summary }      one repo's home-view row; summary null once the repo has gone
 //   tickets   { slug, upsert: [row], remove: [key] }                            the rows that moved
-//   models.changed { v, rev, scope } another revision of the Models snapshot is in force: its number and its
-//             owner, `rev` null with none in force and `scope` null where no owner can be told. The snapshot
-//             holds the same as `models`, so a window that missed the event compares the two and reads Models again
+//   models.changed { v, rev, scope, sources } another revision of the Models snapshot is in force, or one of its
+//             sources was read or refused: the revision's number, its owner and what moves with the sources (models-owner.mjs
+//             sourcesOf), `rev` null with none in force and `scope` null where no owner can be told. The snapshot holds the same as `models`, so a window that missed the event compares the two and reads Models again
 //   ping      { at }                 after PING_MS with nothing else sent; carries no revision
 //   inbox     { at, count, needs_you }   announced by the server (desk-ui.mjs) each time it holds a new
 //             Inbox list: when it was read, how many items it shows, and the needs-you count it was read at
@@ -31,7 +31,7 @@ import * as E from './desk-env.mjs';
 import { scratch } from './desk-q-stamp.mjs';
 import { offThread } from './desk-ui-offthread.mjs';
 import { cached } from './desk-ui-timing.mjs';
-import { revisionOf, sessionOwner } from './models-owner.mjs';
+import { revisionOf, sessionOwner, sourcesOf } from './models-owner.mjs';
 import { watch } from 'node:fs';
 import {
   join,
@@ -112,7 +112,7 @@ function readAll(Q, H, now, memory) {
   // never the model.
   try { Object.assign(body, H.badges(repos, { now, memory })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
   const { owner } = sessionOwner();
-  body.models = { v: 1, rev: owner && revisionOf(owner), scope: owner };
+  body.models = { v: 1, rev: owner && revisionOf(owner), scope: owner, sources: owner && sourcesOf(owner) };
   const slugs = repos.map((r) => r.slug).filter(Boolean);
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
   return { at: now, body, tickets, batches, slugs, checkinId: H.latestCheckin(slugs, now)?.id ?? null, wire: Q.modelWire(repos, now) };
