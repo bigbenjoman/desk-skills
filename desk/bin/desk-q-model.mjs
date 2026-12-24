@@ -837,32 +837,32 @@ function blockerHold(q, key, b, ctx, seen) {
   const bt = q.tickets?.[b];
   if (!bt && keysOf(q.tickets?.[key]?.held_outside).includes(b)) {
     const step = ctx.stepOf?.(key, b), owner = step ? ctx.stepOwner?.(key, b) : null;
-    if (step) return { k: owner ? 'waiting' : 'needs', name: b, step: b, text: `waits to start on ${SO.stepWords([b], () => owner)}${owner ? ', until it is Done in Jira' : ': take it and move it to Done in Jira'}` };
-    return { k: 'waiting', name: b, text: outsideWait(q.tickets[key], b, ctx.base, ctx.blockerCategory?.(key, b)) };
+    if (step) return { k: owner ? 'waiting' : 'needs', you: null, who: null, name: b, step: b, text: `waits to start on ${SO.stepWords([b], () => owner)}${owner ? ', until it is Done in Jira' : ': take it and move it to Done in Jira'}` };
+    return { k: 'waiting', you: null, who: null, name: b, text: outsideWait(q.tickets[key], b, ctx.base, ctx.blockerCategory?.(key, b)) };
   }
   // One the pass raised as dropped (dropped_link) is asked as that triage item, never twice.
-  if (!bt && keysOf(q.tickets?.[key]?.dropped_link).includes(b)) return { k: 'waiting', name: b, text: `behind ${b}, no longer in this batch: asked whether the link is still right` };
-  if (!bt) return { k: 'needs', name: b, lift: b, text: `${b} is not in this queue: let it start`, act: releaseCmd(key) };
+  if (!bt && keysOf(q.tickets?.[key]?.dropped_link).includes(b)) return { k: 'waiting', you: null, who: null, name: b, text: `behind ${b}, no longer in this batch: asked whether the link is still right` };
+  if (!bt) return { k: 'needs', you: null, who: null, name: b, lift: b, text: `${b} is not in this queue: let it start`, act: releaseCmd(key) };
   const n = bt.result?.pr;
   if (bt.state === 'done') {
-    if (n == null) return { k: 'needs', name: b, lift: b, finished: b, text: `${b} finished with no PR: let it start`, act: releaseCmd(key) };
+    if (n == null) return { k: 'needs', you: null, who: null, name: b, lift: b, finished: b, text: `${b} finished with no PR: let it start`, act: releaseCmd(key) };
     const ps = prStatusOf(bt), pr = `#${n}`;
-    if (ps.state === 'CLOSED' && !owesReopen(bt)) return { k: 'needs', name: pr, lift: b, text: `${pr} was closed unmerged: let it start`, act: releaseCmd(key) };
+    if (ps.state === 'CLOSED' && !owesReopen(bt)) return { k: 'needs', you: null, who: null, name: pr, lift: b, text: `${pr} was closed unmerged: let it start`, act: releaseCmd(key) };
     // Its first reason is enough: its page lists the checks. A PR that needs someone is one step, on its own row,
     // so the ticket behind it waits rather than counting twice. `you` marks a wait with no date, ended only by
     // that step, and `who` names whose it is where it is not the user's (ctx.ownerOf).
     const m = prNeed(q, bt, ctx, null), who = m.k === 'needs' ? ctx.ownerOf?.(bt) : null;
-    return m.k === 'needs' ? { k: 'waiting', name: pr, you: true, ...(who ? { who } : {}), text: `behind ${pr}, which needs ${who ?? 'you'}` } : { k: 'waiting', name: pr, text: `behind ${pr}: ${m.segs[0][0]}` };
+    return m.k === 'needs' ? { k: 'waiting', you: true, who: who ?? null, name: pr, text: `behind ${pr}, which needs ${who ?? 'you'}` } : { k: 'waiting', you: null, who: null, name: pr, text: `behind ${pr}: ${m.segs[0][0]}` };
   }
-  if (bt.state === 'running') return { k: 'waiting', name: b, text: `behind ${b} (running, stage ${ctx.stage(b) ?? '?'})` };
-  if (seen.has(b) || holdsReach(q, b, key)) return { k: 'needs', name: b, lift: b, text: `${b} is held behind this one: let one of them start`, act: releaseCmd(key) };
+  if (bt.state === 'running') return { k: 'waiting', you: null, who: null, name: b, text: `behind ${b} (running, stage ${ctx.stage(b) ?? '?'})` };
+  if (seen.has(b) || holdsReach(q, b, key)) return { k: 'needs', you: null, who: null, name: b, lift: b, text: `${b} is held behind this one: let one of them start`, act: releaseCmd(key) };
   // A blocker's group is the same by whichever path the walk reaches it (a cycle through it is caught
   // above, before this line), so it is read once per walk: a dense held_by graph (each ticket naming
   // every one before it) has exponentially many paths.
   const memo = (seen.memo ??= new Map());
   if (!memo.has(b)) memo.set(b, groupOf(stateOf(q, bt, ctx, seen)));
   const needs = memo.get(b) === 'needs', who = needs ? ctx.ownerOf?.(bt) : null;
-  return { k: 'waiting', name: b, ...(who ? { who } : {}), text: needs ? `behind ${b}, which needs ${who ?? 'you'}` : `behind ${b}` };
+  return { k: 'waiting', you: null, who: who ?? null, name: b, text: needs ? `behind ${b}, which needs ${who ?? 'you'}` : `behind ${b}` };
 }
 
 // The tickets a held ticket waits on at the end of its chain: each unmerged blocker that is not itself
