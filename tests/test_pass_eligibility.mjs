@@ -23,6 +23,7 @@ import {
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
+import { holdUntilRelease, releaseCapacity } from '../desk/bin/queue-writer.mjs';
 import { firstTier } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
@@ -663,6 +664,16 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const red = byKey(triaged('D'), triaged('F'), triaged('B', { admitted_by: 'base-red' }), triaged('N'));
   t('DS-1496 a red base\'s repair goes ahead of a ticket that unblocks desk and a fix try',
     keys(eligibility(snap(red, { firsts: { D: { tier: 2, rank: 0 }, F: { tier: 1, rank: 0 } } })).spawnable).join(), 'B,D,F,N');
+}
+
+// ---- DS-1865: a ticket admitted held until its release is no candidate, whatever became of its blocker ----
+{
+  const laid = (key, fields = {}) => { const x = triaged(key, fields); holdUntilRelease(x, { holder: 'ben' }); return x; };
+  const ts = () => byKey(laid('A'), laid('B', { held_by: 'A' }), laid('C', { held_by: 'M' }), triaged('M', { state: 'done', merged_at: '2026-12-24T00:00:00Z' }), triaged('N'));
+  t('DS-1865 AC1 neither of two linked tickets on hold may start, while one with no hold may', keys(eligibility(snap(ts())).eligible).join(), 'N');
+  const freed = ts();
+  releaseCapacity(freed.C, undefined, () => ({ by: [], outside: [] }));
+  t('DS-1865 AC2 one whose blocker merged may start only once released', keys(eligibility(snap(freed)).eligible).join(), 'C,N');
 }
 
 // ---- DS-1555: the sync try of the PR next to merge takes the next free slot ----

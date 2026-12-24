@@ -1,8 +1,8 @@
 // suite: capacity holds (queue.mjs hold --for and release; desk-q and needs-you list them as held, never as the person's)
 // layer: L2
-// covers: desk/bin/queue.mjs desk/bin/queue-writer.mjs desk/bin/batch-state.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
+// covers: desk/bin/queue.mjs desk/bin/queue-writer.mjs desk/bin/batch-state.mjs desk/bin/pass/release-due.mjsdesk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
 // Scratch directories only.
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,47 @@ const back = read().tickets['C-1'];
 t('released, it is triaged again with its handoff stage, and no park', [back.state, back.park, back.handoff, back.handoff_stage], ['triaged', null, 'pending', '4b']);
 t('a queued ticket released is queued again', [run('release', 'C-2').status, read().tickets['C-2'].state], [0, 'queued']);
 t('release on a ticket not held for capacity is refused', [run('release', 'P-1').status !== 0, read().tickets['P-1'].state], [true, 'parked']);
+
+// DS-1865: a hold laid at admission (admit --until-release), over a ticket's blockers or a park of its own.
+const B = await import('../desk/bin/batch-state.mjs');
+const { readyToStart } = await import('../desk/bin/pass/shared.mjs');
+const { dueRelease } = await import('../desk/bin/pass/release-due.mjs');
+const triage = (key, more = {}) => {
+  mkdirSync(join(S, 'state', 'triage'), { recursive: true });
+  writeFileSync(join(S, 'state', 'triage', `${key}.json`), JSON.stringify({ ticket: key, type: 'Story', lane: 'A', size: 'S', files_in_scope: [], unknowns: [], blockers: [], ...more }));
+};
+const put = (key, fields) => { const all = read(); Object.assign(all.tickets[key], fields); writeFileSync(QUEUE, JSON.stringify(all)); };
+const link = (...keys) => ({ blockers: keys.map((key) => ({ key, category: 'new', type: 'Story', summary: 'x' })) });
+triage('U-1'); triage('U-2', link('U-1', 'O-9')); triage('U-3', { lane: 'C', lane_reason: 'needs a plan' });
+const u1 = run('admit', 'U-1', '--by', 'ben', '--until-release');
+t('admit --until-release says what ends the hold', /admitted U-1 by ben: held until queue\.mjs release U-1/.test(u1.stdout), true);
+run('admit', 'U-2', '--by', 'ben', '--hold', 'U-1', '--hold-outside', 'O-9', '--until-release');
+run('admit', 'U-3', '--by', 'ben', '--until-release');
+const U = (key) => read().tickets[key];
+t('AC1 none of them may start', ['U-1', 'U-2', 'U-3'].map((k) => readyToStart(U(k))), [false, false, false]);
+t('AC1 a lane C one is not offered to a planning session either', [B.planFirst(U('U-3')), B.planFirst({ ...U('U-3'), park: U('U-3').park.own })], [false, true]);
+t('AC1 requeue refuses it, naming the release', /queue\.mjs release U-1/.test(run('requeue', 'U-1').stderr), true);
+const before = JSON.stringify(read());
+t('AC1 a set that would start it, or a park, is refused and writes nothing',
+  [['set', 'U-1', 'state=triaged', 'park=null', 'held_by=null'], ['set', 'U-1', 'park=null'], ['park', 'U-1', 'which copy?']].map((a) => run(...a).status !== 0).concat(JSON.stringify(read()) === before), [true, true, true, true]);
+t('AC3 admitting it again is refused, its one record unchanged', [run('admit', 'U-2', '--by', 'ben').status !== 0, JSON.stringify(read()) === before], [true, true]);
+t('its line names the hold and the blockers under it', B.capacityText(U('U-2')),
+  'held by ben until released: admitted for later work, with nothing to start before its release · released by queue.mjs release U-2, then held behind U-1, O-9');
+t('the cycle check sees the blockers it keeps', [...B.heldBehindOf(read(), 'U-1')], ['U-2']);
+// Rolled back, an older desk reads the record by its state, park kind and held_by: a plain capacity hold
+// with no blocker, which it releases on nothing but queue.mjs release.
+t('AC2 the record reads as a plain capacity hold with no blocker to lift it by, so a rollback leaves it held',
+  [U('U-2').state, U('U-2').park.kind, U('U-2').park.question.startsWith('held for capacity'), U('U-2').held_by, 'held_outside' in U('U-2')], ['parked', 'capacity', true, null, false]);
+t('AC2 nor is a capacity hold with merged blockers in held_by ever due', [true, false].map((live) => dueRelease({ ...U('U-2'), held_by: 'U-1' }, live, () => true)), [null, null]);
+// Released, it goes back behind the blockers still to merge, and only those.
+t('released with blockers to merge, it is held behind them', [run('release', 'U-2').status, U('U-2').state, U('U-2').park.kind, U('U-2').held_by, U('U-2').held_outside], [0, 'parked', 'hold', 'U-1|O-9', 'O-9']);
+t('what waits behind a ticket on hold waits on it, and is never stuck', B.waitingOnPark({ tickets: { ...read().tickets, 'U-2': { ...U('U-2'), held_by: 'U-1' } } }, { ...U('U-2'), held_by: 'U-1' }), ['U-1']);
+triage('U-4', link('U-1'));
+run('admit', 'U-4', '--by', 'ben', '--hold', 'U-1', '--until-release');
+put('U-1', { state: 'done', park: null, result: { pr: 4 }, merged_at: at });
+t('AC2 its blocker merged, it is still on hold', [U('U-4').state, U('U-4').park.kind, readyToStart(U('U-4'))], ['parked', 'capacity', false]);
+t('released once its blocker merged, it is ready to start', [run('release', 'U-4').status, U('U-4').state, U('U-4').held_by, readyToStart(U('U-4'))], [0, 'triaged', null, true]);
+t('released, one with a park of its own is back on that park', [run('release', 'U-3').status, U('U-3').state, /^lane C/.test(U('U-3').park.question)], [0, 'parked', true]);
 
 rmSync(S, { recursive: true, force: true });
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

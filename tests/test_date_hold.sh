@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: date hold (blocked-until-<date> labels hold a ticket until that day)
+# suite: date hold (blocked-until-<date> labels hold a ticket until that day; --until-release holds one until its release)
 # layer: L3
 # pass.mjs with triage records labelled blocked-until-<date>: a date after today holds the ticket and
 # spawns nothing, today or earlier spawns it, a held ticket is released on the first pass on or after
@@ -136,5 +136,33 @@ console.log([untilDay('blocked-until-2026-11-14'), untilDay('Blocked-Until-2026-
   dateHoldOf(['milestone']), batchSettled({ tickets: { A: held } }), batchSettled({ tickets: { A: { ...held, held_label: 'blocked-until-x' } } }), batchSettled({ tickets: { A: { ...held, held_label: null } } })].map(String).join(' '));
 " 2>&1)
 check "DS-555 a label's day is a real YYYY-MM-DD day, the latest wins, a bad one wins over all, and a batch waiting on either is not settled" '[ "$out" = "2026-11-14 null null {\"label\":\"blocked-until-2026-12-01\",\"until\":\"2026-12-01\"} {\"label\":\"blocked-until-\",\"bad\":true} null false false true" ]'
+
+# DS-1865: tickets admitted with --until-release start on no pass, merged blocker or restart, only on their
+# release. Each pass is its own process, as a restarted supervisor's is. R-3 has no hold and R-4 only a
+# blocker, so a pass that starts nothing at all would fail here too.
+story(){ node -e 'const [f, ticket, ...bs] = process.argv.slice(1); require("fs").writeFileSync(f, JSON.stringify({ ticket, type: "Story", lane: "A", size: "S", files_in_scope: [], unknowns: [], lint: [], labels: [], epic: null, blockers: bs.map((key) => ({ key, category: "new", type: "Story", summary: "x" })) }))' "$T/state/triage/$1.json" "$@"; }
+q init rel; q set-batch concurrency=3
+story R-1; story R-2 R-1; story R-3; story R-4 R-1
+q admit R-1 --by ben --until-release
+q admit R-2 --by ben --hold R-1 --until-release
+q admit R-3 --by ben
+q admit R-4 --by ben --hold R-1
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1865 AC1 two linked stories admitted on hold: neither starts, while one with no hold does" \
+  '[ "$(field R-1 state)" = "\"parked\"" ] && [ "$(field R-2 state)" = "\"parked\"" ] && [ "$(field R-1 session_id)" = null ] && [ "$(field R-2 session_id)" = null ] && [ "$(field R-3 state)" = "\"running\"" ]'
+check "DS-1865 AC1 neither is stuck or put to the person, nor is what waits behind one" '! grep -q STUCK <<< "$out" && grep -q "HELD FOR CAPACITY: R-1 .*R-2 " <<< "$out"'
+q set R-3 state=done
+q release R-1
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1865 releasing the prerequisite starts it alone" '[ "$(field R-1 state)" = "\"running\"" ] && [ "$(field R-2 state)" = "\"parked\"" ]'
+q set R-1 state=done result.pr=9 merged_at=2026-12-24T00:00:00Z
+node "$B/pass.mjs" >/dev/null 2>&1
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1865 AC2 its prerequisite merged and the queue read afresh, the release hold stands" \
+  '[ "$(field R-2 state)" = "\"parked\"" ] && [ "$(field R-2 park.kind)" = "\"capacity\"" ] && [ "$(field R-2 session_id)" = null ]'
+check "DS-1865 AC2 negative control: one held behind that blocker alone has started" '[ "$(field R-4 state)" = "\"running\"" ]'
+q release R-2
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1865 AC2 its own release starts it" '[ "$(field R-2 state)" = "\"running\"" ] && [ "$(field R-2 held_by)" = null ]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

@@ -438,7 +438,13 @@ export const stoppedHold = (t) => t?.state === 'parked' && !blockersOf(t).length
 // the person's, and queue.mjs release returns it to the state it was held from (park.from).
 export const capacityHold = (t) => t?.state === 'parked' && parkKind(t) === 'capacity';
 // A capacity hold's line wherever one is shown: who holds it, why and until when, and what releases it.
-export const capacityText = (t) => `held by ${t.park?.holder || 'the orchestrator'} for capacity: ${t.park?.held_for || 'no reason recorded'} · released by queue.mjs release ${t.key}`;
+export const capacityText = (t) => {
+  const behind = behindRelease(t);
+  return `held by ${t.park?.holder || 'the orchestrator'} ${t.park?.until_release ? 'until released' : 'for capacity'}: ${t.park?.held_for || 'no reason recorded'} · released by queue.mjs release ${t.key}${behind.length ? `, then held behind ${behind.join(', ')}` : ''}`;
+};
+// The blockers a capacity hold laid at admission (queue-writer.mjs holdUntilRelease) keeps in its park until
+// its release. They are not in held_by, so no step that lifts a hold once its blockers merge reads them.
+export const behindRelease = (t) => (capacityHold(t) ? String(t.park.held_by ?? '').split('|').filter(Boolean) : []);
 
 // Parked on a hold, a stop or a date (a dependency chain, released by merge-driver.sh release_chain or by
 // the one sanctioned manual release once every predecessor's PR has merged).
@@ -477,9 +483,10 @@ export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promot
 
 // The keys of `q`'s held tickets that wait behind `key`: held by it, or by a ticket held behind it. With
 // `merges`, a ticket merge-ordered behind one of those (merge_order), started or not, waits too: a hold
-// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it.
+// that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it. A ticket
+// held until its release waits behind the blockers that release puts back (behindRelease).
 export function heldBehindOf(q, key, { merges = false } = {}) {
-  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o),...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
   const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
@@ -1219,7 +1226,8 @@ function holdLeadsTo(q, t, prState, seen, memo = new Map()) {
     if (!pt) { if (!outside.includes(p)) parks = null; }
     else if (['running', 'triaged'].includes(pt.state) || spinePark(pt)) continue;
     else if (pt.state === 'done') { if (!blockerThrough(pt, prState) && (pt.result?.pr == null || prState(pt.result.pr) === 'CLOSED')) parks = null; }
-    else if (pt.state === 'failed' || (pt.state === 'parked' && !isHeld(pt))) parks.push(p);
+    // One held for capacity waits on its release, so what is held behind it waits there too, never stuck.
+    else if (pt.state === 'failed' || (pt.state === 'parked' && !isHeld(pt)) || capacityHold(pt)) parks.push(p);
     else { const up = holdLeadsTo(q, pt, prState, seen, memo); parks = up && [...parks, ...up]; }
     if (!parks) break;
   }
