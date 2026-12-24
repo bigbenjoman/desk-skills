@@ -84,7 +84,7 @@ export const FIRST_RUN = Object.freeze({
     key: null, answer: 'answer it', cloud: true },
 });
 const SHELL_SAFE = /^[\w@%+=:,./~-]+$/;
-const shellWord = (s) => (SHELL_SAFE.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
+export const shellWord = (s) => (SHELL_SAFE.test(s) ? s : `'${String(s).replace(/'/g, `'\\''`)}'`);
 // `p` as a `cd` argument: its `~` form when that needs no quoting, else the absolute path quoted, as a
 // quoted `~` is never expanded.
 const cdWord = (p) => (SHELL_SAFE.test(tilde(p)) ? tilde(p) : shellWord(p));
