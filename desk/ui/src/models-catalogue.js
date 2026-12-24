@@ -45,6 +45,7 @@ const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'Ope
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 export const providerName = (p) => PROVIDER[p] ?? p;
+export const planLabel = (p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`;
 const uniq = (xs) => [...new Set(xs)];
 export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
@@ -114,7 +115,7 @@ const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];
 export const FIELDS = [
   { id: 'state', label: 'Availability', of: (m) => [availability(m)] },
   { id: 'provider', label: 'Provider', route: (r) => [providerName(r.provider)] },
-  { id: 'plan', label: 'Subscription', route: (r) => r.plans.map((p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`) },
+  { id: 'plan', label: 'Subscription', route: (r) => r.plans.map(planLabel) },
   { id: 'licence', label: 'Weight licence', of: (m) => [m.weights === 'closed' ? 'Closed weights' : m.weight_licence ?? NONE] },
   { id: 'effort', label: 'Effort', effort: (e) => [effortName(e.effort)] },
   { id: 'harness', label: 'Measured in', effort: (e) => [harnessName(e.harness) ?? NONE] },

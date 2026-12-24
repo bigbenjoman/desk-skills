@@ -61,7 +61,7 @@ const sourcesBody = (wrong = {}) => {
 const LISTED = '2026-12-22T07:00:00Z', RESETS = '2026-12-28T17:00:00Z';
 const listing = (id, more = {}) => ({ id, as_of: LISTED, held: [], source: { site: null, licence: 'Example terms', attribution: 'Glint' }, currency: null, input: null, output: null, cache_read: null, cache_write: null, missing: {}, ...more });
 const access = (id, pool, more = {}) => ({ id, pool_id: pool, kind: 'claude', plan: 'Example plan', source: 'subscriptions file', status: 'active', observed_at: LISTED, expires_at: RESETS, held: [], ...more });
-const full = (id, kind, more = {}) => route(kind, { id, quota: 'read', price_changed_at: null, harness_version: '2.1.355', context: 200000, missing: {}, entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
+const full = (id, kind, more = {}) => route(kind, { id, quota: 'read', price_changed_at: null, harness_version: '2.1.355', context: 200000, missing: {}, catalogue_held: [], entitlements: [access(`${id}-access`, 'pool')], listings: [listing('claude')], list_price: null, last_start: null, ...more });
 const GATEWAY = () => full('gateway', 'claude', { provider: 'vercel-ai-gateway', path: 'glint/models/pro-5', effort: 'medium', region: null, context: null, harness_version: null, covered: false, runnable: false, plans: [], quota: null, held: ['no_entitlement'],
   entitlements: [], missing: { region: 'not_published', context: 'not_observed', harness_version: 'not_applicable' },
   listings: [listing('gateway', { source: { site: 'gateway.example', licence: 'Example terms', attribution: 'Example Gateway' }, currency: 'USD', input: 4e6, output: 2e7, cache_read: 2e5, missing: { cache_write: 'not_published' } })] });
@@ -771,10 +771,46 @@ describe('DS-1886 the route drawer', () => {
   it('AC2 a source rolled back holds its route, and an allowance not read asks for a check first', async () => {
     const at = (more) => full('r', 'claude', { effort: 'medium', ...more });
     const wait = (r) => [eligibility(r).word, rationale(r, PRO(), 'balance')];
-    expect(wait(at({ runnable: false, held: ['rolled_back'], listings: [listing('claude', { held: ['rolled_back'] })] }))).toEqual(['Held', 'Not recommended: its source’s list was put back to an earlier copy that nothing has confirmed since. Check its source before using it.']);
+    expect(wait(at({ runnable: false, held: ['rolled_back'], catalogue_held: ['rolled_back'], listings: [listing('claude', { held: ['rolled_back'] })] }))).toEqual(['Held', 'Not recommended: its source’s list was put back to an earlier copy that nothing has confirmed since. Check its source before using it.']);
     expect(wait(at({ held: ['pool_unread'], quota: 'stale' }))).toEqual(['Check quota', 'Recommended once checked: Claude plan · Example plan covers it and Glint lists it, and Medium is this model’s best effort on balance. Check first: the last reading of its plan’s allowance has expired.']);
     expect(rationale(at({ held: ['pool_unread', 'subscription_off'], quota: 'unread' }), PRO(), 'balance')).toMatch(/ Check first: its plan’s allowance hasn’t been read\.$/);
     expect(wait(at({ runnable: false, held: ['pool_unread', 'model_retired'], quota: 'unread' }))[1]).toBe('Not recommended: its plan’s allowance hasn’t been read; its publisher has retired the model. Match a supported replacement before routing.');
+  });
+
+  it('AC2 a route its plan covers but its source holds is put down to the source, not to a second subscription', () => {
+    const said = (more) => rationale(full('r', 'claude', { effort: 'medium', runnable: false, ...more }), PRO(), 'balance');
+    expect(said({ held: ['expiry_unknown'], catalogue_held: ['expiry_unknown'] })).toBe('Not recommended: one of its records doesn’t say how long it stands. Check its source before using it.');
+    expect(said({ held: ['pool_unread', 'subscription_off', 'catalogue_stale'], catalogue_held: ['catalogue_stale'], quota: 'unread' })).toBe('Not recommended: its plan’s allowance hasn’t been read; its source’s list is out of date. Check its source before using it.');
+    expect(said({ covered: false, plans: [], quota: null, held: ['expiry_unknown'] })).toBe('Not recommended: one of its records doesn’t say how long it stands. Check the plan in Usage & costs before using it.');
+  });
+
+  it('AC2 an effort with no route of its own says so, and never takes another effort’s verdict', async () => {
+    const { drawer } = await openAt('Pro 5 at Max, route details', { detail: () => detailBody({ routes: [full('medium', 'claude', { effort: 'medium' })] }) });
+    const [only] = await drawn(drawer);
+    expect(verdict(only)).toBe('Eligible');
+    expect(drawer.querySelector('[data-verdict]').textContent).toBe('No route at Max');
+    expect(drawer.textContent).toContain('1 route, none at Max. Opening one starts nothing.');
+  });
+
+  it('a saved catalogue that cannot be read keeps the routes shown, and with none held says why', async () => {
+    const up = serve(), broken = () => json({ v: 1, rev: null, asOf: null, stale: true, state: 'unreadable', items: [], next: null, total: 0 });
+    let answer = up;
+    const get = async (url) => (url.startsWith('/api/models/') ? answer(url) : up(url)), at = (rev) => <Models path="/models" go={() => {}} get={get} snapshot={snap(rev)} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    const dialog = screen.getByRole('dialog');
+    await drawn(dialog);
+    answer = broken;
+    rerender(at(2));
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toMatch(/^Refresh failed, because the saved catalogue doesn’t match its own record\. /));
+    expect(dialog.querySelectorAll('[data-route]')).toHaveLength(3);
+    cleanup();
+    client.clear();
+    render(at(2));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toBe('Desk can’t read its model catalogue. Try again');
   });
 
   it('AC3 it closes three ways, each giving the focus back to its row, which stays marked', async () => {

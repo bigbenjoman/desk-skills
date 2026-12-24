@@ -1,6 +1,6 @@
 // What the route drawer (models-route.jsx) says of one model's routes, as GET /api/models/<id> gives them: whether each
 // can be used and why, what it runs with, and what nobody has shown of it. The server judges; this only words it.
-import { effortName, harnessName, PLAN, providerName, readText, scoreText } from './models-catalogue.js';
+import { effortName, harnessName, planLabel, poundsOf, providerName, readText, scoreText } from './models-catalogue.js';
 import { sourceName } from './models-sources.js';
 import { windowWord } from './usage-figures.js';
 import { listed, plural } from './words.js';
@@ -31,11 +31,12 @@ const WHY = {
   model_retired: 'its publisher has retired the model',
   prohibited_model: 'Desk never runs Fable',
 };
-// One that can be run is held by its allowance alone: any other reason is of a second subscription it doesn't need.
-const whyOf = (r) => uniq(r.held.filter((code) => !r.runnable || code === 'pool_unread').map((code) => (code === 'pool_unread' && r.quota === 'stale' ? 'the last reading of its plan’s allowance has expired' : WHY[code] ?? code.replaceAll('_', ' '))));
-const REPLACE = ['model_retired', 'not_listed'], OF_SOURCE = ['rolled_back', 'catalogue_stale', 'catalogue_unreadable', 'rights_missing', 'rights_expired', 'rights_unreadable', 'rights_changed'];
-const nextOf = ({ held }) => (held.includes('prohibited_model') ? '' : held.some((c) => REPLACE.includes(c)) ? ' Match a supported replacement before routing.'
-  : held.some((c) => OF_SOURCE.includes(c)) ? ' Check its source before using it.' : ' Check the plan in Usage & costs before using it.');
+// One a plan covers is held by its allowance, its model or its source: any other reason is of a second subscription it doesn't need.
+const whyOf = (r) => uniq(r.held.filter((code) => !r.covered || ['pool_unread', 'model_retired', ...r.catalogue_held].includes(code))
+  .map((code) => (code === 'pool_unread' && r.quota === 'stale' ? 'the last reading of its plan’s allowance has expired' : WHY[code] ?? code.replaceAll('_', ' '))));
+const REPLACE = ['model_retired', 'not_listed'];
+const nextOf = ({ held, catalogue_held }) => (held.includes('prohibited_model') ? '' : held.some((c) => REPLACE.includes(c)) ? ' Match a supported replacement before routing.'
+  : catalogue_held.length ? ' Check its source before using it.' : ' Check the plan in Usage & costs before using it.');
 
 export const eligibility = (r) => (!r.runnable ? r.covered ? { word: 'Held', tone: 'warn' } : { word: 'Not eligible', tone: 'plain' }
   : r.held.length ? { word: 'Check quota', tone: 'warn' } : { word: 'Eligible', tone: 'good' });
@@ -56,21 +57,23 @@ export function rationale(r, m, order) {
   return `You can use it: ${cover}. ${effortName(best.effort)} does better ${ORDER[order]}${top === own ? '' : `, ${top} against ${own}`}.${check}`;
 }
 
+// Whether route `r` is a way to run its model at `effort`: any is where none was asked for.
+export const isAt = (r, effort) => effort == null || r.effort === effort;
 // Its routes, those at `effort` first, then those that can be used, else as the server gives them.
 export const inOrder = (routes, effort) => [...routes].sort((a, b) => (b.effort === effort) - (a.effort === effort) || b.runnable - a.runnable || b.covered - a.covered);
 
 // ---- what it runs with -----------------------------------------------------------------------------------
 const MISSING = { not_published: 'not published', not_observed: 'not observed', not_applicable: 'doesn’t apply', not_licensed: 'not licensed', unreadable: 'couldn’t be read', unresolved: 'not resolved' };
 const lacking = (o, field) => `Unknown, ${MISSING[o.missing?.[field]] ?? 'not recorded'}`;
-const plansOf = (r) => uniq(r.plans.map((p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`));
+const plansOf = (r) => uniq(r.plans.map(planLabel));
 const sourceOfListing = (l) => sourceName({ id: l.id, kind: l.currency ? 'tariffs' : 'models', ...l.source });
 const count = (n) => n.toLocaleString('en-GB');
 
 // A price in millionths of `currency`, in pounds where `fx` has its rate.
 function priceText(micro, currency, fx) {
-  const rate = currency === 'GBP' ? 1 : fx?.[currency]?.gbp, n = (micro / 1e6) * (rate ?? 1);
+  const gbp = poundsOf({ cost_micro: micro, currency }, fx), n = gbp ?? micro / 1e6;
   const text = n.toFixed(n > 0 && n < 0.1 ? 3 : 2);
-  return rate ? `£${text}` : `${text} ${currency}`;
+  return gbp == null ? `${text} ${currency}` : `£${text}`;
 }
 const PARTS = [['input', 'fresh input'], ['cache_read', 'cache read'], ['cache_write', 'cache write'], ['cache_write_5m', '5-minute cache write'], ['cache_write_1h', '1-hour cache write'], ['output', 'output with reasoning']];
 const partsText = (prices, currency, fx, missing = {}) => cap(PARTS.filter(([k]) => prices[k] != null || missing[k]).map(([k, name]) => `${name} ${prices[k] != null ? priceText(prices[k], currency, fx) : MISSING[missing[k]] ?? 'unknown'}`).join(', '));

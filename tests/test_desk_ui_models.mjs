@@ -374,8 +374,9 @@ const listed = (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&ord
 t('DS-1887 AC1 the example task is priced at the list\'s own prices in pounds, with none and all of its input cached', [Math.round(listed.gbp.at_0 * 1e12), Math.round(listed.gbp.at_100 * 1e12), listed.source], [858000, 858000, { site: 'bench.example', attribution: 'Bench' }]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
-t('DS-1886 AC2 its detail then gives the listing and its prices as held, with whose they are', (await read(`/api/models/${id(OPEN)}`)).items[0].routes[0].listings, [{ id: 'bench', as_of: AT, held: ['rolled_back'],
-  source: { site: 'bench.example', licence: 'CC-BY-4.0', attribution: 'Bench' }, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1, missing: {} }]);
+const heldRoute = (await read(`/api/models/${id(OPEN)}`)).items[0].routes[0];
+t('DS-1886 AC2 its detail then gives the listing and its prices as held, with whose they are, and which reasons are its source\'s', [heldRoute.listings, heldRoute.catalogue_held], [[{ id: 'bench', as_of: AT, held: ['rolled_back'],
+  source: { site: 'bench.example', licence: 'CC-BY-4.0', attribution: 'Bench' }, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1, missing: {} }], ['rolled_back']]);
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
@@ -431,7 +432,7 @@ const without = await sourced();
 t('DS-1890 AC1 the sources are still listed then, the figures of that revision as failed', [without.scores.status, without.scores.code, without.gateway.status], ['failed', 'unreadable', 'ok']);
 const uncompared = await Promise.all(['', '&basis=desk'].map((b) => read(`/api/compare?ids=${at(PRO, 'high')}${b}`)));
 t('DS-1887 a comparison of either kind says so too, with no figure, never that its models are gone', uncompared.map((r) => [r.status, r.state, r.items]), [[200, 'unreadable', []], [200, 'unreadable', []]]);
-t('and no detail', await refused(`/api/models/${id(PRO)}`), [404, 'not_found']);
+t('DS-1886 and one model\'s detail says so too, never that the model is gone', await read(`/api/models/${id(PRO)}`).then((r) => [r.status, r.state, r.items]), [200, 'unreadable', []]);
 
 server.close();
 console.log(fails ? `${fails} FAILED` : 'all desk-ui Models checks passed');

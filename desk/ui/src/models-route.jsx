@@ -7,9 +7,9 @@ import { Icon } from './icons.jsx';
 import { Hold, Unanswered } from './loading.jsx';
 import { costText, effortName, indexText, nameAt, readText, timeText } from './models-catalogue.js';
 import { Site, Sub, Tag } from './models-parts.jsx';
-import { behind, eligibility, factsOf, inOrder, limitsOn, missingOf, pricesOf, provenance, rationale } from './models-route.js';
+import { behind, eligibility, factsOf, inOrder, isAt, limitsOn, missingOf, pricesOf, provenance, rationale } from './models-route.js';
 import { keptNotice } from './models-sources.js';
-import { readAgain } from './resources.js';
+import { readAgain, readTrusted, readUrl } from './resources.js';
 import { useDialog } from './system.jsx';
 import { plural } from './words.js';
 
@@ -83,21 +83,23 @@ function Routes({ detail, m, effort, order, fx }) {
   if (!routes.length) return <p data-no-route="" className={SAID}>{m.prohibited ? 'Desk never runs Fable, so it has no route here.' : 'Desk has no route to this model, so it can’t be run.'}</p>;
   return (
     <>
-      <p className={SAID}>{plural(routes.length, 'route')}. Opening one starts nothing.</p>
+      <p className={SAID}>{plural(routes.length, 'route')}{routes.some((r) => isAt(r, effort)) ? '' : `, none at ${effortName(effort)}`}. Opening one starts nothing.</p>
       <ul aria-label="Provider routes" className="m-0 list-none p-0">{routes.map((r, i) => <Route key={r.id} r={r} m={m} order={order} pools={detail.pools} fx={fx} first={i === 0} />)}</ul>
     </>
   );
 }
 
+const readRoutes = readTrusted(readUrl, (url) => url);
 // `m` is its row in the catalogue, ranked by `order`; `effort` the one it was opened at. Whatever opened it has the
 // focus back once it closes (useDialog).
 export function RouteDrawer({ m, effort, order, fx, owner, again, get, go, onClose }) {
   const [box, backdrop] = useDialog('[data-close]', onClose);
   const url = `/api/models/${encodeURIComponent(m.id)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`;
-  const read = useRead(get, url, again, "desk can't read this model's routes.");
+  const read = useRead(get, url, again, "desk can't read this model's routes.", { read: readRoutes });
   const detail = read?.body?.items[0] ?? null, kept = keptNotice(read);
+  const error = read?.error ?? (read && !detail ? 'Desk can’t read its model catalogue.' : null);
   const e = m.efforts.find((x) => x.effort === effort) ?? null;
-  const top = detail && inOrder(detail.routes, effort)[0];
+  const top = detail && inOrder(detail.routes, effort).find((r) => isAt(r, effort));
   const to = (path) => (ev) => { ev.preventDefault(); onClose(); go(path); };
   return (
     <div {...backdrop} className="fixed inset-0 z-50 flex justify-end bg-overlay" style={{ WebkitAppRegion: 'no-drag' }}>
@@ -108,12 +110,12 @@ export function RouteDrawer({ m, effort, order, fx, owner, again, get, go, onClo
           <button type="button" data-close="" aria-label="Close" onClick={onClose} className="ml-auto inline-flex size-8 items-center justify-center rounded-md border border-border hover:bg-muted"><Icon name="x" size={14} /></button>
         </div>
         <h2 id="models-route-title" className="mt-1 mb-1 text-[17px] font-semibold tracking-tight">{effort == null ? m.release : nameAt(m, { effort })}</h2>
-        <p className="m-0 flex items-center gap-3 text-[13px] text-muted-fg">{m.publisher}{top ? <Tag {...eligibility(top)} /> : detail && <Tag word="No route" tone="plain" />}</p>
+        <p className="m-0 flex items-center gap-3 text-[13px] text-muted-fg">{m.publisher}{top ? <Tag {...eligibility(top)} /> : detail && <Tag word={detail.routes.length ? `No route at ${effortName(effort)}` : 'No route'} tone="plain" />}</p>
         {kept && <p role="status" className="mt-3 mb-0 rounded-lg bg-needs-bg px-4 py-3 text-[13px] text-needs">{kept.text} <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={() => readAgain(url)}>Try again</button></p>}
-        <Benchmark e={e} effort={effort} detail={detail} failed={!!read?.error} fx={fx} />
+        <Benchmark e={e} effort={effort} detail={detail} failed={!!error} fx={fx} />
         <h3 className={H3}>Provider routes</h3>
         {!read && <div aria-busy="true"><p role="status" className={SAID}>Loading its routes…</p><div aria-hidden="true" className="flex flex-col gap-5 rounded-lg border border-border px-4 py-5">{[84, 70, 90, 62].map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div></div>}
-        {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
+        {error && <Unanswered error={error}retry={() => readAgain(url)} />}
         {detail && <Routes detail={detail} m={m} effort={effort} order={order} fx={fx} />}
         <p className="mt-3 mb-0 flex gap-5 border-t border-border pt-4">
           <a href="/usage/subscriptions" className={LINK} onClick={to('/usage/subscriptions')}>View subscriptions</a>
