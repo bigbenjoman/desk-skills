@@ -5,21 +5,22 @@ nothing in desk switches model because of it.
 
 ## The answer
 
-- **No open model passes on an activity that would save a subscription.** MiMo-V2.6-Flash passes on
-  triage. GLM-5.3-Flash passes on refutation, which cannot move until desk has a check that catches a
-  finding wrongly rejected.
-- **A Mac Studio M5 Ultra would not pay for itself on these activities.** Triage is about 2% of a
-  week's use, so no subscription could be dropped.
-- **Sonnet passes on four of the five activities**, all but the CI-failure summary. That spends less of
-  the same Claude allowance. It drops no subscription.
-- **Codex models look strong on CI-failure summaries and admission checks, but this is not yet settled.**
-  Only ChatGPT has scored them, and it is their own vendor.
+- **Kimi K3.1 Pro passes on refutation, admission checks and PR text.** It runs on the OpenCode Go Plus plan
+  desk already has. It is too large for a 256 GB Mac.
+- **Of the two open models that fit in 256 GB, MiMo-V2.6-Flash passes on triage and GLM-5.3-Flash on
+  refutation.** Refutation cannot move to any model until desk has a check that catches a finding wrongly
+  rejected.
+- **A Mac Studio M5 Ultra would not pay for itself on these activities.** Triage is about 2% of a week's use,
+  so no subscription could be dropped.
+- **Sonnet passes on refutation, triage and PR text.** That spends less of the same Claude allowance. It drops
+  no subscription.
+- **Codex models look strong on CI-failure summaries and admission checks, but this is unconfirmed.** Only
+  ChatGPT has scored them, and it is their own vendor.
 
 ## Still open
 
 | Criterion | What is missing |
 |---|---|
-| AC2 | Kimi K3.1 Pro has not run. Earlier benches had used 342% of its weekly allowance when the trial began |
 | AC3 | The Codex arms have no score from another vendor. `plan.md` had Claude score them. The person decided on 24 December to use no Claude judge and leave these results unconfirmed |
 
 ## Results
@@ -27,19 +28,26 @@ nothing in desk switches model because of it.
 A model is a candidate where, against Opus, its usable answers and its matches with the record are each
 no more than one lower, and its mean blind score is no more than 0.25 lower. These limits were set
 before any run. ChatGPT did all the scoring, without seeing which model wrote an answer. 116 inputs went
-to each of 13 models: 1,508 runs, of which 3 failed, all MiMo's.
+to each of 14 models: 1,624 runs, of which 3 failed, all MiMo's.
 
 Usable answers / matches with the record / blind score out of 5. **Bold** meets the rule.
 
-| Activity (inputs) | Opus | Sonnet | Haiku | GLM-5.3-Flash | MiMo-V2.6-Flash |
-|---|---|---|---|---|---|
-| Refutation (24) | 24 / 17 / 3.83 | **24 / 17 / 4.04** | **24 / 16 / 3.58** | **24 / 16 / 3.67** | 24 / 15 / 4.04 |
-| Triage lane (23) | 23 / 22 / 4.00 | **23 / 21 / 4.09** | 23 / 18 / 3.17 | 23 / 20 / 3.09 | **23 / 21 / 4.00** |
-| Admission (21) | 21 / 16 / 4.24 | **21 / 16 / 4.05** | 21 / 15 / 3.57 | 20 / 12 / 3.14 | 17 / 13 / 3.95 |
-| CI failure (24) | 23 / 19 / 4.17 | 23 / 14 / 4.25 | 23 / 10 / 3.08 | 23 / 9 / 2.71 | 22 / 9 / 2.65 |
-| PR text (24) | 24 / none / 4.67 | **24 / none / 4.71** | 24 / none / 3.75 | 24 / none / 3.46 | 24 / none / 3.17 |
+| Activity (inputs) | Opus | Sonnet | Haiku | Kimi K3.1 Pro | GLM-5.3-Flash | MiMo-V2.6-Flash |
+|---|---|---|---|---|---|---|
+| Refutation (24) | 24 / 17 / 3.75 | **24 / 17 / 3.92** | **24 / 16 / 3.50** | **24 / 16 / 4.21** | **24 / 16 / 3.63** | 24 / 15 / 4.04 |
+| Triage lane (23) | 23 / 22 / 4.26 | **23 / 21 / 4.22** | 23 / 18 / 3.30 | 23 / 19 / 3.91 | 23 / 20 / 3.09 | **23 / 21 / 4.09** |
+| Admission (21) | 21 / 16 / 4.29 | 21 / 16 / 3.86 | 21 / 15 / 3.57 | **21 / 16 / 4.14** | 20 / 12 / 3.29 | 17 / 13 / 3.89 |
+| CI failure (24) | 23 / 19 / 4.21 | 23 / 14 / 4.29 | 23 / 10 / 3.17 | 24 / 16 / 4.38 | 23 / 9 / 2.50 | 22 / 9 / 2.57 |
+| PR text (24) | 24 / none / 4.67 | **24 / none / 4.67** | 24 / none / 3.71 | **24 / none / 4.54** | 24 / none / 3.17 | 24 / none / 3.04 |
 
 Haiku meets the refutation rule exactly at its limit, and rightly confirmed 10 findings to Opus's 13.
+
+### The answers were scored twice
+
+Kimi ran a day after the other 13 models. So that every score came from the same sheets, ChatGPT then scored
+all 14 models again on new ones. The table holds that second scoring. No model's mean moved by more than 0.3.
+**One result changed: Sonnet met the admission rule the first time (4.05 to Opus's 4.24) and not the second
+(3.86 to 4.29).** So it is not put forward there, and any result close to the 0.25 limit is weak evidence.
 
 ### Codex models
 
@@ -48,23 +56,24 @@ it: usable answers, and matches where there is a record.
 
 | Activity | Codex models that meet the unscored part | ChatGPT's own score, for information only |
 |---|---|---|
-| Refutation | 5.6 Terra (16), 6.1 Sol (18), 6.3 Astra (18) | 3.13, 4.33, 4.13 |
-| Triage | 5.6 Luna (21), 5.6 Sol (21), 5.6 Terra (22), 6.2 Sol (21) | 3.39, 4.26, 3.83, 4.13 |
-| Admission | all but 5.6 Luna: 5.6 Sol and 6.3 Astra match most (19) | 4.19 and 4.52 |
-| CI failure | 5.6 Sol (20), 6.2 Astra (19), 6.2 Sol (18), 6.3 Astra (18) | 4.13, 4.75, 4.63, 4.75 |
-| PR text | all eight, as nothing is recorded to match | 2.96 to 4.75 |
+| Refutation | 5.6 Terra (16), 6.1 Sol (18), 6.3 Astra (18) | 3.04, 4.17, 4.04 |
+| Triage | 5.6 Luna (21), 5.6 Sol (21), 5.6 Terra (22), 6.2 Sol (21) | 3.43, 4.22, 3.70, 4.30 |
+| Admission | all but 5.6 Luna: 5.6 Sol and 6.3 Astra match most (19) | 4.14 and 4.52 |
+| CI failure | 5.6 Sol (20), 6.2 Astra (19), 6.2 Sol (18), 6.3 Astra (18) | 4.17, 4.79, 4.67, 4.71 |
+| PR text | all eight, as nothing is recorded to match | 3.13 to 4.75 |
 
 ## For each activity
 
 | Activity | Verdict | Gap to Opus |
 |---|---|---|
-| Refutation | Keep as is. Sonnet, Haiku and GLM-5.3-Flash meet the rule, but live desk re-reads no rejected finding | GLM: 1 match and 0.17 lower |
-| Triage lane | Candidate: Sonnet, or MiMo-V2.6-Flash among the open models | Sonnet: 1 match lower, 0.09 higher. MiMo: 1 match lower, same score |
-| Admission | Candidate: Sonnet | Same matches, 0.19 lower |
-| CI failure | Keep as is until the Codex models have a score from another vendor | Sonnet: 5 matches lower |
-| PR text | Candidate: Sonnet | 0.04 higher |
+| Refutation | Keep as is. Sonnet, Haiku, Kimi and GLM-5.3-Flash meet the rule, but live desk re-reads no rejected finding | Kimi: 1 match lower, 0.46 higher. GLM: 1 match and 0.13 lower |
+| Triage lane | Candidate: Sonnet, or MiMo-V2.6-Flash among the open models | Sonnet: 1 match and 0.04 lower. MiMo: 1 match and 0.17 lower |
+| Admission | Candidate: Kimi K3.1 Pro | Same matches, 0.14 lower |
+| CI failure | Keep as is until the Codex models have a score from another vendor | Kimi: 3 matches lower. Sonnet: 5 lower |
+| PR text | Candidate: Sonnet, or Kimi K3.1 Pro | Sonnet: the same. Kimi: 0.13 lower |
 
-MiMo took a median of 101 seconds on a triage, against Opus's 15.
+MiMo took a median of 101 seconds on a triage, against Opus's 15. Kimi took 57 on an admission check, against
+18, and 16 on PR text, against 9.
 
 ## Estimate: an M5 Ultra with 256 GB
 
@@ -108,6 +117,9 @@ records as triage were 1.7% of the use on the M5 Pro. The follow-up checks and p
 are out of the trial, were 1.1%. Ticket workers were the other 97%. PR text and CI summaries are written inside worker
 sessions and are not counted apart. The M4 Pro's use was not read.
 
+**What Kimi would cost.** Its 116 answers used 12% of the Go Plus plan's month (OpenCode's own meter, 3% to
+15%). So it could take some of this work, not all of it, on the one plan.
+
 **Which subscription could go: none.** The M5 Pro has four Claude Ultra plans, so dropping one means moving
 about a quarter of its Claude use. Refutation mostly runs on Codex, which also does whole reviews, so that
 plan stays too.
@@ -128,7 +140,8 @@ The case for the machine would have to come from building tickets, which this tr
 - The hosted open models may run at higher precision than a build that fits in 256 GB.
 - Each run used too little to move a subscription's meter, so the quota column of the raw results reads 0.
 - For the trial, the person allowed GLM-5.3-Flash and MiMo-V2.6-Flash in this repo's config §3
-  `opencode-go` on 23 December. No other config row, lever or default was changed for it.
+  `opencode-go` on 23 December. On 24 December they let Kimi run past the bench's own limit, once, through a
+  separate plan table, as OpenCode's meter showed 3% used. No other config row, lever or default was changed for it.
 
 ## Sources
 
