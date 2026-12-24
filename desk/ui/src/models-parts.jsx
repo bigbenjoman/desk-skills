@@ -1,4 +1,4 @@
-// What the Models screen's pages share (models.jsx, models-compare.jsx): their controls, table, credits and notices.
+// What the Models screen's pages share (models.jsx, models-compare.jsx, performance.jsx): their controls, table, credits and notices.
 import { linkOf } from './models-catalogue.js';
 
 export const CONTROL = 'h-[33px] rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground';
