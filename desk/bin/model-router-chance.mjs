@@ -23,18 +23,23 @@
 //   "chance": {"min_tickets": 20, "window_days": 90}
 //
 //   node model-router-chance.mjs [--scores <scores.json>] [--json]
-//       every route, kind and difficulty with a finished ticket in the window; scores.json is
+//       every route, kind and difficulty with a finished ticket in the window. The public score is this
+//       computer's Models snapshot's (storedScores), or for a model scores.json names, that file's:
 //       {"<model>": {"value": <n>, "source": "<name>", "date": "<ISO date>"}}
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
 import { ghRepo, queueFile, stateDir } from './desk-env.mjs';
+import { legacyIdentity } from './launched-model.mjs';
 import { readLog } from './merge-log.mjs';
 import { only, plain, settingsPath } from './model-router-classify.mjs';
 import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys } from './model-router-evidence.mjs';
 import { ticketOutcomes } from './model-router-report.mjs';
 import { parseRoute, routeId } from './model-router.mjs';
+import { readBenchmarks } from './models-benchmarks.mjs';
+import { sessionOwner } from './models-owner.mjs';
+import { readModels } from './models-store.mjs';
 import { spawnRecords } from './phase0-report.mjs';
 import { ledgerTarget } from './queue-ledger.mjs';
 import { attemptOutcomes, readUsageLog, runnerOf } from './usage-ledger.mjs';
@@ -137,8 +142,24 @@ export function finishedTickets(state, { q, repo, ghRepo: gh, entries, merges })
 const inWindow = (results, { window_days: days }, now) => results.filter((r) => ms(r.finished) > now - days * DAY_MS && ms(r.finished) <= now);
 
 // A public coding score as it is set beside a chance, or null: one with no value, source or date is not recorded.
+// `effort` is the one it was measured at, where that is known.
 export const publicScore = (s) => (plain(s) && Number.isFinite(s.value) && typeof s.source === 'string' && s.source.trim() && Number.isFinite(ms(s.date))
-  ? { value: s.value, source: s.source, date: s.date } : null);
+  ? { value: s.value, source: s.source, date: s.date, ...(s.effort ? { effort: s.effort } : {}) } : null);
+
+// The coding index `owner`'s Models snapshot has in force for a route's model (models-benchmarks.mjs effortsOf):
+// at the route's effort, else the newest at another.  -> (parseRoute's parts) => publicScore's, or null
+export function storedScores(owner, { usage, now = Date.now() } = {}) {
+  if (!owner) return () => null;
+  const names = readModels(owner, { usage, now });
+  const { models, results } = readBenchmarks(owner, { usage, now });
+  const resultOf = new Map(Object.values(results).flat().map((r) => [r.id, r]));
+  return ({ model, effort }) => {
+    const { model_id } = legacyIdentity({ model, at: new Date(now).toISOString() }, names);
+    const scored = (models.find((m) => m.id === model_id)?.efforts ?? []).filter((e) => e.coding_index?.value != null)
+      .map((e) => ({ value: e.coding_index.value, source: resultOf.get(e.result).source.attribution, date: resultOf.get(e.result).as_of, effort: e.effort }));
+    return publicScore(scored.find((s) => s.effort === effort) ?? scored.sort((a, b) => ms(b.date) - ms(a.date))[0]);
+  };
+}
 
 // The chance of passing for one route, kind of work and difficulty, over finishedTickets' `results`.
 //   opts: settings (chanceSettings'), now, score (the model's public score, which changes nothing else)
@@ -156,14 +177,15 @@ export function chanceOf(results, { route, kind, difficulty }, { settings = DEFA
   };
 }
 
-// Every chance `results` holds a ticket for, with what the whole window left out.
+// Every chance `results` holds a ticket for, with what the whole window left out. A model `scores` names has
+// that score, and any other has `stored`'s (storedScores).
 //   -> { settings, tickets, stopped, left_out: { <LEFT_OUT key>: n }, chances: [chanceOf's] }
-export function chanceReport(results, { settings = DEFAULTS, now = Date.now(), scores = {} } = {}) {
+export function chanceReport(results, { settings = DEFAULTS, now = Date.now(), scores = {}, stored = () => null } = {}) {
   const its = inWindow(results, settings, now);
   const left_out = {};
   for (const r of its) if (r.left) add(left_out, r.left);
   const groups = new Map(its.filter((r) => !r.left).map(({ route, kind, difficulty }) => [`${route} ${kind} ${difficulty}`, { route, kind, difficulty }]));
-  const scoreOf = (route) => { const m = parseRoute(route)?.model; return m && Object.hasOwn(scores, m) ? scores[m] : null; };
+  const scoreOf = (route) => { const r = parseRoute(route); return !r ? null : Object.hasOwn(scores, r.model) ? scores[r.model] : stored(r); };
   return {
     settings, tickets: its.length, stopped: total(its.map((r) => r.stopped)), left_out,
     chances: [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([, g]) => chanceOf(results, g, { settings, now, score: scoreOf(g.route) })),
@@ -179,7 +201,7 @@ export function renderChance(c) {
   const s = c.public_score;
   return [`${c.route}, ${c.kind}, size ${c.difficulty}: ${what}${c.from ? `, finished ${day(c.from)} to ${day(c.to)}` : ''}`,
     `  attempts left out as stopped: ${counts(c.stopped)}`,
-    `  public coding score, not used in the chance: ${s ? `${s.value} (${s.source}, ${s.date})` : 'not recorded'}`];
+    `  public coding score, not used in the chance: ${s ? `${s.value} (${s.source}, ${s.date}${s.effort ? `, at ${s.effort} effort` : ''})` : 'not recorded'}`];
 }
 export const renderReport = (r) => [
   `Chance of passing first time, from this repo's tickets finished in the last ${r.settings.window_days} days: ${r.tickets}`,
@@ -207,7 +229,7 @@ if (isMain()) {
     if (!plain(scores)) die(`${file} is not an object of scores by model`);
     const queue = queueFile();
     const results = finishedTickets(stateDir(), { q: readQueue(queue), repo: basename(ledgerTarget(queue).repoDir), ghRepo: ghRepo(), entries: readUsageLog(), merges: readLog() });
-    const r = chanceReport(results, { settings, scores });
+    const r = chanceReport(results, { settings, scores, stored: storedScores(sessionOwner().owner) });
     console.log(json ? JSON.stringify(r, null, 2) : renderReport(r).join('\n'));
   } catch (e) { die(e.message); }
 }

@@ -296,8 +296,8 @@ chance of passing first time, by issue type and size: the share of this repo's f
 attempt merged with no other attempt and no fix try that could change code. Attempts cut short by a usage limit, an outage or the machine are left out
 and counted apart, and a ticket whose model no init event confirmed is left out. Under 20 finished tickets
 in the last 90 days the chance is unknown; `model-router.json`'s optional `chance` block
-(`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score is shown beside it and never
-used in it. No start reads any of this.
+(`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score, from this computer's Models
+snapshot or the `--scores` file, is shown beside it and never used in it. No start reads any of this.
 `desk/bin/model-router-trial.mjs` makes that plan and its results in one pilot folder, on this computer
 and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --out <dir>` freezes the
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>

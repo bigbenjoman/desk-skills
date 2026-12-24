@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULTS, chanceOf, chanceReport, chanceSettings, finishedTickets, renderReport } from '../desk/bin/model-router-chance.mjs';
+import { DEFAULTS, chanceOf, chanceReport, chanceSettings, finishedTickets, renderReport, storedScores } from '../desk/bin/model-router-chance.mjs';
+import { importBenchmarks } from '../desk/bin/models-benchmarks.mjs';
 import { authorise } from '../desk/bin/model-router-classify.mjs';
 import { launchAttempt, stopCause } from '../desk/bin/model-router-evidence.mjs';
 import { loadPolicy } from '../desk/bin/model-router.mjs';
@@ -103,6 +104,26 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
     [/story, size M: 80%, 16 of 20 tickets/.test(text), /not used in the chance: 71\.5 \(Example Bench, 2026-12-01\)/.test(text), /not used in the chance: not recorded/.test(text)], [true, true, true]);
 }
 
+// ---- AC5: the score the Models snapshot holds ------------------------------------------------------
+{
+  const usage = scratch('mrc-models-');
+  const figure = (value) => [{ metric: 'coding_index', value, unit: 'points' }];
+  const scored = (release, effort, value, basis = 'independent') => ({ publisher: 'anthropic', release, basis, version: '4.1', harness: 'bench-agent', harness_version: '2.0', effort, figures: figure(value) });
+  const take = (results, as_of, until = null) => importBenchmarks('owner-1', JSON.stringify({ v: 1, source: { url: 'https://bench.example.test/coding', licence: 'Example terms 1', attribution: 'Example Bench', rights_until: until },
+    as_of: iso(as_of), models: [OPUS, SONNET].map((release) => ({ publisher: 'anthropic', release, lifecycle: 'active', weights: 'closed', licence: null })), results }), { usage, now: NOW - HOUR }).status;
+  t('the scores are imported', [take([scored(OPUS, 'high', 60), scored(OPUS, 'medium', 50), scored(SONNET, 'high', 40, 'estimate')], daysAgo(9)), take([scored(OPUS, 'low', 45)], daysAgo(3)), take([scored(SONNET, 'low', 30)], daysAgo(2), iso(NOW - HOUR / 2))], ['published', 'published', 'published']);
+  const stored = storedScores('owner-1', { usage, now: NOW });
+  t('AC5 a route has its model\'s score at its own effort, with its source and date', stored({ model: OPUS, effort: 'high' }), { value: 60, source: 'Example Bench', date: iso(daysAgo(9)), effort: 'high' });
+  t('AC5 one with no score at its effort has the newest at another, which it names', stored({ model: OPUS, effort: 'default' }), { value: 45, source: 'Example Bench', date: iso(daysAgo(3)), effort: 'low' });
+  t('AC5 an estimate, a score whose rights ended, a model not held and no owner are not recorded', [stored({ model: SONNET, effort: 'high' }), stored({ model: 'claude-other', effort: 'high' }), storedScores(null)({ model: OPUS, effort: 'high' })], [null, null, null]);
+  const b = batch();
+  ticket(b, 'MS-1', [{}]);
+  const own = { value: 71.5, source: 'By hand', date: '2026-12-01' };
+  const [plainly, held, named] = [{}, { stored }, { stored, scores: { [OPUS]: own } }].map((o) => chanceReport(read(b), { settings: small, now: NOW, ...o }));
+  t('AC5 the report sets it beside the chance, which it does not change, and a score given by hand comes first', [held.chances[0].public_score.value, named.chances[0].public_score, { ...held.chances[0], public_score: null }], [60, own, plainly.chances[0]]);
+  t('AC5 and prints the effort it was measured at', renderReport(held).at(-1), `  public coding score, not used in the chance: 60 (Example Bench, ${iso(daysAgo(9))}, at high effort)`);
+}
+
 // ---- AC3: attempts stopped by something else --------------------------------------------------------
 {
   const b = batch();
@@ -118,9 +139,10 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
   t('AC3 a ticket with no first attempt that ran to its own end is no evidence, a fix try after it included', [r.chances[0].tickets, r.left_out, r.stopped.usage_limit], [3, { no_first_attempt: 2 }, 5]);
   t('AC3 what each stop row says cut the session short', [
     LIMIT, { class: 'killed', reaped: true, host_action: 'resume-maintenance' }, { class: 'killed', reaped: false, host_action: 'resume-pending' },
-    { class: 'failed', host_action: 'start-stage-7' }, { class: 'killed', reaped: true, host_action: 'park' }, { class: 'failed', host_action: 'mark-failed' },
+    { class: 'failed', host_action: 'start-stage-7', cause: 'outage' }, { class: 'failed', host_action: 'start-stage-7' }, { class: 'failed', host_action: 'requeue' },
+    { class: 'handoff', host_action: 'resume-maintenance', cause: 'died' }, { class: 'killed', reaped: true, host_action: 'park' }, { class: 'failed', host_action: 'mark-failed' },
     { class: 'parked', host_action: 'requeue' }, { class: 'failed', host_action: 'resume-budget' }, { class: 'done', host_action: 'record-done' },
-  ].map(stopCause), ['usage_limit', 'machine', 'died', 'outage', null, null, null, null, null]);
+  ].map(stopCause), ['usage_limit', 'machine', 'died', 'outage', null, null, 'machine', null, null, null, null, null]);
   // Rows as their stoppers write them, whose class and action alone do not say what cut the session short.
   const at = iso(daysAgo(10) + HOUR / 2);
   const moved = (over) => stopRowOf({ actions: [{ type: 'kill', cause: 'usage_limit' }], after: { state: 'triaged' }, at, ...over });
@@ -132,6 +154,14 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
   const cuts = ask(m, {}, { settings: small });
   t('AC3 so are one moved off its login at a limit, with a handoff or without, and one the computer could not run commands for',
     [cuts.tickets, cuts.accepted, cuts.stopped], [3, 3, { usage_limit: 2, machine: 1 }]);
+  // One that wrote its handoff briefing and then died, waiting to resume or refused one, and one whose start was refused.
+  const g = batch();
+  const row = (o) => stopRowOf({ at, ...o });
+  ticket(g, 'ST-10', [{ stop: row({ handoffWritten: true, actions: [{ type: 'set' }], after: { state: 'triaged', resume: 'pending' } }) }, { kind: 'restarted' }]);
+  ticket(g, 'ST-11', [{ stop: row({ handoffWritten: true, actions: [{ type: 'park', killed: true }], after: { state: 'parked', park: {} } }) }, { kind: 'restarted' }]);
+  ticket(g, 'ST-12', [{ stop: row({ actions: [{ type: 'set', cause: 'outage' }], after: { state: 'triaged' } }) }, {}]);
+  const died = ask(g, {}, { settings: small });
+  t('AC3 so are one that died after writing its handoff and one whose start was refused', [died.tickets, died.accepted, died.stopped], [3, 3, { died: 2, outage: 1 }]);
   // A session resumed after its limit, whose last row is its own end, was not cut short.
   const c = batch();
   ticket(c, 'ST-6', [{ stop: LIMIT }]);
@@ -168,6 +198,14 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
   ticket(f, 'TR-14', [{ stop: unsaid({ actions: [{ type: 'fail' }], after: { state: 'failed' } }) }, { kind: 'restarted' }]);
   ticket(f, 'TR-15', [{ stop: unsaid({ actions: [{ type: 'kill' }], after: { state: 'parked', park: {} } }) }, { kind: 'restarted' }]);
   t('AC4 nor is one whose first session wrote a handoff but failed or hung before saying so', [ask(f, {}, { settings: small }).tickets, ask(f, {}, { settings: small }).accepted], [2, 0]);
+
+  // One that ended short of its PR stage with no marker, and was sent back, fell short itself.
+  const n = batch();
+  const back = (after) => ({ stop: stopRowOf({ actions: [{ type: 'park' }, { type: 'send-back' }], after: { state: 'triaged', ...after }, at: iso(daysAgo(10) + HOUR / 2) }) });
+  ticket(n, 'TR-16', [back({}), { kind: 'restarted' }]);
+  ticket(n, 'TR-17', [back({ handoff: 'pending', handoff_stage: '4' }), later()]);
+  const sent = ask(n, {}, { settings: small });
+  t('AC4 nor is one sent back for stopping short with no marker, which is no outage', [sent.tickets, sent.accepted, sent.stopped], [2, 0, {}]);
 
   // A try told to change no code sends nothing back; one that follows it still does.
   const d = batch();

@@ -190,17 +190,16 @@ export function launchEvidence(state, key, records = spawnRecords(state)) {
 // What cut a session short that was not its own work, from its stop row (stop-row.mjs stopRowOf), or null:
 //   usage_limit  it exited at a usage limit, or was moved off its login at one
 //   machine      stopped for a maintenance window or a planned reboot, or the computer could not run commands
-//   outage       its start was refused after it was recorded running, so it went back to wait
+//   outage       its start was refused or never came up after it was recorded running, so it went back to wait
 //   died         its process ended with no marker and nothing of desk's ended it
-// The cause its stopper named comes first. Any other session desk ended itself (`reaped`: hung, or
-// stopped by a person) has none.
+// An outage is only ever the row's named `cause`: a session that stopped short of its PR stage is sent back
+// with the same class and action. Any other session desk ended itself (`reaped`: hung, or stopped by a
+// person) has none.
 export function stopCause(row) {
-  if (row?.cause) return row.cause;
   const act = row?.host_action;
   if (act === 'resume-usage') return 'usage_limit';
   if (act === 'resume-maintenance' || act === 'resume-reboot') return 'machine';
-  if (row?.class === 'killed') return row.reaped ? null : 'died';
-  return row?.class === 'failed' && /^(requeue$|start-stage-)/.test(act ?? '') ? 'outage' : null;
+  return row?.cause ?? (row?.class === 'killed' && !row.reaped ? 'died' : null);
 }
 
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
