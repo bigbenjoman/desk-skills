@@ -18,6 +18,7 @@ import {
   describeCrash,
   readJsonOrRefuse,
   readQueueSeen,
+  triageUnfinished,
 } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import * as E from './desk-env.mjs';
@@ -34,10 +35,12 @@ import { parsedFile } from './parse-cache.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import {
   bootTime,
+  pausedOnLimit,
   readyToStart,
   rebootReady,
   runningHere,
   startsInCloud,
+  unverifiedStart,
 } from './pass/shared.mjs';
 import { attachArchive } from './queue-store.mjs';
 import {
@@ -283,6 +286,10 @@ export const runningIn = (q, unstarted = null, { claim = true } = {}) => {
   const n = Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
   return claim && claimLive(q.slot_claim) ? Math.max(n, Math.floor(Number(q.slot_claim.floor) || 0)) : n;
 };
+// Those of runningIn's workers that keep their slot but do no work now: paused at a usage limit, or a
+// base conflict fix stopped for the maintenance window. They put no load on the computer.
+export const pausedIn = (q) => Object.values(q.tickets ?? {}).filter(pausedOnLimit).length + (baseFixPaused(q.base_fix) ? 1 : 0);
+export const baseFixPaused = (bf) => !!bf?.running && (bf.resume === 'maintenance' || !!bf.usage_paused);
 
 // A pass's claim on the slots it counted, kept on its batch's queue as `slot_claim`: { pid, at, floor },
 // `floor` being the batch's running count once every slot it claimed has started. It holds while the
@@ -362,14 +369,15 @@ export function machineSpawnedLine(line, { all, spawned }) {
 // pass held on a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket
 // to finish, and not one stopped for a planned reboot that its own pass still holds
 // (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
-// drain limit it starts nothing.
+// drain limit it starts nothing. Nor one whose last triage did not finish (pass/shared.mjs
+// unverifiedStart), which otherBatches leaves out.
 //   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them
 const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, { ...reboot, drainRow: DRAIN_ROW }).wait;
 const isReady = (t, held, reboot) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision' && !rebootWaiting(t, reboot);
 // The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
-export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
+export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'load', 'repo-cap']);
 const startsNothing = (q) => { const h = q.pass?.hold; return !!h && typeof h === 'object' && !CAP_HOLDS.has(h.cause); };
 // A base conflict or failing-check fix the pass will start (base-fix.mjs startDue) is ready work for the
 // batch like a ticket, and the one its other tickets wait behind. Without it a batch whose every ticket
@@ -459,7 +467,8 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
     // Its repo's own drain limit, read only when one of its tickets stopped for a reboot.
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
-    const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
+    const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null)
+      && !unverifiedStart(t, (k) => triageUnfinished(dir, k));
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     // An idle batch runs no pass until something changes, so nothing it holds ready starts: it keeps no slot.
     const idle = idlePass(q);

@@ -17,17 +17,19 @@
 // (DESK_MAINT_DIR overrides): maintenance.json and maintenance.log. A window runs at most once a week,
 // and one not opened within START_WITHIN_H hours of its time is missed for that week, so a computer
 // that was off on Monday does not drain in the middle of Thursday.
-//   node maintenance.mjs step     one step now, outside a pass (the supervisor's idle tick); prints JSON
+//   node maintenance.mjs step            one step now, outside a pass (the supervisor's idle tick); prints JSON
+//   node maintenance.mjs release-check   the release watch's check (release-watch.mjs), which a step starts in
+//                                        the background when it is due; its output is release-check.log
 //
 // Tests stand in for the clock and the commands: DESK_MAINT_NOW (ISO), DESK_BOOT_TIME (ISO or epoch
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { parsedFile } from './parse-cache.mjs';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
@@ -465,8 +467,10 @@ export function macosWait({ dir = maintDir(), at = Date.now(), installed = readI
 }
 // The wait in words: how long, the reason and the shard.
 const macosWaitWhy = (w) => (w.fault ? `the macOS lane failed: ${macosFaultText(w.fault)}` : 'the macOS lane has passed no commit since');
+// Without its age, which moves each minute: what a put-off of it is keyed on.
+export const macosWaitHeld = (w) => `installed at ${short(w.base)} and waiting on macOS: ${macosWaitWhy(w)}`;
 export function macosWaitText(w, at = Date.now()) {
-  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, installed at ${short(w.base)} and waiting on macOS: ${macosWaitWhy(w)}`;
+  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, ${macosWaitHeld(w)}`;
 }
 
 // A desk installed before a change to the shard jobs' names (as `macOS picked shard`) cannot
@@ -650,23 +654,25 @@ const atStage7 = (t) => /^7(\/|$)/.test(String(t.stage ?? '')) || (t.stage == nu
 const awaitingStage7 = (t) => t?.handoff === 'pending' && String(t.handoff_stage) === '7' && !runsInCloud(t);
 const stage7Rows = (q) => [...runningWorkers(q), ...Object.values(q?.tickets ?? {}).filter((t) => !runningHere(t) && awaitingStage7(t))];
 
-// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not.
-function prMerged(slug, n) {
+// Whether PR `n` in the repo with slug `slug` has merged; one that cannot be read has not. A pass's `view`
+// (pass.mjs keptPr) answers it where given: an open one only waits, and a merged one stays merged.
+function prMerged(slug, n, view) {
   let repo = null;
   try { repo = E.repoConfigValue(slug, 'gh-repo'); } catch { /* no config: the slug names it */ }
   repo ??= slug.includes('__') ? slug.replace('__', '/') : null;
-  return !!repo && ghMerged(repo, n)?.merged === true;
+  if (!repo || !view) return !!repo && ghMerged(repo, n)?.merged === true;
+  try { return view(n, 'state', repo).state === 'MERGED'; } catch { return false; }
 }
 // Why a Stage 7 row can no longer push, so the release does not wait on it, or null: its PR has merged,
 // or it runs here and holds no worker by the rule desk-q and the audit share (workerLive: the registry
 // does not list its session and its log in `state` is not still being written), or the registry lists
 // its session with a pid that has exited. The registry is read once, and only for a running row; one
 // that cannot be read keeps every running row.
-export function stage7Gone() {
+export function stage7Gone(view = null) {
   let reg; let sids;
   return (t, slug, state) => {
     const pr = t.result?.pr ?? t.draft_pr ?? t.pr;
-    if (pr != null && prMerged(slug, pr)) return `PR #${pr} merged`;
+    if (pr != null && prMerged(slug, pr, view)) return `PR #${pr} merged`;
     if (!runningHere(t) && !t.base_fix) return null;
     reg ??= readRegistry();
     if (!Array.isArray(reg?.live)) return null;
@@ -718,8 +724,9 @@ export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
   return { head, failed: n?.sha && head === n.sha ? { ...n } : null };
 }
 
-// One step of the auto-release. -> {lines}
-export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource() } = {}) {
+// One step of the auto-release. `view(n, fields, repo)` is a pass's read of a PR it asks about every time
+// (pass.mjs keptPr); null reads each live. -> {lines}
+export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = null, selfView = null, src = releaseSource(), view = null } = {}) {
   const none = { lines: [] };
   if (!src || !existsSync(src)) return none;
   mkdirSync(dir, { recursive: true });
@@ -847,10 +854,10 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     }
     // A release the release watch rolled back keeps the previous one pinned until main carries the revert.
     const watch = await releaseWatch();
-    const pinned = watch.pinBlocks({ dir, src, to });
+    const pinned = watch.pinBlocks({ dir, src, to, view });
     if (pinned) return blocked(pinned, to);
 
-    const gone = stage7Gone();
+    const gone = stage7Gone(view);
     const ignored = [];
     const o = othersRunning(selfQueue, {
       self: true, selfView, rows: stage7Rows,
@@ -901,6 +908,34 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
 // The release watch (release-watch.mjs), loaded when first used: it reads the per-ticket rows, whose
 // modules import this one.
 const releaseWatch = () => import('./release-watch.mjs');
+// The longest a check runs before run-for.mjs stops it: the rows it had read are kept, so the next one
+// has less to read.
+const RELEASE_CHECK_MS = 60 * 60 * 1000;
+export const releaseCheckLog = (dir) => join(dir, 'release-check.log');
+// Starts the release watch's check (`release-check` below) in the background and does not wait for it: it
+// reads every repo's worker logs, which takes minutes, and a pass starts no worker until its own steps are
+// done. What it finds goes to its log; a rollback raises its needs-you item itself. -> the report's line
+function startReleaseCheck(dir) {
+  const log = releaseCheckLog(dir);
+  const failed = (why) => `release watch: the check could not be started (${why}); tried again next pass`;
+  let fd = null;
+  try {
+    fd = openSync(log, 'a');
+    const self = fileURLToPath(import.meta.url);
+    const at = stamp(now()); // Never later than the check's own first line (promises.mjs release-watch-check).
+    const child = spawn(process.execPath, [join(dirname(self), 'run-for.mjs'), String(RELEASE_CHECK_MS), '--', process.execPath, self, 'release-check'],
+      { env: { ...process.env, DESK_MAINT_DIR: dir }, detached: true, stdio: ['ignore', fd, fd] });
+    child.on('error', () => { /* no pid: said below */ });
+    child.unref();
+    return child.pid ? `release watch: checking the releases not yet judged in the background (pid ${child.pid}; ${log}), started ${at}` : failed('no process');
+  } catch (e) { return failed(e.message); } finally { if (fd != null) closeSync(fd); }
+}
+// The background check itself. It waits for an install in progress, up to the longest one runs.
+async function releaseCheckRun() {
+  console.log(`== ${stamp(now())} release check`);
+  const { lines } = (await releaseWatch()).watchRelease({ dir: maintDir(), src: releaseSource(), at: now(), clock: () => +now(), waitMs: UPDATE_TIMEOUT_MS });
+  for (const l of lines) console.log(l);
+}
 // Why the release watch's pin holds an install of origin/main, or null. Fetched only while a pin is set.
 function pinHolds(watch, dir, src = releaseSource()) {
   if (!watch.readWatch(dir).pinned || !src || !existsSync(src)) return null;
@@ -910,7 +945,8 @@ function pinHolds(watch, dir, src = releaseSource()) {
 }
 
 // ---- one step ----------------------------------------------------------------------------------
-// The window's step, then, while no window is open, the auto-release's and the release watch's.
+// The window's step, then, while no window is open, the auto-release's, and the release watch's check
+// started where one is due.
 // -> {hold, lines, push}: hold is true while the window holds every new spawn.
 export async function maintenance(opts = {}) {
   const dir = opts.dir ?? maintDir();
@@ -918,8 +954,8 @@ export async function maintenance(opts = {}) {
   const m = await windowStep({ ...opts, dir, at });
   const lines = [...m.lines];
   if (!m.hold && !HOLDING.includes(readState(dir)?.phase)) {
-    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null })).lines);
-    lines.push(...(await releaseWatch()).watchRelease({ dir, src: releaseSource(), at }).lines);
+    lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null, view: opts.view ?? null })).lines);
+    if ((await releaseWatch()).checkDue({ dir, src: releaseSource(), at })) lines.push(startReleaseCheck(dir));
   }
   // The release watch's last rollback is pushed too, where §3b Push notification allows.
   return { ...m, lines, push: [...releasePush({ dir }), ...(await releaseWatch()).rollbackPush({ dir, self: selfSlug() })] };
@@ -1103,9 +1139,13 @@ const isMain = (() => {
   catch { return false; }
 })();
 
-if (isMain) {
+const fail = (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); };
+// Not awaited, here and below: the release watch's imports reach back into this module, which must finish
+// loading first.
+if (isMain && process.argv[2] === 'release-check') releaseCheckRun().catch(fail);
+else if (isMain) {
   if (process.argv[2] !== 'step') {
-    console.error('usage: maintenance.mjs step');
+    console.error('usage: maintenance.mjs step | release-check');
     process.exit(2);
   }
   // Outside a pass (an idle batch): this repo's running workers are stopped through the session
@@ -1124,6 +1164,5 @@ if (isMain) {
       setBaseFix: () => { const r = run('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', `base_fix=${JSON.stringify({ ...q.base_fix, resume: 'maintenance' })}`]); return { ok: r.ok, why: lastLine(r.out) }; },
     });
   };
-  // Not awaited: the release watch's imports reach back into this module, which must finish loading first.
-  maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), (e) => { console.error(`maintenance: ${e.message}`); process.exit(1); });
+  maintenance({ running, stop, selfQueue: qf }).then((r) => console.log(JSON.stringify(r)), fail);
 }

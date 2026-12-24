@@ -92,6 +92,51 @@ export function focusMatch(root, attr, value) {
   [...(root?.querySelectorAll(`[${attr}]`) ?? [])].find((el) => el.getAttribute(attr) === value && el.tabIndex >= 0)?.focus({ preventScroll: true });
 }
 
+// The attributes a screen names its rows, tiles and cards by.
+const ROWS = ['data-row', 'data-item', 'data-card', 'data-repo', 'data-worker', 'data-conversation', 'data-top', 'data-lever', 'data-group', 'data-fold'];
+// A fold with an id is a row too, by that id.
+const ROW = [...ROWS.map((attr) => `[${attr}]:not([${attr}=""])`), 'details[id]'].join(', ');
+const rowsNamed = (box, attr, value) => [...box.querySelectorAll(`[${attr}]`)].filter((el) => el.getAttribute(attr) === value);
+const controls = (row) => [row, ...row.querySelectorAll('*')].filter((el) => el.tabIndex >= 0);
+// A control whose words can change (a live figure, Show or Hide) is named by data-place, or by the kind a Changes filter picks.
+const PLACES = ['data-place', 'data-pick-kind'];
+const nameOf = (el) => {
+  const attr = PLACES.find((a) => el.hasAttribute(a));
+  return attr ? `${attr} ${el.getAttribute(attr)}` : `${el.tagName} ${el.getAttribute('aria-label') ?? el.textContent}`;
+};
+const called = (box, name) => controls(box).filter((el) => nameOf(el) === name);
+
+// Where focus is in `box`: a focusable row or element by its own name, else a control by the row it is in,
+// which of the rows so named that is, and its place among the row's controls. A control in no row is known
+// by its name or words, and which of the controls so called it is. Null when focus is not in `box`.
+export function focusPlace(box) {
+  const at = document.activeElement;
+  if (!at || !box.contains(at)) return null;
+  const own = at.closest('[data-row], [data-item], [id]');
+  if (own && box.contains(own) && own.tabIndex >= 0) return ['data-row', 'data-item', 'id'].map((attr) => [attr, own.getAttribute(attr)]).find(([, value]) => value != null);
+  const row = at.closest(ROW);
+  if (!row || !box.contains(row)) return [null, nameOf(at), called(box, nameOf(at)).indexOf(at)];
+  const attr = ROWS.find((a) => row.getAttribute(a)) ?? 'id';
+  const value = row.getAttribute(attr);
+  return [attr, value, rowsNamed(box, attr, value).indexOf(row), controls(row).indexOf(at)];
+}
+
+// A row's control that has gone, or is hidden until its row holds focus, leaves it to the nearest one before
+// it; any drawn again in a closed fold, to the fold's summary.
+function focusControl(box, attr, value, nth, place) {
+  const found = attr ? rowsNamed(box, attr, value)[nth] : called(box, value)[nth];
+  if (!found) return;
+  const tries = attr ? controls(found).slice(0, place + 1).reverse() : [found];
+  for (let fold = found.closest('details'); fold; fold = fold.parentElement.closest('details')) tries.push(fold.querySelector('summary'));
+  for (const el of tries) {
+    el.focus({ preventScroll: true });
+    if (document.activeElement === el) return;
+  }
+}
+
+// Focus put back in `box` where focusPlace found it.
+export const refocus = (box, place) => (place.length > 2 ? focusControl : focusMatch)(box, ...place);
+
 // Restore nested scrollers and focus before paint. Rows are found by identity, so a refresh that moves
 // the selected row never transfers selection to whichever row took its old position.
 export function HistoryScreen({ entry, children }) {
@@ -117,14 +162,13 @@ export function HistoryScreen({ entry, children }) {
     };
     const save = () => {
       entry.scroll = [...scrollers()].map(([key, el]) => [key, el.scrollTop, el.scrollLeft]).filter(([key, top, left]) => key === 0 || top || left);
-      const el = document.activeElement?.closest?.('[data-row], [data-item], [id]');
-      if (el && box.contains(el)) entry.focus = ['data-row', 'data-item', 'id'].map((attr) => [attr, el.getAttribute(attr)]).find(([, value]) => value != null);
+      entry.focus = focusPlace(box) ?? entry.focus;
     };
     const restore = () => {
       const all = scrollers();
       if (frame) { frame.scrollTop = 0; frame.scrollLeft = 0; }
       for (const [key, top, left] of entry.scroll ?? []) { const el = all.get(key); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
-      if (entry.focus) focusMatch(box, ...entry.focus);
+      if (entry.focus) refocus(box, entry.focus);
     };
     restore();
     // A cold visit can draw its loading pane before IndexedDB supplies its rows. Reapply once that

@@ -5,10 +5,12 @@ import {
   decideEligibility,
   decideSlots,
   expediteLine,
+  machineWait,
   ticketSlotsOf,
   toHandoff,
   toResume,
 } from '../desk/bin/pass/eligibility.mjs';
+import { heldHoldOf, holdOf } from '../desk/bin/pass/report.mjs';
 import {
   runPhase,
   runSteps,
@@ -18,6 +20,7 @@ import {
   frontSlotLedger,
   frontWaitsAfter,
   frontWaitsPass,
+  unverifiedStart,
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
@@ -42,7 +45,7 @@ const snap = (tickets, more = {}) => ({
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from READS; `stall` and `report` lines are collected.
-const READS = { collides: false, finished: false, 'reboot-wait': null };
+const READS = { unverified: false, collides: false, finished: false, 'reboot-wait': null };
 function eligibility(s, answers = {}) {
   let out = null;
   const lines = [];
@@ -140,6 +143,23 @@ function slots(s) {
   t('and the report says which comes first is asked', j(e.lines),
     j(['not spawning A (linked in Jira as blocked by B, which is held behind it), C (linked in Jira as blocked by D, E, which are held behind it): which comes first is asked in needs-you']));
   t('a cycle is not a person stall', j(e.stalls), '[]');
+}
+// DS-1864 AC3: a ticket whose last triage did not finish has no verified record to start on, however it
+// came to be triaged. Work begun on a triage that finished carries on.
+{
+  const pr = (state) => ({ result: { pr: 7 }, pr_status: { pr: 7, state } });
+  const tickets = byKey(triaged('A'), triaged('B'), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }),
+    triaged('O', { ...pr('OPEN'), fix: { kind: 'review' } }), triaged('C', pr('CLOSED')), triaged('W', { worktree: '/w/W' }), { key: 'P', state: 'parked' });
+  const aside = (k) => k !== 'B';
+  const e = eligibility(snap(tickets), { unverified: (a) => unverifiedStart(tickets[a.key], aside) });
+  t('DS-1864 AC3 only a ticket with a finished triage, or work begun on one, may start', j(keys(e.spawnable).sort()), j(['B', 'H', 'O', 'R']));
+  t('DS-1864 AC3 and the report names each held one and what clears it', j(e.lines),
+    j(['not spawning A, C, W: the last triage of each did not finish, so its record is unverified; run triage.sh <TICKET> until it finishes']));
+  // Sent back with requeue --fresh while its own PR is open, then a re-triage fails: a restart, not a try on that PR.
+  const fresh = byKey(triaged('F', { ...pr('OPEN'), requeued_fresh: true }), triaged('O', { ...pr('OPEN'), requeued_fresh: null }));
+  const spawnable = (unfinished) => j(keys(eligibility(snap(fresh), { unverified: (a) => unverifiedStart(fresh[a.key], () => unfinished) }).spawnable));
+  t('DS-1864 AC3 a ticket requeued --fresh on its own open PR is held once a re-triage fails', spawnable(true), j(['O']));
+  t('DS-1864 AC3 and starts again once its triage finishes', spawnable(false), j(['F', 'O']));
 }
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'), triaged('C'))), { finished: (a) => a.key !== 'B' });
@@ -316,6 +336,39 @@ function slots(s) {
   t('issue-1938 ticketSlotsOf counts the live base fix once', j([tk.workers, tk.plan.priorityRoom]), j([2, 1]));
 }
 
+// DS-1914: a load over the machine profile's limit holds every local start while a worker runs here.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
+  const held = { state: 'held', load: 73, cores: 18, limit: 2 };
+  const at = (load, more = {}) => slots(slotsSnap(e, { machineCap: 9, machineProfiled: true, running: 1, concurrency: 4, cap: 9, load, ...more }));
+  const line = 'load 73 on 18 cores (4.1 a core), over the limit of 2 a core (load-limit-per-core) in the last two samples: no new local worker starts until a sample is at or under it, and the 1 running carries on';
+  const on = at(held);
+  t('DS-1914 AC1 held with a worker running, no slot and no room for any other local start', j([on.slots, on.machine.room]), j([0, 0]));
+  t('DS-1914 AC2 the hold and what a waiting start is told give the load, the cores and the limit', j([on.machine.line, machineWait(on)]), j([line, line]));
+  t('DS-1914 AC2 the pass\'s hold is the load', j(holdOf({ spawned: 0, eligible: 2, machine: on.machine, repo: on.repo, concurrency: 4, slotted: ['A'] })),
+    j({ cause: 'load', scope: 'machine', numbers: { load: 73, cores: 18, limit: 2 }, holders: [], tickets: ['A'], action: null, detail: line }));
+  t('DS-1914 AC2 a base fix\'s recorded reason reads as the same hold, with its figures', j([heldHoldOf(line).cause, heldHoldOf(line).numbers]), j(['load', { load: 73, cores: 18, limit: 2 }]));
+  t('DS-1914 AC3 AC4 AC8 AC9 a clear, unknown or off reading leaves the slots as with none', j([{ state: 'clear', load: 73, cores: 18, limit: 2 }, { state: 'unknown', limit: 2 }, { state: 'off', problem: null }].map((l) => j(at(l)) === j(at(undefined)))), j([true, true, true]));
+  const none = at(held, { running: 0 });
+  t('DS-1914 AC5 with no worker running, one may start', j([none.slots, none.machine.line.endsWith('no worker is running on this computer, so one may start')]), j([1, true]));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  t('DS-1914 AC5 another repo\'s worker counts as running here, with a machine cap or none',
+    j([at(held, { running: 0, otherRepos: [other] }).slots, at(held, { running: 0, otherRepos: [other], machineCap: null }).slots, at(held, { running: 0, machineCap: null }).slots]), j([0, 0, 1]));
+  t('DS-1914 AC5 so do its audits', at(held, { running: 0, otherRepos: [{ ...other, q: { tickets: {} } }], repoSides: { o__r: 1 } }).slots, 0);
+  // A paused worker keeps its slot in the machine's count, but it is not what loads the computer.
+  const limit = { type: 'seven_day', resets_at: 4e9 };
+  const paused = { ...other, q: { tickets: { 'R-1': { key: 'R-1', state: 'running', session_id: 's', usage_paused: limit } } } };
+  const fixes = [{ running: 'f', usage_paused: true }, { running: 'f', resume: 'maintenance' }].map((base_fix) => ({ ...other, q: { tickets: {}, base_fix } }));
+  t('DS-1914 AC5 with only paused workers and base fixes on the computer, one may start',
+    j([...[paused, ...fixes].map((o) => at(held, { running: 0, otherRepos: [o] }).slots), at(held, { running: 1, paused: 1 }).slots]), j([1, 1, 1, 1]));
+  t('DS-1914 AC5 beside a paused one, a worker at work still holds', at(held, { running: 1, otherRepos: [paused] }).slots, 0);
+  t('DS-1914 AC5 the machine cap still counts a paused one', at(held, { running: 0, machineCap: 1, otherRepos: [paused] }).slots, 0);
+  const repair = { expedite: { key: 'A', paced: false, repair: true }, concurrency: 1 };
+  t('DS-1914 AC1 a red base\'s repair gets no slot of its own past the hold', j([at(null, repair).slots, at(held, repair).slots]), j([1, 0]));
+  const cloud = spawnPass(byKey(triaged('A', { cloud_ok: true }), triaged('B')), { ticketSlots: on.slots, cloudSlots: 1 });
+  t('DS-1914 AC7 a cloud-able ticket still starts in the cloud while a local one waits', j(cloud.started), j(['A']));
+}
+
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.
 {
   const e = eligibility(snap(byKey(triaged('A'), triaged('B'))));
@@ -356,7 +409,7 @@ function slots(s) {
   t('AC7 the decisions threw nothing', run.threw, null);
   t('AC7 they started no process and wrote nothing', j(run.calls), '[]');
   t('AC7 every action they returned had a handler', j(run.out.e.failed), '[]');
-  t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'collides', 'finished', 'reboot-wait', 'eligibility']));
+  t('AC7 their actions are reads, lines and the decision', j([...new Set(run.out.e.actions.map((a) => a.type))]), j(['stall', 'report', 'unverified', 'collides', 'finished', 'reboot-wait', 'eligibility']));
 }
 
 // ---- a fronted start held for slots is not starved by resumes ----

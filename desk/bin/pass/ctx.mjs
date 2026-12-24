@@ -18,8 +18,8 @@ export function refusedLine(args, refused, why) {
 }
 
 // One queue.mjs command from release `bin` as its own process, the ticket ledger naming the pass as its
-// writer: -> spawnSync's result.
-export const queueCommand = (bin) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, [LEDGER_BY_ENV]: 'pass' } });
+// writer: -> spawnSync's result. `more()` is what each run adds to its environment (child-reads.mjs childEnv).
+export const queueCommand = (bin, more = () => ({})) => (args) => spawnSync('node', [join(bin, 'queue.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...more(), [LEDGER_BY_ENV]: 'pass' } });
 
 // The context. `writer()` is the pass's queue writer (queue-writer.mjs: apply, view, flush), read at
 // each write, as the pass opens it only once record mode has restored the queue. `run(args)` runs a
@@ -85,7 +85,7 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
+    repoCheck: null, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], limitStop: false, cloudAttempts: 0, cloudSpawned: 0, cloudModeRefused: null,
     uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, uploadFaults: [], selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
@@ -93,6 +93,14 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
       if (!this.loginHeld) return null;
       const stopped = this.noLoginWhy === this.loginHeld ? this.loginRefused : [];
       return { why: this.loginHeld, tickets: [...new Set([...stopped, ...this.heldKeys])] };
+    },
+    // The why-idle line's `login` (pass/report.mjs whyIdle): why the repo had no login to start on, the
+    // tickets that stopped, and whether a start refused at a usage limit ended the spawn loop
+    // (`limitStop`, which pass.mjs sets there); null where the repo had one.
+    idleLogin() {
+      if (!this.noLoginWhy) return null;
+      const keys = this.noLoginWhy === this.loginHeld ? this.loginHeldRec().tickets : this.loginRefused;
+      return { why: this.noLoginWhy, keys, stopped: this.limitStop };
     },
     // A start that waits for `why` (limitPreflight's wait, a resume's subscription limit) counts the
     // ticket among those the login hold refused, where `why` is that hold; any other wait is not one.

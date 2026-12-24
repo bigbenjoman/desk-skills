@@ -238,7 +238,7 @@ ask the user which to cover.
 "Codex answers a real call?" is not `no`):
 
 ```bash
-codex exec --sandbox read-only "Reply with exactly: CODEX_OK"
+codex exec --sandbox read-only --disable hooks "Reply with exactly: CODEX_OK"
 ```
 
 Not `codex login status` — it reports logged in on a seat that is out of usage. Exit 0 and the batch

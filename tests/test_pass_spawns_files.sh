@@ -190,6 +190,39 @@ check "DS-605 the person's instruction is not ended by a moved head: its worker 
   'grep -qx FT-7 "$T/ft-spawns" && [ "$(field FT-7 fix.finished)" = null ]'
 check "DS-605 a session waiting to resume on a PR closed since is not resumed, and keeps its try as made" \
   '! grep -qx FT-8 "$T/ft-spawns" && [ "$(field FT-8 state)" = "\"done\"" ] && [ "$(field FT-8 resume)" = null ] && [ "$(field FT-8 fix.no_worker)" = null ] && [ "$(field FT-8 fix_tries | jq length)" = 1 ] && [ "$(field FT-8 result.pr)" = 908 ] && echo "$out" | grep -qF "FT-8: its fix try 1 of 2 on PR #908 was not resumed, PR #908 was closed unmerged"'
+# A review try is spawned only while no verdict is posted at its head. FT-20's has one, not clean, FT-21's
+# only one for an older head, FT-22's one by a login that does not count, FT-23's worker started before,
+# FT-24's is a checks try, and FT-25's stands in for a Stage 7 session.
+export DESK_CONFIG="$T/config-ftr.md" DESK_QUEUE="$T/queue-ftr.json" DESK_AUTOPILOT_STATE="$T/state-ftr"; mkdir -p "$T/state-ftr/logs" "$T/state-ftr/handoffs"
+{ cat "$T/config.md"; printf '\n## 1. Identity\n| Field | Value |\n|---|---|\n| GitHub handle | `ben` |\n'; } > "$T/config-ftr.md"
+FTH=$(printf 'a%.0s' $(seq 40)); FTO=$(printf 'b%.0s' $(seq 40))
+ftrev(){ printf '{"state":"OPEN","mergedAt":null,"headRefOid":"%s","statusCheckRollup":[],"reviews":[{"author":{"login":"%s"},"body":"<!-- desk-review:local -->\\n<!-- desk-review:verdict v=1 sha=%s p0=1 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0 vendor=codex-cross round=1 -->\\nx"}]}\n' "$FTH" "$2" "$3" > "$T/ftr-$1.json"; }
+ftrev 920 ben "$FTH"; ftrev 921 ben "$FTO"; ftrev 922 stranger "$FTH"; ftrev 923 ben "$FTH"; ftrev 924 ben "$FTH"; ftrev 925 ben "$FTH"
+cp "$T/stub/gh" "$T/stub-gh.kept"
+printf '#!/bin/sh\ncase "$*" in "pr view "*) cat "%s/ftr-$3.json" ;; "pr list "*) echo "[]" ;; esac\nexit 0\n' "$T" > "$T/stub/gh"
+q init ftr; q set-batch concurrency=6
+ftr(){ q add "FT-$1"; q set "FT-$1" state=triaged lane=A "branch=fix/FT-$1" "result.pr=9$1" \
+  'fix={"try":1,"of":2,"pr":9'"$1"',"head":"'"$FTH"'","kind":"'"$2"'","what":"review its head: no desk-review verdict is posted on it","at":"2026-11-12T15:28:05Z"'"${3:-}"'}' \
+  'fix_tries=[{"try":1,"head":"'"$FTH"'","kind":"'"$2"'","at":"2026-11-12T15:28:05Z"}]'; }
+ftr 20 rereview; ftr 21 rereview; ftr 22 rereview; ftr 23 rereview ',"started":"2026-11-12T15:30:00Z"'; ftr 24 checks ',"checks":[{"name":"Lint","url":null}]'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1905 AC1 a review try whose head got a verdict while it was queued spawns no worker, writes no briefing, and counts as no try made" \
+  '! grep -qx FT-20 "$T/ft-spawns" && [ ! -e "$T/state-ftr/briefings/FT-20.md" ] && [ "$(field FT-20 state)" = "\"done\"" ] && [ "$(field FT-20 result.pr)" = 920 ] && [ "$(field FT-20 fix.no_worker)" = true ] && [ "$(field FT-20 fix_tries | jq length)" = 0 ] && echo "$out" | grep -qF "on PR #920 was not spawned, a review verdict is posted at PR #920'"'"'s head aaaaaaaaa since the try was queued: the try is finished and the ticket done on its PR again"'
+check "DS-1905 a verdict for an older head, or by a login that does not count, leaves the review try to spawn" \
+  'grep -qx FT-21 "$T/ft-spawns" && grep -qx FT-22 "$T/ft-spawns" && [ "$(field FT-21 fix.finished)" = null ] && [ "$(field FT-22 fix.finished)" = null ]'
+# A pass starts two workers at once here, so FT-23 and FT-24 are read by the next one.
+q set FT-21 state=done; q set FT-22 state=done; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1905 AC1 a review try whose worker started, and was requeued with a verdict at its head, is not spawned again, and stays a try made" \
+  '! grep -qx FT-23 "$T/ft-spawns" && [ ! -e "$T/state-ftr/briefings/FT-23.md" ] && [ "$(field FT-23 state)" = "\"done\"" ] && [ "$(field FT-23 fix.finished)" != null ] && [ "$(field FT-23 fix.no_worker)" = null ] && [ "$(field FT-23 fix_tries | jq length)" = 1 ] && echo "$out" | grep -qF "on PR #923 was not spawned again, a review verdict is posted at PR #923"'
+check "DS-1905 a try of another kind is not ended by a verdict at the head" \
+  'grep -qx FT-24 "$T/ft-spawns" && [ "$(field FT-24 fix.finished)" = null ]'
+q set-batch concurrency=1; for k in 21 22 23 24; do q set "FT-$k" state=done; done
+git -C "$T/repo" worktree add -q -b fix/FT-25 "$T/wt/FT-25" main
+hfile FT-25 7 "typecheck: pass"; ftr 25 rereview ',"replaces":"7","then":"8"'; q set FT-25 "worktree=$T/wt/FT-25"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1905 a review try standing in for Stage 7 is ended by the verdict too, and the stage after it still follows" \
+  'echo "$out" | grep -qF "its review try on PR #925 is finished, and a fresh session from Stage 8 is queued" && [ "$(field FT-25 state)" != "\"done\"" ] && [ "$(field FT-25 handoff_stage)" = 8 ] && [ "$(field FT-25 fix.no_worker)" = true ] && field FT-25 fix.ended | grep -qF "a review verdict is posted at PR #925"'
+mv "$T/stub-gh.kept" "$T/stub/gh"; export DESK_CONFIG="$T/config.md"
 # FT-9's migration renames try holds the merge as an instruction does; a pass of its own, so it has a slot.
 export DESK_QUEUE="$T/queue-ft9.json" DESK_AUTOPILOT_STATE="$T/state-ft9"; mkdir -p "$T/state-ft9/logs"
 q init ft9; q set-batch concurrency=1

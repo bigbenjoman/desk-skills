@@ -47,9 +47,9 @@ const resultEv = (session, { input = 100, output = 200, read = 3000, write: w = 
 
 // A batch: its queue, its state folder and its own ledger file (the use cache's folder).
 let n = 0;
-const batch = (tickets) => {
+const batch = (tickets, slug = 'q') => {
   const dir = join(T, `b${++n}`);
-  const queue = join(dir, 'q', 'queue.json');
+  const queue = join(dir, slug, 'queue.json');
   write(queue, JSON.stringify({ version: 1, tickets }));
   return { queue, state: join(dir, 'state'), ledger: dirname(queue), usage: join(dir, 'costs', 'usage.jsonl') };
 };
@@ -174,6 +174,21 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
   t('DS-1622: a run\'s line is written again, once, where its log now gives another cost', j(U.readUsageLog(b.usage).map((l) => l.usd)), j([0, null]));
 }
 
+// ---- a Codex run's line comes from its usage event, whichever way it ended ---------------------------------
+{
+  const b = batch({ 'DS-6': { key: 'DS-6', lane: 'A', state: 'done' } });
+  const used = (input) => ({ type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: { input, output: 5, cache_read: 20, cache_write: 0 }, usd: 0.5, why: null });
+  log(b, 'DS-6.log.round1', [spawnEv('x-1', at('10', '08:00')), used(100), { type: 'result', subtype: 'codex_failed', is_error: true }], at('10', '08:30'));
+  log(b, 'DS-6.log.round2', [spawnEv('x-2', at('10', '09:00')), used(300), say('x2', 'AUTOPILOT_PARK: codex patch')], at('10', '09:30'));
+  // Killed before it could say what it used.
+  log(b, 'DS-6.log', [spawnEv('x-3', at('10', '10:00')), { type: 'system', subtype: 'codex_progress' }], at('10', '10:30'));
+  for (const [s, hm] of [['x-1', '08:00'], ['x-2', '09:00'], ['x-3', '10:00']]) record(b, 'DS-6', { at: at('10', hm), session: s, stage: '0', runner: 'codex', subscription: 'codex-a' });
+  await recordAll(b);
+  t('DS-1912 AC6: each Codex run\'s line holds its own tokens and dollars, and one that left none is unknown', j(lines(b).map((l) => [l.session, l.model, l.tokens?.input ?? null, l.usd, l.why])),
+    j([['x-1', 'gpt-6.1-sol', 100, 0.5, null], ['x-2', 'gpt-6.1-sol', 300, 0.5, null], ['x-3', null, null, null, NO_RESULT_WHY]]));
+  t('DS-1912: and each matches its worker log', U.reconcile({ lines: lines(b), logs: U.logsByRun(b.state, b.queue) }).ok, true);
+}
+
 // ---- a start refused after the run ended leaves its preflight in that run's log -------------------------
 {
   const b = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'triaged' } });
@@ -271,8 +286,9 @@ t('AC5: a Codex review whose log names no login records every Codex login\'s', j
   record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
   record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
   const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
-  await recordAll(b, { readers: { codex: codexReads, go: goSubs } });
+  await recordAll(b, { readers: { codex: codexReads, go: goSubs, claude: (n2) => ({ 4: 'spare' })[n2] } });
   const v = Object.fromEntries(lines(b).map((l) => [l.session, l.allowance]));
+  t('DS-1876: a review seat a Claude login ran records that login, and a Go one none', j(lines(b).map((l) => [l.session, l.claude_reviews ?? null])), j([['v-1', null], ['v-2', ['spare']]]));
   t('AC5: a review seat a Go subscription ran records that subscription\'s allowance, no Codex one', j(v['v-1']), j({ 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: null, at: 2 }] }));
   t('AC5: a review seat a Claude login ran records no other allowance', v['v-2'], null);
 }
@@ -385,6 +401,15 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC2: each triage call\'s line carries the ticket key and the caller triage', j([cli.status, U.readCallLog(b.usage).filter((c) => c.caller === 'triage').map((c) => [c.ticket, c.session, c.usd, c.at])]),
     j([0, [['DS-11', 't-1', 0.5, at('16', '09:00')], ['DS-11', 't-2', 0.125, at('16', '09:00')], ['DS-11', 't-3', null, at('16', '09:00')]]]));
 
+  // DS-1864: a triage on Codex leaves desk's own line for each call (triage-log.mjs), one that failed too.
+  // Its dollars are unknown, so the ticket's cost is, never what its other runs alone add up to.
+  const clog = join(b.state, 'triage', 'DS-12.log');
+  const codexCall = (call_id, session_id, tokens) => ({ type: 'desk_call', call_id, session_id, runner: 'codex', login: 'codex-a', model: 'gpt-6.1-sol', effort: 'medium', tokens });
+  write(clog, jsonl([codexCall('c-a', 's-a', { input: 10, output: 5, cache_read: 2, cache_write: 0 }), codexCall('c-b', null, null)]));
+  for (let i = 0; i < 2; i++) U.recordCalls({ queue: b.queue, caller: 'triage', ticket: 'DS-12', out: clog, at: at('16', '09:30'), path: b.usage });
+  t('DS-1864: each Codex triage call has one line, its dollars unknown', j(U.readCallLog(b.usage).filter((c) => c.ticket === 'DS-12').map((c) => [c.call, c.runner, c.tokens?.input ?? null, c.usd])),
+    j([['triage:s-a', 'codex', 10, null], ['triage:c-b', 'codex', null, null]]));
+
   // The admission a triage starts in: a live entry's, none for one that has finished or is not there.
   const triaged = (tickets) => {
     const x = batch(tickets);
@@ -464,6 +489,226 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC3: the ticket\'s cost keeps its run\'s dollars, its shadow stage unknown', j(U.ticketRunCost([run], { calls: got })), j({ cost: 2, by_stage: [{ stage: '4b', runs: 1, usd: 2 }, { stage: 'shadow', runs: 1, usd: null }] }));
 }
 
+// ---- DS-1874: each routing decision joined once with its cost, its proven model and its accepted head ----
+{
+  const { attemptEvidence, evidencePath, launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+  const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+  const KEY = 'DS-30';
+  const SECRET = ['sk', 'synthetic', 'credential'].join('-');
+  const PROMPT = 'Work the confidential widget ticket';
+  const HEAD = 'b'.repeat(40);
+  // One owner's batch: a first attempt whose log has no init event, then a fix try that review seats read.
+  const owner = (slug, s) => {
+    const b = batch({ [KEY]: { key: KEY, lane: 'A', state: 'done', result: { pr: 42 } } }, slug);
+    const start = (kind, hm, session, outcome = 'spawned', reservation = null) => {
+      const a = launchAttempt(b.state, { key: KEY }, { kind, configured: 'opus', drawn: 'opus', now: () => Date.parse(at('20', hm)) });
+      a.end(outcome, { preflight: 'opus', session, reservation });
+      if (session) record(b, KEY, { at: at('20', hm), session, stage: kind === 'fix' ? 'task' : '0', attempt: a.attempt });
+      return a.attempt;
+    };
+    const stop = (session, hm) => writeStopRow(join(b.state, 'workers', `${KEY}.exit.json`), session, { class: 'done', note: PROMPT, at: at('20', hm) });
+    const first = start('fresh', '08:00', `${s}-1`);
+    const refused = start('fix', '08:50', null, 'memory_held');
+    const fix = start('fix', '09:00', `${s}-2`, 'spawned', 'lease-2');
+    const said = { type: 'user', message: { role: 'user', content: `${PROMPT} ${SECRET}` } };
+    const seat = [call('a1', { type: 'tool_use', id: 'seat1', name: 'Agent', input: { description: 'desk-review abc-1 correctness', prompt: PROMPT } }),
+      { type: 'assistant', parent_tool_use_id: 'seat1', message: { id: 'sm1', model: OPUS, content: [], usage: { input_tokens: 5, output_tokens: 7 } } }];
+    log(b, `${KEY}.log.round1`, [spawnEv(`${s}-1`, at('20', '08:00')), said, resultEv(`${s}-1`)], at('20', '08:30'));
+    log(b, `${KEY}.log`, [spawnEv(`${s}-2`, at('20', '09:00'), 'task'), initEv(`${s}-2`), said, ...seat, resultEv(`${s}-2`)], at('20', '09:30'));
+    // Each exit recorded twice.
+    for (const [n2, hm] of [[1, '08:31'], [1, '08:32'], [2, '09:31'], [2, '09:32']]) stop(`${s}-${n2}`, hm);
+    return { b, first, refused, fix, start, stop };
+  };
+  const mine = owner('acme__app', 'mine'), theirs = owner('beta__app', 'theirs');
+  // One ledger file for the machine, as costs/usage.jsonl is, written twice, and a run's line read once more.
+  const usage = mine.b.usage;
+  for (const b of [mine.b, theirs.b, mine.b, theirs.b]) await recordAll({ ...b, usage });
+  appendFileSync(usage, jsonl(U.readUsageLog(usage).filter((l) => l.session === 'mine-2').map((l) => ({ ...l, id: 'again', prompt: PROMPT, api_key: SECRET }))));
+  const out = join(mine.b.state, 'decider', 'x.json');
+  write(out, `${j({ ...resultEv('c-30'), total_cost_usd: 0.25 })}\n`);
+  for (const b of [mine.b, mine.b, theirs.b]) U.recordCalls({ queue: b.queue, path: usage, caller: 'decider', ticket: KEY, id: 'x', out, at: at('20', '07:00') });
+  const merge = (repo, event, sha, hm, extra = {}) => ({ at: at('20', hm), repo, pr: '42', sha, by: 'merger', event, ...extra });
+  const merges = [merge('acme/app', 'claim', 'a'.repeat(40), '08:40'), merge('acme/app', 'failed', 'a'.repeat(40), '08:41', { ticket: KEY }),
+    merge('acme/app', 'merged', HEAD, '10:00', { ticket: KEY }), merge('acme/app', 'merged', HEAD, '10:01'), merge('beta/app', 'merged', 'c'.repeat(40), '10:02', { ticket: KEY })];
+  const read = (o = {}) => U.attemptOutcomes({ repo: 'acme__app', ghRepo: 'acme/app', ticket: KEY, attempts: attemptEvidence(mine.b.state, KEY), entries: U.readUsageLog(usage), calls: U.readCallLog(usage), merges, ...o });
+  const got = read();
+  const rowOf = (r, id) => r.attempts.find((a) => a.attempt === id);
+
+  t('DS-1874 AC1: with each exit, line and call recorded twice, each debit is counted once', j([got.cost, got.by_kind]), j([2.25, { fresh: { attempts: 1, usd: 1 }, fix: { attempts: 1, usd: 1 } }]));
+  t('DS-1874 AC1: only the merged head is accepted, once, by the attempt that had the ticket then', j(got.accepted.map((a) => [a.pr, a.head, a.attempt, a.held])), j([[42, HEAD, mine.fix, []]]));
+  const f = rowOf(got, mine.fix);
+  t('DS-1874: the decision carries its reservation, proven model, timing, seats, cost and result',
+    j([f.drawn, f.reservation, f.actual_model, f.started_at, f.ended_at, f.seats, f.usd, f.tokens.output, f.result.class, f.lines.length]),
+    j(['opus', 'lease-2', OPUS, at('20', '09:00'), at('20', '09:30'), [{ review: 'abc-1', role: 'correctness', input: 5, output: 7 }], 1, 200, 'done', 1]));
+  t('DS-1874: a start refused before it ran is kept as a decision that cost nothing known', j([rowOf(got, mine.refused).outcome, rowOf(got, mine.refused).usd, rowOf(got, mine.refused).held]), j(['memory_held', null, ['not_started']]));
+  const f1 = rowOf(got, mine.first);
+  t('DS-1874 AC2: with no init event the actual model is unverified, though the ledger line names one', j([U.readUsageLog(usage).find((l) => l.session === 'mine-1').model, f1.actual_model, f1.model_proof, f1.held]), j([OPUS, null, 'unverified', ['model_unverified']]));
+
+  // The other owner shares the ticket key, the PR number, the login and the model.
+  const text = JSON.stringify(got);
+  t('DS-1874 AC3: no prompt, credential, login or account, and nothing of the other owner\'s, is in the answer',
+    j([PROMPT, SECRET, 'worker@example.com', '"login"', 'theirs-', theirs.first, theirs.fix, 'c'.repeat(40), 'beta'].filter((s) => text.includes(s))), '[]');
+  t('DS-1874 AC3: the other owner\'s query is as separate', j([read({ repo: 'beta__app', ghRepo: 'beta/app', attempts: attemptEvidence(theirs.b.state, KEY) })].map((r) => [r.cost, r.accepted.map((a) => a.head), JSON.stringify(r).includes('mine-')])), j([[2.25, ['c'.repeat(40)], false]]));
+  t('DS-1874 AC3: a query that names no repo is refused', (() => { try { read({ repo: null }); return 'read'; } catch (e) { return e.message; } })(), 'outcomes are read for one repo and one ticket');
+
+  const cli = (...args) => spawnSync(process.execPath, [BIN, 'outcomes', ...args], { cwd: T, encoding: 'utf8', env: { ...process.env, DESK_QUEUE: mine.b.queue, DESK_AUTOPILOT_STATE: mine.b.state, DESK_COST_DIR: dirname(usage), DESK_GH_REPO: 'acme/app', DESK_MERGE_LOG: join(T, 'merges.jsonl') } });
+  write(join(T, 'merges.jsonl'), jsonl(merges));
+  const ran = cli(KEY);
+  t('DS-1874: the command prints the same join', `${ran.status} ${ran.stdout.trim() === JSON.stringify(got, null, 2)}${ran.stderr}`, '0 true');
+  t('DS-1874: and refuses a key that is not one', j([cli('../x').status, cli().status]), j([2, 2]));
+
+  // Rolled back: no launch evidence, and ledger lines as the release before wrote them.
+  const old = U.readUsageLog(usage).map(({ attempt: _a, actual_model: _m, seats: _s, ...l }) => l);
+  const back = read({ attempts: [], entries: old });
+  t('DS-1874: rolled back, every debit is still counted once and the accepted head once, but nothing reads as verified',
+    j([back.cost, back.accepted.map((a) => [a.head, a.attempt, a.held]), back.attempts.every((a) => a.held.includes('no_decision') && a.held.includes('model_unverified'))]),
+    j([2.25, [[HEAD, null, ['no_decision', 'model_unverified', 'no_result']]], true]));
+
+  // A third attempt starts, then the second one's result arrives again.
+  const third = mine.start('fix', '09:40', 'mine-3');
+  mine.stop('mine-2', '09:45');
+  const late = read();
+  t('DS-1874 AC2: a result that arrives after a later start is fenced, and the head is not credited to it',
+    j([rowOf(late, mine.fix).result, rowOf(late, mine.fix).held, late.accepted.map((a) => [a.head, a.attempt])]), j([null, ['stale_result'], [[HEAD, third]]]));
+  t('DS-1874: a started attempt with no ledger line yet leaves the cost unknown, never the sum of the rest', j([late.cost, rowOf(late, third).held]), j([null, ['model_unverified', 'cost_unknown', 'no_result']]));
+  const again = [merge('acme/app', 'merged', HEAD, '09:35', { ticket: KEY }), merge('acme/app', 'merged', HEAD, '10:01', { ticket: KEY })];
+  t('DS-1874 AC1: a merge recorded again after a later start stays with the attempt that had the ticket when it merged', j(read({ merges: again }).accepted.map((a) => [a.at, a.attempt])), j([[at('20', '09:35'), mine.fix]]));
+
+  // The second session is resumed in its own log, whose ledger line is still the one from before.
+  const solo = async (slug, s) => {
+    const o = owner(slug, s);
+    await recordAll({ ...o.b, usage: o.b.usage });
+    const ask = () => U.attemptOutcomes({ repo: slug, ghRepo: slug.replace('__', '/'), ticket: KEY, attempts: attemptEvidence(o.b.state, KEY), entries: U.readUsageLog(o.b.usage), merges: [merge(slug.replace('__', '/'), 'merged', HEAD, '10:00', { ticket: KEY })] });
+    return { ...o, ask };
+  };
+  const res = await solo('gamma__app', 'res');
+  t('DS-1874: each attempt gives the stages its runs started and ended at', j(res.ask().attempts.filter((a) => a.lines.length).map((a) => a.start_stage)), j(['0', 'task']));
+  t('DS-1874: before the resume its cost and result are known', j([res.ask().cost, rowOf(res.ask(), res.fix).held]), j([2, []]));
+  record(res.b, KEY, { at: at('20', '09:50'), session: 'res-2', stage: 'resume' });
+  const going = rowOf(res.ask(), res.fix);
+  t('DS-1874: a session resumed and still going has no cost or result yet', j([res.ask().cost, res.ask().by_kind.fix.usd, going.usd, going.result, going.held]), j([null, null, null, null, ['cost_unknown', 'no_result']]));
+  t('DS-1888: and says its one line does not hold every start it had, where the attempt before it does', j([going.lines.length, going.in_ledger, rowOf(res.ask(), res.first).in_ledger]), j([1, false, true]));
+
+  // A fix sent to the first session, live in the cloud, after the second attempt ended.
+  const sent = await solo('delta__app', 'sent');
+  const fixSent = launchAttempt(sent.b.state, { key: KEY }, { kind: 'fix', path: 'cloud', configured: '', drawn: '', effective: 'unobserved', now: () => Date.parse(at('20', '09:40')) });
+  fixSent.end('spawned', { session: 'sent-1' });
+  const s = sent.ask();
+  t('DS-1874: a head merged after a fix sent to an earlier session is that fix\'s, its model unverified', j(s.accepted.map((a) => [a.attempt, a.session, a.held])), j([[fixSent.attempt, 'sent-1', ['model_unverified', 'cost_unknown', 'no_result']]]));
+  t('DS-1874 AC1: and the session\'s run is counted once, under the attempt that started it', j([s.cost, s.attempts.map((a) => a.lines.length)]), j([2, [1, 0, 1, 0]]));
+
+  rmSync(evidencePath(mine.b.state, KEY));
+  t('DS-1874: with the launch evidence gone, starts are still told apart by session', j(read().attempts.map((a) => [a.session, a.held.includes('no_decision')])), j([['mine-1', true], ['mine-2', true], ['mine-3', true]]));
+}
+
+// ---- DS-1876: what a month's plans cost per verified task -----------------------------------------------
+{
+  const REPO = 'acme__plan';
+  const NOW = Date.parse('2026-12-02T00:00:00Z');
+  // A run of `ticket` that used `points` of the 7-day limit of login `login` (null: no reading).
+  const run = (ticket, d, points, more = {}) => ({ v: 1, id: `${ticket}-${d}`, repo: REPO, ticket, run: `${ticket}-${d}`, session: `${ticket}-${d}`, started_at: at(d, '08:00'), ended_at: at(d, '09:00'), start: 'fresh', runner: 'claude', login: 'plan',
+    usd: 1, ms: 3_600_000, windows: { readings: points == null ? 1 : 2, start: { seven_day: { utilization: 0.1, resetsAt: 1795500000 } }, end: { seven_day: { utilization: 0.1 + (points ?? 0) / 100, resetsAt: 1795500000 } } }, ...more });
+  // DS-41 merged after a retry, DS-42 merged first time, DS-43 never did.
+  const entries = [run('DS-41', '10', 20), run('DS-41', '11', 10, { start: 'task' }), run('DS-42', '12', 15), run('DS-43', '13', 30)];
+  const merges = [41, 42].map((n2) => ({ at: at('14', '10:00'), repo: 'acme/plan', pr: String(n2), sha: 'd'.repeat(40), by: 'merger', event: 'merged', ticket: `DS-${n2}` }));
+  const evidence = (l) => ({ attempt: `a-${l.id}`, session: l.session, at: l.started_at, starts: [l.started_at], decision: true, started: true, kind: 'fresh', actual_model: OPUS, result: { class: 'done', at: l.ended_at } });
+  const outcomesOf = (ls, { ms: m = merges, evidenceOf = evidence } = {}) => [...new Set(ls.map((l) => l.ticket))].map((ticket) => U.attemptOutcomes({ repo: REPO, ghRepo: 'acme/plan', ticket,
+    attempts: evidenceOf ? ls.filter((l) => l.ticket === ticket).map(evidenceOf) : [], entries: ls, merges: m }));
+  const snap = (read_at, used, resets_at) => ({ v: 1, day: read_at.split('T')[0], at: read_at, kind: 'claude', name: 'plan', read_at, windows: { seven_day: { used, resets_at } }, why: null });
+  // 100 points read used of the month's 428.6, at most 400.
+  const snapshots = [snap(at('01', '00:00'), 0, at('08', '00:00')), snap(at('07', '23:00'), 60, at('08', '00:00')), snap(at('15', '00:30'), 0, at('22', '00:00')), snap(at('21', '00:00'), 40, at('22', '00:00')), snap('2026-12-01T00:00:00Z', 0, '2026-12-06T00:00:00Z')];
+  const billing = { rows: [{ kind: 'claude', name: 'plan', month: '2026-11', fee: 200, overage: 12.5 }], errors: [] };
+  const fx = [{ currency: 'USD', gbp: '0.75', from: '2026-11-01T00:00:00Z', to: null, source: 'made up' }];
+  const pointsOf = (l) => ({ five_hour: U.windowPoints(l, 'five_hour'), seven_day: U.windowPoints(l) });
+  const costs = (o = {}) => { const ls = o.entries ?? entries; return U.planCosts({ month: '2026-11', now: NOW, entries: ls, outcomes: outcomesOf(ls), workloadOf: () => `${REPO} M`, pointsOf, snapshots, billing, fx, ...o }); };
+  const total = (split, k) => [...split.workloads.flatMap((w) => [w.used, w.unused, w.unread]), split.other_use, split.unallocated].reduce((n2, m) => n2 + m[k], 0);
+  const planUsd = ({ plan }) => plan.used.usd + plan.unused.usd + plan.unread.usd;
+
+  const got = costs();
+  const [pool] = got.pools, [w] = got.workloads;
+  // 25 of the 100 points read are no run's: 25 / 428.6 of $200 is $11.665889. The 300 points nobody read are
+  // the tasks' idle time or somebody else's use, so a task cost from (75 + 28.6) / 428.6 of $200, over two, up.
+  t('DS-1876 AC1: the whole fee is split once, in dollars and in pounds', j([total(pool.split, 'usd'), total(pool.split, 'gbp'), pool.split.other_use.usd, planUsd(w)]), j([200_000_000, 150_000_000, 11_665_889, 188_334_111]));
+  t('DS-1876 AC1: over the two accepted tasks, the retry, the failed task and the idle time all in it', j([w.status, w.tasks, w.attempts.retries, w.per_task]),
+    j(['estimated', { worked: 3, accepted: 2, unverified: 0 }, 1, { usd: { low: 24_171_722, high: 94_167_056 }, gbp: { low: 18_128_792, high: 70_625_292 }, points: 37.5 }]));
+  const busy = costs({ entries: ['10', '11', '12', '13'].map((d) => run('DS-41', d, 100)), outcomes: outcomesOf(entries) }).workloads[0];
+  t('DS-1876 AC1: with nothing left unread the cost is one measured figure', j([busy.status, busy.per_task.usd.low === busy.per_task.usd.high, busy.plan.unread.usd]), j(['measured', true, 0]));
+  t('DS-1876: marginal cash, quota, attempts and accepted tasks are kept apart', j([pool.fee, pool.overage, pool.quota, w.attempts, got.overall.per_task]), j([200_000_000, 12_500_000, { capacity: 428.6, tasks: 75, other_use: 25, unused: { low: 28.6, high: 328.6 }, readings: 5 }, { runs: 4, retries: 1, api_equivalent_usd: 4, ms: 14_400_000 }, w.per_task]));
+  t('DS-1876 AC1: a run read twice, and a merge recorded twice, change nothing', j(costs({ entries: [...entries, ...entries], outcomes: outcomesOf(entries, { ms: [...merges, ...merges] }) })), j(got));
+  t('DS-1876: with no rate the pounds are unknown and the dollars stand', j([costs({ fx: [] }).workloads[0]].map((x) => [x.per_task.usd.high, x.per_task.gbp, x.plan.gbp_why])), j([[94_167_056, null, 'no_fx']]));
+  const two = costs({ entries: [...entries, run('DS-41', '16', 5, { login: 'spare' })], snapshots: [...snapshots, ...snapshots.map((s) => ({ ...s, name: 'spare' }))], billing: { rows: [...billing.rows, { ...billing.rows[0], name: 'spare', fee: 100 }] } });
+  t('DS-1876 AC1: a task worked on two plans is one task, and carries its part of each', j([two.workloads[0].tasks.accepted, planUsd(two.workloads[0]) === two.pools.reduce((n2, p) => n2 + total(p.split, 'usd') - p.split.other_use.usd, 0)]), j([2, true]));
+  t('DS-1876: a plan nothing ran on is unallocated, never a task\'s', j(costs({ entries: [], outcomes: [] }).pools.map((p) => [p.status, p.split.workloads, p.split.other_use.usd, p.split.unallocated.usd])), j([['estimated', [], 46_663_556, 153_336_444]]));
+  // A plan a run's reviews spent is that run's too, and what they used of it is on no line.
+  const work = { kind: 'codex', name: 'work' };
+  const both = { billing: { rows: [...billing.rows, { ...billing.rows[0], ...work }] }, snapshots: [...snapshots, ...snapshots.map((s) => ({ ...s, ...work }))] };
+  const reviewed = costs({ ...both, entries: [...entries, run('DS-41', '16', 5, { allowance: { codex: [{ name: 'work', five_hour: 3, seven_day: 80, at: 1 }] } })] });
+  t('DS-1876 AC1: a task whose reviews ran on a second plan has no cost without that plan\'s part', j([reviewed.pools.map((p) => [p.pool, p.why, !!p.split]), reviewed.workloads[0].why, reviewed.workloads[0].per_task]),
+    j([[['claude plan', [], true], ['codex work', ['run_use_unread'], false]], ['run_use_unread'], null]));
+  t('DS-1876: a review whose plan has no reading at all is on no known plan', j(costs({ entries: [...entries, run('DS-41', '16', 5, { allowance: { codex: [] } })] }).workloads[0].why), j(['pool_unknown']));
+  const claudeReview = (more) => costs({ entries: [...entries, run('DS-41', '16', 5, more)] });
+  const spare = claudeReview({ claude_reviews: ['spare'] });
+  t('DS-1876 AC1: nor has one whose reviews ran on a second Claude login', j([spare.pools.find((p) => p.pool === 'claude spare').why.includes('run_use_unread'), spare.workloads[0].why.includes('run_use_unread'), spare.workloads[0].per_task]), j([true, true, null]));
+  t('DS-1876: a review on the run\'s own login is in its own reading', j(claudeReview({ claude_reviews: ['plan'] }).workloads[0].why), j([]));
+  t('DS-1876: a review whose line names no plan is on no known one', j([{ claude_reviews: [null] }, { finders: ['codex'], allowance: null }].map((x) => claudeReview(x).workloads[0].why)), j([['pool_unknown'], ['pool_unknown']]));
+  const onGo = costs({ entries: [run('DS-41', '10', null, { runner: 'opencode-go', login: null, subscription: null, allowance: { 'opencode-go': [{ name: 'go-2', seven_day: 20 }] } })] });
+  t('DS-1876: an OpenCode Go run is on the plan its allowance names', j([onGo.pools.find((p) => p.pool === 'opencode-go go-2').runs, onGo.workloads[0].why.includes('run_use_unread'), onGo.workloads[0].why.includes('pool_unknown')]), j([1, true, false]));
+
+  // Refusals: no figure, and the reason.
+  const refused = (o) => { const r = costs(o).workloads[0]; return [r.status, r.per_task, r.why]; };
+  const no = (...why) => ['insufficient_evidence', null, why];
+  t('DS-1876 AC2: with no accepted task there is no cost per task, though the plan cost is known', j([refused({ outcomes: outcomesOf(entries, { ms: [] }) }), planUsd(costs({ outcomes: outcomesOf(entries, { ms: [] }) }).workloads[0])]), j([no('no_accepted_task'), 188_334_111]));
+  const sized = costs({ workloadOf: (_r, ticket) => `${REPO} ${ticket === 'DS-42' ? 'S' : 'M'}` });
+  t('DS-1876 AC2: unlike workloads get a figure each and none together', j([sized.overall, sized.workloads.map((x) => [x.workload, x.tasks.accepted, x.status])]), j([{ status: 'insufficient_evidence', why: ['incompatible_workload'], per_task: null }, [[`${REPO} M`, 1, 'estimated'], [`${REPO} S`, 1, 'estimated']]]));
+  const still = costs({ workloadOf: (_r, ticket) => `${REPO} ${ticket === 'DS-42' ? 'S' : 'M'}`, entries: [run('DS-41', '10', 20), run('DS-42', '12', 0)] });
+  t('DS-1876 AC2: a workload whose runs moved no reading has no cost, not a cost of nothing, beside one that did', j(still.workloads.map((x) => [x.workload, x.status, x.why])), j([[`${REPO} M`, 'estimated', []], [`${REPO} S`, 'insufficient_evidence', ['no_measured_use']]]));
+  t('DS-1876 AC1: and the fee is still split once between them', sized.workloads.reduce((n2, x) => n2 + planUsd(x), 0) + sized.pools[0].split.other_use.usd, 200_000_000);
+  t('DS-1876 AC2: a task of no known workload is compared with nothing', j(refused({ workloadOf: () => null })), j(no('workload_unknown')));
+  t('DS-1876 AC2: a run with no reading, a fee nobody entered, too few readings, a month not over and a run on no known plan', j([
+    refused({ entries: [...entries, run('DS-43', '15', null)] }), refused({ billing: { rows: [] } }), refused({ snapshots: snapshots.slice(0, 1) }), // cut-ok: a list
+    refused({ now: Date.parse('2026-11-30T00:00:00Z') }), refused({ entries: [...entries, run('DS-43', '15', 1, { login: null })] })]),
+  j([no('run_use_unread'), no('fee_not_entered'), no('too_few_readings'), no('month_not_over'), no('pool_unknown')]));
+  t('DS-1876 AC2: runs that used nothing measurable share no fee', j(refused({ entries: [run('DS-41', '10', 0)] })), j(no('no_measured_use')));
+  const back = costs({ outcomes: outcomesOf(entries, { evidenceOf: null }) }).workloads[0];
+  t('DS-1876: rolled back to no launch evidence, the merges stay unverified and count as no accepted work', j([back.tasks, back.per_task, back.why]), j([{ worked: 3, accepted: 0, unverified: 2 }, null, ['no_accepted_task']]));
+  const again = [...merges, { ...merges[0], at: '2026-12-01T10:00:00.000Z', pr: '99' }];
+  t('DS-1876 AC1: a task merged again the month after is accepted in the first alone', j(['2026-11', '2026-12'].map((month) => costs({ month, now: Date.parse('2027-01-02T00:00:00Z'), outcomes: outcomesOf(entries, { ms: again }) }).workloads.map((x) => x.tasks.accepted))), j([[2], []]));
+
+  // AC3: the forecast beside the plan, from twenty runs and a snapshot with no 5-hour reading. At 2
+  // points each, 50 fit before the 7-day window resets on 6 December and 50 after.
+  const many = Array.from({ length: 20 }, (_, i) => run('DS-41', '10', 2, { run: `m${i}`, session: `m${i}`, id: `m${i}`, windows: { readings: 2, start: { five_hour: { utilization: 0, resetsAt: 1 }, seven_day: { utilization: 0, resetsAt: 1 } }, end: { five_hour: { utilization: 0.1, resetsAt: 1 }, seven_day: { utilization: 0.02, resetsAt: 1 } } } }));
+  const room = costs({ entries: many }).pools[0].capacity;
+  t('DS-1876 AC3: partial readings give the limiting window, the assumptions and the uncertainty with the estimate', j([room.status, room.limiting.window, room.attempts, room.assumptions.length > 0, room.uncertainty.some((x) => x.startsWith('five_hour has no reading'))]), j(['estimated', 'seven_day', { low: 100, mid: null, high: 100 }, true, true]));
+  t('DS-1876 AC3: with four runs there is no estimate', j([pool.capacity.status, pool.capacity.why]), j(['insufficient_evidence', ['too_few_attempts']]));
+
+  // The command, on the records on disk.
+  const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+  const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+  const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+  const b = { ...batchPaths(REPO), usage: join(T, 'plan-costs', 'usage.jsonl') };
+  write(b.queue, j({ version: 1, tickets: { 'DS-41': { key: 'DS-41', lane: 'A', state: 'done', result: { pr: 41 } } } }));
+  write(join(T, 'cfg', 'repos', REPO, 'config.md'), '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/plan` |\n| Default branch | `main` |\n');
+  write(join(b.state, 'triage', 'DS-41.json'), j({ size: 'M' }));
+  const a = launchAttempt(b.state, { key: 'DS-41' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse(at('10', '08:00')) });
+  a.end('spawned', { preflight: 'opus', session: 'p-1' });
+  record(b, 'DS-41', { at: at('10', '08:00'), session: 'p-1', stage: '0', attempt: a.attempt });
+  log(b, 'DS-41.log', [spawnEv('p-1', at('10', '08:00')), initEv('p-1'), rateEv(0.1, 0.1), say('p1', 'AUTOPILOT_DONE: shipped'), rateEv(0.2, 0.4), resultEv('p-1')], at('10', '09:00'));
+  writeStopRow(join(b.state, 'workers', 'DS-41.exit.json'), 'p-1', { class: 'done', at: at('10', '09:01') });
+  await recordAll(b, { loginFor: () => ({ name: 'plan', account: null }) });
+  // The merge names no ticket, as a backfilled line does, and the ticket has since opened another PR.
+  write(b.usage, jsonl([...U.readUsageLog(b.usage), run('DS-41', '30', 1, { id: 'later', run: 'later', session: 'p-2', pr: 99, started_at: '2026-12-01T08:00:00.000Z', ended_at: '2026-12-01T09:00:00.000Z' })]));
+  write(join(T, 'plan-costs', 'merges.jsonl'), jsonl(merges.map(({ ticket: _t, ...m }) => m)));
+  write(join(T, 'plan-usage', 'quota-snapshots.jsonl'), jsonl(snapshots));
+  write(join(T, 'plan-costs', 'billing.md'), '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | plan | 2026-11 | 200 | 12.50 |\n');
+  write(join(T, 'plan-costs', 'rates.json'), j({ fx }));
+  const cli = (...args) => spawnSync(process.execPath, [BIN, 'plan-cost', ...args], { cwd: T, encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b.queue, DESK_AUTOPILOT_STATE: b.state, DESK_COST_DIR: dirname(b.usage), DESK_USAGE_DIR: join(T, 'plan-usage'), DESK_BILLING: join(T, 'plan-costs', 'billing.md'), DESK_MERGE_LOG: join(T, 'plan-costs', 'merges.jsonl') } });
+  const ran = cli('2026-11', '--rates', join(T, 'plan-costs', 'rates.json'));
+  const out = ran.status === 0 ? JSON.parse(ran.stdout) : null;
+  // 70 of the 100 points read are no run's: at most $200 less 70 / 428.6 of it, and at least 58.6 / 428.6 of it.
+  t('DS-1876: the command reads the same records and prints the cost per verified task', j([ran.status, ran.stderr, out?.workloads.map((x) => [x.workload, x.tasks, x.why, x.per_task])]), j([0, '', [[`${REPO} M`, { worked: 1, accepted: 1, unverified: 0 }, [], { usd: { low: 27_344_844, high: 167_335_511 }, gbp: { low: 20_508_633, high: 125_501_633 }, points: 30 }]]]));
+  t('DS-1876: and refuses what is no month', j([cli().status, cli('2026-13').status, cli('2026-11', '--rates').status]), j([2, 2, 2]));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
@@ -475,7 +720,10 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // computer alone (test_levers_page.mjs checks only the local Levers writers render it), the weekly cohort score
   // and the allowance per run report, which print to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
   // and which only its replay, as local, imports or runs, and the Models store, which takes the model names of its
-  // lines and no figure (test_models_store.mjs checks what it keeps and prints), import or run the usage ledger, and only the ticket
+  // lines and no figure (test_models_store.mjs checks what it keeps and prints), and the measured chance, which takes
+  // which attempt merged and prints counts of tickets to the terminal, and the app's Models reads, which give the signed-in
+  // window on this computer a month's cost per verified task and no run's own (test_desk_ui_models.mjs), and the route
+  // performance, whose figures only those reads import, for the same window, import or run the usage ledger, and only the ticket
   // ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
@@ -484,8 +732,9 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory and the Models store import or run the usage ledger',j(importers.sort()),
-    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance, the route performance and the ticket records it shares with the plan costs import or run the usage ledger',j(importers.sort()),
+    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/ticket-records.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only the app\'s Models reads import the route performance, whose answer holds ledger figures, and only it and the usage ledger the reader they share', j([users('route-performance'), users('desk-ui-models'), users('ticket-records')]), j([['desk/bin/desk-ui-models.mjs'], [], ['desk/bin/route-performance.mjs']]));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');

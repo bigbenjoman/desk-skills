@@ -24,8 +24,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { inUse } from './claude-logins.mjs';
-import { noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
-import { addDays, monthOf } from './day-keys.mjs';
+import { CODEX_WINDOWS, noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
+import { DAY_MS, addDays, addMonths, keyMs, monthOf } from './day-keys.mjs';
 import { deskConfigRoot, expandHome, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
 import { tryLock, unlock } from './dir-lock.mjs';
@@ -33,6 +33,8 @@ import { GO_KEYS, checkGoKey } from './go-usage.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import * as Logins from './logins.mjs';
 import { columns, splitRow, unquote } from './machine.mjs';
+import { quantile } from './quantile.mjs';
+import { seededRandom } from './seeded-random.mjs';
 import { usageDir } from './usage-files.mjs';
 import { WINDOWS } from './usage-pace.mjs';
 import { probeShared, readUsage } from './usage-probe.mjs';
@@ -185,6 +187,137 @@ export function readingsOf({ snapshots, billing }) {
     use: (n, d) => dayUse(at.get(`${n}\0${d}`), at.get(`${n}\0${addDays(d, -1)}`)),
     cash: (n, m) => billing.rows.find((r) => keyOf(r) === n && r.month === m),
   };
+}
+
+// ---- a month's use of an allowance ---------------------------------------------------------------
+// Every tool's 5-hour and 7-day windows last as long as Codex's, given in minutes.
+const WINDOW_MS = Object.fromEntries(Object.entries(CODEX_WINDOWS).map(([k, minutes]) => [k, minutes * 60_000]));
+// Subscription `name`'s (its keyOf) use of its 7-day limit over UTC month `month`, in points (100 a full
+// window). Readings are a day or more apart, so what was used between a window's last reading and its reset
+// is not seen: `low` is the use its readings show, `high` that with every such stretch used in full.
+// `capacity` is the month's length in windows, or `low` where more than that was used. A reading up to a day
+// before the month stands for its start, and one up to a day after it for its end.
+//   -> { low, high, capacity, readings } | { why: 'too_few_readings', readings }
+export function monthUse(snapshots, name, month) {
+  const from = keyMs(`${month}-01`), to = keyMs(`${addMonths(month, 1)}-01`), week = WINDOW_MS.seven_day;
+  const byTime = new Map();
+  for (const row of snapshots) {
+    const w = row.windows.seven_day, at = Date.parse(row.read_at), resets = Date.parse(w?.resets_at);
+    if (keyOf(row) === name && Number.isFinite(w?.used) && Number.isFinite(resets) && at >= from - DAY_MS && at <= to + DAY_MS) byTime.set(at, { at, resets, used: w.used, row });
+  }
+  const all = [...byTime.values()].sort((a, b) => a.at - b.at);
+  const start = Math.max(0, all.findLastIndex((r) => r.at <= from));
+  const end = all.findIndex((r) => r.at >= to);
+  const reads = all.slice(start, end < 0 ? undefined : end + 1); // cut-ok: a list
+  if (reads.length < 2) return { why: 'too_few_readings', readings: reads.length };
+  // The most that windows nobody read can have held between two times: at an end of the month one may run past
+  // it, and between two windows that were read only whole ones fit.
+  const unseen = (a, b) => 100 * Math.ceil(Math.max(0, b - a) / week);
+  const unseenWhole = (a, b) => 100 * Math.floor(Math.max(0, b - a + SAME_WINDOW_S * 1000) / week);
+  const [first, last] = [reads[0], reads.at(-1)];
+  let low = 0, high = 0;
+  if (first.at > from) {
+    const opened = first.resets - week;
+    if (opened >= from) low += first.used;
+    high += first.used + unseen(from, opened);
+  }
+  for (const [i, b] of reads.slice(1).entries()) { // cut-ok: a list
+    const a = reads[i], rise = dayUse(b.row, a.row);
+    low += rise;
+    // The new window's use is all of `rise` only where the window changed.
+    const changed = b.used < a.used || Math.abs(b.resets - a.resets) > SAME_WINDOW_S * 1000;
+    high += rise + (changed ? 100 - a.used + unseenWhole(a.resets, b.resets - week) : 0);
+  }
+  if (last.at < to) high += 100 - last.used + unseen(last.resets, to);
+  const capacity = Math.max(100 * (to - from) / week, low);
+  return { low: round1(low), high: round1(Math.min(high, capacity)), capacity: round1(capacity), readings: reads.length };
+}
+
+// ---- how many attempts an allowance has room for -----------------------------------------------------
+// The status of a figure that is not given, its reasons in `why`.
+export const INSUFFICIENT = 'insufficient_evidence';
+// Under this many measured attempts a forecast is not made.
+export const MIN_ATTEMPTS = 20;
+const TRIALS = 200;
+const NO_SUCH_WINDOW = /^its plan has no /;
+
+// One run of the forecast: `slots` attempts at a time from `now` to `until`, each a measured one drawn at
+// random, started only where every window has room for it.  -> { done, waited: ms each window held one back }
+function trial(windows, samples, { slots, now, until, random }) {
+  const free = Array(slots).fill(now), next = Array(slots).fill(null);
+  const spent = windows.map((w) => new Map([[0, w.used]]));
+  const waited = windows.map(() => 0);
+  let done = 0;
+  for (;;) {
+    const at = Math.min(...free), i = free.indexOf(at);
+    if (at >= until) return { done, waited };
+    const s = next[i] ??= samples[Math.floor(random() * samples.length)];
+    const turns = windows.map((w) => (at < w.resets ? 0 : 1 + Math.floor((at - w.resets) / w.length)));
+    const used = windows.map((_, k) => spent[k].get(turns[k]) ?? 0);
+    const short = windows.flatMap((w, k) => (used[k] >= 100 || used[k] + Math.min(100, s.points[w.name]) > 100 ? [{ k, opens: w.resets + turns[k] * w.length }] : []));
+    if (short.length) {
+      for (const { k, opens } of short) waited[k] += Math.min(until, opens) - at;
+      free[i] = Math.max(...short.map((x) => x.opens));
+    } else if (at + s.ms > until) free[i] = until;
+    else {
+      windows.forEach((w, k) => spent[k].set(turns[k], used[k] + s.points[w.name]));
+      free[i] = at + s.ms;
+      next[i] = null;
+      done += 1;
+    }
+  }
+}
+
+// How many more attempts (worker runs, not accepted tasks) an allowance has room for from `now` to `until`,
+// from its latest snapshot row `row` and the measured attempts `samples` ([{ points: { five_hour, seven_day },
+// ms }]), `slots` at a time. Every window its plan has is held to at once. A window with no reading is not
+// guessed: the low figure takes it as full for one whole window from `now`, the high one as empty.
+//   -> { status: 'estimated', attempts: { low, mid, high } (the 10th, 50th and 90th percentiles, `mid` null with
+//        a window unread), limiting: { window (or 'time', where no window holds an attempt back), certain },
+//        sample: { attempts, left_out }, assumptions: [text], uncertainty: [text], why: [] }
+//    | { status: 'insufficient_evidence', attempts: null, limiting: null, ..., why: [reason] }
+export function capacityEstimate({ row, samples, slots = 1, now, until }) {
+  const stateOf = (name) => {
+    const w = row?.windows?.[name], resets = Date.parse(w?.resets_at);
+    if (NO_SUCH_WINDOW.test(w?.why ?? '')) return [];
+    const read = Number.isFinite(w?.used) && resets > now;
+    return [{ name, length: WINDOW_MS[name], used: read ? w.used : null, resets: read ? resets : now + WINDOW_MS[name],
+      why: read ? null : w?.why ?? (w ? LAPSED : 'its reading does not give this window') }];
+  };
+  const windows = WINDOWS.flatMap(stateOf);
+  const unread = windows.filter((w) => w.used == null);
+  const usable = samples.filter((s) => s.ms > 0 && windows.every((w) => Number.isFinite(s.points?.[w.name])));
+  const sample = { attempts: usable.length, left_out: samples.length - usable.length };
+  const unmeasured = Object.entries(row?.windows ?? {}).filter(([k, w]) => !WINDOWS.includes(k) && Number.isFinite(w.used));
+  const assumptions = [
+    `each attempt uses the allowance and the time of one of ${usable.length} measured attempts, drawn at random`,
+    `${slots} attempt(s) run at a time until ${new Date(until).toISOString()}, and nothing else spends the allowance`,
+    'a window starts again empty at its reset and runs its full length',
+  ];
+  const uncertainty = [
+    ...unread.map((w) => `${w.name} has no reading (${w.why}): the low figure takes it as full until ${new Date(w.resets).toISOString()}, the high one as empty`),
+    ...unmeasured.map(([k, w]) => `${k} was ${w.used}% used, and what an attempt uses of it is not measured, so it may limit sooner`),
+    ...(row?.read_at ? [`what was used since the reading at ${row.read_at} is not counted`] : []),
+    ...(sample.left_out ? [`${sample.left_out} attempt(s) with no time or no use measured are left out`] : []),
+  ];
+  const why = [
+    ...(unread.length === windows.length ? ['no_reading'] : []),
+    ...(usable.length < MIN_ATTEMPTS ? ['too_few_attempts'] : []),
+    ...(usable.length && !usable.some((s) => windows.some((w) => s.points[w.name] > 0)) ? ['no_measured_use'] : []),
+  ];
+  if (why.length) return { status: INSUFFICIENT, attempts: null, limiting: null, sample, assumptions, uncertainty, why };
+  const forecast = (unreadUse) => {
+    const random = seededRandom(1), from = windows.map((w) => ({ ...w, used: w.used ?? unreadUse }));
+    const trials = Array.from({ length: TRIALS }, () => trial(from, usable, { slots, now, until, random }));
+    const waited = windows.map((_, k) => trials.reduce((n, x) => n + x.waited[k], 0));
+    const most = Math.max(...waited);
+    return { at: (q) => quantile(trials.map((x) => x.done), q), limiting: most > 0 ? windows[waited.indexOf(most)].name : 'time' };
+  };
+  const least = forecast(100), most = unread.length ? forecast(0) : least;
+  const certain = least.limiting === most.limiting;
+  if (!certain) uncertainty.push(`${most.limiting} limits instead where the unread window is empty`);
+  return { status: 'estimated', attempts: { low: Math.floor(least.at(0.1)), mid: unread.length ? null : Math.round(least.at(0.5)), high: Math.ceil(most.at(0.9)) },
+    limiting: { window: least.limiting, certain }, sample, assumptions, uncertainty, why };
 }
 
 const UNKNOWN = 'unknown';

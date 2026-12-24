@@ -143,6 +143,8 @@ const SUPERVISOR_LOG = '<state>/supervisor.log';
 const BATCH_LOGS = [SUPERVISOR_LOG, '<state>/batches/*/supervisor.log'];
 // Every repo's pass logs on this machine: a step that runs in whichever repo's pass comes first.
 const MACHINE_LOGS = ['<autopilot>/*/supervisor.log', '<autopilot>/*/batches/*/supervisor.log'];
+// What the release watch's background check found (maintenance.mjs releaseCheckLog).
+const RELEASE_CHECK_LOG = '<autopilot>/maintenance/release-check.log';
 // An install: install.sh's record step writes this before it restarts what runs.
 const INSTALLED = { kind: 'file', path: '<desk>/installed.json' };
 // A session's loop record, the standing batch's and each named batch's (loop-tick.mjs TICK_FILE).
@@ -204,8 +206,8 @@ export const FLOWS = Object.freeze([
     window: '12h', evidence: { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, ticket: 'DS-1429' },
   { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md "an issue labelled `ci-main-red` stays open"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
-  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the other half of the AWS fallback watchdog"',
-    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
+  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the watchdog sets that repo\'s `DESK_AWS_FALLBACK` variable to `on`, opens an issue"',
+    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: 'Sophos-Education/studia-ops' } },
   { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md "`.github/workflows/ci-overflow.yml` sends its"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
   { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md "auditing desk-q every"',
@@ -265,9 +267,13 @@ export const FLOWS = Object.freeze([
   // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
   { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md "its `record` job opens or comments one issue labelled `ci-slow`"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
+  // Called for by the pass that starts a check, not by an install: one of a release already judged is owed none.
+  { id: 'release-watch-check', what: 'the release watch\'s check a pass starts runs in the background, at most once an hour', source: 'docs/guide/autopilot.md "The check runs at most once an hour, in the background, so no pass waits for it"',
+    window: '1h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^== \\S+Z release check$', words: 'check\'s first line in release-check.log' },
+    trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: checking the releases .* in the background \\(.*\\), started (?<at>\\S+Z)', repeats: true, words: 'a pass started the check' } },
   { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md "A trip pins the previous release"',
-    window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
-    trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
+    window: '1h', evidence: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: raised a needs-you item: ' },
+    trigger: { kind: 'log', path: RELEASE_CHECK_LOG, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
   // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
   { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md "red only on these gets the command run once at its head, then the checks re-run"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
@@ -991,10 +997,11 @@ export const RECOVERY_KEPT_MS = 14 * DAY;
 export const COMMENT_START_MS = 3 * MIN;
 export const watchPath = (dir) => join(dir, 'promises-watch.json');
 
-// Whether a flow's evidence, and what calls for it, is the machine's or desk's home repo's rather than
-// this repo's, so every repo's check reads the same.
+// Whether a flow's evidence, and what calls for it, is the machine's, desk's home repo's or a named
+// repo's rather than this repo's, so every repo's check reads the same.
 const MACHINE_PATH = /^<(desk|autopilot|home)>/;
-export const machineWide = (f) => [f.evidence, f.trigger].filter(Boolean).every((e) => (e.kind === 'workflow' ? e.repo === '<home-repo>'
+const NAMED_REPO = /^[\w.-]+\/[\w.-]+$/;
+export const machineWide = (f) => [f.evidence, f.trigger].filter(Boolean).every((e) => (e.kind === 'workflow' ? e.repo === '<home-repo>' || NAMED_REPO.test(e.repo ?? '')
   : [e.path].flat().every((p) => MACHINE_PATH.test(p))));
 
 export function readWatch(dir) {

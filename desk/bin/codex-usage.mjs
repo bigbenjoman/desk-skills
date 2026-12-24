@@ -38,7 +38,7 @@ import {
 } from 'node:path';
 import * as zlib from 'node:zlib';
 
-const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
+export const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
 const KEYS = Object.keys(CODEX_WINDOWS);
 const SLOTS = ['primary', 'secondary'];
 const ROLLOUT = /(^|\/)rollout-[^/]*\.jsonl(\.zst)?$/;
@@ -131,19 +131,24 @@ export function rolloutLogs(codexDir) {
 const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 
 // The rollouts under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`, the
-// last written first.
-function sessionLogs(codexDir, wt, since) {
+// last written first.  -> [{ p, at, started (ms, NaN where its session_meta names no time) }]
+function sessionHits(codexDir, wt, since) {
   const hits = [];
   // A run's own log is still plain: Codex compresses only older ones.
   for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
     if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
     let first;
     try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
-    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
+    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs, started: Date.parse(first.timestamp ?? first.payload.timestamp) });
   }
-  return hits.sort((a, b) => b.at - a.at).map((h) => h.p);
+  return hits.sort((a, b) => b.at - a.at);
 }
+const sessionLogs = (codexDir, wt, since) => sessionHits(codexDir, wt, since).map((h) => h.p);
 export const sessionLog = (codexDir, wt, since) => sessionLogs(codexDir, wt, since)[0] ?? null;
+// The log of the run that started codex in `wt` at `since` (ms): the first session begun there from then,
+// and before `until`, when a later run of the ticket started. So never its preflight's, nor another run's.
+export const runSessionLog = (codexDir, wt, since, until = Infinity) => sessionHits(codexDir, wt, since)
+  .filter((h) => h.started >= since && h.started < until).sort((a, b) => a.started - b.started)[0]?.p ?? null;
 
 // A log's events, a torn line as null.
 const eventsOf = (text) => String(text).split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } });
@@ -211,11 +216,12 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 // (codexRanAt), with `why` where no log names them, and that log's name. Calls on one checkout may run at
 // once, so the call's own log is the one that holds its `prompt`. Where no single log does, the last
 // written stands for the model and `log` is undefined; it is null where there is no log at all.
-//   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
+// `session` is that one log's session id and `use` its tokens by kind (codexTokens), null without it.
+//   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, session, use, allowance }
 export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, now = Date.now() }) {
   let drift = null;
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
-  let log = null, tokens = null;
+  let log = null, tokens = null, session = null, use = null;
   try {
     const logs = sessionLogs(dir, wt, since).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
     const own = logs.filter(({ text }) => userPrompts(eventsOf(text)).includes(String(prompt).trim()));
@@ -235,10 +241,11 @@ export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, n
         }
       }
       const t = own.length === 1 ? codexTokens(own[0].text) : null;
+      if (own.length === 1) { use = t; session = eventsOf(own[0].text).find((e) => e?.type === 'session_meta')?.payload?.id ?? log; }
       if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, tokens, drift, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, session, use, tokens, drift, allowance: weeklyAllowance(dir, now) };
 }
 
 // The session's tokens by kind from its last token_count event's running total, in the shape the

@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-// covers: desk/bin/needs-you.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -4975,6 +4975,20 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
 }
 
+// DS-1864 AC3: a park on a triage that did not finish offers no resume or answer, and takes none; a drop
+// followed by /desk-admit triages it afresh.
+{
+  const { unfinishedParkText } = await import('../desk/bin/batch-state.mjs');
+  put('ds1864ny', { port: 3911, beat: 1, supervised: true, tickets: {
+    'V-1': { state: 'parked', lane: 'A', open_questions: 0, park: { question: unfinishedParkText('V-1'), since: minsAgo(30) } },
+  } });
+  const i = N.collect({ word: 'ds1864ny' }).items.find((x) => x.t.key === 'V-1');
+  t('DS-1864 AC3 needs-you offers drop, then /desk-admit, on a triage that did not finish, never resume',
+    `${i?.kind} | ${i?.actions.map((a) => a[0]).join()} | ${i?.actions[0][1]?.includes('/desk-admit V-1')}`, 'session | drop,not-now | true');
+  const r = N.record({ word: 'ds1864ny', ticket: 'V-1', action: 'resume', text: 'go ahead' });
+  t('DS-1864 AC3 a resume recorded on it anyway is refused and leaves it parked', `${r.ok} ${queueOf('ds1864ny').tickets['V-1'].state}`, 'false parked');
+}
+
 // DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
 // its item says so and offers the drop that /desk-admit follows, never an answer that leaves it queued.
 {
@@ -6806,8 +6820,9 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
-  // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over.
-  const code = readFileSync(new URL('../desk/bin/needs-you.mjs', import.meta.url), 'utf8');
+  // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
+  // modules that build items of their own are read with it.
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

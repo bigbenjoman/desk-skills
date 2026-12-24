@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
 import { Settings, sectionOf } from './settings.jsx';
-import { readAgain } from './resources.js';
+import { HistoryScreen } from './history.jsx';
+import { client, readAgain } from './resources.js';
 import { ROUTES } from './routes.js';
 import { useKept } from './kept.js';
 
@@ -153,6 +154,22 @@ describe('subscriptions', () => {
 });
 
 describe('Desk install', () => {
+  it('DS-1879 AC2: gets focus back when its update count appeared or moved while away', async () => {
+    const entry = { values: {} };
+    const at = async (count) => {
+      client.clear();
+      const get = serve({ ...TABLE, '/api/meta': { ...META, updates: { ...META.updates, count } } });
+      render(<div><HistoryScreen entry={entry}><Harness path="/settings/app" get={get} /></HistoryScreen></div>);
+      return screen.findByRole('button', { name: `Desk install${count ? ` ${count} updates` : ''}` });
+    };
+    (await at(0)).focus();
+    for (const count of [3, 4]) {
+      cleanup();
+      const install = await at(count);
+      await waitFor(() => expect(document.activeElement).toBe(install));
+    }
+  });
+
   it('AC5 gives the state line while main waits for its tests check', async () => {
     render(<Harness path="/settings/install" get={serve(TABLE)} />);
     expect(await screen.findByText("· Waiting for main's tests check on 3e91b0d2. desk installs it once the check passes.")).toBeTruthy();
@@ -183,6 +200,17 @@ describe('App preferences: Open at login and Show dock badge (DS-734)', () => {
 });
 
 describe('App preferences', () => {
+  it('DS-1883 states the worker restriction with no control for it, and links to the levers', async () => {
+    const go = vi.fn();
+    render(<Harness path="/settings" get={serve(TABLE)} go={go} />);
+    await act(async () => {});
+    const box = within(screen.getByRole('region', { name: 'Worker restrictions' }));
+    expect(box.getByText('Fable is excluded across all worker routes. Nothing in this window can change that.')).toBeTruthy();
+    expect(['button', 'switch', 'radio'].flatMap((r) => box.queryAllByRole(r))).toEqual([]);
+    fireEvent.click(box.getByRole('link', { name: 'View controls' }));
+    expect(go).toHaveBeenCalledWith('/levers/levers');
+  });
+
   it('AC13 Theme Dark turns the window dark at once, and shows Saved for 2 s', async () => {
     let resolve;
     const bridge = { prefs: vi.fn(async () => ({ theme: 'system', density: 'comfortable' })), setPref: vi.fn(() => new Promise((r) => { resolve = r; })) };
@@ -309,6 +337,47 @@ describe('Notifications (DS-736)', () => {
     await act(async () => { fireEvent.click(row('A health check fails')); });
     expect(screen.queryByText('Saved')).toBeNull();
   });
+
+  it('DS-1883 AC2 Tab reaches the locked row, which is announced as unavailable with its reason', async () => {
+    await open(saving());
+    const prod = row('Production breaks');
+    expect([prod.tabIndex, prod.disabled]).toEqual([0, false]);
+    prod.focus();
+    expect(document.activeElement).toBe(prod);
+    expect(prod.getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(prod.getAttribute('aria-describedby')).textContent).toBe("Always on: this is the one that can't wait.");
+    // A row that can be changed is not announced as unavailable.
+    expect(row('A pass is refused').getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('DS-1883 AC3 a refused save says so, goes back to what the file holds, and still reads so when the screen returns', async () => {
+    const bridge = saving({ notifications: { off: ['needs', 'health'] } });
+    const get = serve(TABLE);
+    // The preferences outlive the screen, as they do in the app.
+    function Window({ path }) {
+      const prefs = usePrefs(bridge);
+      return <Prefs.Provider value={prefs}>{path && <Settings path={path} go={() => {}} get={get} routes={ROUTES} />}</Prefs.Provider>;
+    }
+    const { rerender } = render(<Window path="/settings/notifications" />);
+    await act(async () => {});
+    for (const refuse of [async () => false, async () => { throw new Error('disk full'); }]) {
+      bridge.setPref.mockImplementation(refuse);
+      await act(async () => { fireEvent.click(row('A health check fails')); });
+      expect(row('A health check fails').getAttribute('aria-checked')).toBe('false');
+      expect(screen.getByRole('alert').textContent).toBe('✕Not saved. Try again.');
+      expect(screen.queryByText('Saved')).toBeNull();
+    }
+    rerender(<Window path={null} />);
+    rerender(<Window path="/settings/notifications" />);
+    expect(row('A health check fails').getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('Saved')).toBeNull();
+    // The next save that takes clears it.
+    bridge.setPref.mockImplementation(async (k, v) => ({ [k]: v }));
+    await act(async () => { fireEvent.click(row('A health check fails')); });
+    expect(row('A health check fails').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Saved')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
 
 describe('the route', () => {
@@ -317,7 +386,7 @@ describe('the route', () => {
     vi.stubGlobal('caches', undefined);
     render(<App deps={{ get, Events: null }} />);
     const footer = await screen.findByRole('button', { name: /^Settings/ });
-    expect(footer.closest('ul').classList.contains('mt-auto')).toBe(true);
+    expect(footer.closest('nav').lastElementChild).toBe(footer.closest('ul'));
     act(() => { fireEvent.keyDown(window, { key: '1', metaKey: true }); });
     expect(document.querySelector('[data-page-title]').textContent).toBe('Inbox');
     act(() => { fireEvent.keyDown(window, { key: ',', metaKey: true }); });

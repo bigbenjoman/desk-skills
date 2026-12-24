@@ -202,7 +202,11 @@ cannot go, a PR whose head carries its feature base's own commits, with a note t
 is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
 A child of the feature batch's own epic stays in its epic's batch: the report names the move it
 would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`
-condition, or one whose blockers sit on two other bases, which no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+condition, or one whose blockers' code is split over two bases, which no single batch brings together:
+two other bases, or another and this one, where a move would leave behind what is already here. It
+stays in its batch, its hold naming each blocker still to come and the branch it has to reach
+(`base_move.split`), and is released there once those branches reach this base, usually through the
+default branch. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
 most once every 30 minutes (`base_move.read`).
 
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its
@@ -273,6 +277,12 @@ A label whose date cannot be read holds it too, and comes to the user under `wai
 desk-needs-you) naming the label: they fix it or let it start. A date-held ticket that `queue.mjs
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
+
+**A ticket whose last triage did not finish does not start.** `triage.sh` sets its earlier record aside
+(`triage/<TICKET>.earlier.json`) until a triage of it finishes, and while it is aside no pass starts the
+ticket, whatever released it: the pass says `not spawning <TICKET>: the last triage of each did not
+finish`. Run `triage.sh <TICKET>` again. A resume, a handoff and a try on its own open PR still start,
+as their work began on a triage that finished.
 
 **To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
 --until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`

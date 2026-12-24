@@ -76,6 +76,20 @@ const P = await import(join(BIN, 'desk-ui-probes.mjs'));
 // ---- the figures the screen draws
 let repos = Q.loadRepos(FIXED);
 let s = Q.subscriptionsJson(repos, { now: FIXED });
+// Home follows role defaults, including two accounts from one provider and a shared account.
+const originalSubs = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+for (const name of ['work', 'personal']) {
+  writeFileSync(env.DESK_SUBSCRIPTIONS, `${originalSubs}\n## Reviews\n\n| Reviews default |\n|---|\n| claude ${name} |\n`);
+  const home = Q.homeJson(Q.loadRepos(FIXED), { now: FIXED }).usage.defaults;
+  t(`DS-1906 ${name} reviewer resolves in the home snapshot`, home.map((x) => [x.role, x.account, x.also_reviewer]),
+    name === 'work' ? [['Reviewer', 'ops@studia.example', false], ['Default coder', 'ben@studia.example', false]]
+      : [['Default coder', 'ben@studia.example', true]]);
+  t(`DS-1906 ${name} readings stay with their account`, home.map((x) => x.windows.seven_day?.pct), name === 'work' ? [12, 88] : [88]);
+  t(`DS-1906 ${name} unavailable monthly reading stays absent`, home.every((x) => x.windows.monthly === null), true);
+  const lines = Q.usageLines({ defaults: home }, { now: FIXED });
+  t(`DS-1906 ${name} Queue draws each role once`, lines.length, home.length);
+}
+writeFileSync(env.DESK_SUBSCRIPTIONS, originalSubs);
 const byEmail = (list, e) => list.find((x) => x.email === e);
 t('AC1 the default is ben@studia.example, its 7-day window at 88% with its reset', [s.default_email, byEmail(s.claude, 'ben@studia.example').reading.seven_day],
   ['ben@studia.example', { pct: 88, resets_at: at(31, 8, 0) * 1000 }]);
@@ -325,6 +339,9 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   // AC1
   const l1 = await api('GET', '/api/subscriptions');
   const rows = l1.json?.subscriptions ?? [];
+  const homeDefaults = () => Q.homeJson(Q.loadRepos(FIXED), { now: FIXED }).usage.defaults;
+  t('DS-1906 different providers resolve reviewer before coder', homeDefaults().map((x) => [x.role, x.provider]),
+    [['Reviewer', 'Codex'], ['Default coder', 'Claude']]);
   t('DS-1284 AC1 the seven subscriptions, numbered', [l1.status, rows.map((r) => `${r.n}:${r.kind}:${r.name}`).join(' ')],
     [200, '1:claude:personal 2:claude:work 3:claude:spare 4:codex:cx1 5:codex:cx2 6:opencode-go:gmail 7:opencode-go:spare-go']);
   t('DS-1284 AC1 each with its roles and model', rows.map((r) => `${r.coding ?? '-'}/${r.reviews ?? '-'}/${r.model ?? '-'}`).join(' '),
@@ -371,6 +388,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
 
   // AC2
   const r2 = await api('POST', '/api/subscriptions/6/role', { role: 'coding', ...GMAIL });
+  t('DS-1906 refreshed home follows the changed coding default', homeDefaults().at(-1).n, 6);
   t('DS-1284 AC2 #6 becomes the coding default', [r2.status, (await list()).subscriptions.map((r) => r.coding ?? '-').join(',')], [200, '-,pinned,-,-,-,default,-']);
   t('DS-1284 AC2 the answer carries the workers finishing on the old default', r2.json?.was, { n: 1, kind: 'claude', name: 'personal', workers: { local: 1, cloud: 0 } });
   t('DS-1284 AC2 making it the default again moves nothing from another', (await api('POST', '/api/subscriptions/6/role', { role: 'coding', ...GMAIL })).json?.was, null);
