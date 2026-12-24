@@ -226,24 +226,38 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const link = of('G-1'), sick = of('health database');
   t('a link to remove and a failing check are asks', [link?.act, sick?.members[0].kind], ['unlink', 'health']);
   const no = [cli('answer', String(link.n), 'approve'), cli('answer', String(sick.n), 'approve')];
-  t('AC3 an action their items do not take is refused by name', no.map((r) => [r.code, /not recorded, as approve is not an action for it \(done, not-now\)/.test(r.out)]), [[11, true], [11, true]]);
+  t('AC3 an action their items do not take is refused by name', no.map((r) => [r.code, /not recorded, as approve does not answer (link:D-1:G-1|repo-stalled), which takes done, not-now/.test(r.out)]), [[11, true], [11, true]]);
   const yes = [cli('answer', String(link.n), 'done'), cli('answer', String(sick.n), 'done')];
   t('AC3 done is recorded on the item of each', [yes[0].code, /link:D-1:G-1: noted/.test(yes[0].out), yes[1].code, /repo-stalled: noted/.test(yes[1].out)], [0, true, 0, true]);
   const off = cli('answer', String(sick.n), 'not-now');
   t('AC3 not-now puts a failing check\'s item off', [off.code, /repo-stalled: put off/.test(off.out)], [0, true]);
 }
 {
-  // Blockers of the person's in no batch, Done in Jira: one with its PR still open, one closed without landing.
+  // Blockers of the person's in no batch, Done in Jira: one with its PR still open, one closed without landing,
+  // and one merged into another branch alone.
   const behind = (key, extra) => held(key, { lane: 'A', held_outside: key, ...extra });
-  place('acme__out', { 'T-1': behind('X-1', { open_blocker_pr: { 'X-1': [12] } }), 'T-2': behind('X-2', { wont_do_link: 'X-2' }) });
-  const rec = (n, blocker) => writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__out', 'triage', `T-${n}.json`), JSON.stringify({ blockers: [{ key: `X-${n}`, category: 'done', assignee: 'Sam Person', ...blocker }] }));
-  rec(1, { resolution: 'Done' }); rec(2, { resolution: 'Won\'t Do' });
-  const l = askList(), of = (key) => l.groups.find((g) => keys(g).includes(key)), open = of('X-1'), closed = of('X-2');
-  t('a blocker of the person\'s in no batch is an ask', [open, closed].map((g) => g?.members[0].kind), ['outside', 'outside']);
-  t('AC2 done is recommended only where it is taken', [open, closed].map((g) => g.recommendation.includes('answer done')), [true, false]);
-  const yes = cli('answer', String(open.n), 'done'), no = cli('answer', String(closed.n), 'done');
-  t('AC3 done on a blocker is recorded on the item that waits on its PR', [yes.code, /link:T-1:X-1: noted/.test(yes.out)], [0, true]);
-  t('AC3 and refused by name where its item asks for the link to go', [no.code, /X-2[^\n]*: not recorded, as needs-you asks something else/.test(no.out)], [11, true]);
+  place('acme__out', { 'T-1': behind('X-1', { open_blocker_pr: { 'X-1': [12] } }), 'T-2': behind('X-2', { wont_do_link: 'X-2' }),
+    'T-3': behind('X-3', { unpromoted: { 'X-3': { branch: 'feat/other', pr: null, state: 'none', since: new Date(Date.now() - 3 * DAY).toISOString() } } }) });
+  const rec = (n, resolution) => writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__out', 'triage', `T-${n}.json`), JSON.stringify({ blockers: [{ key: `X-${n}`, category: 'done', assignee: 'Sam Person', resolution }] }));
+  rec(1, 'Done'); rec(2, 'Won\'t Do'); rec(3, 'Done');
+  const l = askList(), all = ['X-1', 'X-2', 'X-3'].map((key) => l.groups.find((g) => keys(g).includes(key)));
+  t('a blocker of the person\'s in no batch is an ask', all.map((g) => g?.members[0].kind), ['outside', 'outside', 'outside']);
+  t('AC2 done is recommended only where it is taken', all.map((g) => g.recommendation.includes('answer done')), [true, false, false]);
+  const [open, closed, elsewhere] = all.map((g) => cli('answer', String(g.n), 'done'));
+  t('AC3 done on a blocker is recorded on the item that waits on its PR', [open.code, /link:T-1:X-1: noted/.test(open.out)], [0, true]);
+  t('AC3 and refused by name where its item asks for the link to go, or for its branch to be promoted', [closed.code, /not recorded, as done does not answer link:T-2:X-2/.test(closed.out), elsewhere.code, /not recorded, as done does not answer unpromoted:T-3:X-3, which takes promote, onto, start, not-now/.test(elsewhere.out)], [11, true, 11, true]);
+}
+{
+  // Designs no session has read: a ticket in the one item for them, and one with a row of its own.
+  const url = (n) => `design not snapshotted: https://claude.ai/public/artifacts/aaaa-${n}: snapshot it, then resume`;
+  place('acme__draw', { 'V-1': asks(url(1), ago, { lane: 'A' }), 'V-2': asks(url(2), ago, { lane: 'C' }) });
+  const g = askList().groups.find((x) => x.members.some((m) => m.repo === 'acme__draw'));
+  t('AC2 one answer is not recommended for designs where a ticket takes its own', [g.members.map((m) => m.kind), g.recommendation.includes('answer done')], [['design'], false]);
+  const done = cli('answer', String(g.n), 'done');
+  const state = () => JSON.parse(readFileSync(queueOf('acme__draw'), 'utf8')).tickets;
+  t('AC3 done on the designs never finishes a ticket with its own row, which is refused by name', [done.code, /not recorded, as done does not answer V-2, which takes/.test(done.out), /artifacts: /.test(done.out), state()['V-2'].state], [11, true, true, 'parked']);
+  const off = cli('answer', String(g.n), 'not-now');
+  t('AC3 not-now puts off both', [off.code, /artifacts: put off/.test(off.out), /V-2: put off/.test(off.out)], [0, true, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
