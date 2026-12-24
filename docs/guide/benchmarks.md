@@ -216,7 +216,7 @@ as "no change produced". Names of models, arms and efforts in a diff (a co-autho
 name) become `[redacted]`. It also writes `scores.csv`, a `task,letter,score` template with the
 scores blank, and `key.json`, which maps each letter to its arm and is named by no sheet.
 
-`judge` fills in the scores, and ChatGPT is always the judge, never Claude: a Claude judge favours
+`judge` fills in the scores. ChatGPT is the judge of every arm not on Codex, never Claude: a Claude judge favours
 Claude's work (on the ds-535 bench, opus judges put the Claude arms above Kimi and a ChatGPT judge
 on the same sheets put them below). Each sheet goes alone, copied into an empty folder, to its own
 `codex exec --sandbox read-only` session, which never sees `key.json`, and its reply fills that
@@ -505,8 +505,9 @@ writing PR text. The plan, the arms and how to read the result are in
 [`docs/model-trial/plan.md`](../model-trial/plan.md). `build` calls no model: it turns the references in
 `evals/model-trial/inputs.json` into `<out>/<activity>/tasks.json`, reading ticket text from this
 computer's triage logs and CI logs from GitHub, and refuses to change a set once it is built. `run`
-sends every input to every arm under the bench's quota guard and budgets, each arm read-only in a
-checkout of the input's own commit. A reply the activity's check cannot read is asked again, up to three
+sends every input to every arm under the bench's quota guard and budgets. For refutation, triage and the
+admission checks an arm reads a checkout of the input's own commit and can change nothing. For CI failures
+and PR text it gets only the text it is sent. A reply the activity's check cannot read is asked again, up to three
 sessions. With no `--arm`, it runs Opus, Sonnet, Haiku, three OpenCode Go models and each model the
 Codex login lists. A Claude arm names a family and runs its newest model, which the result records.
 Each activity's folder is one `bench-blind.mjs` reads, so score it with `export`, both judges and

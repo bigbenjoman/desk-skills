@@ -13,7 +13,7 @@
 //   key.json          letter -> arm per task. No sheet names it; open it only to join
 // Names of models, arms and efforts in a diff are replaced with [redacted]. An arm name shorter than
 // three characters is replaced only after "arm", since it would otherwise hit ordinary words.
-// judge has ChatGPT score the sheets, never a Claude judge: each sheet alone, copied into an empty
+// judge has ChatGPT score the sheets unless `--judge` says otherwise: each sheet alone, copied into an empty
 // folder, goes to its own `codex exec --sandbox read-only` session, in a home without the person's
 // skills or instructions (bench-arm3.mjs isolateHome), and its reply fills that sheet's
 // rows of scores.csv. A reply that is not one task,letter,score line per letter to score is asked

@@ -1,7 +1,8 @@
 # Trial plan: which desk activities a smaller or local model can take
 
-DS-1836. Written 2026-12-23, before any trial run. The trial only reports: it changes no config row,
-lever or default.
+DS-1836. Written 2026-12-23, before any trial run. The trial only reports: it switches no activity to
+another model. The one config row it needed changed, §3 `opencode-go`, is the person's and is in the report's
+limits.
 
 The trial ran on 23 and 24 December, and `report.md` holds its results. The judging and the last section
 below were brought in line afterwards with what was done. The activities, arms and thresholds are as they
@@ -31,7 +32,7 @@ An activity is in the trial only where something catches a bad result before it 
 | Refutation of one review finding | A `CONFIRMED` finding goes to the author, a `REJECTED` one is dropped | Exactly one verdict in the reply | A stronger model's refutation of the same finding, recorded for every input |
 | Triage: the lane | Decides how a ticket is worked | Valid JSON, a real lane, and every file it names exists at that commit | A stronger model's review; live, the worker commits the lane itself after reading the code |
 | Admission checks: scope and prior art | Flags a ticket that does not match the code, or repeats earlier work | The checker's own reply schema (`triage-checker.mjs`), with evidence for a pass or fail | A stronger model's review; live, the triage session reads the verdict and its evidence |
-| CI-failure summary | Tells a fix try what broke | `diagnose.mjs`: names a suite that failed and quotes one of its FAIL lines word for word | The same check: a wrong suite fails it. The cause given is scored blind |
+| CI-failure summary | Tells a fix try what broke | `diagnose.mjs`: names a suite that failed and quotes one of its FAIL lines word for word | The same check, live. In the trial a wrong suite counts as a usable answer that does not match the record. The cause given is scored blind |
 | PR text | The description a reviewer reads | Every heading of the PR template is there | A stronger model's review: the blind score |
 
 For refutation, that last check exists only in the trial. Live, nothing re-reads a finding wrongly

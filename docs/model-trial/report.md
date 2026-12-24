@@ -10,8 +10,8 @@ nothing in desk switches model because of it.
 - **Of the two open models that fit in 256 GB, MiMo-V2.6-Flash passes on triage and GLM-5.3-Flash on
   refutation.** Refutation cannot move to any model until desk has a check that catches a finding wrongly
   rejected.
-- **A Mac Studio M5 Ultra would not pay for itself on these activities.** Triage is about 2% of a week's use,
-  so no subscription could be dropped.
+- **A Mac Studio M5 Ultra would not pay for itself on these activities.** Triage is about 2% of a week's use on
+  the M5 Pro, so none of that Mac's subscriptions could be dropped. The M4 Pro's use was not read.
 - **Sonnet passes on refutation, triage and PR text.** That spends less of the same Claude allowance. It drops
   no subscription.
 - **Codex models look strong on CI-failure summaries and admission checks, but this is unconfirmed.** Only
@@ -41,6 +41,8 @@ Usable answers / matches with the record / blind score out of 5. **Bold** meets 
 | Admission (21) | 21 / 16 / 4.29 | 21 / 16 / 3.86 | 21 / 15 / 3.57 | **21 / 16 / 4.14** | 20 / 12 / 3.29 | 17 / 13 / 3.89 |
 | CI failure (24) | 23 / 19 / 4.21 | 23 / 14 / 4.29 | 23 / 10 / 3.17 | 24 / 16 / 4.38 | 23 / 9 / 2.50 | 22 / 9 / 2.57 |
 | PR text (24) | 24 / none / 4.67 | **24 / none / 4.67** | 24 / none / 3.71 | **24 / none / 4.54** | 24 / none / 3.17 | 24 / none / 3.04 |
+
+On CI failures, a usable answer includes one that named the wrong suite. It counts against the matches.
 
 Haiku meets the refutation rule exactly at its limit, and rightly confirmed 10 findings to Opus's 13.
 
@@ -122,15 +124,25 @@ sessions and are not counted apart. The M4 Pro's use was not read.
 **What Kimi would cost.** Its 116 answers used 12% of the Go Plus plan's month (OpenCode's own meter, 3% to
 15%). So it could take some of this work, not all of it, on the one plan.
 
-**Which subscription could go: none.** The M5 Pro has four Claude Ultra plans, so dropping one means moving
-about a quarter of its Claude use. Refutation mostly runs on Codex, which also does whole reviews, so that
-plan stays too.
+**Which subscription could go on the M5 Pro: none.**
 
-| | Saving a month | Payback |
+- Claude: it has four Ultra plans, so dropping one means moving about a quarter of its Claude use.
+- Codex: refutation mostly runs on it, but it also does whole reviews, so that plan stays.
+- OpenCode Go Plus: if the candidates moved, it would be used more. Kimi, the candidate for admission checks
+  and PR text, is too large for the machine and runs only there.
+
+**On the M4 Pro** there are two Claude Ultra plans, one Codex Pro and one Go Plus. Its use was not read, so
+this report cannot say whether one of those could go.
+
+| | Saving a month, M5 Pro | Payback |
 |---|---|---|
 | Studia work allowed on it | $0 | Never |
 | Studia work kept off it | $0 | Never |
 | For scale: if it did replace one $200 plan | $200 | About 4 years, before electricity |
+| For scale: if it did replace one $40 Go Plus plan | $40 | About 20 years, before electricity |
+
+The two Studia rows are the same because all the triage on that Mac, whichever repo it was for, is too
+little to free a plan. This report does not split the 1.7% by repo.
 
 The case for the machine would have to come from building tickets, which this trial left out.
 

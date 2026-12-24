@@ -32,16 +32,16 @@ import { fileURLToPath } from 'node:url';
 import { armEnv, armOrder, both, keyPaths, parseArgs as benchArgs, ranAt, runKey, secretDenies, spendGuard } from './bench.mjs';
 import { runCodex, codexRefusal } from './bench-arm3.mjs';
 import { endpointArms } from './bench-endpoint.mjs';
-import { promptFrom, taskInputs } from './bench-pr-text.mjs';
+import { gitOut, promptFrom, stored, taskInputs } from './bench-pr-text.mjs';
 import * as Q from './bench-quota.mjs';
 import { loadPlans, meanScore, readJoined } from './bench-report.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { readCatalog } from './codex-catalog.mjs';
 import { configuredRepos, goModelWhy, parseConfigFile, queueFile, repoConfigDir, repoRoot, slugOf, stateDir, worktreesDir } from './desk-env.mjs';
 import { grounded, namedSuite } from './diagnose.mjs';
-import { SUITE_LIST, failingSuites } from './failure-class.mjs';
+import { SUITE_LIST, failingSuites, logLine } from './failure-class.mjs';
 import { outcomes } from './log-tool-calls.mjs';
-import { readRun, readTasks } from './skill-eval.mjs';
+import { claudeArgs, readRun, readTasks } from './skill-eval.mjs';
 import { quantile } from './quantile.mjs';
 import { QUESTIONS, parseReply } from './triage-checker.mjs';
 import { providersPath } from './usage-files.mjs';
@@ -82,11 +82,7 @@ export function parseArgs(argv) {
   return o;
 }
 
-const git = (root, ...args) => {
-  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 256 << 20, env: armEnv() });
-  if (r.status !== 0) throw new Error(`git ${args[0]} failed in ${root}: ${(r.stderr || '').trim()}`);
-  return r.stdout.trim();
-};
+const git = (...args) => gitOut(...args).trim();
 
 // ---- the asks ----------------------------------------------------------------------------------
 const READ_ONLY = 'Read only the checkout in the current folder and its git history. Change nothing.';
@@ -109,7 +105,7 @@ export function logForArm(log) {
   let body = [], firstRun = false;
   const flush = () => { if (body.length) out.push(...(body.some((l) => /\bFAIL\b/.test(l)) ? body : body.slice(0, 1))); body = []; }; // cut-ok: a list
   for (const raw of log.split('\n')) {
-    const line = raw.replace(/^[^\t]*\t[^\t]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').trimEnd();
+    const line = logLine(raw);
     if (SUITE_LIST.test(line.trim()) || /^shard \d+\/\d+ failed:/.test(line) || line.length > 2000) continue;
     if (/^== /.test(line)) { flush(); firstRun = false; }
     if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
@@ -241,8 +237,7 @@ function checkout(root, task, wt) {
 
 // One Claude session through claude-policy.mjs, which fixes its model. -> bench.mjs's runner result
 export function runPolicyClaude(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
-  const call = fixedClaude(['-p', task.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'dontAsk', '--max-budget-usd', String(opts.budget),
-    '--settings', settings, '--model', arm.model, ...(arm.effort ? ['--effort', arm.effort] : [])], env);
+  const call = fixedClaude(claudeArgs({ prompt: task.prompt, budget: opts.budget, model: arm.model, effort: arm.effort, format: 'stream-json', extra: ['--verbose', '--settings', settings] }), env);
   const p = spawnSync('claude', call.args, { cwd: wt, env: call.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout * 1000, killSignal: 'SIGKILL', maxBuffer: 256 << 20 });
   const stdout = String(p.stdout ?? '');
   writeFileSync(join(dir, 'transcript.jsonl'), stdout);
@@ -291,8 +286,6 @@ function rounds(activity, root, task, arm, opts, dir, secrets) {
   return { fields: { ...sum, ...extra, ...(extra.opencode_allowance ? { opencode_allowance: allowance } : {}) }, reply };
 }
 
-const written = (file) => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'written' ? r : null; } catch { return null; } };
-
 // The arms with no --arm: DEFAULT_ARMS, then each model the Codex login's catalog lists that desk may run.
 export function defaultArms(catalog) {
   if (catalog.unreadable) throw new Error(`refusing to start: this Codex login's catalog is unreadable (${catalog.unreadable}), so its models cannot be listed. Name the arms with --arm`);
@@ -326,7 +319,7 @@ export function runTrial(o, { root = repoRoot(), log = () => {} } = {}) {
       const order = armOrder(arms, opts.seed, task.id);
       return { task: task.id, order: order.map((a) => a.name), runs: order.map((arm) => {
         const dir = join(base, 'runs', `${task.id}.${arm.name}.${runKey({ ...task, prompt: task.ask }, arm)}`);
-        if (written(join(dir, 'result.json'))) return { arm: arm.name, status: 'written', reused: true, dir };
+        if (stored(join(dir, 'result.json'))) return { arm: arm.name, status: 'written', reused: true, dir };
         const at = new Date().toISOString();
         const label = `${activity} ${task.id} (${arm.name})`;
         const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${at}`, label, fields: { task: task.id, arm: arm.name }, arm });
@@ -362,7 +355,7 @@ export function trialFigures(dir) {
   const names = [...new Set(run.tasks.flatMap((t) => t.runs.map((r) => r.arm)))].sort();
   return names.map((arm) => {
     const runs = run.tasks.map((t) => t.runs.find((r) => r.arm === arm)).filter(Boolean);
-    const got = runs.map((r) => r.dir && written(join(r.dir, 'result.json'))).filter(Boolean);
+    const got = runs.map((r) => r.dir && stored(join(r.dir, 'result.json'))).filter(Boolean);
     const compared = got.filter((r) => typeof r.agrees === 'boolean');
     const mid = (f) => quantile(got.map(f).filter((n) => typeof n === 'number'), 0.5);
     const clean = got.filter((r) => r.clean);

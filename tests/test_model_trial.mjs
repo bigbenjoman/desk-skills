@@ -43,6 +43,7 @@ t('ci: the log an arm sees drops the list of failed files', /failed suites|test_
 t('ci: and keeps the failed suite whole and a passed one as its heading', seen.includes('ok   first: 1') && seen.includes('== good suite') && !seen.includes('ok   fine'), true);
 const retried = logForArm(['== flaky suite', '-- first run', 'FAIL once: 1', '-- retry', 'FAIL twice: 2', 'failed suites: test_f.mjs'].join('\n'));
 t('ci: an arm sees no failure line its check would not take', !retried.includes('FAIL once') && retried.includes('FAIL twice: 2'), true);
+t('ci: a coloured failure line reaches the arm', logForArm('== red suite\n\x1b[31mFAIL red: 1\x1b[0m').includes('FAIL red: 1'), true);
 const ci = { fails: { lines: ['FAIL second: 2 (want 3)', 'failed suites: test_bad.mjs'], lineSuites: ['the bad suite', null], suites: ['the bad suite', 'test_bad.mjs'] } };
 t('ci: the suite by heading with its failure line passes', checkReply('ci-failure', ci, 'Failing suite: the bad suite\nFAIL second: 2 (want 3)\nBecause.').agrees, true);
 t('ci: another suite is a wrong answer', checkReply('ci-failure', ci, 'Failing suite: good suite\nFAIL second: 2 (want 3)').agrees, false);
