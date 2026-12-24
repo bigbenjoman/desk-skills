@@ -74,7 +74,10 @@
 //                                                5% apart, 2 on usage or a day not yet over
 //   node usage-ledger.mjs outcomes <TICKET>      each routing decision of the ticket in this batch joined with
 //                                                what it cost and how it ended, as JSON (attemptOutcomes)
-//   node usage-ledger.mjs admission <TICKET>     when the ticket's queue entry was added, nothing for one that
+//   node usage-ledger.mjs plan-cost <YYYY-MM> [--rates <file.json>]  what each subscription's plan cost that UTC
+//                                                month per verified task, across every repo here, as JSON
+//                                                (planCosts); the file's `fx` gives the rates to GBP
+//   node usage-ledger.mjs admission <TICKET>   when the ticket's queue entry was added, nothing for one that
 //                                                is not in the queue or has finished (triage.sh, before its calls)
 //   node usage-ledger.mjs triage <TICKET> <log> <started> [<admitted>]  write the line of each call a triage's
 //                                                log holds, made in the admission of <admitted> (triage.sh, as
@@ -82,6 +85,8 @@
 import { readQueue } from './batch-state.mjs';
 import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
+import { splitPlanFee } from './costs.mjs';
+import { DAY_MS, addMonths, keyMs, monthOf } from './day-keys.mjs';
 import {
   MODEL_BASELINE,
   configValues,
@@ -106,6 +111,7 @@ import {
   ledgerTarget,
 } from './queue-ledger.mjs';
 import { FINISHED } from './queue-states.mjs';
+import { INSUFFICIENT, capacityEstimate, keyOf, monthUse } from './quota-snapshot.mjs';
 import { seatRows } from './seat-usage.mjs';
 import { windowEvents } from './usage-pace.mjs';
 import { REVIEW_AGENTS, REVIEW_ROLES } from './worker-agents.mjs';
@@ -779,6 +785,93 @@ export function attemptOutcomes({ repo, ghRepo, ticket, attempts, entries, calls
   return { repo, ticket, cost, by_kind, accepted, attempts: rows };
 }
 
+// ---- what a month's plans cost per verified task ------------------------------------------------------
+const FORECAST_DAYS = 7;
+const sumOf = (list) => list.reduce((n, x) => n + x, 0);
+const reasons = (list) => [...new Set(list)].sort();
+// The subscription a run spent, as quota-snapshot.mjs keyOf names it, or null where its line names none.
+const poolOf = (l) => { const name = onClaude(l) ? l.login : l.subscription; return name ? `${l.runner ?? 'claude'} ${name}` : null; };
+
+// What each plan cost in UTC month `month` over the tasks whose work was verified and accepted in it: its whole
+// fee, the unused part and the runs that came to nothing included. A fee is split once, by the points of the
+// 7-day limit each workload's runs used, the unused part following them; what the readings saw used beyond
+// those runs (a person's own sessions) is `other_use` and is charged to no task. Four things are kept apart:
+// the plan fee, the marginal cash (the overage), the quota in points, and the attempts with what their tokens
+// would have cost at API prices, beside the accepted tasks.
+//   entries     the ledger's session lines (readUsageLog)
+//   outcomes    attemptOutcomes' answer for each of their tickets. A task counts once, in the month its first
+//               merge with nothing `held` against it falls in; a merge with anything held is `unverified`
+//   workloadOf  (repo, ticket) -> the name of the workload its tasks compare within, or null
+//   pointsOf    (line) -> { five_hour, seven_day }: the points of each window the run used, null where unread
+//   snapshots, billing   quota-snapshot.mjs readSnapshots and readBilling; `fx` as costs.mjs takes it
+// Money is in whole millionths, `usd` as billed and `gbp` null where no rate covers it (`gbp_why`).
+//   -> { v, month, pools: [{ pool, status, why, runs, unread_runs, fee, overage, quota, split, capacity }],
+//        workloads: [{ workload, status, why, tasks, attempts, points, plan, per_task }], overall }
+//   status      `measured`, or `insufficient_evidence` with a null figure and its reasons in `why`:
+//               month_not_over, fee_not_entered, too_few_readings, run_use_unread, no_measured_use,
+//               pool_unknown, workload_unknown, no_accepted_task, incompatible_workload
+export function planCosts({ month, now = Date.now(), entries, outcomes, workloadOf, pointsOf, snapshots, billing, fx = [] }) {
+  const from = keyMs(`${month}-01`), to = keyMs(`${addMonths(month, 1)}-01`);
+  const inMonth = (iso) => timeOf(iso) >= from && timeOf(iso) < to;
+  const taskOf = (x) => `${x.repo}\0${x.ticket}`;
+  const runs = readLines(entries).filter((l) => inMonth(l.ended_at ?? l.at))
+    .map((l) => ({ l, task: taskOf(l), workload: workloadOf(l.repo, l.ticket) ?? null, pool: poolOf(l), points: pointsOf(l) }));
+  const verdictOf = (o) => {
+    const first = (list) => list.map((a) => a.at).sort((a, b) => timeOf(a) - timeOf(b))[0];
+    const verified = first(o.accepted.filter((a) => !a.held.length));
+    if (verified) return inMonth(verified) ? 'accepted' : null;
+    return o.accepted.some((a) => inMonth(a.at)) ? 'unverified' : null;
+  };
+  const merged = new Map(outcomes.map((o) => [taskOf(o), { workload: workloadOf(o.repo, o.ticket) ?? null, verdict: verdictOf(o) }]).filter(([, m]) => m.verdict));
+
+  const names = [...new Set([...runs.map((r) => r.pool), ...billing.rows.filter((r) => r.month === month).map(keyOf), ...snapshots.filter((r) => monthOf(r.day) === month).map(keyOf)])].filter(Boolean).sort();
+  const pools = names.map((pool) => {
+    const its = runs.filter((r) => r.pool === pool);
+    const unread = its.filter((r) => !Number.isFinite(r.points.seven_day)).length;
+    const cash = billing.rows.find((r) => keyOf(r) === pool && r.month === month);
+    const use = monthUse(snapshots, pool, month);
+    const groups = [...Map.groupBy(its, (r) => r.workload)].map(([workload, rs]) => ({ workload, points: sumOf(rs.map((r) => r.points.seven_day ?? 0)) }));
+    const tasks = sumOf(groups.map((g) => g.points));
+    const why = reasons([...(now < to ? ['month_not_over'] : []), ...(cash?.fee == null ? ['fee_not_entered'] : []), ...(use.why ? [use.why] : []),
+      ...(unread ? ['run_use_unread'] : []), ...(its.length && !unread && !tasks ? ['no_measured_use'] : [])]);
+    // Both what the readings show used and what the runs show used are the least that was.
+    const used = Math.max(use.low ?? 0, tasks), capacity = Math.max(use.capacity ?? 0, used), unused = capacity - used;
+    const latest = snapshots.filter((r) => keyOf(r) === pool && timeOf(r.at) <= now).reduce((a, r) => (a && timeOf(a.at) >= timeOf(r.at) ? a : r), null);
+    const row = { pool, status: why.length ? INSUFFICIENT : 'measured', why, runs: its.length, unread_runs: unread, fee: usdMicros(cash?.fee), overage: usdMicros(cash?.overage),
+      quota: use.why ? null : { capacity: points2(capacity), tasks: unread ? null : points2(tasks), other_use: unread ? null : points2(used - tasks), unused: { low: points2(Math.max(0, capacity - Math.max(use.high, used))), high: points2(unused) }, readings: use.readings },
+      split: null, capacity: capacityEstimate({ row: latest, samples: its.map((r) => ({ points: r.points, ms: r.l.ms })), slots: 1 + Math.max(0, ...its.map((r) => Number(r.l.spent?.others) || 0)), now, until: now + FORECAST_DAYS * DAY_MS }) };
+    if (why.length) return row;
+    const got = splitPlanFee({ fee: { name: pool, at: new Date(from).toISOString(), until: new Date(to - 1).toISOString(), amount: row.fee, currency: 'USD', tax: null, tax_rate: null }, fx,
+      weights: [...groups.flatMap((g) => [g.points, unused * g.points / tasks]), used - tasks, tasks ? 0 : unused] });
+    const part = (i) => ({ usd: got.amount[i], gbp: got.gbp?.[i] ?? null });
+    return { ...row, split: { workloads: groups.map((g, i) => ({ ...g, points: points2(g.points), used: part(2 * i), unused: part(2 * i + 1) })), other_use: part(2 * groups.length), unallocated: part(2 * groups.length + 1), gbp_why: got.missing.gbp ?? null } };
+  });
+
+  const byName = new Map(pools.map((p) => [p.pool, p]));
+  const plus = (list) => ({ usd: known(list.map((m) => m.usd)), gbp: known(list.map((m) => m.gbp)) });
+  const workloads = [...new Set([...runs.map((r) => r.workload), ...[...merged.values()].map((m) => m.workload)])].sort((a, b) => String(a).localeCompare(String(b))).map((workload) => {
+    const its = runs.filter((r) => r.workload === workload);
+    const count = (verdict) => [...merged.values()].filter((m) => m.workload === workload && m.verdict === verdict).length;
+    const tasks = { worked: new Set(its.map((r) => r.task)).size, accepted: count('accepted'), unverified: count('unverified') };
+    const spent = [...new Set(its.map((r) => r.pool))];
+    const costWhy = reasons([...spent.flatMap((p) => byName.get(p)?.why ?? ['pool_unknown']), ...(its.length ? [] : ['no_measured_use'])]);
+    const parts = costWhy.length ? [] : spent.map((p) => byName.get(p).split).map((s) => ({ s, w: s.workloads.find((x) => x.workload === workload) }));
+    const used = plus(parts.map((x) => x.w.used)), unused = plus(parts.map((x) => x.w.unused)), whole = plus([used, unused]);
+    const why = reasons([...costWhy, ...(workload == null ? ['workload_unknown'] : []), ...(tasks.accepted ? [] : ['no_accepted_task'])]);
+    const each = (n) => (n == null ? null : Math.round(n / tasks.accepted));
+    const quota = known(its.map((r) => r.points.seven_day));
+    return { workload, status: why.length ? INSUFFICIENT : 'measured', why, tasks,
+      attempts: { runs: its.length, retries: its.filter((r) => r.l.start !== 'fresh').length, api_equivalent_usd: known(its.map((r) => runUsd(r.l))) },
+      points: points2(quota), plan: parts.length ? { used, unused, total: whole, gbp_why: whole.gbp == null ? parts.map((x) => x.s.gbp_why).find(Boolean) ?? null : null } : null,
+      per_task: why.length ? null : { usd: each(whole.usd), gbp: each(whole.gbp), points: points2(quota / tasks.accepted) } };
+  });
+  const only = workloads.length === 1 ? workloads[0] : null;
+  const overallWhy = only ? only.why : workloads.length ? ['incompatible_workload'] : ['no_accepted_task'];
+  return { v: 1, month, pools, workloads, overall: { status: overallWhy.length ? INSUFFICIENT : 'measured', why: overallWhy, per_task: only?.per_task ?? null } };
+}
+const usdMicros = (n) => (n == null ? null : Math.round(n * 1e6));
+const points2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
+
 // The account each login among ledger lines `lines` spends, as a line naming both gives it, for
 // logins.mjs lineAccount: (name) -> account | null.
 export function accountsOf(lines) {
@@ -890,11 +983,43 @@ export function logsByRun(stateDir, queue) {
   return out;
 }
 
+// planCosts for UTC month `month` from this computer's records, across every repo set up on it. Tasks compare
+// within one repo and one triaged size.
+async function readPlanCosts(E, { month, fx }) {
+  const { attemptEvidence } = await import('./model-router-evidence.mjs');
+  const { readLog } = await import('./merge-log.mjs');
+  const { allBatches } = await import('./batches.mjs');
+  const { runAllowance } = await import('./allowance-runs.mjs');
+  const { SHARED_ACCOUNTS_KEY, sharedAccountsOf } = await import('./machine.mjs');
+  const { sizeOf } = await import('./desk-q-eta.mjs');
+  const { readBilling, readSnapshots } = await import('./quota-snapshot.mjs');
+  const { accounts: shared, problem } = sharedAccountsOf(E.machineValue(SHARED_ACCOUNTS_KEY));
+  // Read as none, another computer's use would be charged to this one's tasks.
+  if (problem) throw new Error(problem);
+  const entries = readUsageLog(), calls = readCallLog(), merges = readLog(), lines = readLines(entries);
+  const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, states: allBatches(r.slug).map((b) => b.state) }]));
+  const inMonth = merges.filter((m) => m?.event === 'merged' && String(m.at).startsWith(month));
+  const tickets = new Map(lines.map((l) => [`${l.repo}\0${l.ticket}`, l]));
+  const outcomes = [...tickets.values()].filter((l) => repos.has(l.repo) && inMonth.some((m) => (m.ticket ? m.ticket === l.ticket : String(m.pr) === String(l.pr))))
+    .map(({ repo, ticket }) => attemptOutcomes({ repo, ghRepo: repos.get(repo).ghRepo, ticket, attempts: repos.get(repo).states.flatMap((s) => attemptEvidence(s, ticket)), entries, calls, merges }));
+  const sizes = new Map();
+  const workloadOf = (repo, ticket) => {
+    const k = `${repo}\0${ticket}`;
+    if (!sizes.has(k)) sizes.set(k, (repos.get(repo)?.states ?? []).map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null);
+    return sizes.get(k) && `${repo} ${sizes.get(k)}`;
+  };
+  const pointsOf = (l) => {
+    const a = onClaude(l) ? runAllowance(l, { lines, shared }) : {};
+    return { five_hour: a.five_hour?.points ?? null, seven_day: a.seven_day?.points ?? null };
+  };
+  return planCosts({ month, entries, outcomes, workloadOf, pointsOf, snapshots: readSnapshots(), billing: readBilling(), fx });
+}
+
 // ---- CLI -------------------------------------------------------------------------------------------
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 // Never awaited at the top level: a module `outcomes` imports imports this one, and would wait on it for ever.
 async function main() {
-  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
+  const USAGE = 'usage: usage-ledger.mjs record | rollup [--pr <n>] | reconcile [--month <YYYY-MM>] [--no-month] | reconcile --week [<YYYY-MM-DD>] | outcomes <TICKET> | plan-cost <YYYY-MM> [--rates <file.json>] | admission <TICKET> | triage <TICKET> <log> <started> [<admitted>]';
   const [cmd, ...args] = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i < 0 ? null : args[i + 1] ?? ''; };
   try {
@@ -929,6 +1054,11 @@ async function main() {
       const { attemptEvidence } = await import('./model-router-evidence.mjs');
       const { readLog } = await import('./merge-log.mjs');
       console.log(JSON.stringify(attemptOutcomes({ repo, ghRepo: E.ghRepo(), ticket, attempts: attemptEvidence(E.stateDir(), ticket), entries: readUsageLog(), calls: readCallLog(), merges: readLog() }), null, 2));
+    } else if (cmd === 'plan-cost') {
+      const [month] = args, rates = opt('--rates');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month ?? '') || rates === '' || args.length !== (rates == null ? 1 : 3)) { console.error(USAGE); process.exit(2); }
+      const fx = rates == null ? [] : JSON.parse(readFileSync(rates, 'utf8')).fx ?? [];
+      console.log(JSON.stringify(await readPlanCosts(E, { month, fx }), null, 2));
     } else if (cmd === 'reconcile' && args.includes('--week')) {
       const W = await import('./usage-week.mjs');
       const week = args[0] === '--week' && args.length <= 2 ? W.weekTo(args[1]) : null;

@@ -590,6 +590,91 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1874: with the launch evidence gone, starts are still told apart by session', j(read().attempts.map((a) => [a.session, a.held.includes('no_decision')])), j([['mine-1', true], ['mine-2', true], ['mine-3', true]]));
 }
 
+// ---- DS-1876: what a month's plans cost per verified task -----------------------------------------------
+{
+  const REPO = 'acme__plan';
+  const NOW = Date.parse('2026-12-02T00:00:00Z');
+  // A run of `ticket` that used `points` of the 7-day limit of login `login` (null: no reading).
+  const run = (ticket, d, points, more = {}) => ({ v: 1, id: `${ticket}-${d}`, repo: REPO, ticket, run: `${ticket}-${d}`, session: `${ticket}-${d}`, started_at: at(d, '08:00'), ended_at: at(d, '09:00'), start: 'fresh', runner: 'claude', login: 'plan',
+    usd: 1, ms: 3_600_000, windows: { readings: points == null ? 1 : 2, start: { seven_day: { utilization: 0.1, resetsAt: 1795500000 } }, end: { seven_day: { utilization: 0.1 + (points ?? 0) / 100, resetsAt: 1795500000 } } }, ...more });
+  // DS-41 merged after a retry, DS-42 merged first time, DS-43 never did.
+  const entries = [run('DS-41', '10', 20), run('DS-41', '11', 10, { start: 'task' }), run('DS-42', '12', 15), run('DS-43', '13', 30)];
+  const merges = [41, 42].map((n2) => ({ at: at('14', '10:00'), repo: 'acme/plan', pr: String(n2), sha: 'd'.repeat(40), by: 'merger', event: 'merged', ticket: `DS-${n2}` }));
+  const evidence = (l) => ({ attempt: `a-${l.id}`, session: l.session, at: l.started_at, starts: [l.started_at], decision: true, started: true, kind: 'fresh', actual_model: OPUS, result: { class: 'done', at: l.ended_at } });
+  const outcomesOf = (ls, { ms: m = merges, evidenceOf = evidence } = {}) => [...new Set(ls.map((l) => l.ticket))].map((ticket) => U.attemptOutcomes({ repo: REPO, ghRepo: 'acme/plan', ticket,
+    attempts: evidenceOf ? ls.filter((l) => l.ticket === ticket).map(evidenceOf) : [], entries: ls, merges: m }));
+  const snap = (read_at, used, resets_at) => ({ v: 1, day: read_at.split('T')[0], at: read_at, kind: 'claude', name: 'plan', read_at, windows: { seven_day: { used, resets_at } }, why: null });
+  // 100 points read used of the month's 428.6, at most 400.
+  const snapshots = [snap(at('01', '00:00'), 0, at('08', '00:00')), snap(at('07', '23:00'), 60, at('08', '00:00')), snap(at('15', '00:30'), 0, at('22', '00:00')), snap(at('21', '00:00'), 40, at('22', '00:00')), snap('2026-12-01T00:00:00Z', 0, '2026-12-06T00:00:00Z')];
+  const billing = { rows: [{ kind: 'claude', name: 'plan', month: '2026-11', fee: 200, overage: 12.5 }], errors: [] };
+  const fx = [{ currency: 'USD', gbp: '0.75', from: '2026-11-01T00:00:00Z', to: null, source: 'made up' }];
+  const pointsOf = (l) => ({ five_hour: U.windowPoints(l, 'five_hour'), seven_day: U.windowPoints(l) });
+  const costs = (o = {}) => { const ls = o.entries ?? entries; return U.planCosts({ month: '2026-11', now: NOW, entries: ls, outcomes: outcomesOf(ls), workloadOf: () => `${REPO} M`, pointsOf, snapshots, billing, fx, ...o }); };
+  const total = (split, k) => [...split.workloads.flatMap((w) => [w.used, w.unused]), split.other_use, split.unallocated].reduce((n2, m) => n2 + m[k], 0);
+
+  const got = costs();
+  const [pool] = got.pools, [w] = got.workloads;
+  // 25 of the 100 points read are no run's: 25 / 428.6 of $200 is $11.665889, and the rest is the tasks'.
+  t('DS-1876 AC1: the whole fee is split once, in dollars and in pounds', j([total(pool.split, 'usd'), total(pool.split, 'gbp'), pool.split.other_use.usd, w.plan.total.usd]), j([200_000_000, 150_000_000, 11_665_889, 188_334_111]));
+  t('DS-1876 AC1: over the two accepted tasks, the retry, the failed task and the idle time all in it', j([w.status, w.tasks, w.attempts.retries, w.per_task]), j(['measured', { worked: 3, accepted: 2, unverified: 0 }, 1, { usd: 94_167_056, gbp: 70_625_292, points: 37.5 }]));
+  t('DS-1876: marginal cash, quota, attempts and accepted tasks are kept apart', j([pool.fee, pool.overage, pool.quota, w.attempts, got.overall.per_task]), j([200_000_000, 12_500_000, { capacity: 428.6, tasks: 75, other_use: 25, unused: { low: 28.6, high: 328.6 }, readings: 5 }, { runs: 4, retries: 1, api_equivalent_usd: 4 }, w.per_task]));
+  t('DS-1876 AC1: a run read twice, and a merge recorded twice, change nothing', j(costs({ entries: [...entries, ...entries], outcomes: outcomesOf(entries, { ms: [...merges, ...merges] }) })), j(got));
+  t('DS-1876: with no rate the pounds are unknown and the dollars stand', j([costs({ fx: [] }).workloads[0]].map((x) => [x.per_task.usd, x.per_task.gbp, x.plan.gbp_why])), j([[94_167_056, null, 'no_fx']]));
+  const two = costs({ entries: [...entries, run('DS-41', '16', 5, { login: 'spare' })], snapshots: [...snapshots, ...snapshots.map((s) => ({ ...s, name: 'spare' }))], billing: { rows: [...billing.rows, { ...billing.rows[0], name: 'spare', fee: 100 }] } });
+  t('DS-1876 AC1: a task worked on two plans is one task, and carries its part of each', j([two.workloads[0].tasks.accepted, two.workloads[0].plan.total.usd === two.pools.reduce((n2, p) => n2 + total(p.split, 'usd') - p.split.other_use.usd, 0)]), j([2, true]));
+  t('DS-1876: a plan nothing ran on is unallocated, never a task\'s', j(costs({ entries: [], outcomes: [] }).pools.map((p) => [p.status, p.split.workloads, p.split.unallocated.usd + p.split.other_use.usd])), j([['measured', [], 200_000_000]]));
+
+  // Refusals: no figure, and the reason.
+  const refused = (o) => { const r = costs(o).workloads[0]; return [r.status, r.per_task, r.why]; };
+  const no = (...why) => ['insufficient_evidence', null, why];
+  t('DS-1876 AC2: with no accepted task there is no cost per task, though the plan cost is known', j([refused({ outcomes: outcomesOf(entries, { ms: [] }) }), costs({ outcomes: outcomesOf(entries, { ms: [] }) }).workloads[0].plan.total.usd]), j([no('no_accepted_task'), 188_334_111]));
+  const sized = costs({ workloadOf: (_r, ticket) => `${REPO} ${ticket === 'DS-42' ? 'S' : 'M'}` });
+  t('DS-1876 AC2: unlike workloads get a figure each and none together', j([sized.overall, sized.workloads.map((x) => [x.workload, x.tasks.accepted, x.status])]), j([{ status: 'insufficient_evidence', why: ['incompatible_workload'], per_task: null }, [[`${REPO} M`, 1, 'measured'], [`${REPO} S`, 1, 'measured']]]));
+  t('DS-1876 AC1: and the fee is still split once between them', sized.workloads.reduce((n2, x) => n2 + x.plan.total.usd, 0) + sized.pools[0].split.other_use.usd, 200_000_000);
+  t('DS-1876 AC2: a task of no known workload is compared with nothing', j(refused({ workloadOf: () => null })), j(no('workload_unknown')));
+  t('DS-1876 AC2: a run with no reading, a fee nobody entered, too few readings, a month not over and a run on no known plan', j([
+    refused({ entries: [...entries, run('DS-43', '15', null)] }), refused({ billing: { rows: [] } }), refused({ snapshots: snapshots.slice(0, 1) }), // cut-ok: a list
+    refused({ now: Date.parse('2026-11-30T00:00:00Z') }), refused({ entries: [...entries, run('DS-43', '15', 1, { login: null })] })]),
+  j([no('run_use_unread'), no('fee_not_entered'), no('too_few_readings'), no('month_not_over'), no('pool_unknown')]));
+  t('DS-1876 AC2: runs that used nothing measurable share no fee', j(refused({ entries: [run('DS-41', '10', 0)] })), j(no('no_measured_use')));
+  const back = costs({ outcomes: outcomesOf(entries, { evidenceOf: null }) }).workloads[0];
+  t('DS-1876: rolled back to no launch evidence, the merges stay unverified and count as no accepted work', j([back.tasks, back.per_task, back.why]), j([{ worked: 3, accepted: 0, unverified: 2 }, null, ['no_accepted_task']]));
+  const again = [...merges, { ...merges[0], at: '2026-12-01T10:00:00.000Z', pr: '99' }];
+  t('DS-1876 AC1: a task merged again the month after is accepted in the first alone', j(['2026-11', '2026-12'].map((month) => costs({ month, now: Date.parse('2027-01-02T00:00:00Z'), outcomes: outcomesOf(entries, { ms: again }) }).workloads.map((x) => x.tasks.accepted))), j([[2], []]));
+
+  // AC3: the forecast beside the plan, from twenty runs and a snapshot with no 5-hour reading. At 2
+  // points each, 50 fit before the 7-day window resets on 6 December and 50 after.
+  const many = Array.from({ length: 20 }, (_, i) => run('DS-41', '10', 2, { run: `m${i}`, session: `m${i}`, id: `m${i}`, windows: { readings: 2, start: { five_hour: { utilization: 0, resetsAt: 1 }, seven_day: { utilization: 0, resetsAt: 1 } }, end: { five_hour: { utilization: 0.1, resetsAt: 1 }, seven_day: { utilization: 0.02, resetsAt: 1 } } } }));
+  const room = costs({ entries: many }).pools[0].capacity;
+  t('DS-1876 AC3: partial readings give the limiting window, the assumptions and the uncertainty with the estimate', j([room.status, room.limiting.window, room.attempts, room.assumptions.length > 0, room.uncertainty.some((x) => x.startsWith('five_hour has no reading'))]), j(['estimated', 'seven_day', { low: 100, mid: null, high: 100 }, true, true]));
+  t('DS-1876 AC3: with four runs there is no estimate', j([pool.capacity.status, pool.capacity.why]), j(['insufficient_evidence', ['too_few_attempts']]));
+
+  // The command, on the records on disk.
+  const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+  const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
+  const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
+  const b = { ...batchPaths(REPO), usage: join(T, 'plan-costs', 'usage.jsonl') };
+  write(b.queue, j({ version: 1, tickets: { 'DS-41': { key: 'DS-41', lane: 'A', state: 'done', result: { pr: 41 } } } }));
+  write(join(T, 'cfg', 'repos', REPO, 'config.md'), '## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/plan` |\n| Default branch | `main` |\n');
+  write(join(b.state, 'triage', 'DS-41.json'), j({ size: 'M' }));
+  const a = launchAttempt(b.state, { key: 'DS-41' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse(at('10', '08:00')) });
+  a.end('spawned', { preflight: 'opus', session: 'p-1' });
+  record(b, 'DS-41', { at: at('10', '08:00'), session: 'p-1', stage: '0', attempt: a.attempt });
+  log(b, 'DS-41.log', [spawnEv('p-1', at('10', '08:00')), initEv('p-1'), rateEv(0.1, 0.1), say('p1', 'AUTOPILOT_DONE: shipped'), rateEv(0.2, 0.4), resultEv('p-1')], at('10', '09:00'));
+  writeStopRow(join(b.state, 'workers', 'DS-41.exit.json'), 'p-1', { class: 'done', at: at('10', '09:01') });
+  await recordAll(b, { loginFor: () => ({ name: 'plan', account: null }) });
+  write(join(T, 'plan-costs', 'merges.jsonl'), jsonl(merges));
+  write(join(T, 'plan-usage', 'quota-snapshots.jsonl'), jsonl(snapshots));
+  write(join(T, 'plan-costs', 'billing.md'), '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | plan | 2026-11 | 200 | 12.50 |\n');
+  write(join(T, 'plan-costs', 'rates.json'), j({ fx }));
+  const cli = (...args) => spawnSync(process.execPath, [BIN, 'plan-cost', ...args], { cwd: T, encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b.queue, DESK_AUTOPILOT_STATE: b.state, DESK_COST_DIR: dirname(b.usage), DESK_USAGE_DIR: join(T, 'plan-usage'), DESK_BILLING: join(T, 'plan-costs', 'billing.md'), DESK_MERGE_LOG: join(T, 'plan-costs', 'merges.jsonl') } });
+  const ran = cli('2026-11', '--rates', join(T, 'plan-costs', 'rates.json'));
+  const out = ran.status === 0 ? JSON.parse(ran.stdout) : null;
+  // 70 of the 100 points read are no run's: $200 less 70 / 428.6 of it.
+  t('DS-1876: the command reads the same records and prints the cost per verified task', j([ran.status, ran.stderr, out?.workloads.map((x) => [x.workload, x.tasks, x.why, x.per_task])]), j([0, '', [[`${REPO} M`, { worked: 1, accepted: 1, unverified: 0 }, [], { usd: 167_335_511, gbp: 125_501_633, points: 30 }]]]));
+  t('DS-1876: and refuses what is no month', j([cli().status, cli('2026-13').status, cli('2026-11', '--rates').status]), j([2, 2, 2]));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the

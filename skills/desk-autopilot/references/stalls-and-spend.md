@@ -61,6 +61,16 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**Plan cost per verified task** (`usage-ledger.mjs plan-cost <YYYY-MM> [--rates <file.json>]`, which
+only a person runs) splits each subscription's entered fee for a finished UTC month over the tasks accepted in it, as JSON. Retries,
+failed tasks and the unused part of the allowance are in the figure; use beyond desk's own runs is shown
+apart and charged to no task. Tasks compare within one repo and one size. The overage, the quota in
+points, the API-price value of the runs and the accepted tasks are separate fields. A figure that
+cannot be known is `insufficient_evidence` with its reasons. Those are no accepted task, unlike
+workloads added together, a run with no quota reading, or a fee not entered. Pounds need a rate in the
+file's `fx`. Each subscription also carries a forecast of how many more attempts it has room for in the
+next seven days, with the window that limits it, its assumptions and what is uncertain.
+
 **Allowance per run, by stage and launch kind** (`allowance-runs.mjs`).
 `node ~/.claude/desk/bin/allowance-runs.mjs [--days <n>]` reads the usage ledger's runs that ended in
 the last 14 days (or n). For each run it takes the rise in its login's 5-hour and 7-day readings and
