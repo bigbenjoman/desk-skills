@@ -100,11 +100,15 @@ if (existsSync('$T/checkin.hangs')) await new Promise((r) => setTimeout(r, 60_00
 try { d = JSON.parse(readFileSync('$T/checkin.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
-# The unblock step an idle tick runs (DS-1130): whatever $T/unblock.json holds, else nothing to push.
-cat > "$T/bin/unblock-push.mjs" <<EOF
-import { readFileSync } from 'node:fs';
-let d = { push: null, lines: [] };
-try { d = JSON.parse(readFileSync('$T/unblock.json', 'utf8')); } catch {}
+# The unblock pass (DS-1130, DS-1810): `push`, which an idle tick runs, gives whatever $T/unblock.json holds,
+# else nothing to push; `step`, which every tick runs, whatever $T/unblock-step.json holds, else no line. Each
+# step's arguments go in unblock-step.calls.
+cat > "$T/bin/unblock-pass.mjs" <<EOF
+import { appendFileSync, readFileSync } from 'node:fs';
+const push = process.argv[2] === 'push';
+if (!push) appendFileSync('$T/unblock-step.calls', \`\${process.argv.slice(2).join(' ')}\\n\`);
+let d = push ? { push: null } : { lines: [] };
+try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : '$T/unblock-step.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
 # The maintenance step an idle tick runs: no window.

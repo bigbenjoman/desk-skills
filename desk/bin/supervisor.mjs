@@ -1073,6 +1073,9 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
+  try { unblockPass(batches[0].state); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} unblock pass: the step failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   noteRound(batches[0].state, {
     at: new Date(start).toISOString(), pinned: named ? (batches[0].name ?? 'standing') : null, woken: Boolean(exited), exits: exited ?? [], offers: offered,
@@ -1714,8 +1717,24 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
   pushOnce(state, s, log, stamp, 'idle check-in', d.push);
 }
 
+// One command of the unblock pass (unblock-pass.mjs): its JSON, or null once its failure is logged as `what`.
+function unblockRun(log, what, args) {
+  const r = spawnSync(process.execPath, [join(HERE, 'unblock-pass.mjs'), ...args], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  try { return JSON.parse(String(r.stdout ?? '').trim()); } catch {
+    log([`== ${stamp()} ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`]);
+    return null;
+  }
+}
+// What the unblock pass would do about the repo's roots, once a tick and after its passes, so it counts
+// this tick's own. What it says for the first time goes in the standing batch's log.
+function unblockPass(standing) {
+  if (!firstTime('unblock-pass')) return;
+  const lines = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])])?.lines;
+  if (lines?.length) logTo(standing)([`== ${stamp()} unblock pass: ${lines[0]}`, ...lines.slice(1)]);
+}
+
 // While no worker runs in any of the repo's batches, the item that frees the most, waiting 2 hours or
-// more (unblock-push.mjs step), is pushed once. Its key is recorded for the repo, in
+// more (unblock-pass.mjs push), is pushed once. Its key is recorded for the repo, in
 // <repo state>/unblock-pushed.json, not in a batch's notified list, which a pass's own pushes replace:
 // so an item is pushed once whichever batch is idle and however many passes run in between. Every batch
 // the repo holds is read for a running worker, the round's and the rest, so a tick pinned to one batch
@@ -1731,13 +1750,7 @@ const workersRunning = () => [...roundBatches, ...listBatches()].some((b) => {
 });
 function idleUnblock(state, log, stamp) {
   if (workersRunning()) return;
-  const r = spawnSync(process.execPath, [join(HERE, 'unblock-push.mjs'), 'step'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
-  let m;
-  try { m = JSON.parse(String(r.stdout ?? '').trim()); } catch {
-    log([`== ${stamp()} idle unblock: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`]);
-    return;
-  }
-  const p = m?.push;
+  const p = unblockRun(log, 'idle unblock', ['push'])?.push;
   if (!p?.key || !p.text) return;
   const had = readRepoKeys(state, UNBLOCK_PUSHED);
   const { sent, line, unshown } = pushFresh(state, { notified: had }, [p], () => p.key, 'tick');

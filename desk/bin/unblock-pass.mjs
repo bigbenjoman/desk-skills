@@ -1,0 +1,202 @@
+#!/usr/bin/env node
+// The unblock pass: the supervisor's own step for a repo that sits idle with work queued. It reads the
+// unblock map (unblock-view.mjs) and, under config §3b "Unblock pass", says what it would do about each
+// root and keeps that in a ledger. It takes no action itself: at `on` it logs exactly as at `report` does.
+//   node unblock-pass.mjs step [--busy]  what it would do now: prints JSON { lines }. --busy: a worker runs
+//                                        in one of the repo's batches
+//   node unblock-pass.mjs push           the one item to push while nothing runs: prints JSON
+//                                        { push: {key, text} | null }
+// Nothing is read from GitHub: both are built from the batches' own state.
+//
+// A step runs where no worker has run for "Unblock pass: idle passes" of a batch's passes and a ticket is
+// blocked, or, whatever runs, where one root has stood for over "Unblock pass: hours held" holding
+// "Unblock pass: tickets held" or more that could start. It then takes every root of the repo but one put
+// off or never to clear (`dead`), and one a worker is on already. While one of the repo's queues cannot
+// be read it names that queue and says nothing of the roots.
+//
+// The ledger, <repo state>/unblock-ledger.jsonl, has one line per root and what it would do there: { at,
+// mode, trigger, root, kind, key, batch, action, act, who, authority, desk_may_act, frees: { startable,
+// closes }, since, inputs }. `inputs` hashes what the action rests on (its words, whose it is and the
+// question asked), so the same action on the same root is logged once, however often a tick finds it.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { listBatches } from './batches.mjs';
+import { clipText } from './cut-text.mjs';
+import * as E from './desk-env.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { collect, forInfo } from './needs-you.mjs';
+import { itemTicket } from './needs-you-shared.mjs';
+import { runningSince } from './pass-metrics.mjs';
+import { appendTrimmed } from './supervisor-ticks.mjs';
+import { unblockView } from './unblock-view.mjs';
+
+const HOUR_MS = 60 * 60 * 1000;
+
+// ---- what it would do ----------------------------------------------------------------------------
+
+// Config §3b "Unblock pass": off, report or on, or null where it is unset or anything else, which reports
+// nothing, as `off` does, but still sends the push below.
+export const passMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return ['off', 'report', 'on'].includes(v) ? v : null; };
+
+// Each threshold row and what it reads as unset, or as anything but a number.
+const LIMITS = { idlePasses: ['unblock-idle-passes', 2], heldTickets: ['unblock-held-tickets', 3], heldHours: ['unblock-held-hours', 4] };
+export const passLimits = (read) => Object.fromEntries(Object.entries(LIMITS).map(([name, [id, unset]]) => {
+  const raw = String(read(id) ?? '').trim(), n = Number(raw);
+  return [name, raw !== '' && Number.isFinite(n) && n >= 0 ? n : unset];
+}));
+
+// How many passes in a row found no worker in the repo, given each batch's passes ([{ at, running }],
+// oldest first): the most any one batch has made since the last batch to run a worker was first seen
+// without one, so two batches passed in one round count once. None made before `busyAt` (ms) counts: when
+// a step last found a worker of any kind, as a pass's `running` leaves out cloud sessions and base fixes.
+export function idlePasses(batches, busyAt = -Infinity) {
+  const from = Math.max(busyAt, ...batches.map((passes) => {
+    const last = passes.findLastIndex((p) => p.running > 0);
+    return last < 0 ? -Infinity : passes[last + 1]?.at ?? passes[last].at + 1;
+  }));
+  return Math.max(0, ...batches.map((passes) => passes.filter((p) => p.at >= from).length));
+}
+
+const NAMED = 5;
+const names = (keys) => `${keys.slice(0, NAMED).join(', ')}${keys.length > NAMED ? ` and ${keys.length - NAMED} more` : ''}`;
+const hoursOf = (r, now) => (now - Date.parse(r.since ?? '')) / HOUR_MS;
+
+function wouldLine(r, now) {
+  const does = r.desk_may_act === 'yes' ? r.action : r.desk_may_act === 'ask' ? `${r.action}, after your yes`
+    : `ask ${r.who === 'owner unknown' ? 'its owner (unknown)' : r.who} to ${r.action}`;
+  const { startable, closes } = r.frees, only = closes.filter((k) => !startable.includes(k)), hours = hoursOf(r, now);
+  const frees = [startable.length && `lets ${startable.length} start (${names(startable)})`, only.length && `closes ${only.length} (${names(only)})`, hours >= 0 && `standing ${Math.floor(hours)} h`].filter(Boolean);
+  return `would do: ${does}${frees.length ? `: ${frees.join(', ')}` : ''}`;
+}
+
+// What the pass would do for `repo` (an unblock-view.mjs repo): { why, entries }, `why` null where nothing
+// sets it off, and `entries` the ledger's lines without their time and mode. `busy`: a worker runs now;
+// `busyAt`: when a step last found one.
+export function wouldDo({ repo, busy, busyAt, passes, limits, now }) {
+  const roots = repo.roots.filter((r) => !r.dead && r.state !== 'running');
+  const idle = busy ? 0 : idlePasses(passes, busyAt);
+  const held = roots.find((r) => r.frees.startable.length >= limits.heldTickets && hoursOf(r, now) > limits.heldHours);
+  const trigger = !busy && idle >= limits.idlePasses && repo.items.length ? 'idle' : held ? 'held' : null;
+  if (!trigger) return { why: null, entries: [] };
+  return {
+    why: trigger === 'idle' ? `no worker for ${idle} pass(es), ${repo.items.length} ticket(s) blocked`
+      : `${held.label} has held ${held.frees.startable.length} ticket(s) that could start for ${Math.floor(hoursOf(held, now))} h`,
+    entries: roots.map((r) => ({
+      trigger, root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, act: r.act, who: r.who, authority: r.authority, desk_may_act: r.desk_may_act,
+      frees: { startable: r.frees.startable, closes: r.frees.closes }, since: r.since,
+      inputs: createHash('sha256').update(JSON.stringify([r.action, r.authority, r.question])).digest('hex').slice(0, 16),
+    })),
+  };
+}
+
+const LEDGER_KEEP = 5000;
+// Keeps the `entries` the ledger `file` does not hold yet, and gives them back.
+export function logNew(file, entries, { mode, now }) {
+  return withDirLock(`${file}.lock`, () => {
+    const id = (e) => `${e.root}\n${e.inputs}`, had = new Set();
+    let raw = '';
+    try { raw = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    for (const l of raw.split('\n')) { try { had.add(id(JSON.parse(l))); } catch { /* a torn or empty line */ } }
+    const fresh = entries.filter((e) => !had.has(id(e)));
+    for (const e of fresh) appendTrimmed(file, { at: new Date(now).toISOString(), mode, ...e }, LEDGER_KEEP);
+    return fresh;
+  });
+}
+
+// When a step last found a worker running, in ms, from <repo state>/unblock-busy.json: { at }.
+function lastBusy(file) {
+  try { const at = Date.parse(JSON.parse(readFileSync(file, 'utf8')).at); return Number.isFinite(at) ? at : -Infinity; } catch { return -Infinity; }
+}
+
+// The passes a step counts over: a batch at rest still makes one every half hour while anything is parked.
+const PASS_WINDOW_MS = 24 * HOUR_MS;
+function step({ busy, now = Date.now() }) {
+  const mode = passMode(E.configValue('unblock-pass'));
+  if (mode == null || mode === 'off') return { lines: [] };
+  const slug = E.repoSlug(), view = unblockView({ now }), repo = view.repos.find((r) => r.slug === slug);
+  // A queue of this repo's the map could not read: its tickets are missing from the map, so a root may be
+  // wrong, and whether a worker runs there is not known.
+  const queues = `${dirname(E.batchPaths(slug).queue)}/`, unread = view.unread.filter((u) => u.startsWith(queues) || u.startsWith(`${slug}: `));
+  const dir = E.repoStateOf(E.stateDir()), busyFile = join(dir, 'unblock-busy.json');
+  mkdirSync(dir, { recursive: true });
+  if (busy || unread.length) writeJsonAtomic(busyFile, { at: new Date(now).toISOString() });
+  if (unread.length) return { lines: [`nothing said of the repo's roots, as a queue could not be read: ${unread.join('; ')}`] };
+  if (!repo) return { lines: [] };
+  const passes = busy ? [] : listBatches(slug).map((b) => runningSince(b.state, now - PASS_WINDOW_MS));
+  const { why, entries } = wouldDo({ repo, busy, busyAt: lastBusy(busyFile), passes, limits: passLimits(E.configValue), now });
+  if (!entries.length) return { lines: [] };
+  const fresh = logNew(join(dir, 'unblock-ledger.jsonl'), entries, { mode, now });
+  const roots = new Map(repo.roots.map((r) => [r.id, r]));
+  return { lines: fresh.length ? [`${why} (${mode}, nothing done)`, ...fresh.map((e) => wouldLine(roots.get(e.root), now))] : [] };
+}
+
+// ---- the one item pushed while nothing runs --------------------------------------------------------
+
+// Of what needs the person in this repo (needs-you.mjs collect), those waiting UNBLOCK_AFTER_MS or more,
+// the one holding the most tickets (a base sync, which freezes every spawn, holds them all), ties in
+// collect's own order. The supervisor's idle check-in asks for it only while no worker runs in any of the
+// repo's batches, and sends it once per key.
+export const UNBLOCK_AFTER_MS = 2 * HOUR_MS;
+const NEED_CHARS = 200;
+
+// When the item started waiting on the person: a failed ticket from its failure (collect dates it from
+// when it was added), unknown when that was not recorded; anything else from collect's `since`.
+const waitStart = (i) => {
+  if (i.t?.state !== 'failed') return i.since;
+  const at = Date.parse(i.t.failed?.at ?? '');
+  return Number.isFinite(at) ? at : null;
+};
+const held = (i) => (i.holdsAll ? Infinity : i.behind ?? 0);
+
+// Of `items` (collect's, already ranked) in repo `slug` waiting UNBLOCK_AFTER_MS by `now`, the first
+// holding the most tickets, or null. An item queued for an interactive session (a browser read), or
+// listed for information only (forInfo), is never pushed.
+export function pickUnblock(items, slug, now) {
+  let best = null;
+  for (const i of items) {
+    const since = waitStart(i);
+    if (i.queued || forInfo(i) || i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
+    if (!best || held(i) > held(best)) best = i;
+  }
+  return best;
+}
+
+// Its push, keyed by the item and when its wait started, so a new park on the same ticket is a new key.
+export function unblockPush(i, now) {
+  const since = waitStart(i);
+  const hours = Math.floor((now - since) / HOUR_MS);
+  const behind = i.behind ?? 0;
+  const holds = i.holdsAll ? 'every ticket waiting to spawn held behind it'
+    : behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
+  const need = String(i.need ?? '').replace(/\s+/g, ' ').trim();
+  const cut = clipText(need, NEED_CHARS);
+  const ticket = itemTicket(i);
+  return {
+    key: `unblock:${i.r.word}:${i.t.key}:${i.kind}:${since}`,
+    text: `Nothing is running. Answer ${ticket ?? 'this'} first (${holds}, waiting ${hours} h): ${cut}`,
+  };
+}
+
+function push(now = Date.now()) {
+  if (passMode(E.configValue('unblock-pass')) === 'off') return { push: null };
+  const slug = E.repoSlug();
+  const i = pickUnblock(collect({ now, reads: null, ciRed: null }).items, slug, now);
+  return { push: i ? unblockPush(i, now) : null };
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd === 'step' && rest.every((a) => a === '--busy')) console.log(JSON.stringify(step({ busy: rest.length > 0 })));
+  else if (cmd === 'push' && !rest.length) console.log(JSON.stringify(push()));
+  else {
+    console.error('usage: unblock-pass.mjs step [--busy] | push');
+    process.exit(2);
+  }
+}

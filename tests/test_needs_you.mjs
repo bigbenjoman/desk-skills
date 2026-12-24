@@ -6378,7 +6378,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 
 // ---- DS-1235: a PR no ticket owns waiting on its requested reviewer is theirs, not the person's
 {
-  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
   // #3907 as recorded on studia-web: the person's own PR, no desk fence, a review requested from mousedown.
   const rec = { pr: 3907, title: 'feat(home): the new hero', branch: 'feat/home-hero', since: minsAgo(3 * 24 * 60), fence: false, waiting_on: ['mousedown'] };
   put('review1235', { port: 4935, beat: 1, batch: { ticketless_prs: [rec] }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
@@ -6510,7 +6510,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-1430: an archive item names each session's account, is housekeeping listed for information
 // only, never counted or pushed, and takes "already gone" in one answer.
 {
-  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
   const url = 'https://claude.ai/code/session_g1?from=cli';
   put('cloud1430', { port: 4930, beat: 1, tickets: {
     'G-1': { state: 'done', location: 'cloud', merged_at: minsAgo(120), result: { pr: 8 },
