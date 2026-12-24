@@ -5,11 +5,11 @@
 // decision log, then the line it writes read as Usage reads it. Fixed clock, scratch folders, no process.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LIVE_MS } from '../desk/bin/borrow.mjs';
+import { LIVE_MS, PASS_GRACE_MS } from '../desk/bin/borrow.mjs';
 import { batchActivities, nextActivities } from '../desk/bin/next-activity.mjs';
 import { decisionLog, decisionsPath } from '../desk/bin/pass-decisions.mjs';
 import { toHandoff, toResume } from '../desk/bin/pass/eligibility.mjs';
-import { chainFacts, chainTakes, recordedWait, repoPool } from '../desk/bin/pass/limit-chain-run.mjs';
+import { chainFacts, chainTakes, recordedWait } from '../desk/bin/pass/limit-chain-run.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -33,7 +33,7 @@ function pass({ tickets = F.tickets, chain = F.chain, record = F.record, usageHo
   const spawnable = chain ? tickets.filter(takes) : tickets;
   const login = F.hold.login;
   const log = decisionLog({ resume: toResume, handoff: toHandoff, started: () => false, spawned: () => 0, holds: () => ({}), rooms: () => ({ machine: 2, repo: 2, memory: 4, load: Infinity }),
-    loginName: () => login.name, repoPool: () => repoPool({ source: 'default', login }, login), stageWait: (x) => recordedWait(x, { chain, record, worktrees }) });
+    loginName: () => login.name, repoSub: { source: 'default', login }, repoLogin: login, stageWait: (x) => recordedWait(x, { chain, worktrees }) });
   if (chain) for (const x of spawnable) log.verdict(x, { type: 'skip', why: 'no login could start a new session' });
   const said = log.write(state, { at, repo: 'acme__w', batch: null, eligible: tickets, heldBack: [], spawnable, outside: chain ? 'usage' : null, tickets, usageHold, fallback: record, everyMs, ...more });
   if (said.length) throw new Error(said[0]);
@@ -71,8 +71,10 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   t('AC2 and is unknown on one over six hours old', states(noReset(6 * 3600 + 1), NOW), ['unknown/reading-expired/null']);
   t('AC2 or on none', states(noReset(null), NOW), ['unknown/reading-missing/null']);
   t('AC2 a hold naming no window is an ambiguous plan', states({ ...line, usage: { ...line.usage, window: null } }, NOW), ['unknown/plan-ambiguous/null']);
-  t('AC2 so is one naming no login', states(pass({ usageHold: hold({ login: null }) }).line, NOW).filter((s) => s.startsWith('unknown')), ['unknown/plan-ambiguous/null']);
-  t('AC2 a pass older than a batch reads live says nothing now', [states(line, NOW + LIVE_MS), states(line, NOW + LIVE_MS + 1000)], [['stage//null', 'pool//null'], ['unknown/record-stale/null']]);
+  t('AC2 so is one naming no login, for every ticket', states(pass({ usageHold: hold({ login: null }) }).line, NOW), ['unknown/plan-ambiguous/null']);
+  t('AC2 a pass older than a batch reads live says nothing now', [states(line, NOW + LIVE_MS - 1000), states(line, NOW + LIVE_MS)], [['stage//null', 'pool//null'], ['unknown/record-stale/null']]);
+  const slow = pass({ everyMs: HOUR / 2 }).line, late = NOW + HOUR / 2 + PASS_GRACE_MS;
+  t('AC2 one whose next pass is due later than that stands until that pass is overdue', [states(slow, late - 1000), states(slow, late)], [['stage//null', 'pool//null'], ['unknown/record-stale/null']]);
   t('AC2 an unknown one is looked at again at the next pass, not at the reset gone by', of(nextActivities(at(reset - 60_000), { now: reset }), 'A-1').next, { event: 'next-pass', at: null });
   // What the order named is never shown as somewhere a waiting ticket can go.
   t('AC2 no ticket that did not start names Codex, though the order did', [line.fallback.decision, nextActivities(line, { now: NOW }).activities.some((a) => a.route || a.pool.vendor !== 'claude')], ['codex', false]);
@@ -80,13 +82,10 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
 
 // ---- AC3: no route at all
 {
-  const goBack = new Date(NOW + 2 * HOUR).toISOString(), codexBack = new Date(NOW + 5 * HOUR).toISOString();
-  const full = { decision: 'hold', skipped: [{ vendor: 'go', reason: 'limited', back_at: goBack }, { vendor: 'codex', reason: 'limited', back_at: codexBack }] };
+  const full = { decision: 'hold', skipped: [{ vendor: 'go', reason: 'limited' }, { vendor: 'codex', reason: 'limited' }] };
   const { line } = pass({ chain: null, record: full, loopStop: 'usage' });
-  t('AC3 every vendor full: the pass records usage as what bound it, and the first vendor back as its next check', [line.binding, line.next_check], ['usage', { event: 'usage-reset', at: goBack }]);
-  const view = nextActivities(line, { now: NOW });
-  t('AC3 a fresh ticket is looked at again when the first vendor is back, a handoff at Claude\'s own reset', [of(view, 'B-5').next.at, of(view, 'A-4').next.at], [goBack, RESET]);
-  t('AC3 with the first vendor\'s time gone by, the next one stands', of(nextActivities({ ...line, at: goBack }, { now: Date.parse(goBack) }), 'B-5').next.at, codexBack);
+  t('AC3 every vendor full: the pass records usage as what bound it, and Claude\'s own reset as its next check', [line.binding, line.next_check], ['usage', { event: 'usage-reset', at: RESET }]);
+  t('AC3 and each ticket is held by its pool until then, none by its stage', [...new Set(nextActivities(line, { now: NOW }).activities.map((a) => `${a.state} ${a.next.at}`))], [`pool ${RESET}`]);
   t('AC3 the incident\'s own pass names the limit and Claude\'s reset', [pass().line.binding, pass().line.next_check], ['usage', { event: 'usage-reset', at: RESET }]);
 
   const one = [{ key: 'C-1', state: 'triaged' }];
@@ -104,6 +103,8 @@ const of = (view, key) => view.activities.find((a) => a.key === key);
   const goUsage = { login: 'plus', vendor: 'go', window: 'monthly', pct: 100, resets_at: RESET, reading_age_s: 5 };
   t('a start with no login waits for the limit on its own pool', read({ reason: 'no-login', pool: { login: 'plus', vendor: 'go' } }, { usage: goUsage }).state, 'pool');
   t('one on another pool waits for a person, whatever limit the pass met', (({ state, next }) => [state, next.event])(read({ reason: 'no-login', pool: { login: 'login-a', vendor: 'claude' } }, { usage: goUsage })), ['waiting', 'person-acts']);
+  t('a resume on another subscription keeps its own pool, and waits for the limit that holds every start', (({ state, pool, stage_wait: wait, next }) => [state, pool, wait ?? null, next])(read({ kind: 'resume', reason: 'usage', stage_wait: 'resume', pool: { login: 'login-b', vendor: 'claude' } }, { usage: goUsage })),
+    ['waiting', { login: 'login-b', vendor: 'claude' }, null, { event: 'usage-reset', at: RESET }]);
   t('a usage hold the line does not name is unknown', (({ state, why }) => [state, why])(read({ reason: 'usage' })), ['unknown', 'reading-missing']);
   t('a started one is running on the subscription it started on', (({ state, route, pool }) => [state, route, pool])(read({ verdict: 'started', reason: 'started', login: 'pro', vendor: 'codex' })),
     ['running', { vendor: 'codex', login: 'pro' }, { vendor: 'codex', login: 'pro' }]);

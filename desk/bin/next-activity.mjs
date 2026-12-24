@@ -9,20 +9,22 @@
 //                  stage    its pool is at its limit, and its stage may not take the vendor the fallback
 //                           order names (`stage_wait`, limit-chain.mjs stageWait)
 //                  pool     its pool holds it: a usage limit, or the usage pace
-//                  waiting  anything else holds it: a slot, memory, a file, a person
+//                  waiting  anything else holds it: a slot, memory, a file, a person, or a limit on
+//                           another pool that holds every start
 //                  settled  no start was due
-//                  unknown  the evidence no longer says; `why` is record-stale (no pass for as long as a
-//                           batch reads live), reading-missing, reading-expired, plan-ambiguous (the hold
-//                           names no login or no window) or hold-unmatched (a hold with no reason code)
+//                  unknown  the evidence no longer says; `why` is record-stale (past the time a batch with
+//                           that pass reads live), reading-missing, reading-expired, plan-ambiguous (the
+//                           hold names no login or no window) or hold-unmatched (a hold with no reason code)
 //   reason         the line's reason code
-//   pool           { vendor, login[, window, limit, resets_at] } its next session draws on, or null
+//   pool           { vendor, login[, window, limit, resets_at] } its next session draws on, or null; the
+//                  window, limit and reset only where the line's usage hold is on that pool
 //   route          { vendor, login } it started on; null for one that has not started, as a vendor the
 //                  order names is never a start the pass has granted
 //   evidence       { from: 'usage-reading' | 'pass', at, age_s }: what the state rests on, and its age now
 //   next           { event, at } what lets it be looked at again (`at` ISO, null with no known time), or null
 // }] }, or null with no line. A reset reached by the clock alone never makes a ticket ready: it reads
 // unknown until a later pass has read the pool again.
-import { LIVE_MS } from './borrow.mjs';
+import { stoppedAt } from './borrow.mjs';
 import { parsedFile } from './parse-cache.mjs';
 import { lastJsonLine } from './pass-metrics.mjs';
 import { RECENT_MS } from './usage-pace.mjs';
@@ -46,9 +48,10 @@ const ms = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t)
 const isoAt = (t) => (t == null ? null : new Date(t).toISOString());
 
 // Whether the line's usage hold is what holds row `r`. A start with no login is held by it only on the
-// pool the hold is on: any other waits for a sign-in.
+// pool the hold is on, or may be on where the hold names no login: any other waits for a sign-in.
 const samePool = (a, b) => !!a && !!b && a.vendor === b.vendor && a.login === b.login;
-const onUsage = (r, line) => r.reason === 'usage' || (r.reason === 'no-login' && samePool(r.pool, line.usage));
+const mayBeOn = (pool, u) => samePool(pool, u) || (!!pool && !!u && !u.login && pool.vendor === u.vendor);
+const onUsage = (r, line) => r.reason === 'usage' || (r.reason === 'no-login' && mayBeOn(r.pool, line.usage));
 
 // Why the line's usage hold no longer says whether its pool has room, or null. With a known reset the
 // hold stands until then, whatever its reading's age; with none it stands on that reading alone.
@@ -67,23 +70,22 @@ function activityOf(r, line, now) {
   const seen = readAt ?? at;
   const started = r.verdict === 'started';
   const route = started ? { vendor: r.vendor ?? null, login: r.login ?? null } : null;
-  const pool = u ? { vendor: u.vendor, login: u.login, window: u.window, ...(u.limit ? { limit: u.limit } : {}), resets_at: u.resets_at } : route ?? r.pool ?? null;
+  // A resume stays on its own session's subscription, which the limit holding every start may not be on.
+  const own = !!u && (!r.pool || samePool(r.pool, u));
+  const pool = own ? { vendor: u.vendor, login: u.login, window: u.window, ...(u.limit ? { limit: u.limit } : {}), resets_at: u.resets_at } : route ?? r.pool ?? null;
   const base = { key: r.key, kind: r.kind, stage: r.stage ?? null, reason: r.reason, pool, route,
     evidence: { from: readAt == null ? 'pass' : 'usage-reading', at: isoAt(seen), age_s: seen == null ? null : Math.max(0, Math.floor((now - seen) / 1000)) } };
   const due = ms(line.next_pass_at);
   const nextPass = due != null && due > now ? isoAt(due) : null;
-  const unknown = at == null || now - at > LIVE_MS ? 'record-stale' : started ? null
+  const unknown = at == null || now >= stoppedAt({ at, next: due }) ? 'record-stale' : started ? null
     : r.reason === 'unknown' ? 'hold-unmatched' : onUsage(r, line) ? usageUnknown(u, readAt, now) : null;
   if (unknown) return { ...base, state: 'unknown', why: unknown, route: null, next: { event: 'next-pass', at: nextPass } };
   if (started) return { ...base, state: 'running', next: { event: 'worker-ends', at: null } };
   if (r.verdict === 'skipped' && r.reason !== 'question') return { ...base, state: 'settled', next: null };
   if (u) {
-    // With every vendor in the order full, work that could move is looked at again when the first is back.
-    const backs = line.fallback?.decision === 'hold' && !r.stage_wait ? line.fallback.skipped.map((s) => ms(s.back_at)) : [];
-    const first = Math.min(...[ms(u.resets_at), ...backs].filter((t) => t != null && t > now));
-    const byStage = !!r.stage_wait && ['go', 'codex'].includes(line.fallback?.decision);
-    return { ...base, state: byStage ? 'stage' : 'pool', ...(byStage ? { stage_wait: r.stage_wait } : {}),
-      next: { event: 'usage-reset', at: Number.isFinite(first) ? isoAt(first) : null } };
+    const byStage = own && !!r.stage_wait;
+    return { ...base, state: byStage ? 'stage' : own ? 'pool' : 'waiting', ...(byStage ? { stage_wait: r.stage_wait } : {}),
+      next: { event: 'usage-reset', at: isoAt(ms(u.resets_at)) } };
   }
   return { ...base, state: r.reason === 'pacing' ? 'pool' : 'waiting', next: { event: eventOf(r.reason), at: nextPass } };
 }

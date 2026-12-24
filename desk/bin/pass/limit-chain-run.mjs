@@ -102,15 +102,8 @@ export const chainFacts = (t, worktrees) => ({ resume: toResume(t), handoff: toH
   pr: t.result?.pr != null || t.draft_pr != null, later: existsSync(join(worktrees, t.key)) && resumedStage(t) != null });
 
 // What of ticket `t`'s stage keeps it off the order (stageWait), for the pass's decision record: null where
-// the order was not consulted or decided none (`record`, chainRecord's).
-export const recordedWait = (t, { chain, record, worktrees }) => (!record || record.decision === 'none' ? null
-  : stageWait(chain?.vendor ?? null, t, chainFacts(t, worktrees)));
-// The subscription a fresh session of the repo draws on, as { vendor, login }: the OpenCode Go or Codex
-// one it codes on, else the Claude login `login`.
-export function repoPool(repoSub, login) {
-  const vendor = repoSub?.go ? 'go' : repoSub?.codex ? 'codex' : 'claude';
-  return { vendor, login: (repoSub?.[vendor] ?? login)?.name ?? null };
-}
+// the order names no vendor (`chain`).
+export const recordedWait = (t, { chain, worktrees }) => (chain ? stageWait(chain.vendor, t, chainFacts(t, worktrees)) : null);
 
 // The order's move marker (login_moved.to) is spent once the Go start it was for is running: a later
 // handoff of that ticket waits for Claude. A start deferred or refused keeps it for the next pass.

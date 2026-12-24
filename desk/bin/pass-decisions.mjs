@@ -15,11 +15,11 @@
 //            stage    the stage its next session starts at, or `fix` for a fix try (nextStage)
 //            pool     on one not started, { login, vendor }: the subscription its next session draws on
 //            stage_wait  on one not started, what of its stage keeps it off the fallback order, one of
-//                     limit-chain.mjs STAGE_WAITS; only on a pass whose order named a vendor or a hold
+//                     limit-chain.mjs STAGE_WAITS; only on a pass whose order named a vendor
 //   usage    only on a pass a usage limit held starts on, the limit and the reading the hold stood on:
 //            { login, vendor, window, limit?, pct, resets_at, reading_age_s } (pass/hold-reading.mjs holdUsage)
 //   fallback only on a pass that consulted the fallback order: { decision: none, hold or a vendor,
-//            skipped: [{ vendor, reason[, back_at] }] }, the reason one of limit-chain.mjs SKIP_REASONS
+//            skipped: [{ vendor, reason }] }, the reason one of limit-chain.mjs SKIP_REASONS
 //   rooms { machine, repo, memory }   the free worker slots each limit left as the pass counted them, as
 //            numbers (null where the limit sets none); only on a pass with eligible tickets and no start
 //   binding  the reason code of the limit that bound that pass, else null; an unmatched hold is `unknown`,
@@ -161,21 +161,23 @@ export function verdictRow(verdict, { slots = null, busy = null } = {}) {
 const VENDORS = ['claude', 'go', 'codex'];
 // A login by name, never by email.
 const loginLabel = (name) => (name == null ? null : scrub(name));
-// The subscription a started ticket `t` runs on, from what its start wrote to the queue: a cloud start's
-// (`cloud`) in `cloud.login`, a local one's in `login`, whose `go` or `codex` is the subscription it codes
-// on. `loginName(t)` names the Claude login of a row that records none, the pass's own.
-function startedOn(t, cloud, loginName) {
-  const l = (cloud ? t?.cloud?.login : t?.login) ?? null;
+// The subscription `l` codes on: the OpenCode Go or Codex one it holds as `go` or `codex`, else a Claude
+// login. `name` names one that records no name of its own.
+function poolOf(l, name = null) {
   const vendor = l?.go ? 'go' : l?.codex ? 'codex' : 'claude';
-  return { login: (vendor === 'claude' ? l : l[vendor])?.name ?? (t ? loginName(t) : null), vendor };
+  return { login: (vendor === 'claude' ? l : l[vendor])?.name ?? name, vendor };
 }
+// The subscription a started ticket `t` runs on, from what its start wrote to the queue: a cloud start's
+// (`cloud`) in `cloud.login`, a local one's in `login`. `loginName(t)` names the Claude login of a row
+// that records none, the pass's own.
+const startedOn = (t, cloud, loginName) => poolOf(cloud ? t?.cloud?.login : t?.login, t ? loginName(t) : null);
 // A pass-wide usage hold and the fallback order's decision, with only the fields a record may hold.
 function usageOf(hold) {
   const u = holdUsage(hold);
   return u && { ...u, login: loginLabel(u.login), ...(u.limit ? { limit: scrub(u.limit) } : {}) };
 }
 const fallbackOf = (f) => ({ decision: [...VENDORS, 'hold'].includes(f.decision) ? f.decision : 'none',
-  skipped: f.skipped.filter((s) => SKIP_REASONS.includes(s.reason)).map(({ vendor, reason, back_at: at }) => ({ vendor, reason, ...(Number.isFinite(Date.parse(at ?? '')) ? { back_at: at } : {}) })) });
+  skipped: f.skipped.filter((s) => SKIP_REASONS.includes(s.reason)).map(({ vendor, reason }) => ({ vendor, reason })) });
 
 // One candidate row, with only the fields a record may hold.
 export function row(key, kind, r) {
@@ -247,9 +249,10 @@ export function appendPassDecisions(state, build, { append = appendFileSync } = 
 //                          counted (`load` the load limit's, Infinity while it holds nothing)
 //   spawned()              the local starts so far, which the machine's and the repo's room are less
 //   loginName(t)           the name of the Claude login a ticket whose row names none runs on
-//   repoPool()             the subscription a fresh session draws on (limit-chain-run.mjs repoPool)
-//   stageWait(t)           what of its stage keeps a ticket off the fallback order (its recordedWait)
-export function decisionLog({ resume, handoff, started, holds, rooms, spawned, loginName = () => null, repoPool = () => null, stageWait = () => null }) {
+//   repoSub, repoLogin     what a fresh session draws on: the repo's subscription, and the Claude login of
+//                          one that is neither OpenCode Go nor Codex
+//   stageWait(t)           what of its stage keeps a ticket off the fallback order (limit-chain-run.mjs recordedWait)
+export function decisionLog({ resume, handoff, started, holds, rooms, spawned, loginName = () => null, repoSub = null, repoLogin = null, stageWait = () => null }) {
   const rows = new Map();
   const kindOf = (t) => launchKind({ resume: !!resume(t), handoff: !!handoff(t), fix: !!(t.fix && !t.fix.finished) });
   const decided = (t, r) => { rows.set(t.key, { kind: kindOf(t), ...r }); };
@@ -291,7 +294,7 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
         const unreached = (t) => (!spawnable.includes(t) ? (outside ? { reason: outside } : passWide() ?? { reason: 'unknown', hold: held ?? 'not a spawn candidate this pass' })
           : stopped ?? passWide() ?? { reason: 'unknown', hold: 'the spawn loop did not reach it' });
         // A resume stays on its session's subscription; any other start is a fresh session on the repo's.
-        const next = (t) => ({ stage: nextStage(t, { resume: !!resume(t) }), pool: resume(t) ? startedOn(t, false, loginName) : repoPool(), stage_wait: stageWait(t) });
+        const next = (t) => ({ stage: nextStage(t, { resume: !!resume(t) }), pool: resume(t) ? startedOn(t, false, loginName) : repoSub && poolOf(repoSub, repoLogin?.name), stage_wait: stageWait(t) });
         const on = (key, r) => (r.verdict === 'started' ? startedOn(tickets.find((t) => t.key === key), !!r.cloud, loginName) : {});
         const candidates = [
           ...eligible.map((t) => { const r = rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }; return { key: t.key, ...next(t), ...r, ...on(t.key, r) }; }),
