@@ -23,7 +23,8 @@
 // still on the PR: `prev`, what the loop before said, then stands with it, for that one loop. The PR it says
 // this one waited behind stands too, unless the loop's own lines show this one took the turn since. A PR
 // confirming (`green`, the head and when it began) is one it merges once that ends, so it is accounted for
-// until it has confirmed for STALL_MS.
+// until it has confirmed for STALL_MS. A driver starts its record empty, so for STALL_MS from its start
+// (`startedAt`) the PR's last line in the log stands in for a `prev` the record does not have yet.
 //
 // The driver acts while the pass runs, so a PR's status can be older than what the driver has since done.
 // Where its list or record, either under STALL_MS old, shows a newer head, the PR is judged at that one, its
@@ -123,9 +124,9 @@ export function driverList(dir) {
 
 // -> { seen, stalls: [{ key, pr, head, since, last }] }. `tickets` the queue's, `prs` the driver's last
 // open-PR list, written at `prsAt` (epoch ms, null unknown), of which only the PRs into `base` (the
-// batch's) are the driver's, `said` as above, `log` the driver log's lines oldest first (its rotated copy,
-// then the live one), `now` epoch ms.
-export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said = null, seen = {}, log = [], now = Date.now(), green }) {
+// batch's) are the driver's, `said` and `startedAt` (epoch ms, null unknown) as above, `log` the driver
+// log's lines oldest first (its rotated copy, then the live one), `now` epoch ms.
+export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said = null, startedAt = null, seen = {}, log = [], now = Date.now(), green }) {
   const next = {}, stalls = [];
   const lines = log.filter(Boolean);
   const holdingAll = lines.slice(-LOOP_TAIL).some((l) => LOOP_HOLD.test(l));
@@ -135,8 +136,17 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   const listView = (p, pr) => statusOfView({ ...p, state: 'OPEN' }, pr, { now: new Date(prsAt ?? 0) });
   const isFresh = (at) => Number.isFinite(at) && now - at < STALL_MS;
   const freshLines = (pr) => (isFresh(said?.[pr]?.at) ? said[pr].lines ?? [] : []);
-  // Those lines, and what the loop before said where they do not account for the PR at `head`.
-  const standing = (pr, head) => { const loop = freshLines(pr); return isFresh(said?.[pr]?.at) && !accounts(loop, head) ? [...loop, ...(said[pr].prev ?? [])] : loop; };
+  // The log's last line naming PR `pr` that says more than that its verdict was reused and is none of `except`.
+  const lastLogged = (pr, except = []) => {
+    const named = new RegExp(`#${pr}(?![0-9])`);
+    return lines.findLast((l) => named.test(l) && !REUSED.test(l) && !except.some((x) => l.endsWith(x))) ?? null;
+  };
+  const before = (pr) => {
+    const prev = isFresh(said?.[pr]?.at) ? said[pr].prev ?? [] : [];
+    return prev.length || !isFresh(startedAt) ? prev : [lastLogged(pr, freshLines(pr))].filter(Boolean);
+  };
+  // This loop's lines, and what the loop before said where they do not account for the PR at `head`.
+  const standing = (pr, head) => { const loop = freshLines(pr); return accounts(loop, head) ? loop : [...loop, ...before(pr)]; };
   // An update the loop before asked for stands until this loop says it still waits for one, or asks again.
   const updated = (pr, head) => { const loop = freshLines(pr); return justUpdated(loop.some((l) => TURN_TAKEN.test(l)) ? loop : standing(pr, head), head); };
   // Status `s` of PR `pr`, or the driver's fresh read of it at a newer head, with the older heads in `passed`.
@@ -181,8 +191,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   const fronts = new Map();
   for (const [pr, { t, s }] of found) {
     const { since } = next[pr] = keep(seen[pr], s, now);
-    const named = new RegExp(`#${pr}(?![0-9])`);
-    const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
+    const logged = lastLogged(pr) ?? lines.findLast((l) => new RegExp(`#${pr}(?![0-9])`).test(l)) ?? null;
     const rec = said?.[pr];
     const read = (said == null ? [logged].filter(Boolean) : standing(pr, s.head)).filter((l) => ofHead(l, s.head));
     const behind = freshLines(pr).some((l) => TURN_TAKEN.test(l)) ? null : read.find((l) => FRONT.test(l));

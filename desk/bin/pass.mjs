@@ -773,7 +773,10 @@ import {
   mergeRecheck,
 } from './pass/deadlines.mjs';
 import { decideDoneWhen } from './pass/done-when.mjs';
-import { driverSaid } from './pass/driver-said.mjs';
+import {
+  driverSaid,
+  driverStarted,
+} from './pass/driver-said.mjs';
 import {
   PACE_HELD,
   decideEligibility,
@@ -10403,7 +10406,7 @@ if (!DRY) {
   const { prs, prsAt } = driverList(DRIVER_DIR);
   const said = driverSaid(DRIVER_DIR);
   let r = { seen, stalls: [] };
-  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
+  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, startedAt: driverStarted(DRIVER_DIR), seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.

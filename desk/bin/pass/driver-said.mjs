@@ -32,6 +32,15 @@ export function driverSaid(dir) {
   return said;
 }
 
+// When the driver keeping the record in `dir` started (it makes a said.<run> directory then), epoch ms, or
+// null where there is none or the file system does not say.
+export function driverStarted(dir) {
+  try {
+    const at = Math.max(...readdirSync(dir).filter((n) => n.startsWith('said.')).map((n) => statSync(join(dir, n)).birthtimeMs));
+    return at > 0 ? at : null;
+  } catch { return null; }
+}
+
 function greenOf(dir, n) {
   const m = /^([0-9a-f]{40}) ([0-9]+)$/m.exec(textOf(join(dir, `green-${n}`)) ?? '');
   return m ? { head: m[1], since: Number(m[2]) * 1000 } : null;

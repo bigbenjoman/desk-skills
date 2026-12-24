@@ -1,6 +1,6 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
-import { driverSaid } from '../desk/bin/pass/driver-said.mjs';
+import { driverSaid, driverStarted } from '../desk/bin/pass/driver-said.mjs';
 import {
   STALL_MS,
   TURN_MS,
@@ -349,6 +349,19 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1920 a loop past its first line and not yet at its hold is still held by the loop before, and keeps its place',
     j(steps.map((l) => [read(cases[0], { lines: [reused(2677, '9a85735bc', '14:19'), l] }).stalls.length, fronts(l)])), j(steps.map(() => [0, ['front:2673']])));
 }
+// ---- DS-1920: a driver just restarted, its record empty until its first loop reaches the PR -------------
+{
+  const hold = '#2363 green at aaaaaaaaa, but main changed a.mjs since its checks ran at bbbbbbbbb, and it is not next in order (#2360 is first) — HELD, not updated this loop';
+  const step = '#2363 its clean review at ccccccccc holds at aaaaaaaaa: only clean merges of main and empty commits came since';
+  const run = (rec, startedAt, last = hold) => {
+    const r = mergeStalls({ tickets: [ready('DS-1', 2363)], said: rec ? { 2363: { at: NOW - 1000, prev: [], ...rec } } : {}, startedAt, seen: { 2363: { head: HEAD, since: NOW - 4 * STALL_MS } }, log: [last, ...(rec?.lines ?? [])].map((l) => `${hhmm(NOW - 60_000)} ${l}`), now: NOW, green });
+    return [r.stalls.length, 'front:2360' in r.seen];
+  };
+  const started = NOW - 60_000;
+  t('DS-1920 a PR the driver before held is still held, and waits behind the same PR, until the new one\'s first loop is done with it', j([run(null, started), run({ lines: [step] }, started)]), j([[0, true], [0, true]]));
+  t('DS-1920 but not 15 minutes after the start, nor where the start is unknown', j([run(null, NOW - STALL_MS), run(null, null)]), j([[1, false], [1, false]]));
+  t('DS-1920 nor where the log held it at another head, nor once the new driver has a loop before of its own', j([run(null, started, '#2363 red at bbbbbbbbb: test failed'), run({ lines: [step], prev: [step] }, started)]), j([[1, false], [1, false]]));
+}
 // ---- DS-1920: #2672, read 8 seconds into the confirmation that follows its lifted review hold -------------
 {
   const head = `647f45db0${'0'.repeat(31)}`;
@@ -369,8 +382,10 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 {
   const dir = scratch('merge-stall-said-');
   t('DS-1920 no driver directory, or one with no record, is no record', j([driverSaid(join(dir, 'none')), driverSaid(dir)]), j([null, null]));
+  t('DS-1920 nor does either say when a driver started', j([driverStarted(join(dir, 'none')), driverStarted(dir)]), j([null, null]));
   const run = join(dir, 'said.7');
   mkdirSync(run);
+  t('DS-1920 a driver started when its record was made', Math.abs(Date.now() - driverStarted(dir)) < 60_000, true);
   const put = (name, text, secs) => { writeFileSync(join(run, name), text); utimesSync(join(run, name), secs, secs); };
   t('DS-1920 a record with no PR in it yet is an empty one', j(driverSaid(dir)), j({}));
   put('5', '12\n#5 verdict reused\n', 2000);
