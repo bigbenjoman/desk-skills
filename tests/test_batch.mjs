@@ -1309,6 +1309,14 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1865 a refused move of a ticket on hold until its release is asked once it is released, never lost',
     `${kept?.kind} ${kept?.held_by} ${r.code} ${freed?.state} ${String(freed?.park?.question).startsWith('could not join batch SE-2')}`, 'capacity SE-21 0 parked true');
 
+  // Held for capacity while still queued, then planned: released queued, a pass would admit it again and
+  // drop the merge order the plan gave it.
+  p = sePlan('yes', ['SE-41', 'SE-42', 'SE-43'], { 'SE-43': { key: 'SE-43', state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', from: 'queued' } } });
+  r = cli('queue.mjs', ['--batch', 'SE-1', 'release', 'SE-43']);
+  const fromQueued = readQ('SE-1').tickets['SE-43'];
+  t('DS-1865 a ticket held while queued, then planned, is released triaged with the plan\'s merge order',
+    `${p.here['SE-43']?.park?.kind} ${r.code} ${fromQueued?.state} ${fromQueued?.merge_order}`, 'capacity 0 triaged SE-41');
+
   // Two that share a file, both moves refused: the second refusal writes the first ticket again, its question kept.
   const later = (key) => ({ key, state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true } });
   p = sePlan('yes', ['SE-11', 'SE-18'], { 'SE-19': { key: 'SE-19', state: 'parked', lane: 'A', held_by: 'SE-11|SE-18' }, 'SE-11': later('SE-11'), 'SE-18': later('SE-18') });
