@@ -159,6 +159,10 @@ export const taskPick = (ctx) => repoLogin(ctx);
 export const taskLogin = (ctx) => (ctx.repoSub?.codex ? ctx.ownLogin : ctx.REPO_LOGIN) ?? null;
 // Starts, retries and later stages use the configured route. A legacy Fable try cannot start.
 export const startPick = (ctx, { fable = false } = {}) => fable ? null : repoLogin(ctx);
+// The login a session started from an interrupted Codex build's checkpoint runs on (checkpoint.mjs). A
+// Codex worker starts only a build from Stage 0, so on a Codex repo it is the pass's own login, and only
+// where the owner's approval names that login; any other pick is refused at the start.
+export const checkpointPick = (ctx, checkpoint) => (ctx.repoSub?.codex && checkpoint?.approved?.to && checkpoint.approved.to === ctx.ownLogin.name ? ownPick(ctx) : repoLogin(ctx));
 // The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
 // as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is

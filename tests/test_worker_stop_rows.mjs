@@ -156,8 +156,9 @@ t('worker-stop.mjs exit refuses a code that is not a number', rc, 2);
   const other = { pidFile: join(dirname(pidFile), 'none.pid') };
   t('DS-1870 a session no pid file names has ended only where that is enough', j([held([], other), held([], { ...other, strict: true, users: [] })]), j([null, 'no record names the process group session s-1 ran in']));
   t('DS-1870 strict, worktree users unread or present hold it', j([held([], { strict: true }), held([], { strict: true, users: [{ pid: 9 }] })]), j(['the processes working in its worktree could not be read', 'pid 9 works in its worktree']));
-  const reused = [p(500, 1, 500, 'node other')];
-  t('DS-1870 a group recorded before a restart is another\'s now', j([held(reused, { bootMs: Date.now() + 60_000 }), held(reused, { bootMs: 1000 }) != null]), j([null, true]));
+  t('DS-1870 a wrapper\'s pid given to another process since does not hold it', held([p(500, 1, 500, 'node other'), p(501, 500, 500, 'node x')], { bootMs: 1000 }), null);
+  const left = [p(501, 1, 500, 'node other')];
+  t('DS-1870 a group recorded before a restart is another\'s now', j([held(left, { bootMs: Date.now() + 60_000 }), held(left, { bootMs: 1000 }) != null]), j([null, true]));
 }
 
 // writtenSince: a handoff briefing written since the session's spawn.

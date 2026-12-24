@@ -35,10 +35,7 @@ import {
 } from '../borrow.mjs';
 import { loginOf } from '../claude-logins.mjs';
 import { recordConflicts } from '../conflict-record.mjs';
-import {
-  handoffPath,
-  workerResumePath,
-} from '../handoff.mjs';
+import { setAsideRound } from '../handoff.mjs';
 import { memLeases } from '../mem-lease.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
@@ -66,7 +63,6 @@ import {
 import {
   existsSync,
   mkdirSync,
-  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -223,7 +219,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   E.rotateRound(key);
   const logBytes = logPreflight(key, pre.cost);
   // Each try is a fresh session: an earlier try's handoff briefing or resume file must not stand in for it.
-  for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
+  setAsideRound(STATE, key);
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
     cwd: MAIN,
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx), AUTOPILOT_ATTEMPT: launch.attempt },

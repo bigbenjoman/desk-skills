@@ -250,6 +250,17 @@ check "--end-paused ends a paused worker's live process, then requeues it with i
 check "and records the stop for the memory watch"                                       'grep -q "\"U-5\"" "$T/state/worker-stops.json"'
 check "DS-1099 and leaves a reaped killed stop row for the session it ended" \
   'jq -e ".session == \"s-U-5\" and .stop.class == \"killed\" and .stop.reaped == true and .stop.host_action == \"requeue\" and .stop.cause == \"usage_limit\"" "$T/state/workers/U-5.exit.json" >/dev/null'
+# DS-1870 AC1: a process an interrupted worker left in its group, its wrapper gone, holds the branch: no
+# requeue sends it to a new worker until that process has ended.
+running U-12; q set U-12 "$PAUSED"; worker U-12; mkdir -p "$T/state/workers"; echo "$WPID s-U-12" > "$T/state/workers/U-12.pid"
+echo "x" > "$T/wt/U-12/x.txt"; kill -9 "$WPID"; wait "$WPID" 2>/dev/null
+before=$(sum); heads0=$(heads U-12); q requeue U-12
+check "DS-1870 AC1 a paused worker's leftover process refuses the requeue, naming it, and nothing changes" '[ $rc -ne 0 ] && [[ "$out" == *"U-12'"'"'s last session is not known to have ended: pid $WCHILD is left in process group $WPID"* ]] && [ "$(sum)" = "$before" ] && [ "$(heads U-12)" = "$heads0" ]'
+q set U-12 state=failed usage_paused=null; q requeue U-12
+check "DS-1870 AC1 so does a failed worker's" '[ $rc -ne 0 ] && [ "$(f U-12 state)" = "\"failed\"" ] && [ "$(f U-12 session_id)" = "\"s-U-12\"" ]'
+kill -9 "$WCHILD"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$WCHILD" && break; sleep 0.1; done
+q requeue U-12
+check "DS-1870 once it has ended the requeue goes ahead" '[ $rc -eq 0 ] && [ "$(f U-12 state)" = "\"triaged\"" ] && [ "$(f U-12 session_id)" = null ]'
 # DS-1646: --end-paused builds the fresh session's handoff from the stopped session's transcript, read
 # from its login's projects folder, so it starts again at the stage it stopped in.
 LOGIN="$T/login"; mkdir -p "$LOGIN/projects/-wt-U-10"

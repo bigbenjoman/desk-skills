@@ -2,15 +2,18 @@
 // session of a named recipient. The queue holds it as the ticket's `checkpoint`:
 //   { session, branch, head, base, stage, tests, approved: { by, to, at, expires_at } }
 // `session` the interrupted session, `head` and `base` full commit ids, `stage` where the new session
-// starts, `tests` the owner-approved test summary in one line, `to` the subscription or login that may
-// take it. It is spent by one start or one refusal (pass/start-local.mjs startFromCheckpoint), and
-// nothing in the interrupted session's log, transcript, resume file or handoff goes with it.
+// starts, `tests` the owner-approved test summary in one line, `to` the Claude login or OpenCode Go
+// subscription that may take it. It is spent by one start or one refusal (pass/start-local.mjs
+// startFromCheckpoint), and nothing in the interrupted session's log, transcript, resume file or handoff
+// goes with it.
 //
 // No command records an approval yet, so every interrupted Codex build stays held (codex-attempt.mjs);
 // the spawn loop starts one only from a ticket that has a checkpoint.
 import { execFileSync } from 'node:child_process';
 import { loginIn } from './gate.mjs';
-import { roundStage } from './handoff.mjs';
+import { handoffTarget, roundStage } from './handoff.mjs';
+import { worktreeHead } from './live-read.mjs';
+import { treeStatus } from './untracked.mjs';
 
 // The longest an approval may run, the longest test summary, and the most changed files named.
 export const APPROVAL_MAX_MS = 24 * 60 * 60_000;
@@ -23,7 +26,7 @@ const git = (wt, ...args) => {
 };
 
 // The subscription or login a start's `pick` runs on, as an approval names it.
-export const recipientOf = (pick) => pick?.codex?.name ?? pick?.go?.name ?? pick?.login?.name ?? null;
+export const recipientOf = (pick) => pick?.go?.name ?? pick?.login?.name ?? null;
 
 // Why approval `a` does not hold now, or null. `owner` is the person's own GitHub handle.
 function approvalRefusal(a, { owner, to, now }) {
@@ -38,7 +41,7 @@ function approvalRefusal(a, { owner, to, now }) {
 // Why ticket `t`'s checkpoint cannot start a session now, or null. `held` is why its last writer is not
 // known to have ended (worker-stop.mjs writerHeld, strict), or null. The worktree is read here: it must
 // stand, clean, at the approved commit on the ticket's branch. An untracked file counts as unsaved
-// work, but for the ones worktree setup leaves (`.claude/`, `.desk-*`).
+// work, but for the ones desk leaves (untracked.mjs).
 export function checkpointRefusal(t, { owner, to, held, now = Date.now() }) {
   const c = t.checkpoint;
   if (!c || typeof c !== 'object') return 'it has no checkpoint';
@@ -50,13 +53,15 @@ export function checkpointRefusal(t, { owner, to, held, now = Date.now() }) {
   const refused = approvalRefusal(c.approved, { owner, to, now });
   if (refused) return refused;
   if (held) return `its last session is not known to have ended: ${held}`;
-  if (!t.branch || c.branch !== t.branch || git(t.worktree, 'symbolic-ref', '--short', 'HEAD') !== t.branch) return `its worktree is not on the checkpoint's branch ${c.branch ?? '(none)'}`;
-  const head = git(t.worktree, 'rev-parse', 'HEAD');
+  if (c.branch !== t.branch) return `the checkpoint is of branch ${c.branch ?? '(none)'}, not the ticket's, ${t.branch ?? '(none)'}`;
+  const missing = handoffTarget({ worktree: t.worktree, branch: t.branch });
+  if (missing) return missing;
+  const head = worktreeHead(t.worktree);
   if (head !== c.head) return `its branch is at ${head?.slice(0, 9) ?? 'no readable commit'}, not the approved ${c.head.slice(0, 9)}`;
   if (git(t.worktree, 'merge-base', c.base, c.head) !== c.base) return `the checkpoint's base ${c.base.slice(0, 9)} is not behind its head`;
   const status = git(t.worktree, 'status', '--porcelain', '--untracked-files=all');
   if (status == null) return 'git status could not be read in its worktree';
-  const unsaved = status.split('\n').filter((l) => l && !/^\?\? "?\.(?:claude\/|desk-)/.test(l));
+  const unsaved = treeStatus(status);
   return unsaved.length ? `its worktree holds ${unsaved.length} uncommitted file(s)` : null;
 }
 
@@ -84,8 +89,3 @@ export function renderCheckpoint(t) {
     '',
   ].join('\n');
 }
-
-// The park question for a checkpoint that was refused.
-export const refusedQuestion = (t, why) => `${t.key}'s approved checkpoint was not used: ${why}. No session was started, and its last session is not resumed or moved to another login. `
-  + `Its worktree ${t.worktree ?? '(none recorded)'} and branch ${t.branch ?? '(none recorded)'} are kept as they are. A new approval, at the branch's commit now, is needed to hand its work on. `
-  + 'Not reached: the rest of the build, the PR, review and Jira steps';

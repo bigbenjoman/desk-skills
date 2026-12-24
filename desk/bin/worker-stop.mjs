@@ -49,7 +49,8 @@ export const readPid = (file) => {
 // on its branch only on null. It has not ended while a process still runs the session, or while one is
 // left in the group its wrapper led (`pidFile`), whose parent is gone and whose command line names no
 // session. A group recorded before this computer last started (`bootMs`) went with the restart, so its
-// number may be another's now. An unread process table is never taken as an end. With `strict`, neither
+// number may be another's now. So it is where a process holds the wrapper's own pid without running the
+// session: a pid is given out again only once no group has its number. An unread process table is never taken as an end. With `strict`, neither
 // is a session no pid file names, nor one whose worktree processes work in: `users` is those
 // (suite-wait.mjs dirUsers), null where they could not be read.
 export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, strict = false, users = null }) {
@@ -59,8 +60,8 @@ export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, st
   if (running.length) return `pid ${running.join(', ')} still runs session ${sid}`;
   const rec = readPid(pidFile);
   const recorded = rec?.session === sid;
-  if (recorded && (bootMs == null || writtenAt(pidFile) >= bootMs)) {
-    const left = table.filter((r) => r.pgid === rec.pid || r.pid === rec.pid).map((r) => r.pid);
+  if (recorded && (bootMs == null || writtenAt(pidFile) >= bootMs) && !table.some((r) => r.pid === rec.pid)) {
+    const left = table.filter((r) => r.pgid === rec.pid).map((r) => r.pid);
     if (left.length) return `pid ${left.join(', ')} is left in process group ${rec.pid}, which session ${sid} ran in`;
   }
   if (!strict) return null;

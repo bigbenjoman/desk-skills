@@ -51,7 +51,7 @@
 //   claim-upload {key}   -> { ok: true, up }: up its last round's upload still running, else null and the
 //                           job dropped; { ok: false, why } where the upload queue could not be read
 //   read-repos {}        -> the read-only repos that could not be refreshed, once a pass: [{ repo, why }]
-//   login {key}          -> the login a new session starts on (pass.mjs repoLogin), or null; a cloud one too
+//   login {key}          -> the login a new session starts on (pass.mjs repoLogin; `checkpoint`: start-login.mjs checkpointPick), or null; a cloud one too
 //   take-slot {key}      one of the pass's local slots is taken
 //   take-cloud-slot {key} one of the pass's cloud sessions is taken
 //   setup {key}          -> the worktree setup: { wt, kept, renamed, hung } where origin was found hung
@@ -251,7 +251,7 @@ export function* decideSpawn(s) {
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing || checkpoint, codexFix: !s.handoff && codexFixUp(t) };
+  const pick = s.resume && !checkpoint ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t), ...(checkpoint ? { checkpoint } : {}) };
   if ((!s.resume || checkpoint) && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it

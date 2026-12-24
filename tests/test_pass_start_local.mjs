@@ -563,7 +563,8 @@ for (const [what, out, extra] of [
   await parks('another recipient', 'it is approved for own, not spare', { to: { ...pick, login: { name: 'spare' } } });
   await parks('a Codex recipient', 'a Codex worker starts only a build from Stage 0', { to: { ...pick, codex: { name: 'own' } } });
   await parks('a checkpoint of another session', 'is of session sid-other', { over: { session: 'sid-other' } });
-  await parks('another branch', 'is not on the checkpoint\'s branch', { edit: (c) => git(c.wt, 'checkout', '-q', '-b', 'other') });
+  await parks('a checkpoint of another branch', 'is of branch feat/other', { over: { branch: 'feat/other' } });
+  await parks('a worktree on another branch', 'is on other, not its branch', { edit: (c) => git(c.wt, 'checkout', '-q', '-b', 'other') });
   await parks('uncommitted work', 'holds 1 uncommitted file', { edit: (c) => writeFileSync(join(c.wt, 'new.txt'), 'x') });
   await parks('no test summary', 'has no test summary', { over: { tests: ' ' } });
   await parks('an unfinished fix try', 'an unfinished fix try', { edit: (c) => { c.tk.fix = { try: 1 }; } });
@@ -574,12 +575,24 @@ for (const [what, out, extra] of [
   const late = await parks('a commit landing during the preflight', 'not the approved', { edit: (c) => { const pre = c.ctx.preflightStart; c.ctx.preflightStart = (...a) => { commit(c.wt, 'late.txt', 'x'); return pre(...a); }; } });
   t('DS-1870 AC3 its launch line records that no session was', j(launchLines(late.state, 'DS-40').map((l) => l.outcome)), j(['not_recorded']));
   t('DS-1870 AC3 the interrupted session\'s files stay for inspection', existsSync(join(late.state, 'resume', 'DS-40.json')), true);
-  // Setup's own untracked files are not unsaved work.
+  // The files desk leaves untracked (untracked.mjs) are not unsaved work.
   const own = setup();
   mkdirSync(join(own.wt, '.claude'));
-  writeFileSync(join(own.wt, '.claude', 'x.md'), 'x');
+  writeFileSync(join(own.wt, '.claude', 'desk-ticket-DS-40.json'), '{}');
   await startFromCheckpoint(own.ctx, own.tk, pick);
-  t('DS-1870 worktree setup\'s own files do not refuse it', own.rec.spawns.length, 1);
+  t('DS-1870 desk\'s own untracked files do not refuse it', own.rec.spawns.length, 1);
+  // A start that fails, before or after it was recorded running, leaves the interrupted build held and parked.
+  t('DS-1870 AC3 the running record names the build it took over', own.rec.running[0][1].includes(`checkpoint_from=${j({ by: 'sid-new', session: 'sid-gone', login: own.tk.login })}`), true);
+  for (const [what, extra] of [
+    ['a refused spawn', { spawnRefusal: () => 'no room' }],
+    ['a failed preflight', { envOutage: () => false, preflightStart: () => ({ failure: 'FAIL x', cost: { usd: 0, turns: 0, skipped: false }, limit: false }) }],
+  ]) {
+    const c = setup();
+    Object.assign(c.ctx, extra);
+    await startFromCheckpoint(c.ctx, c.tk, pick);
+    t(`DS-1870 AC3 ${what} parks, its interrupted build held again, never failed or triaged`, j([c.rec.q[0], c.rec.q[1]?.slice(0, 2), c.rec.failed]),
+      j([['set', 'DS-40', 'session_id=sid-gone', `login=${j(c.tk.login)}`, 'checkpoint=null', 'checkpoint_from=null', 'handoff=null', 'resume=null', 'port=null'], ['park', 'DS-40'], []]));
+  }
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

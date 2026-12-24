@@ -113,6 +113,13 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
   t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
+  // DS-1870: a session started from a checkpoint goes back to the build it took over, held, never to triaged.
+  const codex = { name: 'own', codex: { n: 4, name: 'pro' } };
+  const taken = (by) => ({ checkpoint_from: { by, session: 'sid-build', login: codex } });
+  const point = advance(locked(snap(ticket('NS', { running_at: OLD, ...taken('sid-NS') }), null)), { 'session-procs': 0 });
+  t('DS-1870 AC3 a checkpoint\'s session that never came up parks, its interrupted build held again', j([sets(point), point.find((a) => a.type === 'park')?.question.includes('never came up')]),
+    j([['session_id=sid-build', `login=${j(codex)}`, 'checkpoint=null', 'checkpoint_from=null', 'handoff=null', 'resume=null', 'port=null', 'running_at=null'], true]));
+  t('DS-1870 a takeover an earlier session recorded is not this one\'s', sets(advance(locked(snap(ticket('NS', { running_at: OLD, ...taken('sid-old') }), null)), { 'session-procs': 0 }))[0], 'state=triaged');
   const preflight = logOf('NS', '', [{ type: 'desk_preflight', total_cost_usd: 0.01, num_turns: 1, at: OLD }]);
   t('DS-1553 a log holding only the preflight line is no worker log', sets(advance(locked(snap(never, preflight)), { 'session-procs': 0 }))[0], 'state=triaged');
   t('DS-1553 a running write with no running_at, from before it was recorded, counts as old', sets(advance(locked(snap(ticket('NS'), null)), { 'session-procs': 0 }))[0], 'state=triaged');
@@ -1044,6 +1051,8 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
   t('DS-1427 AC3 and goes back to its pending handoff', j(sets(handed).filter((f) => /^(state|handoff|session_id)=/.test(f))), j(['state=triaged', 'session_id=null', 'handoff=pending']));
+  const point = advance(snap(ticket('DS-15', { log_bytes: pre.length, checkpoint_from: { by: 'sid-DS-15', session: 'sid-build', login: { name: 'own' } } }), refusedLog('DS-15')), { 'exit-code': 1, outage });
+  t('DS-1870 AC3 a checkpoint\'s session claude refused parks, its interrupted build held again', j([sets(point).filter((f) => /^(state|session_id|handoff)=/.test(f)), types(point).includes('park')]), j([['session_id=sid-build', 'handoff=null'], true]));
   const notOutage = advance(snap(ticket('DS-9', { log_bytes: pre.length }), refusedLog('DS-9')), { 'exit-code': 1, outage: false });
   t('DS-1427 AC1 where the probe start does not fail the same way, it is handled as before (queued to resume)', sets(notOutage).includes('resume=pending'), true);
   // A resume claude refused to start goes back to wait to resume as it was, its session kept and its

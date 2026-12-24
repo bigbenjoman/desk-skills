@@ -186,8 +186,8 @@ const { threw, calls } = withNoIo(() => {
     // DS-1870: only a checkpoint takes such a build on, as a new session on a login picked for it, never a resume.
     const point = (extra, over) => step(snap(ticket('A', { resume: 'pending', worktree: '/wt/A', checkpoint: { session: 's' }, ...extra }), { resume: true }), { fresh: false, ...over });
     const approved = point(codex);
-    t('DS-1870 AC2 a Codex build with a checkpoint starts from it, on a login picked as a task\'s',
-      j([approved.verdict.how, !!approved.verdict.pick, approved.actions.filter((a) => a.type === 'login').map((a) => a.task)]), j(['checkpoint', true, [true]]));
+    t('DS-1870 AC2 a Codex build with a checkpoint starts from it, on a login picked for its checkpoint',
+      j([approved.verdict.how, !!approved.verdict.pick, approved.actions.filter((a) => a.type === 'login').map((a) => a.checkpoint)]), j(['checkpoint', true, [true]]));
     t('DS-1870 AC2 with no login to take it, it starts nothing', j([point(codex, { login: null }).verdict.type]), j(['skip']));
     t('DS-1870 AC1 a worktree in use holds it too', point(codex, { busy: { why: 'pid 9', cause: 'step' } }).verdict.type, 'skip');
     t('DS-1870 a Claude worker keeps its own session, checkpoint or not', point({ login: { name: 'a' } }).verdict.how, 'resume');

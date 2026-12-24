@@ -22,10 +22,14 @@ import {
 import {
   checkpointRefusal,
   recipientOf,
-  refusedQuestion,
   renderCheckpoint,
 } from '../checkpoint.mjs';
 import { loginOf } from '../claude-logins.mjs';
+import {
+  heldAgain,
+  refusedQuestion,
+  takenOver,
+} from '../codex-attempt.mjs';
 import {
   decisionsBrief,
   decisionsSince,
@@ -47,7 +51,6 @@ import { loginIn } from '../gate.mjs';
 import {
   answersSince,
   branchCommits,
-  handoffPath,
   handoffPctEnv,
   readHandoff,
   renderHandoff,
@@ -56,7 +59,7 @@ import {
   requeueStage,
   resumeCheck,
   roundStage,
-  workerResumePath,
+  setAsideRound,
 } from '../handoff.mjs';
 import {
   copyFixtures,
@@ -101,7 +104,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -481,7 +483,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, DEFAULT_BRANCH, handoffMemHeld, handoffPr, handoffStart, q, report, sayWait } = ctx;
+  const { state: STATE, DEFAULT_BRANCH, handoffMemHeld, handoffPr, handoffStart, markFailed, q, report, sayWait } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused?.wait) { sayWait(refused.cause, `${t.key}: ${refused.wait}; the handoff waits for the next pass`); return undefined; }
@@ -503,7 +505,8 @@ export async function spawnHandoff(ctx, t, pick) {
   const shown = past?.stage ? { stage: past.stage, data: { ...data, midStage: null } } : { stage: handedTo, data };
   const commits = branchCommits(t.worktree, `origin/${DEFAULT_BRANCH}`);
   const briefPath = writeBrief(ctx, t, t.worktree, `${restart?.brief ?? refreshed.brief}${renderHandoff({ key: t.key, stage: shown.stage, data: shown.data, branch: t.branch, worktree: t.worktree, base: `origin/${DEFAULT_BRANCH}`, commits, pr: EMPTY_STAGES[shown.stage] ? handoffPr(t) : ownPr(t) })}${past?.stage ? past.brief : ''}`);
-  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff', failed: `handed off to Stage ${stage}, and the new session could not be spawned`,
+  const started = await startSession(ctx, t, pick, { path: 'handoff', stage, briefPath, outageStage: handedTo, what: 'the handoff',
+    fail: (why) => markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] }),
     onMemHeld: (why) => handoffMemHeld.set(t.key, why) });
   if (!started) return undefined;
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
@@ -529,9 +532,9 @@ export async function startFromCheckpoint(ctx, t, pick) {
     return !!row?.checkpoint && row.session_id === t.session_id && JSON.stringify(row.checkpoint) === JSON.stringify(t.checkpoint);
   };
   const spent = () => { sayWait('rerun', `${t.key}: its checkpoint is spent or changed since this pass read it, so no session was started from it`); };
-  const parkIt = (why) => {
+  const parkIt = (why, fields = ['checkpoint=null', 'resume=null']) => {
     const question = refusedQuestion(t, why);
-    q('set', t.key, 'checkpoint=null', 'resume=null');
+    q('set', t.key, ...fields);
     q('park', t.key, question);
     report.parked.push(`${t.key}: ${question}`);
   };
@@ -541,14 +544,15 @@ export async function startFromCheckpoint(ctx, t, pick) {
   const stage = roundStage(t.checkpoint.stage);
   // Only the fields the briefing's desk sections need: a last park or what cleared it is that session's.
   const briefPath = writeBrief(ctx, { key: t.key, merge_after: t.merge_after ?? null, database: t.database ?? null }, t.worktree, renderCheckpoint(t));
-  const started = await startSession(ctx, t, pick, { path: 'checkpoint', stage, briefPath, outageStage: stage, what: 'the checkpoint', failed: `its checkpoint was approved for Stage ${stage}, and the new session could not be spawned`,
-    sets: ['checkpoint=null'],
+  const started = await startSession(ctx, t, pick, { path: 'checkpoint', stage, briefPath, outageStage: stage, what: 'the checkpoint',
+    fail: (cause) => parkIt(`the new session could not be spawned: ${cause}`, heldAgain(takenOver(t))),
+    sets: (sid) => ['checkpoint=null', `checkpoint_from=${JSON.stringify(takenOver(t, sid))}`],
     guard: () => {
       if (!current()) return spent;
       const now = refusal();
       return now ? () => parkIt(now) : null;
     },
-    onRecorded: () => { for (const f of [handoffPath(STATE, t.key), workerResumePath(STATE, t.key)]) if (existsSync(f)) renameSync(f, `${f}.old`); } });
+    onRecorded: () => setAsideRound(STATE, t.key) });
   if (started) report.spawned.push(`${t.key} new session from Stage ${stage} (from its approved checkpoint at ${t.checkpoint.head.slice(0, 9)}) ${started.line}; ${started.note}`);
   return undefined;
 }
@@ -557,12 +561,13 @@ export async function startFromCheckpoint(ctx, t, pick) {
 // share, its running record and its spawn. -> { line, note } for the report, or null where none started.
 //   path        its launch line's path (model-router-evidence.mjs PATHS)
 //   outageStage the stage an environment outage is asked about
-//   what, failed  how a wait and a failed spawn name what it starts from
-//   sets        queue fields written with its running record
+//   what        how a wait names what it starts from
+//   fail(why)   records a failed preflight or a refused spawn
+//   sets(sid)   queue fields written with its running record, `sid` its new session
 //   guard       run under the worktree's claim lock before that record: null, or what to do instead of starting
 //   onMemHeld, onRecorded  run where its memory share is refused, and once it is recorded running
-async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage, what, failed, sets = [], guard = () => null, onMemHeld = () => {}, onRecorded = () => {} }) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
+async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage, what, fail, sets = () => [], guard = () => null, onMemHeld = () => {}, onRecorded = () => {} }) {
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, E, actedOn, fixStarted, freePort, leaseToWorker, logPreflight, memHeld, models, preflightStart, recordRunning, recordUnlessTalk, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   // The ticket's tier as the fresh spawn reads it, so a tier a requeue raised reaches this session too.
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
@@ -576,10 +581,6 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
-  const fail = (why) => {
-    markFailed(t.key, `${failed}: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true', ...sets] });
-    return null;
-  };
   // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
   if (started.wait) { ctx.heldBy(t.key, started.wait); launch.end('usage_limit', { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick }); return null; }
@@ -592,7 +593,8 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
     logPreflight(t.key, pre.cost);
     // An environment outage (pass/env-outage.mjs): what it starts from is kept, for once a probe start succeeds.
     if (ctx.envOutage(t.key, { pre, stage: outageStage })) return null;
-    return fail(`preflight failed —\n${pre.failure}`);
+    fail(`preflight failed —\n${pre.failure}`);
+    return null;
   }
   const memWhy = memHeld(t.key);
   if (memWhy) { ended('memory_held'); logPreflight(t.key, pre.cost); onMemHeld(memWhy); sayWait('slot', `${t.key}: ${memWhy}; ${what} waits for the next pass`); return null; }
@@ -605,7 +607,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
     return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.standard === models.high ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...sets, ...fixStarted(t)],
+      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.standard === models.high ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...sets(sid), ...fixStarted(t)],
     `no Stage ${stage} session was started; ${what} waits for the next pass`);
   });
   if (recorded === 'held' || instead) logPreflight(t.key, pre.cost);
@@ -617,7 +619,7 @@ async function startSession(ctx, t, pick, { path, stage, briefPath, outageStage,
   });
   const spawnRefused = spawnRefusal(spawned.out);
   ended(spawnRefused ? 'spawn_refused' : 'spawned', sid);
-  if (spawnRefused) return fail(spawnRefused);
+  if (spawnRefused) { fail(spawnRefused); return null; }
   leaseToWorker(t.key, port, spawned.out);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
