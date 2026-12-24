@@ -2402,10 +2402,12 @@ const instructionHeading = (f) => (f.from === 'review' ? 'Review findings posted
 // it was parked before its worker started: not a person's call, a review they sent back, or a renames
 // try, each of which its worker carries out at the PR as it is now.
 export const redraftable = (f) => !personCall(f) && !f?.person && f?.kind !== 'renames';
+// Whether a fix_tries entry is the one the pass wrote for the unfinished try f.
+export const ownEntry = (f) => (x) => x.at === f.at && x.kind === f.kind && !x.finished;
+export const otherTries = (t, f) => (t.fix_tries ?? []).filter((x) => !ownEntry(f)(x));
 // The queue fields that drop try f as one no worker ran: marked no_worker, and taken out of fix_tries,
 // so it counts against none of the PR's tries.
-export const unrunFields = (t, f) => ['fix.no_worker=true',
-  `fix_tries=${JSON.stringify((t.fix_tries ?? []).filter((x) => !(x.at === f.at && x.kind === f.kind && !x.finished)))}`];
+export const unrunFields = (t, f) => ['fix.no_worker=true', `fix_tries=${JSON.stringify(otherTries(t, f))}`];
 
 // The tail a stuck reason gets once the diagnosis try ran (reviewFix's stuckAfter, diagnoseRed): the head
 // it ran at and what its worker said. Not a finding's text, so stuckFindings reads the reason without it.
