@@ -1110,7 +1110,8 @@ update_capped(){
   if [ -f "$f" ]; then read -r day UPDATE_COUNT < "$f" || true; fi
   [ "$day" = "$UPDATE_DAY" ] || UPDATE_COUNT=0
   CAP_WHY="gh pr update-branch already ran ${UPDATE_COUNT:-0} times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
-  format_route && CAP_WHY="a sync try was already asked of the pass for it ${UPDATE_COUNT:-0} times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
+  # Where a ticket's base merge has fixes to run, sync tries and gh updates (NO_SYNC) share the one count.
+  [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ] && CAP_WHY="a sync try or gh pr update-branch was already asked for it ${UPDATE_COUNT:-0} times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
   [ "${UPDATE_COUNT:-0}" -ge "$UPDATE_MAX" ]
 }
 # cap_lift <n> -> 0 when #n, at the day's cap (update_capped has run), may be updated once more today:
@@ -1173,9 +1174,11 @@ update_asked(){
 # capped_hold <n> <sha> <what> -> 0, logging the hold, when the last gh update asked for at <sha> was refused
 # (`update-refused-`: GitHub's error) or gave no new head (`update-reask-`, with none in flight) and #n is at the
 # day's cap, so none is asked again now. Its lift, while unused, is asked for only once #n is next in order.
+# Both files are a gh update's alone, on the format route too (stale_update sends one there once a sync try is
+# lost); a sync try asked at <sha> since (`format-sync-`) keeps its own wait.
 capped_hold(){
   local f="$SD/update-refused-$1-$2" said fix="updates the branch" again="after 00:00 UTC"
-  if format_route; then return 1; fi
+  if format_route && [ -f "$SD/format-sync-$1-$2" ]; then return 1; fi
   if [ -f "$f" ]; then said="GitHub refused the update of its branch at ${2:0:9}: $(cat "$f")"; fix="clears what GitHub refused or updates the branch"
   elif [ -f "$SD/update-reask-$1-$2" ] && [ ! -f "$SD/updated-$1-$2" ] && [ ! -f "$SD/update-held-$1-$2" ]; then
     said="the update of its branch asked for at ${2:0:9} never landed (no new head $UPDATE_STALE minutes after it)"
