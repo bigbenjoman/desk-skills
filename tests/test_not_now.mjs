@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, unmergedPath, historyPath, registerLines, entriesAsOf, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts, putOffFor, resurfacedLine } from '../desk/bin/not-now.mjs';
+import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, unmergedPath, historyPath, registerLines, entriesAsOf, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, lapseClaim, lapsedClaimOf, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts, putOffFor, resurfacedLine } from '../desk/bin/not-now.mjs';
 import { scratch } from './scratch.mjs';
 import { readRegisterBeforeDs1110 } from './fixtures/not-now-read-register-before-ds-1110.mjs';
 let fails = 0;
@@ -343,6 +343,9 @@ const linesOf = (d) => readFileSync(notNowPath(d), 'utf8').trim().split('\n').ma
   // A claim made again is the later one: it lapses by its date.
   for (const at of [first, second]) addClaim({ item: 'follow:O-1', session: `s-${at.slice(9, 10)}`, at }, d);
   t('DS-1802 a claim made again is one line with its own date', `${linesOf(d).filter((l) => l.claim).length} ${JSON.stringify(claimOf(readRegister(d), 'follow:O-1'))}`, `1 {"item":"follow:O-1","session":"s-5","at":"${second}"}`);
+  // A claim that lapses (DS-1862) replaces its line too, so no later read finds a duplicate to merge.
+  const lapsedNow = lapseClaim(claimOf(readRegister(d), 'follow:O-1'), d, third);
+  t('DS-1802 a claim that lapses is still one line, with nothing left to merge', `${lapsedNow} ${linesOf(d).filter((l) => l.claim).length} ${readRegister(d).merged} ${claimOf(readRegister(d), 'follow:O-1')} ${lapsedClaimOf(readRegister(d), 'follow:O-1')?.lapsed}`, `true 1 0 null ${third}`);
   rmSync(d, { recursive: true, force: true });
 }
 // A register with duplicates, as releases before this one appended them, is merged by the
