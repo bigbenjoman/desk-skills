@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
@@ -42,7 +42,7 @@ const route = (n, m, provider, path, effort) => rec(n, { model_id: id(m), provid
 const entitlement = (n, r, pool, kind, name, more = {}) => rec(n, { route_id: id(r), pool_id: id(pool), subscription: { kind, name }, source: 'subscriptions file', status: 'active', observed_at: AT, expires_at: LATER, ...more });
 let next = 1000;
 const observed = (m, effort, metric, value, unit, more = {}) => rec(next++, { model_id: id(m), route_id: null, source: { url: 'https://bench.example/agents?key=1', sha256: 'a'.repeat(64), licence: 'CC-BY-4.0' }, as_of: AT, harness: 'claude', effort,
-  metric, metric_version: '2.1', value, unit, currency: null, token_class: null, tier: null, ...more,
+  metric, metric_version: '2.1', value, unit, currency: null, token_class: null, tier: null, basis: 'independent', ...more,
   missing: { route_id: 'not_applicable', token_class: 'not_applicable', tier: 'not_applicable', ...(more.currency ? {} : { currency: 'not_applicable' }), ...(value === null ? { value: 'not_observed' } : {}), ...(effort === null ? { effort: 'not_applicable' } : {}) } });
 const scores = (m, effort, index, usd, seconds, more = {}) => [observed(m, effort, 'coding_index', index, 'points', more), observed(m, effort, 'cost_per_task', usd * 1e6, 'micro', { currency: 'USD', ...more }), observed(m, effort, 'time_per_task', seconds, 'seconds', more)];
 const local = (m, value, agents, weights, context = 12) => observed(m, null, 'local_total_speed', value, 'tokens_per_second',
@@ -53,7 +53,8 @@ const snapshot = {
   v: 1, owner: 'acme',
   models: [model(PRO, 'pro', null), model(OPEN, 'open', 'MIT'), model(FAR, 'far', null), model(OLD, 'old', null), model(PLAIN, 'plain', null, { lifecycle: 'preview' }),
     ...Object.entries(LOCALS).map(([name, n]) => model(n, `local-${name}`, 'Apache-2.0'))],
-  aliases: [rec(31, { name: 'pro-latest', model_id: id(PRO), from: '2026-12-01T00:00:00Z', to: null, missing: { to: 'not_published' } })],
+  aliases: [rec(31, { name: 'pro-latest', model_id: id(PRO), from: '2026-12-01T00:00:00Z', to: null, missing: { to: 'not_published' } }),
+    rec(32, { name: 'opus', model_id: id(OLD), from: '2026-01-01T00:00:00Z', to: '2026-12-01T00:00:00Z' }), rec(33, { name: 'opus', model_id: id(PRO), from: '2026-12-01T00:00:00Z', to: null, missing: { to: 'not_published' } })],
   routes: [route(41, PRO, 'anthropic', 'glint/pro', 'high'), route(42, PRO, 'anthropic', 'glint/pro', 'medium'), route(43, PRO, 'anthropic', 'glint/pro', 'low'),
     route(44, OPEN, 'opencode-go', 'opencode-go/glint/open', 'high'), route(45, PLAIN, 'opencode-go', 'opencode-go/glint/plain', 'high'), route(46, OLD, 'opencode-go', 'opencode-go/glint/old', 'high')],
   pools: [rec(51, { provider: 'anthropic' }), rec(52, { provider: 'opencode-go' })],
@@ -70,6 +71,10 @@ const snapshot = {
 };
 const other = { v: 1, owner: 'employer', models: [recs('employer')(901, { publisher: 'secret', release: 'secret-model', weight_licence: 'MIT', lifecycle: 'active' })],
   aliases: [], routes: [recs('employer')(902, { ...route(902, 901, 'openai', 'secret/path', 'high'), owner: 'employer' })], pools: [], entitlements: [], windows: [], observations: [] };
+
+// The window has its own copy of the efforts and their order, as it cannot import these.
+const [own, { EFFORTS }, { effortAt }] = await Promise.all(['../desk/ui/src/models-catalogue.js', '../desk/bin/config-schema.mjs', '../desk/bin/models-store.mjs'].map((f) => import(f)));
+t('DS-1885 the window has desk\'s own efforts, in its order', [own.EFFORTS, [...EFFORTS, 'other', null].map(own.effortAt)], [EFFORTS, [...EFFORTS, 'other', null].map(effortAt)]);
 
 // ---- the server
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
@@ -149,13 +154,17 @@ t('AC4 quality', await ranked('quality'), [['pro', 'high', 80], ['open', 'high',
 t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 55]]);
 t('AC4 speed', await ranked('speed'), [['pro', 'medium', 80], ['open', 'high', 40]]);
 const balance = await read('/api/models?order=balance');
-t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', currency: 'USD',
+t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: 'claude', currency: 'USD',
   scores_read_at: AT, sources: ['bench.example'] });
 t('AC4 a model better than any that can be run scores no more than 100', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
 const pro = balance.items.find((i) => i.release === 'pro');
 t('AC4 every measured effort is there, best first, and one with no result reads as not measured', pro.efforts.map((e) => [e.effort, e.measured, e.score, e.coding_index]), [['medium', true, 62.5, 50], ['high', true, 50, 60], ['low', false, null, null]]);
 const old = balance.items.find((i) => i.release === 'old');
 t('AC1 one measured on an older version has no rank and comes after every one that has', [old.rank, old.efforts[0].coding_index, balance.items.slice(0, 3).every((i) => i.rank), balance.items.slice(3).some((i) => i.rank)], [null, 99, true, false]);
+
+t('DS-1885 AC2 a route says which plan covers it, its region and tools, and one on hold is covered by none', [pro.routes[0].plans, pro.routes[0].region, pro.routes[0].tools, balance.items.find((i) => i.release === 'plain').routes[0].plans, pro.prohibited],
+  [[{ kind: 'claude', plan: null }], 'eu', ['Bash'], [], false]);
+t('DS-1885 the model desk starts workers on says at which effort, by the name in force', balance.items.filter((i) => i.desk_default).map((i) => [i.release, i.desk_default]), [['pro', 'medium']]);
 
 // ---- AC5: eight agents on 256 GB
 const eight = await read('/api/models?view=local');
@@ -170,7 +179,7 @@ t('AC5 a speed nobody measured stays missing', figures('untested'), [159, null, 
 
 // ---- detail and compare
 const one = (await read(`/api/models/${id(PRO)}`)).items[0];
-t('a model\'s detail holds its routes, aliases, pools and evidence', [one.routes.map((r) => r.effort), one.aliases.map((a) => a.name), one.pools.map((p) => p.windows[0].used), one.observations.length], [['high', 'medium', 'low'], ['pro-latest'], [40], 6]);
+t('a model\'s detail holds its routes, aliases, pools and evidence', [one.routes.map((r) => r.effort), one.aliases.map((a) => a.name), one.pools.map((p) => p.windows[0].used), one.observations.length], [['high', 'medium', 'low'], ['pro-latest', 'opus'], [40], 6]);
 t('its evidence names the site it came from, and no address', [one.observations[0].source.site, JSON.stringify(one).includes('https://')], ['bench.example', false]);
 const two = await read(`/api/compare?ids=${id(44)},${id(42)},${id(43)}`);
 t('routes compare in the order asked for, one not measured saying so', [two.items.map((i) => [i.model.release, i.effort, i.figures.coding_index]), two.differs, two.unmeasured], [[['open', 'high', 40], ['pro', 'medium', 50], ['pro', 'low', null]], [], [id(43)]]);
@@ -229,15 +238,50 @@ t('AC2 a cursor from the revision before is refused', await refused(`/api/models
 t('performance resolved against an older revision is stale', (await read('/api/performance')).stale, true);
 const beyond = await read('/api/models?order=cost');
 t('AC4 models past the best that can be run keep the order asked for, each at its best effort, though all show 100', beyond.items.slice(0, 3).map((i) => [i.release, i.best_effort, i.efforts[0].score]), [['cheap', 'high', 100], ['far', 'high', 100], ['mid', 'high', 100]]);
+t('DS-1885 and each effort carries the exact score that ranks it', beyond.items.slice(0, 3).map((i) => i.efforts[0].exact).every((x, i, all) => x > 100 && (i === 0 || x < all[i - 1])), true);
 const third = structuredClone(second);
 third.entitlements = third.entitlements.filter((e) => e.id === id(64));
 t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
 const [lone, best] = [await read('/api/models?order=cost'), await read('/api/models?order=quality')];
 t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
+// Whose figure one is, and whether it may still be used: all of these would come first if they were ranked.
+const fourth = structuredClone(third);
+const lapsed = { url: 'https://bench.example/agents', sha256: 'b'.repeat(64), licence: 'Example terms', attribution: 'Example Bench', rights_until: AT };
+const NEW = 8;
+fourth.models.push(model(NEW, 'new', null));
+fourth.observations.push(...scores(CHEAP, 'max', 100, 0.01, 1, { basis: 'estimate' }), ...scores(MID, 'max', 100, 0.01, 1, { source: lapsed }),
+  ...scores(FAR, 'max', 100, 0.01, 1, { basis: 'provider' }), ...scores(PLAIN, 'max', 100, 0.01, 1, { source: { ...lapsed, url: 'https://other.example/agents', rights_until: null } }),
+  ...scores(NEW, 'max', 100, 0.01, 1, { harness: 'codex' }), ...scores(NEW, 'high', 100, 0.01, 1, { basis: undefined }));
+// One effort measured on two versions of a harness, each better at something.
+fourth.observations.push(...scores(NEW, 'low', 70, 9, 9000, { harness_version: '1' }), ...scores(NEW, 'low', 20, 1, 100, { harness_version: '2' }));
+// One effort measured in two harnesses, the first by name doing worse.
+fourth.observations.push(...scores(OPEN, 'max', 20, 9, 9000, { harness: 'aider' }), ...scores(OPEN, 'max', 65, 1, 300, { harness: 'opencode' }));
+for (const [m, more] of [[LOCALS.untested, { basis: 'estimate' }], [LOCALS.few, { source: lapsed }]]) fourth.observations.push({ ...local(m, 9000, 8, 50), ...more });
+t('a fourth, saying whose each figure is, is sound', publish('acme', JSON.parse(JSON.stringify(fourth)), { subs, now }), { rev: 4, problems: [] });
+const whose = await read('/api/models?order=quality');
+const effortOf = (release, effort) => whose.items.find((i) => i.release === release).efforts.find((x) => x.effort === effort);
+const top = (release, effort = 'max') => { const e = effortOf(release, effort); return e ? [e.basis, e.harness, e.source.site, e.score] : null; };
+t('only results measured alike are ranked, and no estimate or figure whose rights have ended', [whose.ranking.basis, whose.ranking.harness, whose.ranking.sources, ['cheap', 'mid', 'far', 'plain', 'new'].map((r) => top(r)), top('new', 'high'), whose.items[0].release],
+  ['independent', 'claude', ['bench.example'], [null, null, ['provider', 'claude', 'bench.example', null], ['independent', 'claude', 'other.example', null], ['independent', 'codex', 'bench.example', null]], ['unstated', 'claude', 'bench.example', null], 'far']);
+t('a row is one harness version\'s figures, never the best of two', [[70, 9e6, 9000], [20, 1e6, 100]].some((w) => JSON.stringify(w) === JSON.stringify(['coding_index', 'cost_micro', 'time_s'].map((k) => effortOf('new', 'low')[k]))), true);
+// harness=any: an index that scores each model in a harness of its own ranks them together, and still nothing else apart.
+const any = await read('/api/models?order=quality&harness=any');
+const anyOf = (release, effort) => { const e = any.items.find((i) => i.release === release).efforts.find((x) => x.effort === effort); return [e.harness, e.score]; };
+t('DS-1885 AC5 with any harness, one measured in another is ranked too, and another source, basis or an estimate still is not', [any.ranking.harness, anyOf('new', 'max'), anyOf('plain', 'max')[1], anyOf('far', 'max')[1], anyOf('new', 'high')[1], any.items[0].release],
+  [null, ['codex', 100], null, null, null, 'new']);
+t('DS-1885 AC4 and one measured in two harnesses at one effort is ranked on the better, in every order', await Promise.all(['quality', 'cost', 'speed'].map(async (o) => { const e = (await get(`/api/models?order=${o}&harness=any`)); return JSON.parse(e.text).items.find((i) => i.release === 'open').efforts.find((x) => x.effort === 'max').harness; })),
+  ['opencode', 'opencode', 'opencode']);
+t('DS-1885 AC9 a local row says whose its coding index is', (await read('/api/models?view=local&harness=any')).items.filter((i) => ['open', 'local-unscored'].includes(i.release)).map((i) => [i.coding_index, i.coding_source?.site ?? null]), [[null, null], [65, 'bench.example']]);
+t('DS-1885 the reply gives the rate a cost is shown at, and the cost in its own currency', [any.fx, any.items.find((i) => i.release === 'open').efforts[0].currency], [{ USD: { gbp: 0.78, as_of: '2026-12-23' } }, 'USD']);
+t('DS-1885 no other harness is taken, and the local view takes it too', [await refused('/api/models?harness=codex'), (await read('/api/models?view=local&harness=any')).status], [[400, 'filter'], 200]);
+const said = (await read(`/api/models/${id(MID)}`)).items[0].observations.find((o) => o.effort === 'max');
+t('both are still in the model\'s evidence, with whose they are, whom to credit and when their rights ended', [(await read(`/api/models/${id(CHEAP)}`)).items[0].observations.filter((o) => o.basis === 'estimate').length, said.basis, said.source.attribution, said.source.rights_until],
+  [3, 'independent', 'Example Bench', AT]);
+t('neither makes a local run pass', (await read('/api/models?view=local')).items.filter((i) => ['local-untested', 'local-few'].includes(i.release)).map((i) => i.local.verdict), ['not_tested', 'not_tested']);
 // A source's catalogue lists the one route that can be run, then is rolled back, so nothing confirms the listing.
 const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source: { id: 'bench', provider: 'opencode-go', url: 'https://bench.example/list', licence: 'CC-BY-4.0', attribution: 'Bench', rights_until: null },
   as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;
-const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
+const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable && r.runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
 t('a route its source lists can be run', [list('opencode-go/glint/open'), await usable()], ['published', [true, true, ['pool_unread'], ['open']]]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);

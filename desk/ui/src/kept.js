@@ -18,6 +18,8 @@ export const kept = (name, key) => { try { return storage(name)?.getItem(key) ??
 export const keep = (name, key, value) => {
   try { if (value == null) storage(name)?.removeItem(key); else storage(name)?.setItem(key, value); } catch { /* storage refused: only the hint is lost */ }
 };
+// The list saved in localStorage under `key`, or an empty one when it is missing or unreadable.
+export const keptList = (key) => { try { const v = JSON.parse(kept('localStorage', key) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 const session = () => storage('sessionStorage');
 const PREFIX = 'desk:kept:';
 
