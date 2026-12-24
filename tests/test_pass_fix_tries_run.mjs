@@ -188,6 +188,29 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('DS-1567 AC2 held on a called job the driver does not hold, it keeps its own line', held(['base tests / plan']), own);
   t('DS-1567 AC2 and on a check of another caller, the same', held(['tests', 'security / tests']), own);
   t('DS-1567 AC6 red beside it on a check a person clears, it keeps its own line', held(['base tests / tests'], { theirs: ['Flows image'] }), own);
+
+  // DS-1861: the red beside the base's is for whoever takes the PR's step: the ticket's assignee, or the owner of
+  // the credentials its command needs. It is then said apart, and the base's red is left to be said alone.
+  process.env.DESK_CONFIG_ROOT = scratch('desk-fix-tries-owner-');
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside'), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'acme__beside', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n\n'
+    + '## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | `staging` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Staging owner | `Sam Ops` | `yes` |\n');
+  mkdirSync(join(T, 'triage'), { recursive: true });
+  const beside = (assignee, command, checks = ['base tests / tests']) => {
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee }));
+    const { ctx, log } = fakeCtx();
+    ctx.E.repoSlug = () => 'acme__beside';
+    Object.assign(ctx, { BASE_RED: { branch: 'main', checks: [{ name: 'tests' }] }, baseReader: { callers: () => new Map([['base tests', ['tests', 'plan']]]) } });
+    const red = { name: 'Flows image', command }, why = `Flows image · ${command}`;
+    applyFix(ctx, ticket(), 702, HEAD, { call: 'held', class: 'base red', why: `base red: it. Red beside it and yours to clear now: ${why}`, base_red: { class: 'base red', head: HEAD, checks, cleared: [] }, theirs: ['Flows image'], beside: { why, checks: [red], base: 'base red: it' } });
+    return j([ctx.baseRedHeld, log.waits]);
+  };
+  const apart = (who, command) => [{ cause: 'others-step', who }, `K-2: RED — PR #702 is held on the base, and red beside it on what no worker clears: Flows image · ${command}`];
+  t('DS-1861 AC2 on someone else\'s ticket the red beside the base\'s is its assignee\'s, and the base\'s is in the one red base line', beside('Chris Anthony', 'rebuild it'), j([['#702 (K-2)'], [apart('Chris Anthony', 'rebuild it')]]));
+  t('DS-1861 AC2 and where that line does not name the base\'s check, it stays the person\'s, without the red beside it', beside('Chris Anthony', 'rebuild it', ['base tests / plan']),
+    j([[], [apart('Chris Anthony', 'rebuild it'), ['step', 'K-2: BASE RED — PR #702: base red: it']]]));
+  t('DS-1861 AC2 on the person\'s own ticket both are one line of theirs', beside('Avery Dev', 'rebuild it'), j([[], [['step', 'K-2: BASE RED — PR #702: base red: it. Red beside it and yours to clear now: Flows image · rebuild it']]]));
+  t('DS-1861 AC3 red beside it on a command needing credentials the person lacks, it is that environment\'s owner\'s', beside('Avery Dev', 'run the migrations against staging'), j([['#702 (K-2)'], [apart('Sam Ops', 'run the migrations against staging')]]));
 }
 
 // DS-1668 (review round 4, F1): the verdict a live read finds at a ready PR's head before a review try is

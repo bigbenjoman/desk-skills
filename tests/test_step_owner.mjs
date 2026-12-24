@@ -3,9 +3,11 @@
 // covers: desk/bin/env-access.mjs desk/bin/step-owner.mjs desk/bin/pass/ask-approvals.mjs
 import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals } from '../desk/bin/pass/ask-approvals.mjs';
+import { causedReport } from '../desk/bin/pass/causes.mjs';
+import { statusOfView } from '../desk/bin/pass/pr-status.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { batchPr, batchPrStep, blockerOwner, handAsk, heldWait, keepReview, mergeSteps, peopleIn, prCause, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
+import { batchPr, batchPrStep, blockerOwner, handAsk, handed, heldWait, keepReview, mergeSteps, peopleIn, prCause, reviewAnswers, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -107,9 +109,10 @@ t('AC1 never for a PR someone else opened, a draft, one closed, one approved, or
   asked(drive([pr(3, {}, { author: 'other' }), pr(4, {}, { isDraft: true }), pr(5, {}, { state: 'CLOSED' }), pr(6, {}, { approvals: ['mousedown'] }), pr(7, {}, { checks: [{ name: 'lint', error: 'x is unused' }] })])), []);
 t('AC1 nothing is asked unless §3 pr-request-review is yes, nor with no login to ask, nor on a dry run', [asked(drive([pr(1)], { perm: 'ask' })), asked(drive([pr(1)], { reviewers: [{ name: 'Jo', login: null }] })), asked(drive([pr(1)], { dry: true }))], [[], [], []]);
 const was = (more) => ({ approval_asked: { pr: 1, head: 'h0', to: ['mousedown'], at: 'x', ...more } });
-const STALE = `${LINE.slice(0, -1)} — and mousedown's approval predates 9354a90.`;
-t('AC1 it is asked once a PR: again at a new head only where it was refused or an approval went stale',
-  [drive([pr(1, was({}))]), drive([pr(1, was({ why: 'no' }))]), drive([pr(1, was({ why: 'no', head: 'h1' }))]), drive([pr(1, was({}), { checks: [{ name: 'gate', error: STALE }] })]), drive([pr(1, was({ pr: 9 }))])].map((as) => asked(as).length), [0, 1, 0, 1, 1]);
+const OLD_APPROVAL = { answers: [{ by: 'mousedown', state: 'OUTDATED', at: null }] };
+t('AC1 it is asked once a PR: again at a new head only where it was refused or its approval was outdated',
+  [drive([pr(1, was({}))]), drive([pr(1, was({ why: 'no' }))]), drive([pr(1, was({ why: 'no', head: 'h1' }))]), drive([pr(1, was({}), OLD_APPROVAL)]), drive([pr(1, was({ head: 'h1' }), OLD_APPROVAL)]), drive([pr(1, was({ pr: 9 }))])].map((as) => asked(as).length), [0, 1, 0, 1, 0, 1]);
+t('AC1 a request is kept with the time it was made, which its answers are read against', record(drive([pr(1)], {}, { ok: true, out: '', at: '2026-12-20T00:03:00.000Z' }))[0].at, '2026-12-20T00:03:00.000Z');
 t('AC1 a refused request is recorded with GitHub\'s reason and reported as failed', [record(drive([pr(1)], {}, { ok: false, out: 'x\nnot a collaborator' }))[0].why, drive([pr(1)], {}, { ok: false, out: 'no' }).find((a) => a.type === 'report').list], ['not a collaborator', 'failed']);
 
 // ---- the batch's own PR, its epic or promotion PR
@@ -123,7 +126,7 @@ const batchOf = (v, promotion = {}, tickets = {}) => { const q = { tickets, prom
   keepReview(p, v, (f) => wrote.push(f));
   keepReview(p, v, (f) => wrote.push(f));
   t('AC1 the batch PR\'s author and the approvals of its head are kept on the promotion record, written once while they stand', [wrote, p.review],
-    [[`promotion.review=${JSON.stringify(p.review)}`], { pr: 70, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: ['mousedown'] }]);
+    [[`promotion.review=${JSON.stringify(p.review)}`], { pr: 70, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: ['mousedown'], answers: [{ by: 'joni-p', state: 'OUTDATED', at: null }] }]);
   t('AC1 one read with no author records nothing', [keepReview({ pr: 70 }, { state: 'OPEN' }, (f) => wrote.push(f)), wrote.length], [{ pr: 70 }, 1]);
 }
 const stepOfBatch = (...a) => { const s = batchPrStep(ASKING, batchOf(...a)); return s && [s.cause, s.who ?? null, s.sent]; };
@@ -152,6 +155,63 @@ t('AC1 so is one held by an approval its children carried in, but not beside a c
     'Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it.',
     'Your account opened it, so its approval is not yours to give: name another reviewer in config §4 Code reviewer with /desk-setup and ask them.',
     "Your account opened it, so its approval is not yours to give: desk's review request was refused (not a collaborator), so ask Chris Anthony to review it."]);
+}
+// Round 6 of that review: a request stands only while the reviewer it asked has submitted nothing since. Each
+// case is read by both reads of a PR, a ticket's and the batch's own, under a merge hold and an `approval:` note,
+// asked at head e1 at noon: whose step it is, whether the pass asks again, and what the line says.
+{
+  const NOTE = 'approval: GitHub needs an approving review: a person approves it before desk merges it';
+  const rv = (state, at = '12:30', oid = 'e1', login = 'mousedown') => ({ state, submittedAt: `2026-12-20T${at}:00Z`, commit: { oid }, author: { login } });
+  const REQUEST = { pr: 70, head: 'e1', to: ['mousedown'], at: '2026-12-20T12:00:00.400Z' };
+  const theirs = (said) => ['Chris Anthony', 0, said], again = (said) => ['Chris Anthony', 1, said], mine = (said) => [null, 0, said];
+  const STANDS = theirs('Desk requested a review from @mousedown on GitHub.');
+  const CHANGES = mine('@mousedown requested changes, so settle them, then ask @mousedown to review it again.');
+  const COMMENT = mine('@mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again.');
+  const cases = {
+    'nothing submitted': ['e1', [], STANDS],
+    'nothing submitted, then pushed to': ['e2', [], STANDS],
+    'a comment before the request': ['e1', [rv('COMMENTED', '11:59')], STANDS],
+    'another person\'s comment': ['e1', [rv('COMMENTED', '12:30', 'e1', 'joni-p')], STANDS],
+    'approved, then dismissed by a push': ['e2', [rv('DISMISSED')], again('The review from @mousedown was dismissed, so the next pass requests their review again on GitHub.')],
+    'dismissed with no push': ['e1', [rv('DISMISSED')], mine('the review from @mousedown was dismissed, so ask @mousedown to review it again.')],
+    'approved, then outdated by a push': ['e2', [rv('APPROVED')], again('A push outdated the approval from @mousedown, so the next pass requests their review again on GitHub.')],
+    'changes requested': ['e1', [rv('CHANGES_REQUESTED')], CHANGES],
+    'changes requested, then pushed to': ['e2', [rv('CHANGES_REQUESTED')], CHANGES],
+    'changes requested, then a comment': ['e2', [rv('CHANGES_REQUESTED'), rv('COMMENTED', '12:40')], CHANGES],
+    'a comment in the second it was asked': ['e1', [rv('COMMENTED', '12:00')], COMMENT],
+    'a comment, then pushed to': ['e2', [rv('COMMENTED')], COMMENT],
+    'a comment, then an outdated approval': ['e2', [rv('COMMENTED'), rv('APPROVED', '12:40')], again('A push outdated the approval from @mousedown, so the next pass requests their review again on GitHub.')],
+  };
+  const reviewers = [{ name: 'Chris', login: 'mousedown' }];
+  const view = (head, reviews) => ({ ...read('acme-dev'), headRefOid: head, reviews });
+  const onTicket = (note, head, reviews, slug = ASKING) => {
+    const x = { key: 'K-70', state: 'done', result: { pr: 70 }, merge_blocked: note, approval_asked: REQUEST, pr_status: statusOfView(view(head, reviews), 70) };
+    const i = handed({ slug }, x, { need: 'N.', actions: [['waiting', 'why']] }, { w: note === NOTE ? { code: 'approval', text: NOTE } : { code: 'hold', why: 'a code owner must approve it' } });
+    return { who: i.owner ?? null, requests: asked(drive([x], { reviewers })).length, said: i.need, wait: heldWait(slug, { hold: APPROVE, t: x }), advised: i.actions.some(([, why]) => why) };
+  };
+  const onBatch = (note, head, reviews, slug = ASKING) => {
+    const q = batchOf(view(head, reviews), { merge_blocked: note, approval_asked: REQUEST }), s = batchPrStep(slug, q);
+    return { who: s.who ?? null, requests: asked(drive([], { batchPr: batchPr(q), reviewers })).length, said: s.said, wait: heldWait(slug, { hold: APPROVE, batch: q }) };
+  };
+  for (const [what, on] of [['a ticket\'s PR', onTicket], ['the batch\'s own PR', onBatch]]) {
+    for (const [under, note] of [['a merge hold', APPROVE], ['an approval: note', NOTE]]) {
+      for (const [name, [head, reviews, [who, requests, said]]] of Object.entries(cases)) {
+        const got = on(note, head, reviews);
+        t(`AC1 ${what} under ${under}, ${name}`, [got.who, got.requests, got.said.endsWith(said) || got.said], [who, requests, true]);
+        // What is pushed: nothing while someone is asked, else what the reviewer answered.
+        t(`AC1 ${what} under ${under}, ${name}: its push`, got.wait.theirs === true || got.wait.ask, who ? true : `its approval, which you cannot give, as your account opened it: ${said.slice(0, -1)}`);
+      }
+    }
+  }
+  // The pass's line on a ticket stuck on the check that asks for that approval: said as the person's, with the answer.
+  const stuckOn = (reviews) => { const report = causedReport({ waiting: [], waits: [] }); report.say(prCause(ASKING, { ...gated('acme-dev'), state: 'done', approval_asked: { ...REQUEST, pr: 1 }, pr_status: { ...gated('acme-dev').pr_status, head: 'e1', answers: reviewAnswers(reviews, 'e1') } }, null, red('gate')), 'K-1: STUCK'); return [report.waiting, report.waits]; };
+  t('AC1 the pass\'s line on a PR stuck on that approval is the reviewer\'s while they are asked, then the person\'s, saying what was answered', [stuckOn([]), stuckOn([rv('COMMENTED')])],
+    [[[], ["K-1: STUCK (Chris Anthony's step, not yours)"]], [['K-1: STUCK. Its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again'], []]]);
+  t('AC1 a step the reviewer handed back recommends the person nothing', onTicket(APPROVE, 'e1', [rv('CHANGES_REQUESTED')]).advised, false);
+  // With no grant to ask again, an approval a push outdated is the person's to ask for, on either PR.
+  t('AC1 where desk may not ask again, an outdated approval is the person\'s to ask for',
+    [onTicket, onBatch].map((on) => { const { who, said } = on(APPROVE, 'e2', [rv('APPROVED')], SLUG); return [who, said.endsWith('a push outdated the approval from @mousedown, so ask @mousedown to review it again.')]; }), [[null, true], [null, true]]);
+  t('AC1 an approval of the head ends no request, nor does a comment beside it', reviewAnswers([rv('APPROVED'), rv('COMMENTED', '12:40'), rv('PENDING')], 'e1'), []);
 }
 t('AC1 a promotion PR already merged is no one\'s step', [batchPr(batchOf(read('acme-dev'), { merged_at: 'x' })), batchPr(batchOf(read('acme-dev'), { merged: [{ pr: 70 }] })), batchPr({ tickets: {} })], [null, null, null]);
 t('AC1 desk pushes it as asking the reviewer until a review is asked for, then not at all, and pushes another hold as before',

@@ -5146,6 +5146,29 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const under = (key) => { let g = null; for (const l of screen.split('\n')) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Merging|For your information) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
   t('DS-1861 AC1 desk-q draws it under For your information', `${under('O-1')} ${under('O-3')}`, 'For your information Needs you');
 
+  // Once the reviewer desk asked has submitted a review that is no approval of the head, the PR is asked about
+  // again after a dismissal or an outdated approval, and is the person's after changes requested or a comment.
+  const answered = (state, at, head = 'h261') => put('answered1861', { port: 4872, beat: 1, supervised: true, merge: 'yes', handle: 'acme-dev', rows: { 'pr-request-review': 'yes' }, people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' }, tickets: Object.fromEntries(
+    [['V-1', 'approval: GitHub needs an approving review: a person approves it before desk merges it'], ['V-2', 'merge hold: a code owner must approve it — `db/**`']].map(([k, note]) => {
+      const x = greenPr(261);
+      return [k, { ...x, merge_blocked: note, approval_asked: { pr: 261, head: 'h261', to: ['mousedown'], at: minsAgo(60) }, pr_status: { ...x.pr_status, author: 'acme-dev', head, answers: state ? [{ by: 'mousedown', state, at: minsAgo(at) }] : [] } }];
+    })) });
+  const both = () => { const s = split('answered1861'); return `${s.mine} | ${s.fyi} | ${s.shown}`; };
+  const saysAll = (words) => ['V-1', 'V-2'].every((key) => split('answered1861').of(key)?.need.includes(words));
+  answered(null);
+  t('DS-1861 AC1 a PR whose review request stands is its reviewer\'s', both(), ' | V-1,V-2 | 0');
+  answered('CHANGES_REQUESTED', 30);
+  t('DS-1861 AC1 after changes requested it is the person\'s, counted, and says what was answered', `${both()} ${saysAll('Your account opened it, so its approval is not yours to give: @mousedown requested changes, so settle them, then ask @mousedown to review it again.')}`, 'V-1,V-2 |  | 2 true');
+  t('DS-1861 AC1 and desk-q\'s ticket page says the same, never to approve it', `${/Needs you: PR #261 .*@mousedown requested\s+changes/s.test(strip(ticketScreen(world('answered1861'), 'V-1', { width: 400 })))}`, 'true');
+  for (const key of ['V-1', 'V-2']) N.record({ word: 'answered1861', ticket: key, action: 'not-now' });
+  t('DS-1861 AC1 put off, it is off the list', both(), ' |  | 0');
+  answered('COMMENTED', 20);
+  t('DS-1861 AC1 a later answer brings it back, saying what it was', `${both()} ${saysAll('@mousedown answered with a comment and no approval, so settle what it says')}`, 'V-1,V-2 |  | 2 true');
+  answered('DISMISSED', 20, 'h262');
+  t('DS-1861 AC1 dismissed by a push, it is the reviewer\'s, asked again by the next pass', `${both()} ${saysAll('The review from @mousedown was dismissed, so the next pass requests their review again on GitHub.')}`, ' | V-1,V-2 | 0 true');
+  answered('OUTDATED', 20, 'h262');
+  t('DS-1861 AC1 and so is one whose approval a push outdated', `${both()} ${saysAll('A push outdated the approval from @mousedown, so the next pass requests their review again on GitHub.')}`, ' | V-1,V-2 | 0 true');
+
   // AC2: the step ticket the person's work waits on, and a parked ticket, each assigned to someone else, to
   // the person, to no one, or never read.
   const waits = (pr, key) => ({ ...waitsOn(pr), merge_after: key });
@@ -5252,6 +5275,13 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   stale({ approval_asked: { pr: 1861, head: 'e1', to: ['mousedown'] } });
   t('DS-1861 AC1 and once they are asked it is the reviewer\'s, in no count', JSON.stringify(staleItem()),
     JSON.stringify([false, false, 'Chris Anthony', 'a person merges it. Your account opened it, so its approval is not yours to give. Desk requested a review from @mousedown on GitHub.']));
+  // An expired put-off's line is given its owner by itemOwner, as the item is.
+  const promotionOwner = () => N.itemOwner({ slug: 'acme__stale1861', stateDir: world('stale1861').stateDir, q: world('stale1861').q }, 'promotion-owner:1861');
+  const whenAsked = promotionOwner();
+  stale({ approval_asked: { pr: 1861, head: 'e1', to: ['mousedown'], at: minsAgo(60) }, review: { pr: 1861, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: [], answers: [{ by: 'mousedown', state: 'COMMENTED', at: minsAgo(30) }] } });
+  t('DS-1861 AC1 and once the reviewer answers with a comment it is the person\'s again, saying so', JSON.stringify(staleItem()),
+    JSON.stringify([true, true, 'driver', 'a person merges it. Your account opened it, so its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again. Then say done']));
+  t('DS-1861 AC1 a pass\'s line about that item names the reviewer while they are asked, and is the person\'s after', JSON.stringify([whenAsked, promotionOwner()]), JSON.stringify(['Chris Anthony', null]));
 
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
   const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });
@@ -5270,6 +5300,24 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC3 a pass\'s line about an item names the same owner as the item', JSON.stringify(itemOwners('env1861', 'E-2', 'E-4', access, 'follow:E-1', 'step:OPS-6', 'gone:1')), JSON.stringify(['Sam Ops', null, 'Pat Prod', null, 'Pat Prod', null]));
   t('DS-1861 AC2 a link, an ask and a park by their assignee too', JSON.stringify([...itemOwners('links1861', 'link:L-1:X-1', 'link:L-2:X-2'), ...itemOwners('asks1861', `ask:${theirAsk}`, `ask:${myAsk}`, 'K-5')]), JSON.stringify(['Chris Anthony', null, 'Chris Anthony', null, 'Chris Anthony']));
   t('DS-1861 AC1 and a PR of the person\'s own waiting on an approval, by its reviewers', JSON.stringify(itemOwners('stuck1861', 'U-1', 'U-3')), JSON.stringify(['Chris Anthony', null]));
+  t('DS-1861 AC1 AC2 a stuck PR\'s item by its assignee, by its reviewers where only an approval holds it, and the person\'s on their own ticket or one they hold',
+    JSON.stringify(itemOwners('stuck1861', 'stuck-pr:U-2', 'stuck-pr:U-1', 'stuck-pr:U-3', 'stuck-pr:U-4')), JSON.stringify(['Chris Anthony', 'Chris Anthony', null, null]));
+  // A step only a named batch's ticket waits on, and an ask about a named batch's ticket, are both put off in the
+  // standing batch's folder, so its pass reads the repo's other batches for whose each is.
+  put('named1861', { port: 4873, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['production'], people: { 'Production owner': 'Pat Prod (pat-prod)' }, tickets: { 'M-1': parked('A', 30, 'Which plan name goes on the invoice?') } });
+  const nq = join(env.DESK_HOME, 'repos', 'acme__named1861', 'batches', 'N-1', 'queue.json'), ns = join(env.HOME, '.desk-autopilot', 'acme__named1861', 'batches', 'N-1');
+  mkdirSync(dirname(nq), { recursive: true });
+  mkdirSync(join(ns, 'triage'), { recursive: true });
+  writeFileSync(nq, JSON.stringify({ version: 1, batch: 'n1-batch', base: 'feat/n', concurrency: 1, supervised: true, tickets: Object.fromEntries([['N-2', waits(271, 'OPS-11')], ['N-3', waits(272, 'OPS-12')], ['N-4', waits(273, 'OPS-13')]].map(([key, v]) => [key, { key, added_at: minsAgo(600), ...v }])) }));
+  for (const [key, v] of Object.entries({ 'N-2': { assignee: 'Chris Anthony', ...step('OPS-11', { assignee: 'Chris Anthony' }) }, 'N-3': { assignee: 'Avery Dev', ...step('OPS-12', { assignee: 'Avery Dev' }) }, 'N-4': step('OPS-13', { assignee: null, summary: 'Run the production backfill' }) })) writeFileSync(join(ns, 'triage', `${key}.json`), JSON.stringify({ ticket: key, epic: null, ...v }));
+  const askOn = (on) => `ask:${addAsk(world('named1861').stateDir, `Rename the plan for ${on}`, Date.now(), { on }).id}`;
+  const [askTheirs, askMine] = [askOn('N-2'), askOn('N-3')];
+  t('DS-1861 AC2 AC3 a step waited on only from a named batch, by its assignee or the environment\'s owner', JSON.stringify(itemOwners('named1861', 'step:OPS-11', 'step:OPS-12', 'step:OPS-13')), JSON.stringify(['Chris Anthony', null, 'Pat Prod']));
+  t('DS-1861 AC2 an ask about a named batch\'s ticket, by its assignee', JSON.stringify(itemOwners('named1861', askTheirs, askMine)), JSON.stringify(['Chris Anthony', null]));
+  // For every item of these worlds, of whatever kind, that lookup and the item's own handing agree.
+  const disagree = ['own1861', 'answered1861', 'assigned1861', 'issues1861', 'stuck1861', 'repostep1861', 'asks1861', 'links1861', 'stale1861', 'env1861', 'named1861']
+    .flatMap((name) => N.collect({ word: name }).items.filter((i) => i.r.batch == null).map((i) => [name, i.t.key, i.theirs ? i.owner ?? 'someone else' : null, itemOwners(name, i.t.key)[0]])).filter(([, , is, said]) => is !== said);
+  t('DS-1861 the owner a pass\'s line names is the one each listed item is handed to, whatever its kind', JSON.stringify(disagree), '[]');
   env3({ lacks: ['none'] });
   t('DS-1861 AC3 with no environment recorded as out of reach every step is the person\'s, as before', `${split('env1861').mine} | ${split('env1861').fyi}`, 'E-2,E-4,follow:E-1,step:OPS-6 | ');
   env3({ people: { 'Infra and security owner': 'you' } });

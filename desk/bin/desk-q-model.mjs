@@ -394,6 +394,7 @@ import { loginNote } from './move-handoff.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
+  answeredNeed,
   followCheckText,
   handedNeed,
   itemKey,
@@ -5923,8 +5924,8 @@ function moveOf(r, row, k, t, h, now) {
   const f = fixOn(t);
   if (k === 'running') return { text: `Moves without you: a worker is on it, ${f ? `${segText(fixSegs(f, true))}, ` : ''}${runningStage(r, row)}.` };
   if (k === 'finishing') return { text: `Moves without you: ${f ? segText(fixSegs(f, false, null, { done: true })) : FINISHING_TEXT}.` };
-  const theirs = groupOf(k) === 'needs' && handedNeed(row.b ?? r, row);
-  if (theirs) return { text: `Not yours: ${theirs}` };
+  const theirs = groupOf(k) === 'needs' && handedNeed(row.b ?? r, row), answered = groupOf(k) === 'needs' && answeredNeed(row.b ?? r, row);
+  if (theirs || answered) return { text: theirs ? `Not yours: ${theirs}` : `Needs you: ${answered}` };
   if (heldDraft(t)) {
     return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.`,
       lead: 'Undraft it to release it, and it merges once it is green:', cmds: [`gh pr ready ${t.result.pr} --repo ${r.slug.replace('__', '/')}`] };

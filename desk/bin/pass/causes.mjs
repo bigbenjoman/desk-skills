@@ -28,8 +28,9 @@ const knownCause = (cause) => Object.hasOwn(CAUSES, String(cause));
 export const yoursText = (cause) => (knownCause(cause) ? `(yours: ${CAUSES[cause].why})`
   : `(yours: its cause ${JSON.stringify(cause ?? null)} is not on desk's list, so it is shown to you)`);
 
-// Line `text` as it is said with `cause`: one given as { cause, who } ends naming whose step it is.
-export const saidLine = (cause, text) => (cause?.who ? `${text} (${cause.who}'s step, not yours)` : text);
+// Line `text` as it is said with `cause`: one given as { cause, who } ends naming whose step it is, and one
+// given as { cause, adds } ends with that.
+export const saidLine = (cause, text) => (cause?.who ? `${text} (${cause.who}'s step, not yours)` : cause?.adds ? `${text}. ${cause.adds}` : text);
 
 // Gives the pass's report lists `say(cause, line)`, the one way a line reaches `waiting` or `waits`:
 // it goes on the list its cause names (listOf), and is kept in `causes` as { list, cause, line }. A cause

@@ -299,11 +299,15 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     if (!ctx.dry) q('set', t.key, `base_red=${JSON.stringify(rec)}`);
     t.base_red = rec;
   }
+  // The checks red beside the base's that a person clears are for whoever takes this PR's step. Where that is
+  // not the person, they are said apart, as that owner's, and the base's red is left to be said alone.
+  const own = c.beside ? stepCause(ctx, t, c.beside) : null, apart = !!own?.who;
+  if (apart) ctx.sayWait(own, `${t.key}: RED — PR #${n} is held on the base, and red beside it on what no worker clears: ${c.beside.why}`);
   // Held only on checks the red base names, by their own names or as called jobs (driverHolds, as needs-you
   // reads them), it is one of the PRs the batch's red base line names; held on another too, or red beside
-  // them on a check only a person clears (`theirs`), it keeps its own line.
+  // them on a check the person clears (`theirs`), it keeps its own line.
   const heldOn = c.base_red?.checks ?? [];
-  if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
+  if (c.call === 'held' && !c.label && (!c.theirs?.length || apart) && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
     ctx.baseRedHeld.push(`#${n} (${t.key})`);
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;
@@ -319,7 +323,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     return;
   }
   // Held on a check red on the base that no worker repairs: fixing the base, or reverting, is the person's.
-  if (c.call === 'held') { ctx.sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${c.why}`); return; }
+  if (c.call === 'held') { ctx.sayWait('step', `${t.key}: ${c.label ?? 'BASE RED'} — PR #${n}: ${apart ? c.beside.base : c.why}`); return; }
   if (c.call === 'refresh') { refreshBranch(ctx, t, n, head, c); return; }
   if (c.call === 'wait') { ctx.out.push(`undraft: PR #${n} (${t.key}) stays draft for now: ${c.why}`); return; }
   if (c.call === 'rerun') {

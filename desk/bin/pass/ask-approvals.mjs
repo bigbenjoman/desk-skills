@@ -5,14 +5,14 @@
 // is asked, and needs-you says so (step-owner.mjs).
 //
 // What was asked is kept on the ticket as approval_asked ({pr, head, to, at}, or why it was refused), so a PR
-// is asked about once: again only at a new head, where the request was refused or an approval of an older
-// commit no longer counts.
+// is asked about once: again only at a new head, where the request was refused, or the review it got was
+// dismissed or approved an earlier commit (step-owner.mjs reviewEnd, which reads reviews against `at`).
 //
 // The batch's own PR, its epic or promotion PR, is asked about the same way: no ticket owns it, so it is read
 // as one (step-owner.mjs batchPr) and what was asked is kept on the queue's promotion record.
 //
 // A generator run by runSteps. Its actions beside the shared `set` and `report`:
-//   request-review {key, pr, to}   -> {ok, out} (gh pr edit --add-reviewer)
+//   request-review {key, pr, to}   -> {ok, out, at} (gh pr edit --add-reviewer), `at` when it was made
 //   set-batch {fields}             queue fields to set on the batch
 import { evaluateGate } from '../gate.mjs';
 import { batchPr, ownPr, reviewDue, reviewersOf } from '../step-owner.mjs';
@@ -30,7 +30,7 @@ export function* decideAskApprovals(s) {
     if (s.dry) { yield say(t.key, 'advanced', `${t.key}: would request a review of PR #${pr} from ${who}, as your account opened it (dry run)`); continue; }
     const r = yield { type: 'request-review', key: t.key, pr, to };
     const why = r?.ok ? null : String(r?.out ?? 'no answer').trim().split('\n').pop();
-    const kept = `approval_asked=${JSON.stringify({ pr, head: ps.head ?? null, to, at: s.passAt, ...(why ? { why } : {}) })}`;
+    const kept = `approval_asked=${JSON.stringify({ pr, head: ps.head ?? null, to, at: r?.at ?? s.passAt, ...(why ? { why } : {}) })}`;
     yield t === s.batchPr ? { type: 'set-batch', fields: [`promotion.${kept}`] } : set(t.key, kept);
     yield say(t.key, why ? 'failed' : 'advanced', why ? `${t.key}: PR #${pr} needs an approval from ${who}, but GitHub refused the review request (${why}): ${t === s.batchPr ? 'ask them for it' : 'needs-you offers hand to ask again'}`
       : `${t.key}: requested a review of PR #${pr} from ${who}: it needs an approval, and your account opened it`);
@@ -43,6 +43,6 @@ export const askApprovalsStep = ({ slug, repo, queue, gate, perm, dry, passAt, s
   name: 'approvals asked',
   snapshot: () => ({ tickets: queue().tickets, batchPr: batchPr(queue()), own: (t) => ownPr(slug, t), red: (t) => evaluateGate(t.pr_status?.checks ?? [], gate()).failing.length > 0, reviewers: reviewersOf(slug), perm: perm('pr-request-review'), dry, passAt }),
   decide: decideAskApprovals,
-  handlers: { ...handlers, 'request-review': (a) => shOut('gh', ['pr', 'edit', String(a.pr), '--repo', repo, '--add-reviewer', a.to.join(',')]) },
+  handlers: { ...handlers, 'request-review': (a) => ({ at: new Date().toISOString(), ...shOut('gh', ['pr', 'edit', String(a.pr), '--repo', repo, '--add-reviewer', a.to.join(',')]) }) },
   report,
 });

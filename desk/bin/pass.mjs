@@ -1770,8 +1770,7 @@ const PHASE_HANDLERS = {
 const sayWait = (cause, line) => report.say(cause, line);
 const { whoseStep, whoseKey } = SO.whoseSteps(() => E.repoSlug(), () => queue().tickets, triageRec); // whose step a line on a ticket is: `mine`, the person's cause, or another's
 const ownedCause = (key, mine) => { const who = itemOwner({ get slug() { return E.repoSlug(); }, stateDir: STATE, q: queue() }, key ?? ''); return who ? { cause: 'others-step', who } : mine; }; // the same for a needs-you item, by its key
-// One line said by two steps (clears and reconcile, of a ticket Done in Jira with its PR open) is said once.
-const saidWaits = new Set();
+const saidWaits = new Set(); // one line said by two steps (clears and reconcile, of a ticket Done in Jira with its PR open) is said once
 const sayWaitOnce = (a) => { if (!saidWaits.has(a.line)) { saidWaits.add(a.line); sayWait(saidCause(a, whoseKey), a.line); } };
 // The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
 // the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for

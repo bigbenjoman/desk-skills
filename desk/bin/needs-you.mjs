@@ -528,6 +528,7 @@ import {
   itemTicket,
   one,
   readable,
+  repoBatches,
   standingDir,
 } from './needs-you-shared.mjs';
 import {
@@ -2187,18 +2188,32 @@ function linkItem(r, t, b, kind = 'wontDo') {
   return !queued ? SO.handItem(item, o) : o ? { ...item, note: `Removing ${t.key}'s link in Jira is ${o.name}'s step, not yours: ${o.why}. The queue commands here are yours.` } : item;
 }
 // Who but the person takes the item keyed `key` of batch `r` ({ slug, stateDir, q }), by name, or null, for a
-// pass's line or push about it: a ticket's PR, park or question, a step, a check after merge, a link or an
-// ask, from the item's own handing. Any other key, or one that cannot be read, is the person's.
+// pass's line or push about it: a ticket's PR, park or question, a step, or an item of a kind ownedItems
+// makes, from the item's own handing. Any other key, or one that cannot be read, is the person's.
 export function itemOwner(r, key) {
   const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
   try {
     const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
     if (t) return named(w ? SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
-    if (key.startsWith(STEP)) return SO.stepOwner(r.slug, Object.values(r.q?.tickets ?? {}).map((t) => [r, t]), key.slice(STEP.length), triageOf)?.name ?? null;
-    const items = key.startsWith(FOLLOW) ? followItems(r) : key.startsWith(LINK) ? linkItems(r) : key.startsWith(ASK) ? askItems([{ ...r, asks: readAsks(r.stateDir) }]) : [];
-    return named(items.find((x) => x.t.key === key)?.item);
+    if (key.startsWith(STEP)) return stepTaker(r, key.slice(STEP.length));
+    const item = ownedItems(r, key).find((x) => x.t.key === key)?.item;
+    // A stuck PR waiting on nothing but its approval has no item of its own: its ticket's says whose it is.
+    return !item && key.startsWith(STUCK) ? itemOwner(r, key.slice(STUCK.length)) : named(item);
   } catch { return null; }
 }
+const STUCK = 'stuck-pr:';
+// The items of the kind `key` is, for batch `r`: each kind needs-you can hand to someone else, beside a ticket's
+// own and a step. None for any other kind.
+function ownedItems(r, key) {
+  if (key.startsWith(FOLLOW)) return followItems(r);
+  if (key.startsWith(LINK)) return linkItems(r);
+  if (key.startsWith(PROMOTION_OWNER)) return ownerItems(r);
+  if (key.startsWith(STUCK)) return stuckItems([r]);
+  return key.startsWith(ASK) ? askItems(repoBatches(r).map((b) => ({ ...b, asks: b.batch == null ? readAsks(b.stateDir) : [] }))) : [];
+}
+// Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
+const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
+  .filter((t) => !t.merged_at && t.state !== 'failed' && [...keysOf(t.merge_after), ...keysOf(t.held_outside)].includes(key)).map((t) => [b, t])), key, triageOf)?.name ?? null;
 
 // ---- a blocker Done with its code on another branch (pass.mjs unpromoted) -------------------------
 // A ticket held behind a blocker outside its batch that has been Done a day or more, with its PR merged
@@ -2910,8 +2925,10 @@ const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) });
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
-// The need of row x where its step is another person's, for desk-q's ticket page, or null.
+// The need of row x for desk-q's ticket page where its step is another person's, or null; answeredNeed's, where a
+// reviewer answered the person's own PR and left the step theirs.
 export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
+export const answeredNeed = (r, x) => { const i = itemOf(r, x); return i.answered && !forInfo(i) ? i.need : null; };
 function itemFor(r, x, reads, finds) {
   const t = x.t;
   if (x.dup) return x.dup;
@@ -3170,6 +3187,7 @@ function putOffKey(r, t, item) {
   if (item.kind === 'pr') inputs['pr-head'] = t.pr_status?.head ?? '';
   else inputs.need = item.putOffNeed ?? item.rawNeed ?? item.need;
   if (item.approval) inputs.approvals = (t.pr_status?.approvals ?? []).join(', ') || 'none';
+  if (item.answered) inputs.answered = item.answered;
   // A worktree item led by its park's reason holds the worktree's state in its note: a new hold brings it back.
   if (item.kind === 'worktree' && item.note) inputs.hold = item.note;
   const blockers = blockerStates(r, t);

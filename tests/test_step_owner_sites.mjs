@@ -73,7 +73,7 @@ const LINES = {
   'pass/cloud-advance.mjs': [['screenshots for PR #${pr.number} are in', MACHINE]],
   'pass/deadlines.mjs': [["actions: [waitOn(t.key, 'step', line)", QUEUE]],
   'pass/evidence-failures.mjs': [['fail the same way and wait on this', BASE]],
-  'pass/fix-tries-run.mjs': [["?? 'BASE RED'", BASE], ['a worker on the PR posts the verdict again', GAP], ["own === 'step' ? 'answer' : own", HERE]],
+  'pass/fix-tries-run.mjs': [['${apart ? c.beside.base : c.why}', 'the base\'s red alone, or beside it only what stepCause read as the person\'s'], ['a worker on the PR posts the verdict again', GAP], ["own === 'step' ? 'answer' : own", HERE]],
   'pass/fix-tries.mjs': [['OUTAGE — ', BASE], ["if (line) yield waitOn(null, 'step', line)", BASE]],
   'pass/promotion-pr.mjs': [
     ['was closed without merging', BASE], ['stays draft: ${step.why}', BASE], ['has a clean review at its head, but config', BASE], ['stays draft: ${c.why}. Review it yourself', BASE], ['is back in draft', BASE], ['but no merge driver merges it', BASE],
