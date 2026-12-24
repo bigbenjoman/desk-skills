@@ -34,6 +34,8 @@ t('the shell, with-lock.sh and its pause are a wait, timed from the wrapper',
   standing([shell, wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'sleep 2' }]), { state: 'waiting', seconds: 299, wrappers: [11], light: false, browser: false });
 t('a chained step\'s young wrapper under an old shell is timed from the wrapper, not the shell',
   standing([{ ...shell, etime: '25:00' }, { ...wrapper, etime: '00:05' }]).seconds, 5);
+t('a wrapper ps gives an age of -1 s unsigned, as Linux does for one just started, has waited 0 s, not past the threshold',
+  standing([{ ...wrapper, etime: '441077234-00:18:40' }]).seconds, 0);
 t('the shell alone, between steps or as the run exits, is not a wait',
   standing([shell]), { state: 'started', pid: 10 });
 t('a wrapper on the browser lock is read as waiting on it',
