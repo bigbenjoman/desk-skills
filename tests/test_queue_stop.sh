@@ -263,6 +263,25 @@ check "DS-1870 AC1 and one the pass parked after it was killed" '[ $rc -ne 0 ] &
 q set U-12 state=failed; kill -9 "$WCHILD"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$WCHILD" && break; sleep 0.1; done
 q requeue U-12
 check "DS-1870 once it has ended the requeue goes ahead" '[ $rc -eq 0 ] && [ "$(f U-12 state)" = "\"triaged\"" ] && [ "$(f U-12 session_id)" = null ]'
+# A worker killed just after it printed its park, before a pass recorded it: its ticket still reads running,
+# and its requeue checks its processes too. The agent registry is a fake that lists no session.
+mkdir -p "$T/fakes"; printf '#!/bin/sh\necho "[]"\n' > "$T/fakes/claude"; chmod +x "$T/fakes/claude"
+qp(){ out=$(PATH="$T/fakes:$PATH" node "$B/queue.mjs" "$@" 2>&1); rc=$?; }
+# parkedgone <KEY>: a running ticket whose log ends on a park, its wrapper killed and its child left.
+parkedgone(){
+  running "$1"; says "AUTOPILOT_PARK: which colour?" >> "$T/state/logs/$1.log"
+  worker "$1"; echo "$WPID s-$1" > "$T/state/workers/$1.pid"; kill -9 "$WPID"; wait "$WPID" 2>/dev/null
+}
+parkedgone U-13; before=$(sum); qp requeue U-13
+check "DS-1870 AC1 a worker killed on a park no pass recorded is refused while its leftover process runs, and nothing changes" '[ $rc -ne 0 ] && [[ "$out" == *"U-13'"'"'s last session is not known to have ended: pid $WCHILD is left in process group $WPID"* ]] && [ "$(sum)" = "$before" ] && [ -f "$T/state/logs/U-13.log" ]'
+printf '{"session":"s-U-13","code":137,"at":"x"}\n' > "$T/state/workers/U-13.exit.json"; qp requeue U-13
+check "DS-1870 AC1 so is one whose wrapper recorded the kill" '[ $rc -ne 0 ] && [[ "$out" == *"is left in process group $WPID"* ]] && [ "$(sum)" = "$before" ]'
+kill -9 "$WCHILD"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$WCHILD" && break; sleep 0.1; done
+qp requeue U-13
+check "DS-1870 once that process has ended it is requeued on its park" '[ $rc -eq 0 ] && [ "$(f U-13 state)" = "\"triaged\"" ] && [ "$(f U-13 prev_park.question)" = "\"which colour?\"" ]'
+parkedgone U-14; printf '{"session":"s-U-14","code":0,"at":"x"}\n' > "$T/state/workers/U-14.exit.json"; qp requeue U-14
+check "DS-1870 one that exited by itself on a park no pass recorded is requeued unchecked" '[ $rc -eq 0 ] && [ "$(f U-14 state)" = "\"triaged\"" ]'
+kill -9 "$WCHILD" 2>/dev/null
 # DS-1646: --end-paused builds the fresh session's handoff from the stopped session's transcript, read
 # from its login's projects folder, so it starts again at the stage it stopped in.
 LOGIN="$T/login"; mkdir -p "$LOGIN/projects/-wt-U-10"

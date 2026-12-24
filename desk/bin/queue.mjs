@@ -577,11 +577,15 @@ function pausedGone(t) {
 const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' && !!t.session_id && !runsInCloud(t);
 // Refuses to send an interrupted session's branch to a new worker while something of that session may
 // still write to it (worker-stop.mjs writerHeld). One the pass parked or recorded done after it was
-// killed is interrupted too; only a session that exited by itself on its park or its PR is not.
+// killed is interrupted too, as is a running one whose park only its log holds yet (exitedPark); only a
+// session that exited by itself on its park or its PR is not. Any other running ticket is requeue's to refuse.
 function refuseHeldWriter(t, key) {
   if (!t.session_id || runsInCloud(t)) return;
   const workers = join(stateDir(), 'workers');
-  if (t.state === 'running' ? !pausedGone(t) : ['parked', 'done'].includes(t.state) && !t.resume && exitedItself(join(workers, `${key}.exit.json`), t.session_id)) return;
+  const paused = t.state === 'running' && pausedGone(t);
+  const onPark = t.state === 'running' && !paused && exitedPark?.key === key && exitedPark.session === t.session_id && !!exitedPark.park;
+  if (t.state === 'running' && !paused && !onPark) return;
+  if ((onPark || (['parked', 'done'].includes(t.state) && !t.resume)) && exitedItself(join(workers, `${key}.exit.json`), t.session_id)) return;
   const held = writerHeld(t.session_id, { pidFile: join(workers, `${key}.pid`), bootMs: bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) });
   if (held) throw new Error(`${key}'s last session is not known to have ended: ${held}. End what is left of it, then requeue it again. Nothing was changed`);
 }
