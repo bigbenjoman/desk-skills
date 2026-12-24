@@ -258,7 +258,9 @@ before=$(sum); heads0=$(heads U-12); q requeue U-12
 check "DS-1870 AC1 a paused worker's leftover process refuses the requeue, naming it, and nothing changes" '[ $rc -ne 0 ] && [[ "$out" == *"U-12'"'"'s last session is not known to have ended: pid $WCHILD is left in process group $WPID"* ]] && [ "$(sum)" = "$before" ] && [ "$(heads U-12)" = "$heads0" ]'
 q set U-12 state=failed usage_paused=null; q requeue U-12
 check "DS-1870 AC1 so does a failed worker's" '[ $rc -ne 0 ] && [ "$(f U-12 state)" = "\"failed\"" ] && [ "$(f U-12 session_id)" = "\"s-U-12\"" ]'
-kill -9 "$WCHILD"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$WCHILD" && break; sleep 0.1; done
+q set U-12 state=parked; printf '{"session":"s-U-12","code":137,"at":"x"}\n' > "$T/state/workers/U-12.exit.json"; q requeue U-12
+check "DS-1870 AC1 and one the pass parked after it was killed" '[ $rc -ne 0 ] && [[ "$out" == *"is left in process group $WPID"* ]] && [ "$(f U-12 state)" = "\"parked\"" ]'
+q set U-12 state=failed; kill -9 "$WCHILD"; for _ in 1 2 3 4 5 6 7 8 9 10; do gone "$WCHILD" && break; sleep 0.1; done
 q requeue U-12
 check "DS-1870 once it has ended the requeue goes ahead" '[ $rc -eq 0 ] && [ "$(f U-12 state)" = "\"triaged\"" ] && [ "$(f U-12 session_id)" = null ]'
 # DS-1646: --end-paused builds the fresh session's handoff from the stopped session's transcript, read

@@ -114,7 +114,6 @@ import {
   placement,
   runsText,
 } from './cloud-worker.mjs';
-import { codexAttemptOf } from './codex-attempt.mjs';
 import { isNone } from './config-schema.mjs';
 import { coveredPark } from './covered.mjs';
 import {
@@ -327,6 +326,7 @@ import {
 } from './ticket-ledger.mjs';
 import {
   endProcs,
+  exitedItself,
   processRows,
   targetPids,
   workerProcs,
@@ -576,13 +576,13 @@ function pausedGone(t) {
 // (resume=usage) once that limit lifted: its worktree may hold work its session never committed.
 const waitingUsageResume = (t) => t.state === 'triaged' && t.resume === 'usage' && !!t.session_id && !runsInCloud(t);
 // Refuses to send an interrupted session's branch to a new worker while something of that session may
-// still write to it (worker-stop.mjs writerHeld). A session is interrupted where it is paused or waits to
-// resume, failed, or was a Codex build that parked. One that parked or finished on its own is not.
+// still write to it (worker-stop.mjs writerHeld). One the pass parked or recorded done after it was
+// killed is interrupted too; only a session that exited by itself on its park or its PR is not.
 function refuseHeldWriter(t, key) {
   if (!t.session_id || runsInCloud(t)) return;
-  const interrupted = t.state === 'running' ? pausedGone(t) : !!t.resume || t.state === 'failed' || (t.state === 'parked' && !!codexAttemptOf(t));
-  if (!interrupted) return;
-  const held = writerHeld(t.session_id, { pidFile: join(stateDir(), 'workers', `${key}.pid`), bootMs: bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) });
+  const workers = join(stateDir(), 'workers');
+  if (t.state === 'running' ? !pausedGone(t) : ['parked', 'done'].includes(t.state) && !t.resume && exitedItself(join(workers, `${key}.exit.json`), t.session_id)) return;
+  const held = writerHeld(t.session_id, { pidFile: join(workers, `${key}.pid`), bootMs: bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()) });
   if (held) throw new Error(`${key}'s last session is not known to have ended: ${held}. End what is left of it, then requeue it again. Nothing was changed`);
 }
 // What a paused worker's worktree keeps when requeue sends it to a fresh session: committed, as stop

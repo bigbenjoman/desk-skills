@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
+import { exitedItself, recordExit, stopsFile, writerHeld, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
 import { baseStopRowOf, logMarkersOf, recordBaseStop, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -157,6 +157,9 @@ t('worker-stop.mjs exit refuses a code that is not a number', rc, 2);
   t('DS-1870 a session no pid file names has ended only where that is enough', j([held([], other), held([], { ...other, strict: true, users: [] })]), j([null, 'no record names the process group session s-1 ran in']));
   t('DS-1870 strict, worktree users unread or present hold it', j([held([], { strict: true }), held([], { strict: true, users: [{ pid: 9 }] })]), j(['the processes working in its worktree could not be read', 'pid 9 works in its worktree']));
   t('DS-1870 a wrapper\'s pid given to another process since does not hold it', held([p(500, 1, 500, 'node other'), p(501, 500, 500, 'node x')], { bootMs: 1000 }), null);
+  const exit = join(dirname(pidFile), 'P.exit.json');
+  const itself = (code) => { recordExit(exit, 's-1', code); return exitedItself(exit, 's-1'); };
+  t('DS-1870 only an exit no signal gave, recorded for that session, is its own', j([exitedItself(exit, 's-1'), itself(0), itself(1), itself(137), itself(143), exitedItself(exit, 's-2')]), j([false, true, true, false, false, false]));
   const left = [p(501, 1, 500, 'node other')];
   t('DS-1870 a group recorded before a restart is another\'s now', j([held(left, { bootMs: Date.now() + 60_000 }), held(left, { bootMs: 1000 }) != null]), j([null, true]));
 }

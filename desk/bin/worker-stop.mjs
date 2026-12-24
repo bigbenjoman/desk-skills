@@ -69,6 +69,12 @@ export function writerHeld(sid, { pidFile, rows = processRows, bootMs = null, st
   if (!users) return 'the processes working in its worktree could not be read';
   return users.length ? `pid ${users.map((u) => u.pid).join(', ')} works in its worktree` : null;
 }
+// Whether session `sid` exited by itself: its wrapper recorded an exit code no signal gave. A killed one
+// left no record, or a signal's code.
+export function exitedItself(exitFile, sid) {
+  const e = readExit(exitFile);
+  return e?.session === sid && Number.isInteger(e.code) && e.code < 128;
+}
 const writtenAt = (file) => { try { return statSync(file).mtimeMs; } catch { return Infinity; } };
 
 // SIGTERM every group and pid `target` names, wait up to `graceMs` for them to go, then SIGKILL what is
