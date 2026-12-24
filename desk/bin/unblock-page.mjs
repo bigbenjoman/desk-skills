@@ -89,7 +89,7 @@ function whyOf(row, r, links, at) {
     return esc(clip(one(x), 220)) || (x.since ? `Waiting since ${when(x.since, at)} UTC.` : '');
   }
   // Every root is named and linked: the first few that have words with them, the rest by key alone.
-  const key = (x) => link(rootUrl(x, r.slug, links), esc(x.key)), said = row.roots.filter(one).slice(0, 4);
+  const key = (x) => link(rootUrl(x, r.slug, links), esc(x.key)), said = row.roots.filter(one).slice(0, 4); // cut-ok: a list
   return [...said.map((x) => `${key(x)}: ${esc(clip(one(x), 110))}`), row.roots.filter((x) => !said.includes(x)).map(key).join(', ')].filter(Boolean).join('<br>');
 }
 

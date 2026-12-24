@@ -265,6 +265,7 @@ import {
   couldNotOpen,
   systemOpener,
 } from './desk-q-open.mjs';
+import { unblockLine } from './desk-q-pages.mjs';
 import {
   gateGiB,
   headroom,
@@ -360,8 +361,12 @@ import {
   trialOf,
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { leversUrl, pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
-import { unblockLine } from './desk-q-unblock.mjs';
+import {
+  leversUrl,
+  pageState,
+  refresh as refreshLevers,
+  whereOf,
+} from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -6785,7 +6790,6 @@ export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
 export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
 export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
-export { BAR, couldNotOpen, fitRuns, systemOpener };
 
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
 // has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.
@@ -6809,6 +6813,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
+  BAR, couldNotOpen, fitRuns, systemOpener, openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, barRun, barSegs, hasWindow, listedSubs, tailSegs, usageSgr, windowRead };

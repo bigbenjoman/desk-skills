@@ -132,7 +132,6 @@ export function mapState({ dir = unblockDir(), now = Date.now() } = {}) {
     return { slug, name: r.name, page: builtAt != null && existsSync(file) ? file : null, builtAt, failed: r.failed ?? rec.failed ?? null, old: age >= REBUILD_MS, stale: age > STALE_MS, line: r.line };
   }) };
 }
-export const mapPagesDir = (dir = unblockDir()) => filesIn(dir).pages;
 
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {

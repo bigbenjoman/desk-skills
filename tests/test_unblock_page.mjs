@@ -1,6 +1,6 @@
 // suite: unblock map pages (a page per repo, kept current by the supervisor tick, and desk-q's Unblock line)
 // layer: L2
-// covers: desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs desk/bin/unblock-view.mjs desk/bin/desk-q-unblock.mjs desk/bin/levers-refresh.mjs
+// covers: desk/bin/unblock-page.mjs desk/bin/unblock-refresh.mjs desk/bin/unblock-view.mjs desk/bin/desk-q-pages.mjs desk/bin/levers-refresh.mjs
 // The page over a fixture view, the refresh and the line over fixture queues under a throwaway HOME, DESK_HOME
 // and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { STALE_MS, isMapFile, mapFigures, mapRows, renderMap } = await import('../desk/bin/unblock-page.mjs');
 const { unblockDir, withHistory } = await import('../desk/bin/unblock-view.mjs');
 const { mapState, recordStopped, refresh } = await import('../desk/bin/unblock-refresh.mjs');
-const { unblockLine, mapControl } = await import('../desk/bin/desk-q-unblock.mjs');
+const { unblockLine, mapControl } = await import('../desk/bin/desk-q-pages.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 

@@ -188,7 +188,6 @@ import {
   itemFor,
   jiraBrowseOf,
   keysBroken,
-  leversDue,
   loadOrRefuse,
   logPath,
   logStateSegs,
@@ -199,7 +198,6 @@ import {
   nextNumber,
   noSupervisor,
   numberOf,
-  openLeversPage,
   overviewParts,
   parkedBadge,
   pickKeys,
@@ -246,6 +244,10 @@ import {
   writeHidden,
 } from './desk-q-model.mjs';
 import {
+  leversControl,
+  mapControl,
+} from './desk-q-pages.mjs';
+import {
   profileLines,
   profileOf,
 } from './desk-q-profile.mjs';
@@ -265,7 +267,6 @@ import {
   rebuildMap,
   takeResume,
 } from './desk-q-run.mjs';
-import { mapControl } from './desk-q-unblock.mjs';
 import { changedHere } from './desk-q-seen.mjs';
 import { serverModel } from './desk-q-server.mjs';
 import {
@@ -292,8 +293,11 @@ import {
 } from './desk-q-ticket-acts.mjs';
 import { schedulerFresh } from './desk-ui-probes.mjs';
 import * as Full from './full-use.mjs';
-import { checkGoKey, goSubscriptions } from './go-usage.mjs';
-import { pageState, serveLevers } from './levers-refresh.mjs';
+import {
+  checkGoKey,
+  goSubscriptions,
+} from './go-usage.mjs';
+import { serveLevers } from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -628,9 +632,9 @@ export function interactive({
   // it) or running (its queue.mjs command). `admitting` ({ head, lines }) while an admit runs, which
   // leaves every other key free.
   let acting = null, admitting = null;
-  // While the Levers page rebuilds before it opens; and a repo's unblock map, which opens the same way.
-  let leversBusy = false;
-  const maps = mapControl({ clock, opener, origin: () => leversAt, rebuild: (cb) => unblockWith(ended(cb)), say: (m) => { msg = m; draw(false); }, over: () => done });
+  // The Levers page and each repo's unblock map, opened in the browser (desk-q-pages.mjs).
+  const paging = { clock, opener, origin: () => leversAt, say: (m) => { msg = m; draw(false); }, over: () => done };
+  const levers = leversControl({ ...paging, rebuild: (cb) => leversWith(ended(cb)) }), maps = mapControl({ ...paging, rebuild: (cb) => unblockWith(ended(cb)) });
   // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
   // names listed then. Opening it records today, so the next session lists only what ships after.
   let news = null;
@@ -1754,7 +1758,7 @@ export function interactive({
     } else if (layout.links.some((l) => l.line === line)) {
       const { link, slug } = layout.links.find((l) => l.line === line);
       drop = null; menu = null; fb.close();
-      if (link === 'levers') openLevers(); else if (slug) maps.open(slug);
+      if (link === 'levers') levers.open(); else if (slug) maps.open(slug);
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
       if (line < layout.pinned || line >= layout.pinned + layout.room || i < 0 || i >= layout.rows) return;
@@ -1833,22 +1837,6 @@ export function interactive({
     then(code);
   }
 
-  // Opens the Levers page, rebuilding it first (leversWith, in the background) when it is due; the
-  // message says what happened. desk-q stays open.
-  function openLevers() {
-    const p = pageState({ now: clock() });
-    if (!leversDue(p)) { msg = openLeversPage(p, opener, undefined, leversAt); return; }
-    if (leversBusy) { msg = 'Still updating Levers…'; return; }
-    leversBusy = true;
-    msg = 'Updating Levers…';
-    leversWith(ended(() => {
-      leversBusy = false;
-      if (done) return;
-      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
-      draw();
-    }));
-  }
-
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
     try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
@@ -1866,7 +1854,7 @@ export function interactive({
       if ((scope != null || widening) && (w == null || !here())) widen(true);
       const v = target(repos, words);
       if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
-      else if (v.kind === 'levers') openLevers();
+      else if (v.kind === 'levers') levers.open();
       else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
       else if (isWrite(v)) {
@@ -1984,7 +1972,7 @@ export function interactive({
       if (state === 'loaded') { ask = { name: r.repo, v: { ...v, op: 'off' } }; msg = ''; }
       else if (state) act({ ...v, op: 'on' });
     }
-    else if (str === 'v' && view.kind === 'overview' && tab === 'queue') openLevers();
+    else if (str === 'v' && view.kind === 'overview' && tab === 'queue') levers.open();
     else if ((str === 'h' || str === 'H') && view.kind === 'overview' && tab === 'queue') {
       // h hides the ▲ notes on Home now, keeping when each already hidden was; H shows every one again.
       const at = Date.now(), hidden = readHidden(at), keys = screen?.warnings ?? [];
@@ -2035,7 +2023,7 @@ export function interactive({
   home0 = view; tab0 = tab;
   if (resume?.view) { ({ view, sel = 0, selId = null, scroll = null, checkin = false, zoom = 'auto', details = false } = resume); tab = VIEWS.some(([id]) => id === resume.tab) ? resume.tab : tab; stack.splice(0, stack.length, ...(resume.stack ?? [])); unfold = new Set(resume.unfold ?? []); keepTab(); }
   const restarts = restartControl({ clock, idleMs, check: restartCheck, restart, args: startArgs, failed: resume?.failed, leave: (then) => finish(0, then), say: (m) => { msg = m; draw(false); }, done: () => done,
-    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || leversBusy || maps.busy() || goChecking),
+    busy: () => !!(help || cmd != null || ask || picking || adding || drop || menu || fb.order || resolving || acting || admitting || saving || levers.busy() || maps.busy() || goChecking),
     state: () => ({ view, stack: [...stack], tab, sel, selId, scroll, checkin, zoom, details, unfold: [...unfold] }) }); msg = restarts.note ?? msg;
   // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
   // so readline waits no longer than that again before taking what it has.

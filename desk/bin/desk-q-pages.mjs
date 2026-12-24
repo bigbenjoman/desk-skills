@@ -1,14 +1,28 @@
-// desk-q's side of the unblock map: the head line on Home and on a repo's Queue, and opening a repo's page in
-// the browser (w on a repo's own screen, or a click on the line). It reads what unblock-refresh.mjs last
-// recorded, and builds nothing itself.
+// desk-q's side of the pages it opens in the browser, Levers and each repo's unblock map: opening one, rebuilt
+// first where it is due, and the head line for the map on Home and on a repo's Queue. The line reads what
+// unblock-refresh.mjs last recorded; nothing here builds a page itself.
 import { pathToFileURL } from 'node:url';
-import { BAR, BOLD, GREY, UNDERLINE, WARN, YOU_BOLD, couldNotOpen, fitRuns, hhmm, segLine } from './desk-q-model.mjs';
+import {
+  BAR,
+  BOLD,
+  GREY,
+  UNDERLINE,
+  WARN,
+  YOU_BOLD,
+  couldNotOpen,
+  fitRuns,
+  hhmm,
+  leversDue,
+  openLeversPage,
+  segLine,
+} from './desk-q-model.mjs';
+import { pageState } from './levers-refresh.mjs';
 import { mapFile } from './unblock-page.mjs';
 import { mapState } from './unblock-refresh.mjs';
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const ago = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
-// A page's URL: its http one under `origin` while desk-q serves the pages (levers-refresh.mjs serveLevers), none
+// A map's URL: its http one under `origin` while desk-q serves the pages (levers-refresh.mjs serveLevers), none
 // while `origin` is null (to be served, not yet listening), else its file's.
 const urlOf = (r, origin) => (!r?.page || origin === null ? null : origin ? new URL(`unblock/${mapFile(r.slug)}`, origin).href : pathToFileURL(r.page).href);
 
@@ -42,28 +56,38 @@ export function unblockLine(slugs, now, width = null, { origin, dir } = {}) {
   return { ...segLine([...fitRuns(segs, room), ...link]), link: 'unblock', slug: opens?.slug ?? slugs[0] ?? null, ...(url ? { href: url } : {}) };
 }
 
-// Opens repo `slug`'s map (or, with none, says why not), rebuilding it first where it is old, missing or its
-// last build failed. `rebuild(done)` runs the refresh in the background; `say` shows a message and draws.
-export function mapControl({ clock, opener, origin, rebuild, say, over }) {
+// Opens a page, rebuilding it first in the background where it is due; the message says what happened, and
+// desk-q stays open. `read(id)` is the page as it stands, `due(p)` whether to rebuild it, `show(p, id, before)`
+// opens it and says so, `before` the build time a rebuild replaced (undefined with none). `rebuild(done)` runs
+// the refresh, `say` shows a message and draws, and `over()` is whether the screen has closed.
+function opening({ name, read, due, show, rebuild, say, over }) {
   let busy = false;
-  const of = (slug) => mapState({ now: clock() }).repos.find((r) => r.slug === slug) ?? null;
-  const show = (slug, before) => {
-    const r = of(slug), failed = r?.failed ?? mapState({ now: clock() }).failed, why = failed && `${failed.why}${failed.detail ? ` (${failed.detail})` : ''}`;
+  return {
+    busy: () => busy,
+    open(id) {
+      const p = read(id);
+      if (!due(p)) return say(show(p, id));
+      if (busy) return say(`Still updating ${name}…`);
+      busy = true;
+      say(`Updating ${name}…`);
+      rebuild(() => { busy = false; if (!over()) say(show(read(id), id, p?.builtAt ?? null)); });
+    },
+  };
+}
+
+export const leversControl = ({ clock, opener, origin, ...run }) => opening({ name: 'Levers', read: () => pageState({ now: clock() }), due: leversDue,
+  show: (p, _, before) => openLeversPage(p, opener, before, origin()), ...run });
+
+// Opens repo `id`'s map, or says why there is none.
+export function mapControl({ clock, opener, origin, ...run }) {
+  const read = (slug) => mapState({ now: clock() }).repos.find((r) => r.slug === slug) ?? null;
+  const show = (r, _, before) => {
+    const failed = r?.failed ?? mapState({ now: clock() }).failed, why = failed && `${failed.why}${failed.detail ? ` (${failed.detail})` : ''}`;
     if (!r?.page) return failed ? `Couldn't build the unblock map: ${why}. There's no earlier map to open.` : "The unblock map isn't built yet: another build is still running. Try again in a moment.";
     const at = urlOf(r, origin()) ?? r.page;
     try { opener(at); } catch (e) { return couldNotOpen(at, e); }
     if (failed) return `Couldn't update the unblock map: ${why}. Opened the last good one, built ${hhmm(r.builtAt)}.`;
     return `Opened the unblock map of ${r.name} in your browser. Built ${before !== undefined && r.builtAt !== before ? 'just now' : hhmm(r.builtAt)}.`;
   };
-  return {
-    busy: () => busy,
-    open(slug) {
-      const r = of(slug);
-      if (r?.page && !r.old && !r.failed) return say(show(slug));
-      if (busy) return say('Still updating the unblock map…');
-      busy = true;
-      say('Updating the unblock map…');
-      rebuild(() => { busy = false; if (!over()) say(show(slug, r?.builtAt ?? null)); });
-    },
-  };
+  return opening({ name: 'the unblock map', read, due: (r) => !r?.page || r.old || !!r.failed, show, ...run });
 }
