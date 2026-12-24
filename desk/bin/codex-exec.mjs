@@ -17,7 +17,8 @@
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
 // and logs both in the state directory (codex-usage.mjs recordReviewCall).
-import { fixedExec, FIXED_MODEL, HOLD, nativeModel, routeGuard } from './worker-policy.mjs';
+import { fixedExec, FIXED_MODEL, HOLD, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { SILENT, START_LIMIT_MS, slowWhy, startReported, startSilent, takeStart } from './codex-holds.mjs';
 import { claudeModel, fixedClaude } from './claude-policy.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -60,21 +61,28 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
 //      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
-//      it runs under in place of a sandbox mode (triage-profile.mjs).
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null }) {
+//      it runs under in place of a sandbox mode (triage-profile.mjs). A call that reports no model or
+//      provider within `startLimit` is ended and fails, and counts towards the login's slow-start hold
+//      (codex-holds.mjs). A call refused by that hold also has `heldUntil`, when it lifts (epoch ms):
+//      nothing ran, and its caller waits rather than fails.
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null, startLimit = START_LIMIT_MS }) {
   const pinned = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
+  const home = env.CODEX_HOME || join(env.HOME, '.codex');
+  const until = takeStart(home, { limit: startLimit });
+  if (until) return { code: 1, timedOut: false, message: '', tail: '', error: `this Codex login ${slowWhy(until)}`, heldUntil: until };
   const since = Date.now();
-  const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine });
-  if (!r.error) {
-    const { reviewCallEvidence, codexHome } = await import('./codex-usage.mjs');
+  const r = await groupExec({ bin: 'codex', args: pinned, env, cwd, timeout, quarantine, startLimit, reported: () => startReported(home) });
+  if (!r.error || r.silent) {
+    const { reviewCallEvidence } = await import('./codex-usage.mjs');
     const wt = args.includes('--cd') ? args[args.indexOf('--cd') + 1] : cwd ?? process.cwd();
-    const { drift } = reviewCallEvidence({ dir: codexHome(env), wt, since, prompt: args.at(-1), wantModel: pinned[pinned.indexOf('-m') + 1] });
+    const { drift } = reviewCallEvidence({ dir: home, wt, since, prompt: args.at(-1), wantModel: pinned[pinned.indexOf('-m') + 1] });
     if (drift) {
       quarantine('session route mismatch');
       return { code: 77, timedOut: false, message: '', tail: HOLD, error: null };
     }
+    if (r.silent) startSilent(home, { slug: ownSlug() });
   }
   let message = '';
   if (!r.error) try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
@@ -83,8 +91,10 @@ export async function codexExec({ args, last, env = process.env, cwd = undefined
 
 // Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
 // With `out`, its stdout is collected and returned as `stdout`; otherwise it is dropped.
-//   -> Promise<{ code, timedOut, stdout, tail, error }>
-function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, out = false }) {
+// A codex call reporting another model or provider is ended and quarantined; one reporting neither within
+// `startLimit` ms, or by the time it exits 0, is ended as `silent`; `reported` runs once it has reported both.
+//   -> Promise<{ code, timedOut, stdout, tail, error, silent }>
+function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, quarantine = null, startLimit = START_LIMIT_MS, reported = null, out = false }) {
   if (bin === 'codex' && !quarantine) throw new Error(HOLD);
   return new Promise((resolve) => {
     const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
@@ -93,12 +103,19 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
     let provider = false;
     let verified = false;
     let mismatch = false;
+    let silent = false;
     let pending = '';
     const reject = (reason) => {
       if (mismatch) return;
       mismatch = true;
       group('SIGKILL');
       quarantine?.(reason);
+    };
+    const giveUp = () => {
+      if (!quarantine || silent || mismatch || (verified && provider)) return;
+      silent = true;
+      group('SIGKILL');
+      setTimeout(cutOff, KILL_GRACE_MS).unref();
     };
     child.stderr.on('data', (d) => {
       tail = (tail + d).slice(-4000);
@@ -107,7 +124,7 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
       if (!quarantine || (verified && provider)) return;
       const lines = (pending + d).split('\n');
       pending = lines.pop();
-      if (pending.length > 65536 && (!verified || !provider)) reject('missing startup route');
+      if (pending.length > 65536) giveUp();
       pending = pending.slice(-65536);
       for (const line of lines) {
         const field = /^\s*(model|provider):\s*(.*?)\s*$/.exec(line);
@@ -117,20 +134,25 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
         else provider = true;
         if (verified && provider) break;
       }
+      if (verified && provider && !mismatch && !silent) reported?.();
     });
     if (out) child.stdout.on('data', (d) => { stdout += d; });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
-    const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject('missing startup route'); }, 10000);
+    // On a busy computer this process may have been held up too: lines already waiting are read first.
+    const initTimer = quarantine && setTimeout(() => setImmediate(giveUp), startLimit);
+    // What a call ended for its route settles as, whatever it wrote; null for any other call.
+    const refused = () => (mismatch ? { code: 1, timedOut, stdout: '', tail: '', error: HOLD }
+      : silent ? { code: 1, timedOut, stdout: '', tail: '', error: SILENT, silent } : null);
     // Past the grace the call is over even where a process outside the group still holds its pipes open,
     // which would keep `close` from ever coming.
-    const giveUp = () => {
+    const cutOff = () => {
       group('SIGKILL');
       child.stderr.destroy();
       child.stdout?.destroy();
-      settle(mismatch ? { code: 1, timedOut, stdout: '', tail: '', error: HOLD } : { code: 137, timedOut, stdout, tail, error: null });
+      settle(refused() ?? { code: 137, timedOut, stdout, tail, error: null });
     };
-    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(giveUp, KILL_GRACE_MS).unref(); }, timeout * 1000);
+    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(cutOff, KILL_GRACE_MS).unref(); }, timeout * 1000);
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
     let settled = false;
@@ -146,8 +168,8 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
     child.on('close', (code, signal) => {
       // The command itself has closed, but a descendant that ignored the SIGTERM would outlive the
       // grace timer, which is unref'd: end the group now.
-      if (quarantine && code === 0 && (!verified || !provider)) reject('missing startup route');
-      if (mismatch) return settle({ code: 1, timedOut, stdout: '', tail: '', error: HOLD });
+      if (code === 0) giveUp();
+      if (refused()) return settle(refused());
       if (timedOut) group('SIGKILL');
       settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
     });

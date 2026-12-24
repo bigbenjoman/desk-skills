@@ -34,7 +34,7 @@ catalog(LISTED_MODELS);
 // per call were part of their CPU.
 const fake = join(T, 'bin', 'codex');
 writeFileSync(fake, `#!/usr/bin/env bash
-if [ "$1 $2" = "mcp list" ]; then echo '[]'; exit 0; fi
+if [ "$1 $2" = "mcp list" ]; then [ -f "${T}/latehold" ] && cp "${T}/latehold" "$CODEX_HOME/.desk-slow-starts"; echo '[]'; exit 0; fi
 m=""; out=""; wd="$PWD"; prev=""
 for a in "$@"; do
   case "$prev" in -m) m="$a" ;; --output-last-message) out="$a" ;; --cd) wd="$a" ;; esac
