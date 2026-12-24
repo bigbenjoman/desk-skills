@@ -50,8 +50,10 @@ shipped ticket (`hold-hours.mjs`). It also shows each shipped ticket's use of ea
 and weekly limits at the quota calibration runner's weights, scaled by a calibration from the usage
 ledger's readings, with headless and interactive use fitted apart. Beside that are the part of each
 day's weekly rise that local use does not explain (the outside or cloud share) and a weekly trend
-standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
-Levers writers render it, so it is never in a page shared beyond this computer.
+standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). And it shows each
+repo's hours a week with no worker running while a ticket was stuck (`idle-hours.mjs`), counted in
+half-hour slots; a slot no pass ran in is left out, and a week with none counted shows no data. Only
+the local Levers writers render it, so it is never in a page shared beyond this computer.
 
 **Quota and cash are kept apart, per subscription** (`quota-snapshot.mjs`). Once a UTC day the
 supervisor records each Claude, Codex and OpenCode Go subscription's use of each window, with the

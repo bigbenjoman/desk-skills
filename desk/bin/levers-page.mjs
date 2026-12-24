@@ -973,7 +973,7 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.idle_work ? idleCard(s.idle_work) : ''}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -983,6 +983,16 @@ const pts = (p) => `${p < 10 ? p.toFixed(1) : Math.round(p)} points`;
 const noData = (why) => `<span class="muted">${NO_DATA}</span><span class="note"> · ${esc(why)}</span>`;
 const cardTable = (id, title, sub, cols, rows, foot = '') => `<section class="card tcard" aria-labelledby="${id}"><div class="ch"><h3 id="${id}">${esc(title)}</h3><span class="sub end">${esc(sub)}</span></div>`
   + `<div class="tbox"><table class="dtable"><thead><tr>${cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${r.length === 2 ? `<td colspan="${cols.length - 1}">${r[1]}</td>` : r.slice(1).map((v) => `<td class="n">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${foot}</section>`;
+// Each repo's weekly hours with no worker running while a ticket was stuck (idle-hours.mjs), the hours
+// counted under each figure.
+function idleCard(d) {
+  const weeks = d.repos[0]?.weeks ?? [];
+  const cell = (w) => (w.idle_hours == null ? `<span class="muted">${NO_DATA}</span>` : `${hrs(w.idle_hours)}<br><span class="note">of ${hrs(w.counted_hours)}</span>`);
+  const rows = d.repos.length ? d.repos.map((r) => [esc(r.name), ...r.weeks.map(cell)]) : [['Repos', noData('no repo is set up for desk')]];
+  const foot = '<p class="note">Counted in half hours from the passes on this computer. The smaller figure is the hours counted: a half hour with no pass is left out. No data: no pass ran that week, or no stuck ticket had been recorded by then.</p>';
+  const table = cardTable('t-idle', 'Hours with no worker running while a ticket was stuck', 'Weeks start on Monday', ['Repo', ...weeks.map((w) => `${dayLabel(w.week)}${w.so_far ? ', so far' : ''}`)], rows, foot);
+  return `<section aria-labelledby="iw"><div class="sec-h"><h2 id="iw">Idle with work queued</h2><span class="sub">Each repo, week by week</span></div>${table}</section>`;
+}
 const TOP_HELD = 10;
 function holdCards(h) {
   if (h.state === 'error') return notes(h);
@@ -1342,6 +1352,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .dtable td,.dtable tbody th{padding:10px 16px;border-bottom:1px solid var(--border);vertical-align:top;text-align:left;font-weight:400}
 .dtable .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dtable thead th:first-child{padding-left:16px}
+[aria-labelledby=t-idle] .dtable th{white-space:nowrap}
 .dtable tbody tr:last-child td,.dtable tbody tr:last-child th{border-bottom:0}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-top:6px}
 .stat{display:flex;flex-direction:column;gap:2px}

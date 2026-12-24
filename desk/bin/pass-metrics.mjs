@@ -190,6 +190,24 @@ function linesWith(state, field) {
   return out;
 }
 
+// The workers running at each pass of the batch since `from` (ms): [{ at, running }], `at` in ms. The
+// file keeps every pass, so a line whose leading `at` is older is skipped unparsed.
+export function runningSince(state, from) {
+  let raw;
+  try { raw = readFileSync(metricsPath(state), 'utf8'); } catch { return []; }
+  const out = [];
+  for (const l of raw.split('\n')) {
+    const lead = /^\{"at":"([^"]+)"/.exec(l);
+    if (!l || (lead && Date.parse(lead[1]) < from)) continue;
+    try {
+      const e = JSON.parse(l);
+      const at = Date.parse(e?.at);
+      if (at >= from && Number.isFinite(e.running)) out.push({ at, running: e.running });
+    } catch { /* a torn line */ }
+  }
+  return out;
+}
+
 // Every warning the batch's metrics file holds, a stall push's (stall-sentinel.mjs) included:
 // [{at, text}], `at` the time it was written.
 export function readWarnings(state) {
