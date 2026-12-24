@@ -499,6 +499,16 @@ rm -rf "$SIB"
 out=$(tick); out=$(tick)
 check "DS-1130 AC1: once that worker is gone, the same idle batch pushes" '[ "$(count "$T/notify.calls")" = $((notified + 2)) ] && grep -q "idle unblock: notification: sent for unblock:widgets:C:parked$" "$LOG"'
 rm -f "$T/unblock.json"
+# DS-1810: every tick runs the unblock pass's step, told whether a worker runs, and logs what it says.
+queue true '{}' "$DONE" b7
+echo '{"lines":["no worker for 2 pass(es), 1 ticket(s) blocked (report, nothing done)","would do: merge #7"]}' > "$T/unblock-step.json"
+: > "$T/unblock-step.calls"
+out=$(tick)
+check "DS-1810 AC1: a tick with no worker running runs the step once and logs its lines, pushing nothing" '[ "$(cat "$T/unblock-step.calls")" = step ] && grep -q " unblock pass: no worker for 2 pass(es), 1 ticket(s) blocked (report, nothing done)$" "$LOG" && grep -q "^would do: merge #7$" "$LOG" && [ "$(count "$T/notify.calls")" = $((notified + 2)) ]'
+rm -f "$T/unblock-step.json"
+queue true '{}' "$RUNNING" b6
+out=$(tick)
+check "DS-1810 AC2: with a worker running the step still runs, told so" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --busy" ] && [ "$(grep -c " unblock pass:" "$LOG")" = 1 ]'
 queue true '{}' "$DONE" b2
 
 # ---- DS-269: an idle batch rechecks on a timer, and any answer to a park wakes it -------------------

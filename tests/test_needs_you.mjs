@@ -4503,6 +4503,22 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
 }
 
+// A cycle through a ticket on hold until its release: its blockers are in the hold's park, which no set
+// ends, so the command printed takes the one that leads back out of there, and the queue accepts it.
+{
+  const laid = (by) => ({ state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: by, since: minsAgo(30) } });
+  put('psi1865', { port: 4765, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    'U-1': { state: 'triaged', lane: 'A', cycle_link: 'U-2' }, 'U-2': laid('U-1|U-3'), 'U-3': { state: 'triaged', lane: 'A' },
+  }, triage: { 'U-1': { blockers: [{ key: 'U-2', category: 'new' }] } } });
+  const need = N.collect({ word: 'psi1865' }).items.find((i) => i.t.key === 'link:U-1:U-2')?.need ?? '';
+  t('DS-1865 a cycle through a hold until release takes the blocker out of that hold',
+    /If U-2, removing U-2's link leaves its hold, so take U-1 out of U-2's hold, which stays until its release \(queue\.mjs set U-2 park\.held_by=U-3 freed_from=U-1\), then hold U-1 behind it \(queue\.mjs hold U-1 U-2\), and this clears/.test(need), true);
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const u2 = { key: 'U-2', ...laid('U-1|U-3') };
+  applySet(u2, (/queue\.mjs set U-2 ([^)]*)\)/.exec(need)?.[1] ?? 'state=triaged').split(' '));
+  t('DS-1865 and the queue takes that command, keeping the hold', `${u2.state} ${u2.park.kind} ${u2.park.held_by}`, 'parked capacity U-3');
+}
+
 // DS-657 AC1/AC2: a link item counts the ticket on the link and every ticket held behind that one, and
 // ranks by it, as the link is the only item the held chain is listed under.
 {
@@ -5095,6 +5111,20 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-580 a call, a product role or a passing "only" is not person-only',
     [DECIDE, 'The diff touches only user-facing copy, so could I skip the E2E run?', 'Only admins can delete invoices today. Should managers also be able to?',
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
+}
+
+// DS-1864 AC3: a park on a triage that did not finish offers no resume or answer, and takes none; a drop
+// followed by /desk-admit triages it afresh.
+{
+  const { unfinishedParkText } = await import('../desk/bin/batch-state.mjs');
+  put('ds1864ny', { port: 3911, beat: 1, supervised: true, tickets: {
+    'V-1': { state: 'parked', lane: 'A', open_questions: 0, park: { question: unfinishedParkText('V-1'), since: minsAgo(30) } },
+  } });
+  const i = N.collect({ word: 'ds1864ny' }).items.find((x) => x.t.key === 'V-1');
+  t('DS-1864 AC3 needs-you offers drop, then /desk-admit, on a triage that did not finish, never resume',
+    `${i?.kind} | ${i?.actions.map((a) => a[0]).join()} | ${i?.actions[0][1]?.includes('/desk-admit V-1')}`, 'session | drop,not-now | true');
+  const r = N.record({ word: 'ds1864ny', ticket: 'V-1', action: 'resume', text: 'go ahead' });
+  t('DS-1864 AC3 a resume recorded on it anyway is refused and leaves it parked', `${r.ok} ${queueOf('ds1864ny').tickets['V-1'].state}`, 'false parked');
 }
 
 // DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
@@ -6378,7 +6408,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 
 // ---- DS-1235: a PR no ticket owns waiting on its requested reviewer is theirs, not the person's
 {
-  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
   // #3907 as recorded on studia-web: the person's own PR, no desk fence, a review requested from mousedown.
   const rec = { pr: 3907, title: 'feat(home): the new hero', branch: 'feat/home-hero', since: minsAgo(3 * 24 * 60), fence: false, waiting_on: ['mousedown'] };
   put('review1235', { port: 4935, beat: 1, batch: { ticketless_prs: [rec] }, tickets: { 'R-1': { state: 'triaged', lane: 'A' } } });
@@ -6510,7 +6540,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-1430: an archive item names each session's account, is housekeeping listed for information
 // only, never counted or pushed, and takes "already gone" in one answer.
 {
-  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  const { pickUnblock } = await import('../desk/bin/unblock-pass.mjs');
   const url = 'https://claude.ai/code/session_g1?from=cli';
   put('cloud1430', { port: 4930, beat: 1, tickets: {
     'G-1': { state: 'done', location: 'cloud', merged_at: minsAgo(120), result: { pr: 8 },

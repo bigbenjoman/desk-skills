@@ -34,6 +34,15 @@ t('the shell, with-lock.sh and its pause are a wait, timed from the wrapper',
   standing([shell, wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'sleep 2' }]), { state: 'waiting', seconds: 299, wrappers: [11], light: false, browser: false });
 t('a chained step\'s young wrapper under an old shell is timed from the wrapper, not the shell',
   standing([{ ...shell, etime: '25:00' }, { ...wrapper, etime: '00:05' }]).seconds, 5);
+t('a wrapper ps gives an age of -1 s unsigned, as Linux does for one just started, has waited 0 s, not past the threshold',
+  standing([{ ...wrapper, etime: '441077234-00:18:40' }]).seconds, 0);
+for (const [os, name] of [['macOS', '(node)'], ['Linux', '[node]']]) {
+  const unnamed = { pid: 12, ppid: 11, etime: '00:01', args: name };
+  t(`a helper ps gives no command line for (${os}) is still a wait, marked so the run is not stopped on it`,
+    [standing([shell, wrapper, unnamed])].map((s) => [s.state, s.unnamed]), [['waiting', true]]);
+  t(`a named command under a process with no command line (${os}) has started`,
+    standing([shell, wrapper, unnamed, { pid: 13, ppid: 12, etime: '00:01', args: 'bash tests/run.sh' }]), { state: 'started', pid: 13 });
+}
 t('the shell alone, between steps or as the run exits, is not a wait',
   standing([shell]), { state: 'started', pid: 10 });
 t('a wrapper on the browser lock is read as waiting on it',
@@ -195,7 +204,8 @@ try {
       const q2 = background(lockRun(['sh', '-c', `: > '${join(S, 'queued-ran')}'`])); held.push(q2);
       const marker2 = join(waitingDir('test', locks), String(q2.c.pid));
       for (let i = 0; i < 150 && !existsSync(marker2); i++) await sleep(100);
-      const w4 = wait(q2.out, ['--max', '4'], { DESK_WAIT_SKIP_AFTER: '1', DESK_EXIT_KEY: key });
+      // A stop returns as soon as it is made, and waits out any process with no command line yet.
+      const w4 = wait(q2.out, ['--max', stopped ? '20' : '4'], { DESK_WAIT_SKIP_AFTER: '1', DESK_EXIT_KEY: key });
       t(`DS-1090 ${key}: past the threshold the queued run is ${stopped ? 'stopped' : 'left waiting, with no skipped-tests line'}`,
         [/^waiting \(/.test(w4.out), w4.out.includes('not run locally'), w4.out.includes('stopped the queued run')], [true, stopped, stopped]);
       // The stop is a signal: give the run time to exit, as the check above does, before reading it.

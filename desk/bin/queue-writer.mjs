@@ -11,9 +11,9 @@ import { readFileSync } from 'node:fs';
 import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
 import { parkCauseOf } from './park-cause.mjs';
-import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
+import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, keys as keysIn, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
-import { parkKindOf, bareHold, capacityHold, CAPACITY_PREFIX } from './batch-state.mjs';
+import { parkKindOf, bareHold, blockedQuestion, capacityHold, capacityText, CAPACITY_PREFIX } from './batch-state.mjs';
 import { wakePromoted } from './unblock-wake.mjs';
 import { isAct } from './step-acts.mjs';
 
@@ -113,14 +113,43 @@ export function holdForCapacity(t, reason, holder = null, now = new Date().toISO
   return `${t.key} held for capacity: ${why}. No pass starts it, and needs-you lists it as held, not as yours; queue.mjs release ${t.key} returns it to ${from}`;
 }
 
+// The park a hold behind blockers writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
+export const heldPark = (blockers) => newPark(blockedQuestion(blockers), undefined, 'hold');
+
+export const UNTIL_RELEASE = 'admitted for later work, with nothing to start before its release';
+// `admit <KEY> --until-release` on ticket `t`, as admit has just laid it: a capacity hold over it, which
+// only `release` ends. Its blockers go into the hold's park (batch-state.mjs behindRelease), not held_by:
+// every step that lifts a hold once its blockers merge reads held_by, in an older desk too, so none can
+// end this one after a rollback. A park of its own (a lane, a size, a design) is kept there as well.
+export function holdUntilRelease(t, { holder = null, why = UNTIL_RELEASE } = {}, now = new Date().toISOString()) {
+  const own = t.state === 'parked' && t.park?.kind !== 'hold' ? t.park : null;
+  t.park = { ...newPark(`${CAPACITY_PREFIX}: ${why}`, now, 'capacity'), held_for: why, ...(holder ? { holder } : {}), from: 'triaged', until_release: true,
+    ...(t.held_by ? { held_by: t.held_by } : {}), ...(t.held_outside ? { held_outside: t.held_outside } : {}), ...(own ? { own } : {}) };
+  t.state = 'parked';
+  t.held_by = null;
+  delete t.held_outside;
+}
+
 // `release <KEY>` on ticket `t`: ends its capacity hold, back to the state it was held from, so the next
 // pass starts it as it would have (a handed-off ticket resumes at its handoff stage). -> the words saying so.
-export function releaseCapacity(t, now = new Date().toISOString()) {
+// One laid at admission (holdUntilRelease) goes back behind the blockers it kept that still hold it, as
+// `still(by, outside)` reads them (-> { by, outside }), and to the park of its own it was laid over.
+export function releaseCapacity(t, now = new Date().toISOString(), still = (by, outside) => ({ by, outside })) {
   if (!capacityHold(t)) throw new Error(`${t.key} is not held for capacity (state ${t.state}${t.park?.kind ? `, park kind ${t.park.kind}` : ''}), so there is nothing to release. Nothing written`);
   const to = CAPACITY_FROM.includes(t.park.from) ? t.park.from : 'triaged';
+  const { until_release: laid, held_by, held_outside, own } = t.park;
+  t.updated_at = now;
+  if (laid) {
+    const { by, outside } = still(keysIn(held_by), keysIn(held_outside));
+    t.held_by = by.join('|') || null;
+    if (outside.length) t.held_outside = outside.join('|');
+    t.state = own || by.length ? 'parked' : to;
+    t.park = own ?? (by.length ? heldPark(by) : null);
+    const behind = by.length ? `held behind ${by.join(', ')} until ${by.length === 1 ? 'it merges' : 'they merge'}` : '';
+    return `${t.key} released: ${own ? `back on its own park (${own.question})${behind ? `, ${behind}` : ''}` : behind || `back to ${to}, so the next pass can start it`}`;
+  }
   t.state = to;
   t.park = null;
-  t.updated_at = now;
   return `${t.key} released from its capacity hold, back to ${to}${t.handoff === 'pending' && t.handoff_stage != null && to === 'triaged' ?`; it resumes at Stage ${t.handoff_stage}` : ''}`;
 }
 
@@ -213,6 +242,13 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
     if (RESULT_KEYS.includes(k.split('.')[0])) throw new Error(`no ticket carries a top-level "${k}", so nothing would read it: did you mean result.${k}=${raw}? Nothing written.`);
     return [k, v];
   });
+  // A capacity hold ends only by queue.mjs release, or with the ticket finished: a set that would leave it
+  // neither is refused, whoever makes it.
+  if (capacityHold(t)) {
+    const after = structuredClone({ state: t.state, park: t.park });
+    for (const [k, v] of sets) if (['state', 'park'].includes(k.split('.')[0])) setPath(after, k, v);
+    if (!capacityHold(after) && !FINISHED.includes(after.state)) throw new Error(`${t.key ?? 'this ticket'} is ${capacityText(t)}: no set ends that hold. Nothing written.`);
+  }
   const held = blockersOf(t).length > 0, bare = bareHold(t);
   // A ticket running in a cloud session is watched only while its location reads cloud (pass/shared.mjs
   // runsInCloud): pinned local, or unpinned (location=auto, stored as none), while it still runs there,

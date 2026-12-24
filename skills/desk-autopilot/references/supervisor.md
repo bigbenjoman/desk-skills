@@ -88,11 +88,18 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   between 22:00 and 08:00: a park handed on then is pushed once they end, unless a digest lists it
   first. With the lever off, or on `batched`, nothing is pushed but as above;
 - at an idle check-in with no worker running in any of the repo's batches, pushes the one item
-  needing you that frees the most (`unblock-push.mjs`): of the repo's items that have waited 2 hours
+  needing you that frees the most (`unblock-pass.mjs`): of the repo's items that have waited 2 hours
   or more (a failed ticket counted from its failure), the one holding the most tickets, a stuck base
   sync holding them all, ties in needs-you's order. Each wait is pushed once, recorded for the repo in
   `<repo state>/unblock-pushed.json`, so a pass in between never sends it again, and a new park on
-  the same ticket is a new wait;
+  the same ticket is a new wait. §3b "Unblock pass" set to `off` stops it;
+- after its passes, under §3b "Unblock pass" at `report` or `on`, runs the unblock pass
+  (the same script): where no worker has run for §3b "Unblock pass: idle passes" and a ticket is
+  blocked, or one root has held enough tickets for long enough (the two rows after it) whatever else
+  runs, it logs a `would do` line for each root of the unblock map in the standing batch's
+  `supervisor.log`, and keeps it in `<repo state>/unblock-ledger.jsonl`, once for the same root, action
+  and question. While a queue of the repo's cannot be read it names that queue instead. It does nothing
+  else, at `on` too;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or
@@ -218,13 +225,17 @@ A session's own triage and an epic's children always get the model's record. At 
 default, the verdict is only recorded beside the model's (the record's `rules`). Every admission logs
 `triage: <KEY> made N model call(s)`.
 
-**Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default, and triage
-logs that it skipped them. Set to a command (`triage-checker.mjs` has the request and reply), triage
-asks it after the rules whether the ticket's scope matches the code and whether it repeats earlier
-work, records the answers as the record's `semantic` and gives them to its model as advice. A reply
-off the schema is no verdict, a checker that fails or times out is logged, and a verdict that
-disagrees with a rule's is logged, and a rule that settles the ticket wins: admission never waits on the checker.
-`triage-checker-claude.mjs` is a reference checker that asks Claude on the login new workers use.
+**Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default. Set it to
+`on` (existing command-valued settings also enable it). If the deterministic rules have left a ticket
+to triage, both checks, its initial pass and the lane challenge use the coding subscription's approved
+fixed model, currently native Codex. Their answers are recorded as `semantic` and included in the
+initial prompt as advice. A missing route, failed call or malformed reply leaves the ticket held and
+its previous triage evidence available for a verified retry; plan-batch lists it under HELD FOR TRIAGE.
+
+Every one of those calls runs under a Codex permission profile (`triage-profile.mjs`) that denies the
+home folder, desk's state, the credentials and the checkout's env files, and opens only the checkout,
+the triage records, the design snapshots and the desk skills. It is probed before each call, and triage
+holds where Codex does not enforce it or a Codex config sets `sandbox_mode`, which switches it off.
 
 #### Raising a ticket from an event: push
 

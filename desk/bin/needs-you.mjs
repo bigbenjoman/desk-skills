@@ -216,6 +216,7 @@ import {
 import {
   EXIT,
   approveOf,
+  behindRelease,
   browserRead,
   capacityText,
   designParkUrls,
@@ -252,6 +253,7 @@ import {
   spinePark,
   targetsText,
   triagePark as parkedAtTriage,
+  unfinishedPark,
   unpromotedHolds,
 } from './batch-state.mjs';
 import {
@@ -2149,7 +2151,10 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const order = keysOf(bt.merge_order);
     const cut = order.filter(onIt);
     const held = blockersOf(bt).filter(onIt);
-    if (!held.length && !cut.length) held.push(t.key);
+    // A hold until its release keeps b's blockers in its park: they are taken out there, and the hold stays.
+    const laid = behindRelease(bt);
+    const parked = laid.filter(onIt);
+    if (!held.length && !cut.length && !parked.length) held.push(t.key);
     // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first
     // and named in freed_from, so the merge driver's --deps do not hold b behind them still.
     const last = held.at(-1);
@@ -2157,6 +2162,7 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !before.includes(k)).join('|') || null,
       freed_from: [...new Set([...keysOf(bt.freed_from), ...before])].join('|') || null }, last);
     const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
+      ...(parked.length ? [`take ${andList(parked)} out of ${b}'s hold, which stays until its release (queue.mjs set ${b} ${shellArg(`park.held_by=${laid.filter((k) => !parked.includes(k)).join('|') || 'null'}`)} ${shellArg(`freed_from=${[...new Set([...keysOf(bt.freed_from), ...parked])].join('|')}`)})`] : []),
       ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
     need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
   } else {
@@ -3000,11 +3006,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     const said = String(t.failed?.why ?? '').trim() ? '' : parkNeed(parkText(r, t));
     return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(noWorkerWork(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
   }
-  // Held by open tickets outside the batch, held inside it or not, with its question on them open. A
-  // blocker no batch holds is worked by nobody, so admitting it comes first when every such blocker is
-  // the person's to queue (notAdmittable); when one is not, it is its owner's or already under way, so
-  // nothing is recommended, admit is only offered and not-now says why. Answering says whether this one can
-  // start without them.
+  // Held by open tickets outside the batch, its question on them open. Admitting comes first when every
+  // blocker no batch holds is the person's to queue (notAdmittable); when one is its owner's or under way,
+  // nothing is recommended and not-now says why. Answering says whether this one can start without them.
   if (x.k === 'stuck') {
     const outside = outsideHolds(r, t), freeHolds = outside.filter((o) => !o.batch), free = freeHolds.map((o) => o.key);
     const single = free.length === 1;
@@ -3052,6 +3056,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     const sp = spinePark(t);
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check: approve records the spine done on its PR, and the tickets held behind it are released once that PR merges'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
+    if (unfinishedPark(t)) return { kind: 'session', need, note, actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh, and admits it only once that triage finishes`], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
     // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
     // as well, since the digest and pushes skip it.

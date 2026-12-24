@@ -11,7 +11,8 @@
 //   counts       { waiting, needs, putoff }: ticket rows, as desk-q groups them. A needs-you item that is no
 //                ticket's row (a check after merge, an ask of the repo) has no node in the graph, so none here
 //   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, act, who, authority,
-//                desk_may_act, holds_worker, frees, since, age_hours, dead, question }
+//                desk_may_act, holds_worker, frees, since, age_hours, dead, state, question }
+//     state        a ticket's own in its queue (running: a worker is on it), null for any other kind
 //     act          the code of what a person does (step-acts.mjs), which every person's root has; null for
 //                  one that is not a person's
 //     holds_worker clearing it lets a ticket start straight away, or fills a free slot; never one put off
@@ -33,7 +34,7 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen } from './batch-state.mjs';
+import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen, unfinishedPark } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
@@ -54,7 +55,7 @@ import { stepAct } from './step-acts.mjs';
 import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
-const VERSION = 1;
+const VERSION = 2;
 const HOUR_MS = 60 * 60 * 1000;
 // A view older than this is built again whatever its files say: a park that ages into Needs you, or a merge
 // driver or session that ends, changes the map and writes no file.
@@ -139,6 +140,8 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     // A relayed approval waits on the session it came through too, but only the person's own word counts.
     const e = acts.find((x) => nodes.get(x.to).kind === 'person') ?? acts[0];
     const to = nodes.get(e.to);
+    // No answer or session frees one whose last triage did not finish: needs-you offers only its drop.
+    if (unfinishedPark(n.t)) return person(to.kind === 'person' ? to.key : me, `drop ${n.key}, then /desk-admit it to triage it afresh`, 'retriage');
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}` };
     if (n.kind === 'pr') {
       const { t, why } = prOf(n), { action, ...act } = prAsk(n.key, t, why);
@@ -287,7 +290,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
     roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, act: c.act ?? null, who: c.who, authority: c.authority,
       desk_may_act: mayAct(c.authority), holds_worker: f.holdsWorker, frees: f.frees, since, age_hours: since == null ? null : Math.max(0, Math.round((now - Date.parse(since)) / HOUR_MS * 10) / 10),
-      dead: dead(id), question: n.t?.park?.question ?? null, together: c.together });
+      dead: dead(id), state: n.t?.state ?? null, question: n.t?.park?.question ?? null, together: c.together });
   }
   roots.sort((a, b) => byRank(a, b) || a.id.localeCompare(b.id));
 
