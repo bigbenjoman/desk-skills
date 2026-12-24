@@ -14,4 +14,5 @@ number from day to day, so the numbers need not run in order.
 `answer` records the answer on every member, as `record` does each. Show every line it prints. Handle a
 `MESSAGE` line as `record`'s. On exit 11, each member not recorded says why. One that takes other actions:
 ask about it on its own, through `record`. One that asks something else since the list was built, or that
-needs-you has no item for now: run `list` again and ask what it shows.
+needs-you has no item for now: run `list` again and ask what it shows. One held behind a blocker of the group
+asks whether to start without it: ask that on its own too.

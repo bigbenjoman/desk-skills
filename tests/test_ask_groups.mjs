@@ -19,7 +19,7 @@ delete process.env.DESK_DIGEST_DIR;
 const { askLines, askList, buildAsks } = await import('../desk/bin/ask-groups.mjs');
 const { buildView } = await import('../desk/bin/unblock-view.mjs');
 const { checkin, digestDir } = await import('../desk/bin/digest.mjs');
-const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+const { addClaim, putOffEntry } = await import('../desk/bin/not-now.mjs');
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -248,8 +248,48 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC3 and refused by name where its item asks for the link to go, or for its branch to be promoted', [closed.code, /not recorded, as done does not answer link:T-2:X-2/.test(closed.out), elsewhere.code, /not recorded, as done does not answer unpromoted:T-3:X-3, which takes promote, onto, start, not-now/.test(elsewhere.out)], [11, true, 11, true]);
 }
 {
+  // Open blockers in no batch, each with a ticket held behind it that asks to start without it: one waits on that
+  // blocker alone, and one on another person's too.
+  const blocker = (key, assignee = 'Sam Person') => ({ key, category: 'new', assignee });
+  const stuck = (bs) => held(bs.map((b) => b.key).join('|'), { lane: 'A', held_outside: bs.map((b) => b.key).join('|'), open_questions: 1, outside_blockers: bs });
+  const waits = { 'E-1': [blocker('Z-1')], 'E-2': [blocker('Z-2'), blocker('Z-3', 'Dana Other')] };
+  place('acme__wait', Object.fromEntries(Object.entries(waits).map(([k, bs]) => [k, stuck(bs)])));
+  for (const [k, blockers] of Object.entries(waits)) writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__wait', 'triage', `${k}.json`), JSON.stringify({ blockers }));
+  const l = askList(), of = (key) => l.groups.find((g) => keys(g).includes(key));
+  const e = () => { const { tickets } = JSON.parse(readFileSync(queueOf('acme__wait'), 'utf8')); return ['E-1', 'E-2'].map((k) => [tickets[k].state, tickets[k].held_by]); }, was = e();
+  t('an open blocker in no batch is an ask, done is not recommended for it, and not-now is recommended for another person\'s only where it puts off all of it',
+    [of('Z-1')?.members[0].kind, of('Z-1')?.recommendation.includes('answer done'), of('Z-3')?.recommendation], ['outside', false, 'send Dana Other one message about all of it; then answer each on its own, as needs-you lists what it takes']);
+  const no = ['done', 'answer', 'start'].map((verb) => cli('answer', String(of('Z-1').n), verb));
+  t('AC3 an answer about an open blocker is refused by name for the ticket held behind it, and never starts it',
+    [no.map((r) => [r.code, /Z-1[^\n]*: not recorded, as E-1 is held behind Z-1 and asks whether to start without it/.test(r.out), /recorded on the ask list/.test(r.out)]), e()], [[[11, true, false], [11, true, false], [11, true, false]], was]);
+  const [both, alone] = ['Z-2', 'Z-1'].map((key) => cli('answer', String(of(key).n), 'not-now'));
+  t('AC3 not-now is refused by name for a ticket that also waits on a blocker outside the group', [both.code, /Z-2[^\n]*: not recorded, as E-2 also waits on Z-3/.test(both.out)], [11, true]);
+  t('AC3 and puts off one that waits on that blocker alone', [alone.code, /E-1: put off/.test(alone.out)], [0, true]);
+  const again = cli('answer', String(of('Z-1').n), 'not-now');
+  t('AC3 a blocker whose item has left the list since is refused, not recorded on the list alone', [again.code, /Z-1[^\n]*: not recorded, as needs-you has no item for it now/.test(again.out)], [11, true]);
+}
+{
+  // Checks after merge that leave the list once it is built: one put off, one claimed.
+  const merged = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: ago, pr_status: { pr, state: 'MERGED', merged_at: ago }, follow_on: [{ step, needs: 'device', row: null }] });
+  place('acme__ship', { 'F-1': merged(31, 'the call connects on a phone'), 'F-2': merged(32, 'the menu opens on a phone'), 'F-3': merged(33, 'the bell rings on a phone') });
+  const g = askList().groups.find((x) => keys(x).includes('F-1'));
+  t('the three checks are in one group', keys(g).filter((k) => k.startsWith('F-')), ['F-1', 'F-2', 'F-3']);
+  const off = spawnSync(process.execPath, [join(BIN, 'needs-you.mjs'), 'record', 'ship', 'follow:F-1', 'not-now'], { encoding: 'utf8', env: process.env, cwd: T });
+  addClaim({ item: 'follow:F-2', person: 'avi', ticket: 'F-2' }, join(process.env.HOME, '.desk-autopilot', 'acme__ship'));
+  const res = cli('answer', String(g.n), 'done', 'All fine.');
+  const none = (k) => new RegExp(`${k}[^\\n]*: not recorded, as needs-you has no item for it now`).test(res.out);
+  t('AC3 a check put off or claimed since the list was built is refused by name, and the other is recorded',
+    [off.status, res.code, none('F-1'), none('F-2'), none('F-3'), /follow:F-3: /.test(res.out), /recorded on the ask list/.test(res.out)], [0, 11, true, true, false, true, false]);
+}
+{
   // Designs no session has read: a ticket in the one item for them, and one with a row of its own.
   const url = (n) => `design not snapshotted: https://claude.ai/public/artifacts/aaaa-${n}: snapshot it, then resume`;
+  // One more in an item with a ticket outside the group, both parked on a config row.
+  place('acme__plot', { 'V-3': asks(`${url(3)}, as config §3 worker-web-read is unset`, ago, { lane: 'A' }), 'V-4': asks('Which size? config §3 worker-web-read is unset.', ago, { lane: 'A' }) });
+  const plot = askList().groups.find((x) => x.members.some((m) => m.repo === 'acme__plot' && m.kind === 'design'));
+  const said = cli('answer', String(plot.n), 'done'), put = cli('answer', String(plot.n), 'not-now');
+  t('AC3 a design ticket in one item with others is refused by name, and put off alone', [said.code, /not recorded, as done does not answer V-3, which takes/.test(said.out), put.code, /V-3: put off/.test(put.out), /V-4/.test(put.out)], [11, true, 0, true, false]);
+  place('acme__plot', {});
   place('acme__draw', { 'V-1': asks(url(1), ago, { lane: 'A' }), 'V-2': asks(url(2), ago, { lane: 'C' }) });
   const g = askList().groups.find((x) => x.members.some((m) => m.repo === 'acme__draw'));
   t('AC2 one answer is not recommended for designs where a ticket takes its own', [g.members.map((m) => m.kind), g.recommendation.includes('answer done')], [['design'], false]);
