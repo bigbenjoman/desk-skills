@@ -9,7 +9,7 @@ import { plural } from './words.js';
 // The room every board keeps at its sides, less in a narrow window.
 export const GUTTER = 'px-6 max-[1199px]:px-4';
 // `--focus` is the boards' accent: ink on light, yellow on dark.
-export const LINK = 'rounded-sm text-left font-medium text-focus hover:underline';
+const LINK = 'rounded-sm text-left font-medium text-focus hover:underline';
 
 // A pane's title with its line of figures and its read's stamp (HeadLine).
 export function BoardHead({ title, line, url, retry, ...data }) {

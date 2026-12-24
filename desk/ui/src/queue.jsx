@@ -8,7 +8,7 @@
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BTN, FIELD, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TH, TITLE } from './boards.jsx';
+import { BTN, FIELD, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
@@ -74,7 +74,7 @@ function Stage({ x, worker }) {
   const stage = x.kind ? null : stageOf(x);
   if (!stage) return <span className="text-muted-fg">–</span>;
   if (x.state !== 'running' || !worker) return stage;
-  return <button type="button" data-place="stage" title={`Open ${x.key}'s worker`} className={LINK} onClick={(e) => { e.stopPropagation(); worker(x.key); }}>{stage}</button>;
+  return <TextLink data-place="stage" title={`Open ${x.key}'s worker`} onClick={() => worker(x.key)}>{stage}</TextLink>;
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
@@ -310,7 +310,7 @@ function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, resul
           className={`m-0 text-[12.5px] ${sup.phase.kind === 'failed' ? 'text-fail' : 'text-muted-fg'}`}>{sup.phase.text}</p>
       )}
       <div className="flex min-h-8 items-center gap-2.5">
-        <button type="button" onClick={() => go('/repos')} className={`${LINK} text-[13px]`}><span aria-hidden="true">← </span>All repos</button>
+        <TextLink onClick={() => go('/repos')} className="text-[13px]"><span aria-hidden="true">← </span>All repos</TextLink>
         <span className="text-xs text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
         <span className="ml-auto flex gap-2">
           {routes.workers && <button type="button" className={BTN} onClick={() => go('/workers')}>Workers</button>}

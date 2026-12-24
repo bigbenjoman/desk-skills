@@ -11,7 +11,7 @@ import { useRead } from './fetch-json.js';
 import { readAgain, ticketUrl } from './resources.js';
 import { usePreload } from './preload.js';
 import { Icon } from './icons.jsx';
-import { BTN, LINK as BOARD_LINK, TABLE, TABLE_BOX, Tag, TD, TH, TITLE } from './boards.jsx';
+import { BTN, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath, workerPath } from './routes.js';
 import { useKept } from './kept.js';
@@ -94,7 +94,7 @@ export function stateLine(t) {
 
 const external = (url) => () => window.desk?.openExternal?.(url);
 const BTN_PRIMARY = `inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium hover:opacity-90 ${BUTTON.primary}`;
-const LINK = `${BOARD_LINK} text-[12.5px]`;
+const SMALL = 'text-[12.5px]';
 
 // The header, the same on every tab. `queue` opens the ticket's Queue, where that screen exists.
 function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
@@ -111,7 +111,7 @@ function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
       </div>
       {/* One line whether or not the meta is read: it truncates rather than wrap, so it never moves the title under it. */}
       <nav aria-label="Breadcrumb" className="flex items-center gap-2.5 text-[13px]">
-        {queue ? <button type="button" className={`${BOARD_LINK} shrink-0`} title={`Open ${t.repo}'s Queue`} onClick={queue}>{t.repo}</button> : <span className="shrink-0">{t.repo}</span>}
+        {queue ? <TextLink className="shrink-0" title={`Open ${t.repo}'s Queue`} onClick={queue}>{t.repo}</TextLink> : <span className="shrink-0">{t.repo}</span>}
         <span aria-hidden="true" className="text-muted-fg">/</span><span aria-current="page" className="shrink-0">{t.key}</span>
         {meta && <span className="min-w-0 truncate text-xs text-muted-fg">{meta}</span>}
       </nav>
@@ -149,7 +149,7 @@ function Standing({ t, queue }) {
         <thead><tr>{['Queue', 'Stage', 'Status', 'Reason'].map((c) => <th key={c} scope="col" className={TH}>{c}</th>)}</tr></thead>
         <tbody>
           <tr className="align-top">
-            <td className={`${TD} whitespace-nowrap`}>{queue ? <button type="button" className={BOARD_LINK} onClick={queue}>{t.repo}</button> : t.repo}</td>
+            <td className={`${TD} whitespace-nowrap`}>{queue ? <TextLink onClick={queue}>{t.repo}</TextLink> : t.repo}</td>
             <td className={`${TD} whitespace-nowrap`} data-stage="">{held('w-20', stageOf(t) ?? '–')}</td>
             <td className={TD}>{held('w-16', <StateTag t={t} />)}</td>
             <td className={`${TD} w-[60%]`}><p data-state-line="" className="m-0 leading-5">{held('w-64', <><b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}</>)}</p></td>
@@ -183,7 +183,7 @@ function Reason({ lane, text }) {
   return (
     <Card title={`Why lane ${lane}`}>
       <p className={`m-0 text-[13.5px] leading-[21px] whitespace-pre-wrap ${long && !all ? 'line-clamp-5' : ''}`}>{text}</p>
-      {long && <button type="button" data-place="reason" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <TextLink data-place="reason" className={`${SMALL} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</TextLink>}
     </Card>
   );
 }
@@ -196,7 +196,7 @@ function Files({ files }) {
       {files.length === 0 ? <p className="m-0 text-muted-fg">{NO_FILES}</p> : (
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0 font-mono text-[12.5px]">
           {shown.map((f) => <li key={f} className="break-all">{f}</li>)}
-          {files.length > shown.length && <li><button type="button" data-place="files" className={LINK} onClick={() => setAll(true)}>Show {files.length - shown.length} more</button></li>}
+          {files.length > shown.length && <li><TextLink data-place="files" className={SMALL} onClick={() => setAll(true)}>Show {files.length - shown.length} more</TextLink></li>}
         </ul>
       )}
     </Card>
@@ -207,10 +207,10 @@ export function Overview({ t, go = null, queue = null, routes = {} }) {
   return (
     <div className="flex flex-col gap-3.5 p-5">
       <Standing t={t} queue={queue} />
-      {routes.decisions && <button type="button" className={`${BOARD_LINK} self-start text-[13px]`} onClick={() => go('/decisions')}>Review routing decisions<span aria-hidden="true"> →</span></button>}
+      {routes.decisions && <TextLink className="self-start text-[13px]" onClick={() => go('/decisions')}>Review routing decisions<span aria-hidden="true"> →</span></TextLink>}
       {routes.workers && t.state === 'running' && (
         <div className="rounded-lg border border-border bg-subtle px-4 py-3.5 text-[13px]">
-          <button type="button" className={BOARD_LINK} onClick={() => go(workerPath(t.repo, t.key))}>Inspect worker<span aria-hidden="true"> →</span></button>
+          <TextLink onClick={() => go(workerPath(t.repo, t.key))}>Inspect worker<span aria-hidden="true"> →</span></TextLink>
         </div>
       )}
       {!t.unread && <Details t={t} go={go} />}
@@ -299,12 +299,12 @@ function Checks({ checks, get, base }) {
           return [
             <tr key={id} data-check={c.status} className="border-b border-faint">
               <td className={`px-3 py-2 ${cls}`} aria-hidden="true">{glyph}</td>
-              <td className="px-3 py-2">{can ? <button type="button" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)} className={LINK}>{c.name}</button> : c.name}</td>
+              <td className="px-3 py-2">{can ? <TextLink aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)} className={SMALL}>{c.name}</TextLink> : c.name}</td>
               <td className="px-3 py-2 text-muted-fg">{c.kind ?? ''}</td>
               <td className={`px-3 py-2 ${cls}`}>{c.status}</td>
               <td className="px-3 py-2 font-mono text-xs">{took(c.duration_s)}</td>
               <td className="px-3 py-2 font-mono text-xs text-muted-fg">{c.runner ?? ''}</td>
-              <td className="px-3 py-2">{c.url && <button type="button" className={`${LINK} inline-flex items-center gap-0.5 text-muted-fg`} onClick={external(c.url)} title={`Open ${c.name}'s job on GitHub`}>Job <Icon name="arrow-up-right" size={12} /></button>}</td>
+              <td className="px-3 py-2">{c.url && <TextLink className={`${SMALL} inline-flex items-center gap-0.5 text-muted-fg`} onClick={external(c.url)} title={`Open ${c.name}'s job on GitHub`}>Job <Icon name="arrow-up-right" size={12} /></TextLink>}</td>
             </tr>,
             open === id && <tr key={`${id} log`}><td /><td colSpan={6} className="px-3 pb-3"><JobLog get={get} base={base} job={c.job_id} /></td></tr>,
           ];
@@ -366,7 +366,7 @@ function Description({ html }) {
   return (
     <div data-jira-description="">
       <Html html={html} className={long && !all ? 'max-h-60 overflow-hidden' : ''} />
-      {long && <button type="button" data-place="description" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <TextLink data-place="description" className={`${SMALL} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</TextLink>}
     </div>
   );
 }
@@ -420,7 +420,7 @@ function JiraTab({ t, get, base, answer }) {
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
       {!read && <Hold className="h-9 w-full" />}
       {read?.state === 'none' && (
-        <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
+        <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<TextLink className={`${SMALL} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></TextLink></>}</p>
       )}
       {(read?.state === 'auth' || read?.state === 'error') && (
         // A refused token reads no differently again until /desk-setup adds one, so only Jira's silence offers Try again.

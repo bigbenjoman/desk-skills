@@ -5,7 +5,7 @@
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
-import { Callout, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TH, TITLE } from './boards.jsx';
+import { Callout, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
 import { useKept } from './kept.js';
@@ -23,7 +23,7 @@ const ownerOf = (slug) => (slug.includes('__') ? slug.slice(0, slug.indexOf('__'
 // A repo's name over its owner, as two lines.
 const Name = ({ r, open = null, muted = false }) => (
   <>
-    {open ? <button type="button" onClick={(e) => { e.stopPropagation(); open(); }} title={fullName(r.slug)} className={muted ? 'rounded-sm text-left hover:underline' : LINK}>{r.name}</button> : <span className="font-medium">{r.name}</span>}
+    {open ? <TextLink onClick={() => open()} title={fullName(r.slug)} className={muted ? 'font-normal! text-inherit!' : ''}>{r.name}</TextLink> : <span className="font-medium">{r.name}</span>}
     {ownerOf(r.slug) && <span className={SMALL}>{ownerOf(r.slug)}</span>}
   </>
 );
@@ -57,7 +57,7 @@ function Workers({ r, open, all = null }) {
   const count = `${w.running} of ${w.allowed ?? w.cap}`;
   return (
     <span className="flex flex-col items-start gap-1 whitespace-nowrap tabular-nums">
-      {all && w.running > 0 ? <button type="button" data-place="workers" className={LINK} onClick={(e) => { e.stopPropagation(); all(); }}>View {count}<span aria-hidden="true"> →</span></button> : <span>{count}</span>}
+      {all && w.running > 0 ? <TextLink data-place="workers" onClick={() => all()}>View {count}<span aria-hidden="true"> →</span></TextLink> : <span>{count}</span>}
       {w.ready_no_place > 0 && (
         <span className="group relative" onClick={(e) => e.stopPropagation()}>
           <button type="button" aria-describedby={id} data-callout=""
@@ -236,7 +236,7 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
           <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
             <span>Confirm the route and available slots before starting.</span>
-            {routes.inbox && needs > 0 && <button type="button" className={`${LINK} ml-auto`} onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></button>}
+            {routes.inbox && needs > 0 && <TextLink className="ml-auto" onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></TextLink>}
           </p>
         </Callout>
       )}
