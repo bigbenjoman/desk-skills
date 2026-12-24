@@ -1,5 +1,5 @@
 // suite: route performance (what an attempt is, who an acceptance is credited to, and each plan's share of its cost)
-// layer: L2
+// layer: L1
 // covers: desk/bin/route-performance.mjs desk/bin/quantile.mjs
 // Made-up attemptOutcomes answers and ledger lines, then, on a throwaway HOME, a large made-up ledger and tickets
 // worked in more than one batch. What the other records on disk say is read in test_desk_ui_models.mjs.
