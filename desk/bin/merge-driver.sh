@@ -120,7 +120,8 @@
 #                                            Until it lands, an update asked for is
 #                                            logged HELD (behind). One that gives no new head in
 #                                            MERGE_DRIVER_UPDATE_STALE_MIN minutes (45) is asked once more; when that
-#                                            one gives none either, the head is HELD for a person (stale_update)
+#                                            one gives none either, the head is HELD for a person (stale_update).
+#                                            One GitHub refuses until that cap is HELD with the refusal (refused_hold)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -1168,6 +1169,13 @@ update_asked(){
   [ ! -f "$SD/format-sync-$1-$2" ] || return 1
   [ -f "$SD/updated-$1-$2" ] || [ -f "$SD/update-reask-$1-$2" ] || [ -f "$SD/update-held-$1-$2" ]
 }
+# refused_hold <n> <sha> <what> -> 0, logging the hold, when GitHub refused the last gh update asked for at <sha>
+# (`update-refused-`: its error) and #n is at the day's cap with its lift used, so none is asked again today.
+refused_hold(){
+  local f="$SD/update-refused-$1-$2"
+  if [ ! -f "$f" ] || format_route || ! update_capped "$1" || cap_lift "$1"; then return 1; fi
+  log "#$1 $3; GitHub refused the update of its branch at ${2:0:9}: $(cat "$f") — HELD: $CAP_WHY, so a person clears what GitHub refused or updates the branch, else it is asked again after 00:00 UTC"
+}
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
 # (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
@@ -1201,7 +1209,11 @@ update_branch(){
   preview_unit "$1" "$2" "updating the branch" || return 2
   printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
   [ -z "$lift" ] || lift_used "$1" "$2"
-  UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1) || return 1
+  if ! UPDATE_OUT=$(gh pr update-branch "$1" --repo "$REPO" 2>&1); then
+    [ -z "${3:-}" ] || printf '%s\n' "$UPDATE_OUT" | tail -1 > "$SD/update-refused-$1-$3"
+    return 1
+  fi
+  [ -z "${3:-}" ] || rm -f "$SD/update-refused-$1-$3"
   mirror_note "$1"
 }
 
@@ -1367,6 +1379,7 @@ behind(){
       [ -f "$SD/update-reask-$1-$2" ] && next="a person updates its branch"
       log "#$1 $what; update already requested at ${2:0:9}${at:+ ($at)} — HELD for it to land; with no new head $UPDATE_STALE minutes after the request, $next"; return 1
     fi
+    if refused_hold "$1" "$2" "$what"; then NO_SYNC=""; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
@@ -1375,7 +1388,10 @@ behind(){
     NO_SYNC=""
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow) — HELD for them"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
-    elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"; back_off "$1"; fi
+    elif [ "$rc" = 1 ]; then
+      refused_hold "$1" "$2" "$what" || log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"
+      back_off "$1"
+    fi
   else
     log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
     queue_note "$3" "$note"
@@ -2233,6 +2249,7 @@ NODE
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
   # One already asked for is followed up whoever has the turn (update_asked).
   local wait=""; [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ] && wait=1
+  [ -n "$wait" ] && refused_hold "$1" "$2" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since" && return 1
   if [ -z "$wait" ] || update_asked "$1" "$2"; then
     behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
       "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
@@ -2538,6 +2555,7 @@ EOF_RESOLVE
       # one is updated unreviewed, and gives the turn back once asked.
       fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
       if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh" update; then
+        refused_hold "$n" "$sha" BEHIND && return 1 # turn: it never took one
         # turn: it never took one, but an update already asked for is followed up (update_asked)
         update_asked "$n" "$sha" && behind "$n" "$sha" "$key" && return 1
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"

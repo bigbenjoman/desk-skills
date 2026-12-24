@@ -421,6 +421,19 @@ SHA944R=f944f00000000000000000000000000000000000
 jq --arg a "$SHA944R" '.["1944"].sha = $a | .["1944"].update_refused = "GraphQL: merge conflict between base and head (updatePullRequestBranch)"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rm -f "$SD/update-count-1944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1823 AC2: a refused update is logged with gh's cause and backed off" \
   '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/updated-1944-$SHA944R" ] && [ -f "$SD/backoff-1944" ] && echo "$out" | grep -qF "#1944 BEHIND and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+# DS-1903 AC4: refused again at the same head, until the day's cap and its one lift are used.
+for _ in 2 3; do rm -f "$SD/backoff-1944"; stloop config-up.md; done
+check "DS-1903 AC4: a refusal with a request still left today is not held yet" \
+  '[ "$(ups 1944)" = 3 ] && echo "$out" | grep -qF "backed off, and asked again after it" && ! echo "$out" | grep -qF "HELD: gh pr update-branch"'
+refused944="#1944 BEHIND; GitHub refused the update of its branch at ${SHA944R:0:9}: GraphQL: merge conflict between base and head (updatePullRequestBranch) — HELD: gh pr update-branch already ran 4 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used, so a person clears what GitHub refused or updates the branch, else it is asked again after 00:00 UTC"
+rm -f "$SD/backoff-1944"; stloop config-up.md
+check "DS-1903 AC4: the refusal that uses the last request is HELD, naming the head, the refusal and what is next" \
+  '[ "$(ups 1944)" = 4 ] && echo "$out" | grep -qF "$refused944" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+rm -f "$SD/backoff-1944"; stloop config-up.md
+check "DS-1903 AC4: the next loop asks nothing and logs the same hold, not that the PR is out of turn" \
+  '[ "$(ups 1944)" = 4 ] && echo "$out" | grep -qF "$refused944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944R")" = 0 ]'
+echo "2000-01-01 4" > "$SD/update-count-1944"; stloop config-up.md
+check "DS-1903 AC4: a new UTC day asks again" '[ "$(ups 1944)" = 5 ]'
 
 # ---- DS-1903: an update that lands in time -----------------------------------------------------------
 SHA944L=f944a10000000000000000000000000000000000; SHA944M=f944a20000000000000000000000000000000000
