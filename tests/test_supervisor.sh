@@ -146,6 +146,8 @@ for lock in supervisor.lock orchestrator.lock; do
   check "AC5: no second pass while $lock is held" '[ "$(count "$T/pass.calls")" = "$before" ]'
   check "AC5: the log records the skip ($lock)" 'grep -q "skipped: a pass is still running (pid $HOLDER)" "$LOG"'
   check "DS-1462 AC5: the tick record names the run holding the lock ($lock)" '[ "$(ticked)" = "{\"by\":\"lock\",\"pid\":$HOLDER}" ]'
+  expected=lock_held; [ "$lock" = orchestrator.lock ] && expected=pass_running
+  check "DS-1828 AC2/3: the journal names the holder, outcome and age ($lock)" '[ "$(tick_record "$T/state" outcome)" = "$expected" ] && [ "$(tick_record "$T/state" pid)" = "$HOLDER" ] && [ "$(tick_record "$T/state" age_ms)" -ge 0 ]'
   kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
   out=$(tick)
   check "a dead holder's $lock does not stop the next pass" '[ "$(count "$T/pass.calls")" = $((before + 1)) ]'
@@ -198,6 +200,7 @@ old A.21.json; tick >/dev/null & WAITER=$!
 i=0; while [ ! -e "$T/state/supervisor.tick.wait" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
 old A.22.json; out=$(tick)
 check "DS-1618 AC3: a tick woken while another waits ends at once, leaving the exit to it" 'kill -0 "$HOLDER" 2>/dev/null && kill -0 "$WAITER" 2>/dev/null && [ -e "$EX/A.22.json" ] && [ "$(count "$T/pass.calls")" = $((before + 4)) ]'
+check "DS-1828 AC2/5: the refused wake records the tick lock holder and the exit left to the waiter" '[ "$(tick_record "$T/state" outcome)" = lock_held ] && [ "$(tick_record "$T/state" pid)" = "$HOLDER" ] && [ "$(tick_record "$T/state" wake_cause)" = exit ]'
 kill "$HOLDER"; wait "$WAITER"
 check "DS-1618 AC3: the waiting tick then handles both exits in one round" '[ "$(count "$T/pass.calls")" = $((before + 5)) ] && [ -z "$(ls -A "$EX")" ] && [ ! -e "$T/state/supervisor.tick.wait" ] && [ ! -e "$T/state/supervisor.tick.lock" ]'
 before=$((before + 1)); rm -f "$WAKE"
@@ -323,6 +326,17 @@ check "DS-736 with it on, the park is told once, opening its item" '[ "$(count "
 beat; out=$(tick)
 check "DS-736 and not again while it stands" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ]'
 rm -rf "$NDIR" "$HOME/Library/Application Support/Desk"
+
+# ---- A pass refused on the lock another took after the tick looked, and the exits it leaves ----
+verdict '{"status":"error","code":2,"message":"another orchestrator holds the lock","held":{"outcome":"pass_running","lock":"orchestrator.lock","pid":4242,"age_ms":7000}}'
+TICKS="$T/state/supervisor.ticks.jsonl"; rm -f "$WAKE" "$TICKS"; old A.30.json
+out=$(DESK_WAKE_GAP_MS=0 tick)
+check "DS-1828 AC3: a pass that refused on the lock is recorded with the running pass's pid and age" '[ "$(tick_record "$T/state" outcome)" = pass_running ] && [ "$(tick_record "$T/state" pid)" = 4242 ] && [ "$(tick_record "$T/state" age_ms)" = 7000 ]'
+check "DS-1828 AC5: an exit the round has read is no wake" '[ "$(count "$TICKS")" = 1 ] && [ "$(tick_record "$T/state" wake_cause)" = timer ]'
+rm -f "$WAKE" "$TICKS"; old A.31.json; touch "$T/exit.during"
+out=$(DESK_WAKE_GAP_MS=0 tick)
+check "DS-1828 AC5: an exit landing during the round is its record's next wake, and not the next round's" '[ "$(jq -r .wake_cause "$TICKS" | tr "\n" " ")" = "exit timer " ]'
+rm -f "$WAKE" "$COUNTED" "$TICKS"
 
 # ---- AC8: only the approvals recorded with the batch are passed on -----------------------------
 config ask yes; verdict "$NOTHING"; : > "$T/pass.calls"
