@@ -12,6 +12,7 @@ import { TicketPage } from './ticket.jsx';
 import { ReposRoute } from './repos.jsx';
 import { Usage } from './usage.jsx';
 import { Workers } from './workers.jsx';
+import { decoded } from './words.js';
 
 // The name a Queue id reads as: `owner__desk-skills` is desk-skills, `owner__desk-skills:DS-631` desk-skills:DS-631.
 export const queueName = (id) => {
@@ -80,6 +81,6 @@ export const inboxRepoPath = (repo) => `/inbox/repo/${encodeURIComponent(repo)}`
 
 // The ticket page `path` is, as { repo, key, tab }, or null where it is not one: ticketPath read back.
 export function ticketAt(path) {
-  const [, t, repo, key, tab = 'overview'] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const [, t, repo, key, tab = 'overview'] = path.split('/').map(decoded);
   return t === 't' && repo && key ? { repo, key, tab } : null;
 }

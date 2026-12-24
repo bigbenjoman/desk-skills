@@ -109,7 +109,7 @@ const called = (box, name) => controls(box).filter((el) => nameOf(el) === name);
 // Where focus is in `box`: a focusable row or element by its own name, else a control by the row it is in,
 // which of the rows so named that is, and its place among the row's controls. A control in no row is known
 // by its name or words, and which of the controls so called it is. Null when focus is not in `box`.
-function focusPlace(box) {
+export function focusPlace(box) {
   const at = document.activeElement;
   if (!at || !box.contains(at)) return null;
   const own = at.closest('[data-row], [data-item], [id]');
@@ -133,6 +133,9 @@ function focusControl(box, attr, value, nth, place) {
     if (document.activeElement === el) return;
   }
 }
+
+// Focus put back in `box` where focusPlace found it.
+export const refocus = (box, place) => (place.length > 2 ? focusControl : focusMatch)(box, ...place);
 
 // Restore nested scrollers and focus before paint. Rows are found by identity, so a refresh that moves
 // the selected row never transfers selection to whichever row took its old position.
@@ -165,7 +168,7 @@ export function HistoryScreen({ entry, children }) {
       const all = scrollers();
       if (frame) { frame.scrollTop = 0; frame.scrollLeft = 0; }
       for (const [key, top, left] of entry.scroll ?? []) { const el = all.get(key); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
-      if (entry.focus) (entry.focus.length > 2 ? focusControl : focusMatch)(box, ...entry.focus);
+      if (entry.focus) refocus(box, entry.focus);
     };
     restore();
     // A cold visit can draw its loading pane before IndexedDB supplies its rows. Reapply once that

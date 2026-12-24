@@ -16,6 +16,7 @@ import { useRead } from './connection.jsx';
 import { keep, kept } from './kept.js';
 import { resultOf, WriteButton } from './system.jsx';
 import { runLever, undoCommand, UndoOut } from './lever-decision.jsx';
+import { decoded } from './words.js';
 import './levers.css';
 
 // The static page's key, so a range chosen in either is the one both open on.
@@ -24,12 +25,10 @@ export const RANGE_KEY = 'desk-levers-range';
 const TABS = [['overview', '/levers', 'Overview'], ['levers', '/levers/levers', 'Levers', '2ch'], ['trends', '/levers/trends', 'Trends'], ['changes', '/levers/changes', 'Changes', '6ch']];
 const MINUTE = 60_000;
 
-const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
-
 // The page GET /api/levers/<page> names for a Desk path: /levers, /levers/levers, /levers/trends,
 // /levers/changes[/<n>] or /levers/<lever>.
 export function leversPage(path) {
-  const [first = '', second = ''] = path.replace(/^\/levers\/?/, '').split('/').map(decode);
+  const [first = '', second = ''] = path.replace(/^\/levers\/?/, '').split('/').map(decoded);
   if (!first) return 'overview';
   if (first === 'levers' || first === 'trends') return first;
   if (first === 'changes') return /^[1-9]\d*$/.test(second) && second !== '1' ? `changes-${second}` : 'changes';
@@ -44,7 +43,7 @@ export function linkTo(href) {
   const to = file === 'index.html' ? '/levers' : file === 'levers.html' ? '/levers/levers' : file === 'trends.html' ? '/levers/trends'
     : file === 'changes.html' ? '/levers/changes' : /^changes-(\d+)\.html$/.test(file) ? `/levers/changes/${file.slice(8, -5)}`
       : /^lever-(.+)\.html$/.test(file) ? `/levers/${encodeURIComponent(file.slice(6, -5))}` : null;
-  return to ? { to, hash: decode(hash) } : null;
+  return to ? { to, hash: decoded(hash) } : null;
 }
 
 function Skeleton({ why }) {
