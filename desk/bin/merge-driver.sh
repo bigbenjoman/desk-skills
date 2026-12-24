@@ -121,7 +121,8 @@
 #                                            logged HELD (behind). One that gives no new head in
 #                                            MERGE_DRIVER_UPDATE_STALE_MIN minutes (45) is asked once more; when that
 #                                            one gives none either, the head is HELD for a person (stale_update).
-#                                            One GitHub refuses until that cap is HELD with the refusal (refused_hold)
+#                                            At that cap, one GitHub refused or that never landed is HELD with
+#                                            the cause and what is needed next (capped_hold)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -1169,12 +1170,22 @@ update_asked(){
   [ ! -f "$SD/format-sync-$1-$2" ] || return 1
   [ -f "$SD/updated-$1-$2" ] || [ -f "$SD/update-reask-$1-$2" ] || [ -f "$SD/update-held-$1-$2" ]
 }
-# refused_hold <n> <sha> <what> -> 0, logging the hold, when GitHub refused the last gh update asked for at <sha>
-# (`update-refused-`: its error) and #n is at the day's cap with its lift used, so none is asked again today.
-refused_hold(){
-  local f="$SD/update-refused-$1-$2"
-  if [ ! -f "$f" ] || format_route || ! update_capped "$1" || cap_lift "$1"; then return 1; fi
-  log "#$1 $3; GitHub refused the update of its branch at ${2:0:9}: $(cat "$f") — HELD: $CAP_WHY, so a person clears what GitHub refused or updates the branch, else it is asked again after 00:00 UTC"
+# capped_hold <n> <sha> <what> -> 0, logging the hold, when the last gh update asked for at <sha> was refused
+# (`update-refused-`: GitHub's error) or gave no new head (`update-reask-`, with none in flight) and #n is at the
+# day's cap, so none is asked again now. Its lift, while unused, is asked for only once #n is next in order.
+capped_hold(){
+  local f="$SD/update-refused-$1-$2" said fix="updates the branch" again="after 00:00 UTC"
+  if format_route; then return 1; fi
+  if [ -f "$f" ]; then said="GitHub refused the update of its branch at ${2:0:9}: $(cat "$f")"; fix="clears what GitHub refused or updates the branch"
+  elif [ -f "$SD/update-reask-$1-$2" ] && [ ! -f "$SD/updated-$1-$2" ] && [ ! -f "$SD/update-held-$1-$2" ]; then
+    said="the update of its branch asked for at ${2:0:9} never landed (no new head $UPDATE_STALE minutes after it)"
+  else return 1; fi
+  update_capped "$1" || return 1
+  if cap_lift "$1"; then
+    [ "$NEXT_PR" != "$1" ] || return 1
+    again="once it is next in order, or after 00:00 UTC"
+  fi
+  log "#$1 $3; $said — HELD: $CAP_WHY, so a person $fix, else it is asked again $again"
 }
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
@@ -1379,7 +1390,7 @@ behind(){
       [ -f "$SD/update-reask-$1-$2" ] && next="a person updates its branch"
       log "#$1 $what; update already requested at ${2:0:9}${at:+ ($at)} — HELD for it to land; with no new head $UPDATE_STALE minutes after the request, $next"; return 1
     fi
-    if refused_hold "$1" "$2" "$what"; then NO_SYNC=""; return 1; fi
+    if capped_hold "$1" "$2" "$what"; then NO_SYNC=""; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
@@ -1389,7 +1400,7 @@ behind(){
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow) — HELD for them"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
     elif [ "$rc" = 1 ]; then
-      refused_hold "$1" "$2" "$what" || log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"
+      capped_hold "$1" "$2" "$what" || log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1) — backed off, and asked again after it"
       back_off "$1"
     fi
   else
@@ -2249,7 +2260,7 @@ NODE
   # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
   # One already asked for is followed up whoever has the turn (update_asked).
   local wait=""; [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ] && wait=1
-  [ -n "$wait" ] && refused_hold "$1" "$2" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since" && return 1
+  [ -n "$wait" ] && capped_hold "$1" "$2" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since" && return 1
   if [ -z "$wait" ] || update_asked "$1" "$2"; then
     behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
       "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
@@ -2555,7 +2566,7 @@ EOF_RESOLVE
       # one is updated unreviewed, and gives the turn back once asked.
       fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
       if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh" update; then
-        refused_hold "$n" "$sha" BEHIND && return 1 # turn: it never took one
+        capped_hold "$n" "$sha" BEHIND && return 1 # turn: it never took one
         # turn: it never took one, but an update already asked for is followed up (update_asked)
         update_asked "$n" "$sha" && behind "$n" "$sha" "$key" && return 1
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"

@@ -304,6 +304,13 @@ q add T-745 Task A; q set T-745 branch=fix/T-745 state=done result.pr=745
 rm -f "$SD/backoff-746"; stloop any "T-745 T-746"; stloop any "T-745 T-746"
 check "DS-1903 AC4 and is held the same way while another PR has the turn" \
   '[ "$(updates 745)" = 1 ] && [ "$(updates 746)" = 4 ] && echo "$out" | grep -q "$held746" && ! echo "$out" | grep -q "#746 .*not next in order"'
+# A §4 Stale-check path changed: #748 is asked for whoever has the turn, so refusals reach the cap out of turn, its lift unused.
+S747=$(old_branch fix/T-747); S748=$(old_branch fix/T-748); st_prs 747 T-747 "$S747" 748 T-748 "$S748"; main_change pnpm-lock.yaml
+jq '."748".update_refused = "GraphQL: the branch is locked"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+for _ in 1 2 3 4 5; do rm -f "$SD/backoff-748"; stloop yes "T-747 T-748"; done
+held748="#748 green at ${S748:0:9}, but its checks are stale (main changed pnpm-lock.yaml since it branched at $(git -C "$T/repo" merge-base main "$S748" | cut -c1-9)); GitHub refused the update of its branch at ${S748:0:9}: GraphQL: the branch is locked — HELD: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, so a person clears what GitHub refused or updates the branch, else it is asked again once it is next in order, or after 00:00 UTC"
+check "DS-1903 AC4 a stale PR refused until the cap out of turn is held, naming its head, the refusal and what is next" \
+  '[ -z "$(merged)" ] && [ "$(updates 747)" = 1 ] && [ "$(updates 748)" = 3 ] && [ ! -e "$SD/update-lift-748" ] && echo "$out" | grep -qF "$held748"'
 rm -f "$T/api-out.json"
 
 finish stale

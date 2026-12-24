@@ -438,6 +438,18 @@ check "DS-1903 AC4: a new UTC day asks again" '[ "$(ups 1944)" = 5 ]'
 # ---- DS-1903: an update that lands in time -----------------------------------------------------------
 SHA944L=f944a10000000000000000000000000000000000; SHA944M=f944a20000000000000000000000000000000000
 head944(){ jq --arg a "$1" --arg m "$2" '.["1944"].sha = $a | .["1944"].mergeState = $m | del(.["1944"].update_refused)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
+# AC4: the request that reaches the cap (its lift used above) is accepted and never lands.
+SHA944K=f944a00000000000000000000000000000000000
+head944 "$SHA944K" BEHIND; rm -f "$SD/backoff-1944"; echo "$(date -u +%Y-%m-%d) 2" > "$SD/update-count-1944"; date -u +%Y-%m-%d > "$SD/update-lift-1944"; : > "$T/gh.log"; stloop config-up.md
+touch -t 202001010000 "$SD/updated-1944-$SHA944K"; stloop config-up.md
+lost944="#1944 BEHIND; the update of its branch asked for at ${SHA944K:0:9} never landed (no new head 45 minutes after it) — HELD: gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used, so a person updates the branch, else it is asked again after 00:00 UTC"
+check "DS-1903 AC4: an update lost with the cap used is HELD, naming the head, the lost update and what is next" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lost944" && [ "$(stalls944 "$SHA944K")" = 0 ]'
+stloop config-up.md
+check "DS-1903 AC4: the next loop asks nothing and logs the same hold" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lost944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944K")" = 0 ]'
+echo "2000-01-01 3" > "$SD/update-count-1944"; stloop config-up.md
+check "DS-1903 AC4: a new UTC day asks for the lost update once more" '[ "$(ups 1944)" = 2 ] && [ -f "$SD/updated-1944-$SHA944K" ]'
 head944 "$SHA944L" BEHIND; rm -f "$SD/update-count-1944" "$SD/backoff-1944"; : > "$T/gh.log"; stloop config-up.md; stloop config-up.md
 check "DS-1903: a first request is made once, then HELD, saying it is asked once more past the bound" \
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qE "#1944 BEHIND; update already requested at f944a1000 \([0-9:]{5}Z\) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more$" && [ "$(stalls944 "$SHA944L")" = 0 ]'
