@@ -11,13 +11,18 @@
 // STALL_MS or is running. A stall is a desk finding naming the PR and what the driver last
 // said of it, and the pass wakes the driver to look again. One per PR and head.
 //
-// What the driver said of a PR is `said[<pr>]` ({ at, lines }), its record of the PR's lines in the last
+// What the driver said of a PR is `said[<pr>]` (driver-said.mjs), its record of the PR's lines in the last
 // loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
 // said): `at` is when it last wrote one. A record older than STALL_MS is a PR the driver no longer looks
 // at, so nothing in it accounts for the PR. With no record kept at all (`said` null: no driver running
 // here), the driver's log, oldest first, stands in for it: its latest line naming the PR, past any
 // saying only that its verdict was reused. A ready PR a loop does not try (a red base, merges paused, a
 // merge first) gets a line saying so (merge-driver.sh untried), so its record stays fresh.
+//
+// The driver writes a PR's lines as its loop goes, so a record that accounts for nothing may be of a loop
+// still on the PR: `prev`, what the loop before said, then stands with it, for that one loop. A PR
+// confirming (`green`, the head and when it began) is one it merges once that ends, so it is accounted for
+// until it has confirmed for STALL_MS.
 //
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
@@ -50,6 +55,9 @@ const REUSED = /\bverdict reused at [0-9a-f]{9}\b.*\bno gate reads$/;
 // The head a driver line is about ("#5 red at 1a2b3c4d5 …"): a line about another head accounts for none.
 const ofHead = (line, head) => { const m = /\bat ([0-9a-f]{9})\b/.exec(line); return !m || head.startsWith(m[1]); };
 const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(l, head));
+// The driver's line for a green PR it merges once its confirmation ends (merge-driver.sh try_pr).
+const CONFIRMING = / — confirming(?: on the next loop before merging)?$/;
+const confirming = (lines, green, head, now) => green?.head === head && now - green.since < STALL_MS && lines.some((l) => CONFIRMING.test(l));
 // A sync try of the PR at this head that was asked within STALL_MS, or whose worker is running.
 const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.parse(t.base_sync.at) < STALL_MS
   || (t.state === 'running' && finishingTry(t) && t.fix.kind === 'sync' && t.fix.head === head));
@@ -100,12 +108,14 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     const named = new RegExp(`#${pr}(?![0-9])`);
     const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
     const rec = said?.[pr];
-    const fresh = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS ? rec.lines ?? [] : [];
+    const current = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS;
+    const loop = current ? rec.lines ?? [] : [];
+    const fresh = current && !accounts(loop, s.head) ? [...loop, ...(rec.prev ?? [])] : loop;
     const read = (said == null ? [logged].filter(Boolean) : fresh).filter((l) => ofHead(l, s.head));
     const front = Number(read.map((l) => FRONT.exec(l)?.[1]).find(Boolean));
     if (front && front !== pr) fronts.set(front, [...(fronts.get(front) ?? []), { pr, line: read.find((l) => FRONT.test(l)) }]);
     if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
-    if (accounts(read, s.head)) continue;
+    if (accounts(read, s.head) || confirming(read, rec?.green, s.head, now)) continue;
     stalls.push({ key: t.key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
   }
   for (const [pr, behind] of fronts) {

@@ -1,5 +1,6 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
+import { driverSaid } from '../desk/bin/pass/driver-said.mjs';
 import {
   STALL_MS,
   TURN_MS,
@@ -10,7 +11,9 @@ import {
   syncWaits,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -304,6 +307,63 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1823 the recorded wait on an update that never landed reads as no hold', run(`${moved}; update already requested at 7835219c5 — waiting for it`), 1);
   t('DS-1823 AC2 the driver\'s hold once the re-ask gave no new head either is one', run(`${moved}; gh pr update-branch was asked twice at 7835219c5 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch`), 0);
   t('DS-1823 AC2 the driver\'s line for an update GitHub refused is one', run(`${moved} and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it`), 0);
+}
+// ---- DS-1920: a pass that reads the driver's record while its loop is still on the PR --------------------
+// Each PR's head, the driver's lines and the times are from the findings and merge-driver.log. The record
+// held only the loop's first line; the hold that ends the loop came up to five seconds after the read.
+{
+  const behind = (files, ran, first) => `, but main changed ${files} since its checks ran at ${ran}, and it is not next in order (#${first} is first) — HELD, not updated this loop`;
+  const cases = [
+    [2677, '9a85735bc', '17T14:18:40.469', '17T14:48:07.374', '14:19', behind('CHANGELOG.md, desk/bin/desk-ui.mjs, desk/bin/gh-direct-reads.mjs and 19 more', '0ba181986', 2673)],
+    [2818, '8f642ee29', '19T12:54:34.937', '19T14:28:39.163', '14:24', behind('desk/bin/desk-q-model.mjs, desk/bin/desk-q-waits.mjs, desk/bin/evidence.mjs and 10 more', '5cef68f25', 2816)],
+    [2821, '669044a81', '19T14:58:19.626', '19T15:39:50.806', '15:29', behind('desk/bin/promises.mjs, docs/guide/autopilot.md, tests/test_promises.mjs', '356662e95', 2817)],
+  ];
+  const day = (s) => Date.parse(`2026-12-${s}Z`);
+  const reused = (pr, h, at) => `#${pr} verdict reused at ${h}, read at ${at}Z: its head, checks and merge state are unchanged — no gate reads`;
+  const read = ([pr, h, since, at, verdict, tail], rec = {}) => {
+    const head = h.padEnd(40, '0');
+    const lines = [reused(pr, h, verdict)];
+    return mergeStalls({ tickets: [ready(`DS-${pr}`, pr, { head })], said: { [pr]: { at: day(at) - 100, lines, prev: [...lines, `#${pr} green at ${h}${tail}`], ...rec } }, seen: { [pr]: { head, since: day(since) } }, now: day(at), green });
+  };
+  t('DS-1920 the three read mid-loop are held by what the loop before said of them', j(cases.map((c) => read(c).stalls.length)), j([0, 0, 0]));
+  t('DS-1920 the PR each waits behind keeps its place through such a read', j(cases.map((c) => Object.keys(read(c).seen).filter((k) => k.startsWith('front:')))), j([['front:2673'], ['front:2816'], ['front:2817']]));
+  t('DS-1920 one whose loop before gave no hold either is a stall', j(cases.map((c) => read(c, { prev: [reused(c[0], c[1], c[4])] }).stalls.length)), j([1, 1, 1]));
+  t('DS-1920 nor does a hold of an earlier head account for it', read(cases[0], { prev: ['#2677 red at bbbbbbbbb: test failed'] }).stalls.length, 1);
+  t('DS-1920 nor the loop before, once the driver has said nothing for 15 minutes', read(cases[0], { at: day(cases[0][3]) - STALL_MS }).stalls.length, 1);
+  const moved = read(cases[0], { lines: [`#2677 green at 9a85735bc${behind('a.mjs', '0ba181986', 2700)}`] });
+  t('DS-1920 a loop that has said its hold is read alone: the front is the one it names', j(Object.keys(moved.seen).filter((k) => k.startsWith('front:'))), j(['front:2700']));
+}
+// ---- DS-1920: #2672, read 8 seconds into the confirmation that follows its lifted review hold -------------
+{
+  const head = `647f45db0${'0'.repeat(31)}`;
+  const at = Date.parse('2026-12-18T02:40:43.974Z');
+  const since = Date.parse('2026-12-18T02:40:35Z');
+  const run = (rec, now = at) => mergeStalls({ tickets: [ready('DS-1647', 2672, { head })], said: { 2672: { at: now - 5000, lines: ['#2672 green at 647f45db0 — confirming on the next loop before merging'], prev: [], green: { head, since }, ...rec } }, seen: { 2672: { head, since: Date.parse('2026-12-18T01:42:40.634Z') } }, now, green }).stalls.length;
+  t('DS-1920 a PR the driver began confirming seconds ago is no stall', run(), 0);
+  t('DS-1920 nor on the loop after, still confirming', run({ lines: ['#2672 green at 647f45db0 — confirming'], prev: ['#2672 green at 647f45db0 — confirming on the next loop before merging'] }, at + 41_000), 0);
+  t('DS-1920 one confirming for 15 minutes is', run({}, since + STALL_MS), 1);
+  t('DS-1920 as is one whose confirmation is of another head, or not recorded', j([run({ green: { head: 'b'.repeat(40), since } }), run({ green: null })]), j([1, 1]));
+  t('DS-1920 a green record the driver said nothing of confirming for does not account for it', run({ lines: ['#2672 green at 647f45db0; update already requested at 647f45db0 — waiting for it'] }), 1);
+}
+// ---- DS-1920: the record as the driver writes it --------------------------------------------------------
+{
+  const dir = scratch('merge-stall-said-');
+  t('DS-1920 no driver directory, or one with no record, is no record', j([driverSaid(join(dir, 'none')), driverSaid(dir)]), j([null, null]));
+  const run = join(dir, 'said.7');
+  mkdirSync(run);
+  const put = (name, text, secs) => { writeFileSync(join(run, name), text); utimesSync(join(run, name), secs, secs); };
+  t('DS-1920 a record with no PR in it yet is an empty one', j(driverSaid(dir)), j({}));
+  put('5', '12\n#5 verdict reused\n', 2000);
+  put('5.prev', '11\n#5 verdict reused\n#5 HELD\n', 1000);
+  put('6.prev', '11\n#6 HELD\n', 1000);
+  put('loop', '12\nno ready batch PRs\n', 2000);
+  writeFileSync(join(dir, 'green-5'), `${HEAD} 1900\n`);
+  t('DS-1920 each PR\'s lines, the loop before\'s and its confirmation are read', j(driverSaid(dir)[5]), j({ at: 2_000_000, lines: ['#5 verdict reused'], prev: ['#5 verdict reused', '#5 HELD'], green: { head: HEAD, since: 1_900_000 } }));
+  t('DS-1920 one whose new record the driver has not begun still has its last, and no other file is a PR\'s', j([driverSaid(dir)[6], Object.keys(driverSaid(dir))]), j([{ at: 1_000_000, lines: [], prev: ['#6 HELD'], green: null }, ['5', '6']]));
+  const newer = join(dir, 'said.8');
+  mkdirSync(newer);
+  writeFileSync(join(newer, '5'), '1\n#5 MERGED\n');
+  t('DS-1920 of two drivers\' records of a PR, the later stands', j(driverSaid(dir)[5].lines), j(['#5 MERGED']));
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
