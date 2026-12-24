@@ -7531,7 +7531,7 @@ const startedNow = new Set();
 // records them under `priority` (pass-metrics.mjs heldBy), and desk-q names the higher key from it.
 const priorityHeld = {};
 // Each candidate's row for the pass's decision record (pass-decisions.mjs decisionLog): its last verdict in the loop, a start's written again once that start ends.
-const DEC = decisionLog({ resume: toResume, handoff: toHandoff, started: (k) => runningKeys.has(k), spawned: () => localSpawned(), holds: () => ({ spawnHeld, memory: memStop || lowMemory, maintenance: MAINT.hold, lock: repoUnlocked }), rooms: () => ({ machine: WORKER_ROOM, repo: REPO.room, memory: memBudget(MEM_POOL).room, load: LOAD_ROOM }), loginName: (t) => loginOf(loginDirOf(t)).name });
+const DEC = decisionLog({ resume: toResume, handoff: toHandoff, started: (k) => runningKeys.has(k), spawned: () => localSpawned(), holds: () => ({ spawnHeld, memory: memStop || lowMemory, maintenance: MAINT.hold, lock: repoUnlocked }), rooms: () => ({ machine: WORKER_ROOM, repo: REPO.room, memory: memBudget(MEM_POOL).room, load: LOAD_ROOM }), loginName: (t) => loginOf(loginDirOf(t)).name, repoPool: () => LC.repoPool(REPO_SUB, REPO_LOGIN), stageWait: (t) => LC.recordedWait(t, { chain: CHAIN, record: CHAIN_RECORD, worktrees: WORKTREES }) });
 const blockerSucc = {};
 for (const x of Object.values(fresh.tickets)) for (const p of blockersOf(x)) (blockerSucc[p] ??= []).push(x.key);
 // A front ticket goes first for a file ahead of the pending handoffs it names here (#1667), so a higher
@@ -10566,7 +10566,7 @@ if (!DRY) {
   collisionRec = { collision_streak: step.streak, collision_warned: step.warn && !wrote.ok ? false : step.warned };
   // The pass's decision record (pass-decisions.mjs): each ticket it considered, with whether it started and the one reason it did not.
   lines.push(...DEC.write(STATE, { at: PASS_AT, repo: SLUG, batch, eligible, heldBack, spawnable, held, full: running.length >= concurrency, tickets: Object.values(qEnd.tickets), usageHold: USAGE_HOLD ?? CTX.subscriptionHold, fallback: CHAIN_RECORD,
-    loopStop: softStop ? 'soft-deadline' : baseHold ? 'base' : usageStop && !CHAIN ? 'usage' : envStop ? 'environment' : null, outside: CHAIN ? 'usage' : PACED ? 'pacing' : null }));
+    loopStop: softStop ? 'soft-deadline' : baseHold ? 'base' : usageStop && !CHAIN ? 'usage' : envStop ? 'environment' : null, outside: CHAIN ? 'usage' : PACED ? 'pacing' : null, everyMs: PASS_BY === 'supervisor' ? (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000 : null }));
   // The time stuck by cause (stuck-time.mjs stuckStep): each parked ticket's park, and each ticket a hold
   // kept waiting this pass (the spawn hold counted above on the eligible tickets left unspawned, a
   // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done

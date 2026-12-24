@@ -1,0 +1,51 @@
+{
+  "_source": "Synthetic queue rows shaped on DS-1867's recovery record of 22 December 2026 (its evidence ledger, 07:54 to 07:56 UTC): eight eligible tickets on one repo, three unfinished fixes with PRs and five handed off to Stage 4b, none started under the weekly overage hold with Codex named by the fallback order; six more on a second repo, one of each other kind of next start. Keys, logins and the second repo's stages are made up.",
+  "at": "2026-12-22T07:56:49.000Z",
+  "every_ms": 180000,
+  "hold": {
+    "type": "seven_day_overage_included",
+    "resetsAt": 1798390800,
+    "login": { "name": "login-a", "account": "owner@example.com" },
+    "reading": {
+      "at": "2026-12-22T00:00:19.000Z",
+      "five_hour": { "utilization": 0.06, "resetsAt": 1797915600 },
+      "seven_day": { "utilization": 0.51, "resetsAt": 1798390800 },
+      "others": { "seven_day_overage_included": { "utilization": 0.93, "resetsAt": 1798390800 } },
+      "none": []
+    }
+  },
+  "record": { "decision": "codex", "skipped": [] },
+  "chain": { "vendor": "codex" },
+  "tickets": [
+    { "key": "A-1", "state": "triaged", "fix": { "kind": "review", "pr": 11, "try": 1 }, "draft_pr": 11 },
+    { "key": "A-2", "state": "triaged", "fix": { "kind": "checks", "pr": 12, "try": 2 }, "draft_pr": 12 },
+    { "key": "A-3", "state": "triaged", "fix": { "kind": "review", "pr": 13, "try": 1 }, "draft_pr": 13 },
+    { "key": "A-4", "state": "triaged", "handoff": "pending", "handoff_stage": "4b" },
+    { "key": "A-5", "state": "triaged", "handoff": "pending", "handoff_stage": "4b" },
+    { "key": "A-6", "state": "triaged", "handoff": "pending", "handoff_stage": "4b" },
+    { "key": "A-7", "state": "triaged", "handoff": "pending", "handoff_stage": "4b" },
+    { "key": "A-8", "state": "triaged", "handoff": "pending", "handoff_stage": "4b" },
+    { "key": "B-1", "state": "triaged", "resume": "usage", "stage": "4/9", "session_id": "s-1", "login": { "name": "login-a" } },
+    { "key": "B-2", "state": "triaged", "handoff": "pending", "handoff_stage": "7" },
+    { "key": "B-3", "state": "triaged", "last_round": { "stage": "5/9" }, "kept": true },
+    { "key": "B-4", "state": "triaged", "draft_pr": 21 },
+    { "key": "B-5", "state": "triaged" },
+    { "key": "B-6", "state": "triaged" }
+  ],
+  "expected": {
+    "A-1": ["fix", "stage", "fix"],
+    "A-2": ["fix", "stage", "fix"],
+    "A-3": ["fix", "stage", "fix"],
+    "A-4": ["4b", "stage", "handoff"],
+    "A-5": ["4b", "stage", "handoff"],
+    "A-6": ["4b", "stage", "handoff"],
+    "A-7": ["4b", "stage", "handoff"],
+    "A-8": ["4b", "stage", "handoff"],
+    "B-1": ["4", "stage", "resume"],
+    "B-2": ["7", "stage", "handoff"],
+    "B-3": ["5", "stage", "later-stage"],
+    "B-4": ["0", "stage", "open-pr"],
+    "B-5": ["0", "pool", null],
+    "B-6": ["0", "pool", null]
+  }
+}

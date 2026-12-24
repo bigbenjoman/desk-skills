@@ -171,7 +171,7 @@ t('AC1 the worker starts on the default subscription, not the roomier one', on('
 t('AC1 its queue record names the subscription and its folder', `${row('Y-1').login.email} ${row('Y-1').login.config_dir}`, `login-2@example.com ${dirOf('login-2')}`);
 t('AC1 spawn-worker.sh is given that folder', loginArg(calls('Y-1').at(-1)), dirOf('login-2'));
 t('AC1 the report names the login', /Y-1 port=.* login=login-2 on #\d+ Claude[^;]*;/.test(out), true);
-t('DS-1829 AC3 its decision row names the login and vendor it started on', candidate('Y-1'), { key: 'Y-1', kind: 'new', verdict: 'started', reason: 'started', login: 'login-2', vendor: 'claude' });
+t('DS-1829 AC3 its decision row names the login and vendor it started on', candidate('Y-1'), { key: 'Y-1', kind: 'new', verdict: 'started', reason: 'started', login: 'login-2', vendor: 'claude', stage: '0' });
 t('DS-1829 a pass no limit held records no usage hold, and no fallback decision', ['usage' in decided(), 'fallback' in decided()], [false, false]);
 t('DS-1829 AC4 and holds no email', readFileSync(join(state, 'pass-decisions.jsonl'), 'utf8').includes('@'), false);
 

@@ -72,6 +72,7 @@ claudeReading('work', [0.04, at(26, 14, 55)], [0.12, at(27, 11, 0)], 30 * MIN);
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const P = await import(join(BIN, 'desk-ui-probes.mjs'));
+const { appendPassDecisions, passRecord } = await import(join(BIN, 'pass-decisions.mjs'));
 
 // ---- the figures the screen draws
 let repos = Q.loadRepos(FIXED);
@@ -120,6 +121,21 @@ s = Q.subscriptionsJson(Q.loadRepos(FIXED), { now: FIXED });
 t('AC6 the default at its limit carries the limit and its reset', byEmail(s.claude, 'ben@studia.example').limit, { type: 'seven_day', at: at(31, 8, 0) * 1000 });
 t('AC3 desk-skills waits for ben@studia.example with its ready tickets, until the reset',
   s.waiting, [{ email: 'ben@studia.example', name: 'personal', type: 'seven_day', at: at(31, 8, 0) * 1000, repos: [{ name: 'desk-skills', ready: 3 }], back: false, via: null }]);
+
+// ---- DS-1867: what each ticket the last pass considered does next, from that pass's own line
+{
+  const next = (now) => Q.subscriptionsJson(Q.loadRepos(now), { now }).repos.find((r) => r.name === 'desk-skills').next;
+  t('DS-1867 a repo whose passes wrote no line yet has nothing next', next(FIXED), []);
+  const state = join(H, '.desk-autopilot', 'studia__desk-skills'), reset = at(31, 8, 0), ago = (ms) => new Date(FIXED - ms).toISOString();
+  mkdirSync(state, { recursive: true });
+  const held = (key, more) => ({ key, kind: 'new', verdict: 'held', reason: 'usage', stage: '0', pool: { login: 'personal', vendor: 'claude' }, ...more });
+  appendPassDecisions(state, passRecord({ at: ago(MIN), repo: 'studia__desk-skills', candidates: [held('K-1'), held('K-2', { kind: 'handoff', stage: '4b' }), held('GONE-1')],
+    usageHold: { type: 'seven_day', resetsAt: reset, login: { name: 'personal' }, seen: FIXED - MIN, reading: { five_hour: null, seven_day: { utilization: 1, resetsAt: reset }, at: FIXED - 3 * MIN, none: [] } } }));
+  t('DS-1867 AC1 Usage gives each waiting ticket its stage, pool, evidence time and reset, and none the queue no longer holds', next(FIXED).map(({ key, stage, state: is, pool, evidence, next: n }) => [key, stage, is, pool.login, evidence, n]),
+    [['K-1', '0'], ['K-2', '4b']].map((x) => [...x, 'pool', 'personal', { from: 'usage-reading', at: ago(3 * MIN) }, { event: 'usage-reset', at: new Date(reset * 1000).toISOString() }]));
+  t('DS-1867 AC2 with no pass since, they read unknown', next(FIXED + 60 * MIN).map((a) => [a.state, a.why, a.route]), [['unknown', 'record-stale', null], ['unknown', 'record-stale', null]]);
+  t('DS-1867 the figures hold still between passes, so the app is sent no change', JSON.stringify(next(FIXED)) === JSON.stringify(next(FIXED + 5000)), true);
+}
 
 // ---- DS-1724: the same limit with spare stored as Claude's fallback by an older desk. Desk never moves
 // work to a second Claude login, so spare is unused and desk-skills waits for the default, even with a

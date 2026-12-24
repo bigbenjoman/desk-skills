@@ -68,12 +68,13 @@ export function vendorSkip(vendor, sub, { gate = null, codex = null, goConfig = 
 }
 
 // What the pass's decision record says of the order: the vendor new coding work goes to, `hold` with every
-// vendor in it full, else `none` (Claude), and each vendor passed over with its code. Null where the order
-// was not consulted: the repo takes no part in it, or no limit is on its Claude login.
+// vendor in it full, else `none` (Claude), and each vendor passed over with its code and, at a limit of its
+// own, when it is back (`back_at`). Null where the order was not consulted: the repo takes no part in it,
+// or no limit is on its Claude login.
 //   decision  decideChain's result; the rest as decideChain takes them
 export function chainRecord({ applies, claude, walk, decision }) {
   if (!walk && !(applies && claude)) return null;
-  return { decision: decision.chain?.vendor ?? (decision.state.hold ? 'hold' : 'none'), skipped: (walk?.skipped ?? []).map(({ vendor, code }) => ({ vendor, reason: code })) };
+  return { decision: decision.chain?.vendor ?? (decision.state.hold ? 'hold' : 'none'), skipped: (walk?.skipped ?? []).map(({ vendor, code, at }) => ({ vendor, reason: code, ...(at ? { back_at: at } : {}) })) };
 }
 
 // This pass's decision, as fallback-state.mjs records it, and the line a switch says (null when
@@ -120,8 +121,13 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
 // Claude while paused (`login_moved.to` 'go'), which only OpenCode Go takes: a Codex worker only builds
 // from scratch.
 //   is   { resume, handoff, fixing, pr, later }: what pass.mjs read of the ticket
-export function chainTakes(chain, t, is) {
-  if (!chain || is.resume || is.fixing) return false;
-  if (t?.login_moved?.to === 'go') return chain.vendor === 'go';
-  return !is.handoff && !is.later && !is.pr;
+export const chainTakes = (chain, t, is) => !!chain && stageWait(chain.vendor, t, is) == null;
+// What of ticket `t`'s next start keeps it off `vendor` (null: any vendor in the order), one of
+// STAGE_WAITS, or null where the order could take it: chainTakes's rule, which the decision record names.
+export const STAGE_WAITS = ['resume', 'fix', 'go-only', 'handoff', 'later-stage', 'open-pr'];
+export function stageWait(vendor, t, is) {
+  if (is.resume) return 'resume';
+  if (is.fixing) return 'fix';
+  if (t?.login_moved?.to === 'go') return vendor && vendor !== 'go' ? 'go-only' : null;
+  return is.handoff ? 'handoff' : is.later ? 'later-stage' : is.pr ? 'open-pr' : null;
 }

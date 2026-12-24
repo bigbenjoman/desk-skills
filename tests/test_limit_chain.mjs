@@ -18,6 +18,7 @@ import {
   chainApplies,
   chainTakes,
   decideChain,
+  stageWait,
   walkChain,
 } from '../desk/bin/pass/limit-chain.mjs';
 import {
@@ -145,6 +146,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC5 Codex never for a paused move, even one with nothing handed on', chainTakes(cxChain, { login_moved: { stage: '4', to: 'go' } }, fresh), false);
   t('an older move between Claude logins gives Go no handoff', chainTakes(goChain, { login_moved: { stage: '4' } }, { ...fresh, handoff: true }), false);
   t('nothing is taken with no chain', chainTakes(null, {}, fresh), false);
+  t('DS-1867 what of each kind keeps it off the order is named, by the rule that refused it', j([stageWait('go', {}, fresh), ...['resume', 'fixing', 'handoff', 'later', 'pr'].map((k) => stageWait('go', {}, { ...fresh, [k]: true })),
+    stageWait('codex', { login_moved: { to: 'go' } }, fresh)]), j([null, 'resume', 'fix', 'handoff', 'later-stage', 'open-pr', 'go-only']));
 }
 
 // The pick: the vendor's own subscription, with its model and key; reviews and supervisor-side work
@@ -194,9 +197,9 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   };
   t('DS-1829 AC2 a vendor picked is the decision, with nothing skipped', j(await recordOf(['go', 'codex'])), j({ decision: 'go', skipped: [] }));
   t('DS-1829 AC2 a limit on a reading newer than the standing decision is limited, on one older stale_reading, and every vendor full is a hold',
-    j(await recordOf(['go', 'codex'], { go: goFull(read(1)), codex: cxFull(read(3)) })), j({ decision: 'hold', skipped: [{ vendor: 'go', reason: 'limited' }, { vendor: 'codex', reason: 'stale_reading' }] }));
+    j(await recordOf(['go', 'codex'], { go: goFull(read(1)), codex: cxFull(read(3)) })), j({ decision: 'hold', skipped: [{ vendor: 'go', reason: 'limited', back_at: new Date(secs(1) * 1000).toISOString() }, { vendor: 'codex', reason: 'stale_reading', back_at: new Date(secs(3) * 1000).toISOString() }] }));
   t('DS-1829 AC2 with no decision standing, or no reading time, a limit is limited', j([(await recordOf(['codex'], { codex: cxFull(read(3)), from: null })).skipped, (await recordOf(['go'], { go: goFull(null) })).skipped]),
-    j([[{ vendor: 'codex', reason: 'limited' }], [{ vendor: 'go', reason: 'limited' }]]));
+    j([[{ vendor: 'codex', reason: 'limited', back_at: new Date(secs(3) * 1000).toISOString() }], [{ vendor: 'go', reason: 'limited', back_at: new Date(secs(1) * 1000).toISOString() }]]));
   t('DS-1829 AC2 a §3 row that grants no Go model is not_permitted, and Codex is the decision', j(await recordOf(['go', 'codex'], { goConfig: config('`no`') })), j({ decision: 'codex', skipped: [{ vendor: 'go', reason: 'not_permitted' }] }));
   t('DS-1829 AC2 so is a subscription with no Go model', (await recordOf(['go'], { s: { ...subs, go: [{ ...goRow, model: null }] } })).skipped[0].reason, 'not_permitted');
   t('DS-1829 AC2 no subscription, a signed-out login and a refused key are no_subscription', j([(await recordOf(['go'], { s: { ...subs, go: [] } })), (await recordOf(['codex'], { codex: () => ({ unusable: 'is signed out', until: null }) })),
