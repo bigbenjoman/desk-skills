@@ -33,7 +33,7 @@ import {
   toHandoff,
   toResume,
 } from './shared.mjs';
-import { movedPick, recordedPick } from './start-login.mjs';
+import { freshPick, movedPick, recordedPick } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -154,16 +154,23 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved?.to && chainTakes(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
 // The pick for a later session of ticket `t` (a handoff, a fix try, a round resumed at a later stage) that
 // started on another endpoint provider than the repo's Token Pass pin: that provider's, by its gate in `pin`
-// (pinBefore's `recorded`). So is one with a PR and its worktree kept, which may restart at Stage 3 for changed
-// Decisions (start-local.mjs decisionsRestart), known only after this pick: where it starts at Stage 0
-// instead, freshPick gives it the pin's again. Undefined for any other ticket, one that started on Codex
-// included, and where that provider is no longer set up or allowed: its next session is the pinned
-// subscription's.
+// (pinBefore's `recorded`). So is one with a PR and its worktree kept, while that provider takes a start: it
+// may restart at Stage 3 for changed Decisions (start-local.mjs decisionsRestart), known only after this
+// pick, which stagePick settles. Undefined for any other ticket, one that started on Codex included, and
+// where that provider is no longer set up or allowed: its next session is the pinned subscription's.
 export function laterStart(ctx, pin, t, worktrees) {
-  const gate = pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+  const gate = recordedGate(ctx, pin, t);
   if (!gate) return undefined;
   const is = chainFacts(t, worktrees);
-  return is.handoff || is.fixing || is.later || (is.pr && is.kept) ? recordedPick(ctx, gate, t.key) : undefined;
+  return is.handoff || is.fixing || is.later || (is.pr && is.kept && !gate.why) ? recordedPick(ctx, gate, t.key) : undefined;
+}
+const recordedGate = (ctx, pin, t) => pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+// The spawn loop's pick `pick` once the start's `stage` is known (null is Stage 0): a later stage of a ticket
+// that started on another endpoint provider is that provider's, waiting where it refuses a start, and any
+// other start is freshPick's.
+export function stagePick(ctx, pin, t, pick, { stage, fixing }) {
+  const gate = stage && !fixing && !pick?.recorded ? recordedGate(ctx, pin, t) : null;
+  return gate ? recordedPick(ctx, gate, t.key) : freshPick(ctx, pick, { stage, fixing });
 }
 // The pick for ticket `t` of a pinned repo that does not start on its pin, or undefined where it does.
 export function offPinStart(ctx, pin, moved, t, worktrees) {

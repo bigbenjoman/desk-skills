@@ -1049,7 +1049,6 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
-  freshPick,
   limitPreflight,
   preflight,
   preflightHitLimit,
@@ -7663,8 +7662,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pick.chain && resumed.stage && !(pick.go && t.login_moved?.to)) { sayWait('usage-reset', `${t.key}: resumes at Stage ${resumed.stage}, which waits for ${limitName(t.usage_paused?.type ?? USAGE_HOLD?.type)}; the fallback order takes new coding work only`); launch.end('usage_limit', { preflight: null, pre: null }); continue; }
   if (pick.codex && resumed.stage && !pick.moved) pick = reviewOf(CTX, pick);
   // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
-  // Codex repo (freshPick): its login is that subscription's again, or it waits for it.
-  pick = freshPick(CTX, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
+  // Codex repo (stagePick): its login is that subscription's again, or it waits for it.
+  pick = LC.stagePick(CTX, CHAIN_IN.pin, t, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
   if (!pick) { loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight, and the batch holds
   // (limitPreflight).

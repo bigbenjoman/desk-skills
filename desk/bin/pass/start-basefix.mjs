@@ -340,7 +340,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const refused = spawnRefusal(spawned.out);
   if (refused) return endIfRefused(refused) ? undefined : fail(refused);
   leaseToWorker(key, port, spawned.out);
-  ctx.bf ={ ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...clear };
+  ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, model: workerEnv.AUTOPILOT_MODEL, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
   flushQueue();
   report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(ctx.bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);

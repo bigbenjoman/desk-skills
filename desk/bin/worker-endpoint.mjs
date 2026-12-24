@@ -200,13 +200,14 @@ export async function runEnding(values, { kind, keyFile, ticket, check = checkTo
   const resetsAt = c.state === 'accepted' && c.credit.resetsAt != null ? c.credit.resetsAt : Math.floor(now / 1000) + CREDIT_RECHECK_S;
   return { out: endpointLimitLine(kind, resetsAt) };
 }
-// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit or
-// with a key Go will not take: both pass, so the start waits (pass/advance.mjs). Any other refusal needs a fix.
+// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit, or on
+// an endpoint subscription whose key its provider will not take: both pass, so the start waits
+// (pass/advance.mjs). Any other refusal needs a fix.
 export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
 
 // One start of a worker on the model.  -> Promise of its exit code
 export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey, tokenPass = checkTokenPassKey }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   // Only a non-Fable model of an endpoint subscription kind, which that kind's §3 row then approves
   // (endpointRowWhy); whether such a worker may launch at all is worker-policy.mjs's at its spawn.
@@ -221,8 +222,9 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
-  // the allowance may have filled since.
-  const checked = keyFile ? await liveCheck(a.sub, check) : null;
+  // the allowance may have filled since. A Token Pass key is asked for its scope, as the pass's gate asks:
+  // only the key can refuse it here, as its credit running out is read once the run ends (runEnding).
+  const checked = !keyFile ? null : vendor === VERCEL_TOKEN_PASS.kind ? await tokenPass(a.sub, { scope: true }) : await liveCheck(a.sub, check);
   if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);

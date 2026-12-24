@@ -329,6 +329,18 @@ t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s m
   t('DS-1932 AC6 a key not scoped to Token Pass is refused', [await why({ state: 'refused', why: 'only a Token Pass-scoped key is accepted' }), told], ['#9 Token Pass has key refused (only a Token Pass-scoped key is accepted)', ['refused']]);
   t('DS-1932 with its credit used up it waits', [/^#9 Token Pass is at its credit limit/.test(await why({ ...room, credit: { ...room.credit, remaining: 0 } })), told], [true, ['refused', 'limit']]);
   t('DS-1932 a model config §3 does not name is refused before its key is sent', [/^config §3/.test(await why(room, { config: tpMissing })), asked.length], [true, 3]);
+  // Refused since the pass checked it: the start itself refuses it, before claude runs, in words the pass
+  // waits on, or parks a later session on where its preflight met it.
+  const ran = readFileSync(claudeLog, 'utf8');
+  console.error = (s) => { refusal = s; };
+  let code;
+  try {
+    code = await start({ providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, model: VTP, session: 's12', configDir: join(dir, 'endpoint', 'DS-9', 's12'), config, check: askOpenCode,
+      tokenPass: async () => ({ state: 'refused', why: 'Vercel answered 401: the key is not valid' }) });
+  } finally { console.error = oldError; }
+  t('DS-1932 AC9 a key Vercel refuses at the start is refused before claude runs', [code, refusal, readFileSync(claudeLog, 'utf8') === ran],
+    [1, `worker-endpoint: refusing to start DS-9 on ${VTP}: key_unusable: #9 Token Pass: Vercel answered 401: the key is not valid`, true]);
+  t('DS-1932 AC9 which the pass waits on, or parks on at a preflight', [waitsForGo(refusal), startRefusal(`  MODEL  FAIL     (no check answered; the CLI said: ${refusal})`)], [true, refusal]);
 }
 
 // A Token Pass run its credit ended writes its limit to its log, which usage-limit.mjs reads as one.

@@ -17,6 +17,7 @@ import {
   laterStart,
   movedStart,
   spendMoveMarks,
+  stagePick,
 } from '../desk/bin/pass/limit-chain-run.mjs';
 import {
   chainApplies,
@@ -315,6 +316,12 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('AC4 so does a fix try', of({ ...M, handoff: null, fix: { pr: 1 } })?.go?.name, 'go1');
   mkdirSync(join(dir, 'M-1'));
   t('AC4 so does one with a PR and its worktree kept, which may restart at Stage 3 for changed Decisions', j([of({ ...M, handoff: null, draft_pr: 9 })?.go?.name, of({ ...M, handoff: null, result: { pr: 9 } })?.go?.name, of({ ...M, key: 'M-2', handoff: null, draft_pr: 9 }) === undefined]), j(['go1', 'go1', true]));
+  const PR = { ...M, handoff: null, draft_pr: 9 }, FULL = { why: 'at its monthly limit until x', kind: 'limit' };
+  t('while that provider refuses a start, one with a PR is not held for it before its stage is known', of(PR, FULL), undefined);
+  const settle = (gate, stage, from = startPick(make())) => stagePick(make(), pin(gate), PR, from, { stage, fixing: false });
+  t('AC4 a restart at Stage 3 goes to where its ticket started, waiting there at its limit, and one at Stage 0 to the pin',
+    j([settle({}, '3')?.go?.name, settle(FULL, '3'), settle(FULL, null)?.go?.name, settle({}, null, of(PR))?.go?.name]), j(['go1', null, 'tp', 'tp']));
+  waits.length = 0; held.length = 0;
   t('AC4 new work, a ticket on the pin, one from Codex and one whose provider is gone do not',
     j([of({ ...M, handoff: null }), of({ ...M, login: { go: { model: pinned.model } } }), of({ ...M, login: { codex: { name: 'cx' } } }), laterStart(make(), { recorded: {} }, M, dir)].map((x) => x === undefined)), j([true, true, true, true]));
   t('a round sent back to Stage 0 is the pin\'s again', j([freshPick(make(), pick, { stage: null })?.go?.name, freshPick(make(), pick, { stage: '4' }) === pick, freshPick(make(), pick, { stage: null, fixing: true }) === pick]), j(['tp', true, true]));
