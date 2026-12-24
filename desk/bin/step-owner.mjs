@@ -127,11 +127,11 @@ export function holdApproval(note) {
   const why = one(parseHoldNote(note)?.why);
   return isCodeOwnerHold({ why }) || HOLD_APPROVAL.test(why) ? why : null;
 }
-// The note of the merge hold on ticket t's PR: the merge driver's, else the one the pass kept with the files a
-// later push put under a hold (new-holds.mjs hold_read), as the driver notes none on a draft. null for neither.
+// The note of the merge hold on ticket t's PR: the merge driver's, else the one the pass kept with the files it
+// read under a hold (new-holds.mjs hold_read), as the driver notes none on a draft. null for neither.
 export const holdNote = (t) => (parseHoldNote(t.merge_blocked) ? t.merge_blocked : samePr(t.hold_read?.pr, t.result?.pr) ? t.hold_read.hold ?? null : null);
 // Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
-const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
+export const samePr = (a, b) => a != null && b != null && Number(a) === Number(b);
 // The reason of an approval wait, without who approves it.
 export const approvalReason = (s) => String(s ?? '').replace(/: a person approves it before desk merges it$/, '');
 // What the approval that holds the person's own PR is for, or null: not their PR, or not held by an

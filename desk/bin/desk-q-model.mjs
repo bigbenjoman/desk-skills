@@ -5355,7 +5355,7 @@ export const nowNeedsText = (t, who = null) => (t?.new_holds?.length ? `${who ? 
 // The files of its PR the pass's first read found under §4 Merge holds (new-holds.mjs hold_read.files),
 // read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
 // note says so until the driver tries. [] for none, or a read of another PR.
-export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
+export const ownHolds = (t) => (SO.samePr(t?.hold_read?.pr, t?.result?.pr) && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
 // Held own files, where no merge_blocked hold note (prNeed) already says the merge is the person's.
 const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
 const mergeOwner = (r, t) => r.ctx?.mergeOwner?.(t) ?? null; // who but the user takes its held merge's step, or null
