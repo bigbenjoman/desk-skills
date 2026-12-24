@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { ROUTES, SCREENS } from './routes.js';
+import { client } from './resources.js';
 import { json } from './test-server.js';
 import { TicketPage } from './ticket.jsx';
 import { NO_LOG_YET, Workers, idleLine, stopOutcome } from './workers.jsx';
@@ -76,64 +77,114 @@ describe('the Workers grid', () => {
     const t = within(tiles[0]);
     expect(t.getByText('desk-skills')).toBeTruthy();
     expect(t.getByText('3/9 Implement')).toBeTruthy();
-    expect(t.getByText('15m in stage · 2h 14m total')).toBeTruthy();
+    expect(t.getByText('15m in stage')).toBeTruthy();
+    expect(t.getByText('2h 14m total')).toBeTruthy();
+    expect(screen.getAllByRole('columnheader').map((c) => c.textContent)).toEqual(['Worker', 'Repository', 'Ticket', 'Stage', 'Signal', 'Executor', 'Actions']);
   });
 
-  it('the grid watches every running worker\'s log on one stream', async () => {
+  it('the list watches every running worker\'s log on one stream', async () => {
     const s = grid();
     await screen.findByText('DS-682');
     expect(s.streams).toHaveLength(1);
     expect(s.streams[0].url).toBe(`/api/events?watch=${SEVEN.map((w) => encodeURIComponent(`${SLUG}/${w.key}`)).join(',')}`);
   });
 
-  it('AC2: DS-676\'s tile shows its last four lines of activity, its last activity from its log, and its model, effort and subscription', async () => {
+  it('AC2: DS-676\'s row shows its stage and last activity from its log, and its model, effort and subscription', async () => {
     const s = grid();
     await screen.findByText('DS-682');
     s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [
-      tool('a', 'Read', '/w/a.mjs', 90e3), { kind: 'output', id: 'a', lines: 40, error: false, offset: 1, round: 1, at: iso(89e3) },
-      { kind: 'text', text: 'Now the stitcher.\nmore', at: iso(80e3) }, tool('b', 'Edit', 'skills/desk-pr/scripts/stitch.mjs', 70e3),
-      { kind: 'output', id: 'b', lines: 3, error: true, offset: 2, round: 1, at: iso(60e3) },
+      { kind: 'stage', label: '4/9 verify', at: iso(3 * 60e3) }, tool('b', 'Edit', 'skills/desk-pr/scripts/stitch.mjs', 70e3),
     ] });
     const tile = within(document.querySelector('[data-worker="DS-676"]'));
-    const lines = [...document.querySelector('[data-worker="DS-676"] [data-tlog]').children].map((d) => d.textContent);
-    expect(lines).toEqual(['  ✓ 40 lines of output', 'Now the stitcher.', '▸ Edit  skills/desk-pr/scripts/stitch.mjs', '  ✕ 3 lines of output']);
-    expect(tile.getByText('last activity 4 s ago')).toBeTruthy();
-    expect(tile.getByText('· opus · high · ben@studia.example')).toBeTruthy();
+    expect(tile.getByText('4/9 Verify')).toBeTruthy();
+    expect(tile.getByText('3m in stage')).toBeTruthy();
+    expect(tile.getByText('4 s ago')).toBeTruthy();
+    expect(tile.getByText('opus · high')).toBeTruthy();
+    expect(tile.getByText('ben@studia.example')).toBeTruthy();
   });
 
-  it('a tile\'s log box is as tall with no line read as with its four, so a log arriving moves no tile', async () => {
+  it('DS-1881 AC3: a log arriving fills its row in place, every row and column keeping its size', async () => {
     const s = grid();
     await screen.findByText('DS-682');
-    const box = () => document.querySelector('[data-worker="DS-676"] [data-tlog]');
-    const unread = box();
-    // Four 18 px lines, 16 px of padding and the 2 px border.
-    expect(new Set([...document.querySelectorAll('[data-tlog]')].map((b) => b.style.minHeight))).toEqual(new Set(['90px']));
-    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [said('one'), said('two'), said('three'), said('four'), said('five')] });
-    expect(box()).toBe(unread);
-    expect(box().style.minHeight).toBe('90px');
-    expect(box().children).toHaveLength(4);
+    const rows = [...document.querySelectorAll('[data-worker] > tr')];
+    // jsdom does no layout, so the rules are read as written: rows of one height, cells cut to fixed columns.
+    expect(new Set(rows.map((r) => r.className.includes('h-16')))).toEqual(new Set([true]));
+    expect(screen.getByRole('table', { name: 'Workers' }).className).toContain('table-fixed');
+    s.send('backfill', { key: ID, round: 1, log_at: iso(4000), events: [{ kind: 'stage', label: '4b/9 self-review', at: iso(60e3) }, said('one')] });
+    expect([...document.querySelectorAll('[data-worker] > tr')]).toEqual(rows);
+    expect(rows[0].querySelector('[data-stage]').textContent).toBe('4b/9 Self-review');
   });
 
-  it('AC3: a worker with no activity for over 10 minutes and two idle passes has an amber border, says it may be stuck, and offers Look closer', async () => {
+  it('DS-1881 AC3: what a read leaves out is labelled in its row, and no other row moves', async () => {
+    grid({ workers: [worker('DS-676', { title: null, stage: null, spawned_at: null, model: null, effort: null, subscription: null, log_at: null }), worker('DS-677')], ready: [], next_pass_at: null });
+    await screen.findByText('DS-677');
+    const cells = [...document.querySelectorAll('[data-worker="DS-676"] td')].map((c) => c.textContent);
+    expect(cells.slice(1, 5)).toEqual(['Title not reportedStart not reported', 'Not reported yet', '●No signal yet', 'Model unknownSubscription unknown']);
+    expect(document.querySelector('[data-worker="DS-677"] [data-stage]').textContent).toBe('3/9 Implement');
+  });
+
+  it('DS-1881 AC3: a list still unread holds a row for each worker the snapshot counts', async () => {
+    const s = server();
+    s.get.mockImplementation(() => new Promise(() => {}));
+    client.clear();
+    render(<Workers path="/workers" go={vi.fn()} snapshot={SNAP} get={s.get} Events={s.Events} />);
+    expect(document.querySelectorAll('[data-held-rows] tr')).toHaveLength(7);
+    expect(screen.queryByText(/No worker is running/)).toBeNull();
+  });
+
+  it('DS-1881: a repo\'s tab lists its workers alone, and the search, the stage filter and Clear filters narrow and restore them', async () => {
+    const list = { workers: [worker('DS-676'), worker('DS-677', { stage: { label: '4/9 verify', at: iso(60e3) } }), worker('SV-1', { slug: 'acme__web', repo: 'web' })], ready: [], next_pass_at: null };
+    const s = server(list);
+    const go = vi.fn();
+    const view = (path) => <Workers path={path} go={go} snapshot={SNAP} get={s.get} Events={s.Events} />;
+    const keys = () => [...document.querySelectorAll('[data-worker]')].map((r) => r.dataset.worker);
+    const { rerender } = render(view('/workers'));
+    await screen.findByText('SV-1');
+    fireEvent.click(screen.getByRole('button', { name: 'web' }));
+    expect(go).toHaveBeenCalledWith('/workers/web');
+    rerender(view('/workers/desk-skills'));
+    expect(keys()).toEqual(['DS-676', 'DS-677']);
+    expect(screen.getByRole('button', { name: 'desk-skills' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter workers by stage' }), { target: { value: '4/9 Verify' } });
+    expect(keys()).toEqual(['DS-677']);
+    expect(document.querySelector('[data-results]').textContent).toBe('1 result');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search workers' }), { target: { value: 'nothing' } });
+    expect(keys()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(keys()).toEqual(['DS-676', 'DS-677']);
+  });
+
+  it('DS-1881 AC3: free memory not read is said to be unknown', async () => {
+    const s = server();
+    const draw = (machine) => <Workers path="/workers" go={vi.fn()} routes={{ health: () => null }} snapshot={{ ...SNAP, machine }} get={s.get} Events={s.Events} />;
+    const { rerender } = render(draw(SNAP.machine));
+    await screen.findByText('DS-682');
+    const said = () => document.querySelector('[data-capacity]').textContent;
+    expect(said()).toBe('Running counts describe this snapshot. Host headroom is 27.5 GiB. Check capacity →');
+    rerender(draw({ running: 7, cap: 30 }));
+    expect(said()).toBe('Running counts describe this snapshot. Host headroom is unknown. Check capacity →');
+  });
+
+  it('AC3: a worker with no activity for over 10 minutes and two idle passes says it may be stuck, and offers Look closer', async () => {
     const { go } = grid({ workers: [worker('DS-676', { idle_passes: 2, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
     const tile = await screen.findByText('DS-676').then((el) => el.closest('[data-worker]'));
     expect(tile.hasAttribute('data-stuck')).toBe(true);
-    expect(tile.className).toContain('border-needs-bd');
-    expect(within(tile).getByText(/No activity for/).textContent).toBe('No activity for 14 min. It may be stuck.');
+    expect(within(tile).getByText('May be stuck')).toBeTruthy();
+    expect(within(tile).getByText('No activity for 14 min')).toBeTruthy();
     fireEvent.click(within(tile).getByRole('button', { name: 'Look closer' }));
     expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
   });
 
-  it('DS-1851 AC1: a tile\'s last line is drawn afresh as it turns to may be stuck, since its mark is wider', async () => {
+  it('DS-1851 AC1: a row\'s signal is drawn afresh as it turns to may be stuck', async () => {
     const quiet = (idle_passes) => ({ workers: [worker('DS-676', { idle_passes, log_at: iso(14 * 60e3 + 5000) })], ready: [], next_pass_at: null });
     const reads = [quiet(1), quiet(2)];
     const s = server();
     s.get.mockImplementation(async () => json(reads.length > 1 ? reads.shift() : reads[0]));
     const page = (running) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running } }} get={s.get} Events={s.Events} />;
     const { rerender } = render(page(1));
-    const line = (await screen.findByText('last activity 14 min ago')).parentElement;
+    const line = (await screen.findByText('14 min ago')).closest('td');
     rerender(page(2));
-    const stuck = (await screen.findByText('No activity for 14 min. It may be stuck.')).parentElement;
+    const stuck = (await screen.findByText('May be stuck')).closest('td');
     expect(stuck).not.toBe(line);
     expect(line.isConnected).toBe(false);
   });
@@ -234,63 +285,56 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
   const paused = (key, usage_paused = FIVE) => worker(key, { usage_paused, idle_passes: 5, log_at: iso(55 * 60e3) });
   const tileOf = (key) => document.querySelector(`[data-worker="${key}"]`);
   const stateLine = (key) => tileOf(key).querySelector('[data-state-line]')?.textContent;
+  const noteOf = (key) => tileOf(key).querySelector('[data-pause-note]')?.dataset.pauseNote;
 
-  it('AC2: its card reads Paused, the limit and when it resumes, with a pause glyph for the live dot and none of the limit\'s error rows', async () => {
+  it('AC2: its row reads Paused, the limit and when it resumes, with a pause glyph for the live dot and nothing of the limit\'s own error', async () => {
     const s = grid({ workers: [paused('DS-676'), worker('DS-677')], ready: [], next_pass_at: null });
     await screen.findByText('DS-677');
     s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
     const tile = tileOf('DS-676');
     expect(stateLine('DS-676')).toBe('Paused · 5-hour limit · resumes 16:10');
-    expect([tile.hasAttribute('data-paused'), tile.hasAttribute('data-stuck'), tile.className.includes('border-needs-bd')]).toEqual([true, false, false]);
+    expect([tile.hasAttribute('data-paused'), tile.hasAttribute('data-stuck')]).toEqual([true, false]);
     expect(within(tile).getByLabelText('paused').querySelector('svg')).toBeTruthy();
-    expect([within(tile).queryByLabelText('running'), tile.querySelector('.bg-done'), within(tile).queryByText(/last activity|No activity/)]).toEqual([null, null, null]);
-    const rows = [...tile.querySelector('[data-tlog]').children];
-    expect(rows.map((d) => d.textContent)).toEqual(['▸ Bash  npm test -- desk/ui/src/workers.test.jsx', '  ✓ 214 lines of output',
-      'Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off.']);
-    expect(rows.some((d) => /text-(done|fail|foreground)/.test(d.className))).toBe(false);
+    expect([within(tile).queryByLabelText('running'), within(tile).queryByText(/ago$|No activity/)]).toEqual([null, null]);
+    expect(noteOf('DS-676')).toBe('Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off.');
     expect(tile.textContent).not.toMatch(/ended with an error|hit your/);
-    expect(within(tile).getByText('· opus · high · ben@studia.example')).toBeTruthy();
+    expect(within(tile).getByText('opus · high')).toBeTruthy();
     expect(tileOf('DS-677').hasAttribute('data-paused')).toBe(false);
   });
 
-  it('DS-1851 AC1: its box is as tall as a live one, the pause note starts where it will stay before the log is read, and a pause redraws the last line', async () => {
+  it('DS-1851 AC1: its row is as tall as a live one, and a pause redraws the signal alone', async () => {
     const s = server();
     let list = [worker('DS-676')];
     s.get.mockImplementation(async () => json({ workers: list, ready: [], next_pass_at: null }));
     const draw = (pausedN) => <Workers path="/workers" go={vi.fn()} snapshot={{ ...SNAP, machine: { ...SNAP.machine, running: 1, paused: pausedN } }} get={s.get} Events={s.Events} />;
     const { rerender } = render(draw(0));
-    const live = (await screen.findByText(/^last activity/)).parentElement;
-    const key = screen.getByText('DS-676');
-    const mark = () => tileOf('DS-676').firstElementChild.firstElementChild.className.split(' ').filter((c) => /^(w|shrink)-/.test(c));
-    const wide = mark();
+    const live = (await screen.findByText(/ ago$/)).closest('td');
+    const row = screen.getByText('DS-676').closest('tr');
+    const mark = (name) => within(tileOf('DS-676')).getByLabelText(name).className.split(' ').filter((c) => /^(w|shrink)-/.test(c));
+    const wide = mark('running');
     list = [paused('DS-676')];
     await act(async () => { rerender(draw(1)); });
     await vi.waitFor(() => expect(tileOf('DS-676').hasAttribute('data-paused')).toBe(true));
-    expect([live.isConnected, key.isConnected, mark()]).toEqual([false, true, wide]);
-    const box = tileOf('DS-676').querySelector('[data-tlog]');
-    const note = () => box.querySelector('[data-pause-note]');
-    // Two 18 px lines are held above a note of at most two: four lines in all, as a live tile has.
-    expect([box.style.minHeight, note().style.marginTop, note().className.includes('line-clamp-2'), note().title]).toEqual(['90px', '36px', true, note().textContent]);
-    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT.slice(0, 1) });
-    expect([box.children.length, note().style.marginTop]).toEqual([2, '18px']);
-    s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
-    expect([box.children.length, note().style.marginTop]).toEqual([3, '0px']);
+    expect([live.isConnected, row.isConnected, mark('paused')]).toEqual([false, true, wide]);
+    // Each of its two lines is cut to one, as every cell's are, with the whole note in the tooltip.
+    const cell = tileOf('DS-676').querySelector('[data-state-line]');
+    expect([cell.title, cell.querySelectorAll('.truncate').length]).toEqual([noteOf('DS-676'), 2]);
   });
 
   it('AC2: a reset on another day shows its weekday, and a limit with no reset time or a window Desk can\'t name says so', async () => {
     grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 10, 29, 21, 0).toISOString() }), paused('DS-677', { type: 'unknown', resets_at: null })], ready: [], next_pass_at: null });
     await screen.findByText('DS-677');
     expect(stateLine('DS-676')).toBe('Paused · 7-day limit · resumes Sun 21:00');
-    expect(tileOf('DS-676').querySelector('[data-pause-note]').textContent).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on Sun 21:00 and picks up where it left off.');
+    expect(noteOf('DS-676')).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on Sun 21:00 and picks up where it left off.');
     expect(stateLine('DS-677')).toBe('Paused · usage limit · resumes when the limit lifts');
-    expect(tileOf('DS-677').querySelector('[data-pause-note]').textContent).toBe('Paused on the usage limit of ben@studia.example. It resumes by itself when the limit lifts and picks up where it left off.');
+    expect(noteOf('DS-677')).toBe('Paused on the usage limit of ben@studia.example. It resumes by itself when the limit lifts and picks up where it left off.');
   });
 
   it('AC2: a reset a week or more away shows its date and still its time', async () => {
     grid({ workers: [paused('DS-676', { type: 'seven_day', resets_at: new Date(2026, 11, 5, 21, 0).toISOString() })], ready: [], next_pass_at: null });
     await screen.findByText('DS-676');
     expect(stateLine('DS-676')).toBe('Paused · 7-day limit · resumes 05 Dec 21:00');
-    expect(tileOf('DS-676').querySelector('[data-pause-note]').textContent).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on 05 Dec 21:00 and picks up where it left off.');
+    expect(noteOf('DS-676')).toBe('Paused on the 7-day limit of ben@studia.example. It resumes by itself on 05 Dec 21:00 and picks up where it left off.');
   });
 
   it('AC3: the header counts paused workers apart from running ones, from the snapshot or, without its figure, from the list', async () => {
@@ -324,7 +368,7 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     fireEvent.click(within(tile).getByRole('button', { name: 'Stop…' }));
     expect(within(tile).getByRole('group', { name: 'Stop DS-676' })).toBeTruthy();
     expect(within(tile).getByRole('button', { name: 'Stop and hold' })).toBeTruthy();
-    fireEvent.click(within(tile).getByRole('button', { name: 'Open' }));
+    fireEvent.click(within(tile).getByRole('button', { name: 'DS-676' }));
     expect(go).toHaveBeenCalledWith('/workers/desk-skills/DS-676');
   });
 
@@ -344,11 +388,40 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     s.send('worker', { key: ID, ...said('Picking up at Verify: running the workers tests again.', 3000) });
     const tile = tileOf('DS-676');
     expect(within(tile).getByLabelText('running')).toBeTruthy();
-    expect(within(tile).getByText('last activity 3 s ago')).toBeTruthy();
+    expect(within(tile).getByText('3 s ago')).toBeTruthy();
     expect(document.querySelector('[data-header-line]').textContent).toBe('1 running · machine cap 30 · 27.5 GiB free');
-    expect([...tile.querySelector('[data-tlog]').children].map((d) => d.textContent)).toEqual(['▸ Bash  npm test -- desk/ui/src/workers.test.jsx', '  ✓ 214 lines of output',
-      'Picking up at Verify: running the workers tests again.']);
+    expect(tile.textContent).not.toMatch(/ended with an error|hit your/);
     expect(tile.querySelector('[data-pause-note]')).toBeNull();
+  });
+
+  it.each([
+    ['a limit with a reset time', FIVE], ['a limit with none', { type: 'unknown', resets_at: null }],
+  ])('DS-1881 AC1: %s reads the same stage, reason and next step in the list and in the worker\'s detail', async (_, limit) => {
+    const s = server({ workers: [paused('DS-676', limit)], ready: [], next_pass_at: null });
+    const view = (path) => <Workers path={path} go={vi.fn()} snapshot={SNAP} get={s.get} Events={s.Events} />;
+    // The log is a stage ahead of the list, as it is between two reads of the list.
+    const log = { key: ID, round: 1, log_at: iso(55 * 60e3), events: [{ kind: 'stage', label: '4/9 verify', at: iso(60 * 60e3) }, ...AT_LIMIT] };
+    const { rerender } = render(view('/workers'));
+    await screen.findByText('DS-676');
+    s.send('backfill', log);
+    const said = [tileOf('DS-676').querySelector('[data-stage]').textContent, stateLine('DS-676'), noteOf('DS-676')];
+    rerender(view('/workers/desk-skills/DS-676'));
+    await logPending();
+    s.send('backfill', log);
+    const stage = document.querySelector('[data-stage-title]').textContent.split(' · ')[0];
+    expect([stage, document.querySelector('[data-verdict]').textContent, document.querySelector('[data-hero]').textContent]).toEqual(said);
+    expect(said[0]).toBe('4/9 Verify');
+    expect(document.querySelector('[data-worker-state]').textContent).toBe('Paused');
+  });
+
+  it('DS-1881: the detail leads back to its repo\'s workers and on to Health', async () => {
+    const s = server({ workers: [paused('DS-676')], ready: [], next_pass_at: null });
+    const go = vi.fn();
+    render(<Workers path="/workers/desk-skills/DS-676" go={go} snapshot={SNAP} routes={{ health: () => null }} get={s.get} Events={s.Events} />);
+    await logPending();
+    fireEvent.click(screen.getByRole('button', { name: '← desk-skills workers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check health →' }));
+    expect(go.mock.calls).toEqual([['/workers/desk-skills'], ['/health']]);
   });
 
   it('its live view says it is paused and when it resumes, not that it is running or stuck', async () => {
@@ -357,7 +430,7 @@ describe('a worker paused at a usage limit (DS-1850)', () => {
     s.send('backfill', { key: ID, round: 1, log_at: iso(55 * 60e3), events: AT_LIMIT });
     expect(document.querySelector('[data-verdict]').textContent).toBe('Paused · 5-hour limit · resumes 16:10');
     expect(document.querySelector('[data-hero]').textContent).toBe('Paused on the 5-hour limit of ben@studia.example. It resumes by itself at 16:10 and picks up where it left off.');
-    expect(screen.queryByText('running')).toBeNull();
+    expect(screen.queryByText('Running')).toBeNull();
     expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
   });
 });
@@ -374,7 +447,7 @@ describe('stopping a worker', () => {
     const out = 'DS-676 stopped: its worker (pid 48213) ended; committed as 3f9a2c1d8e04 on feat/DS-676-x; DS-676 is held, and starts again only once you let it (needs-you: start)';
     const s = stopped({ exit: 0, stdout: `${out}\n`, stderr: '', before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } });
     await logPending();
-    await screen.findByText(/running$/);
+    await screen.findByText('Running');
     fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
     const confirm = screen.getByRole('group', { name: 'Stop DS-676' });
     expect(within(confirm).getByText('Stop DS-676 and hold it?')).toBeTruthy();
@@ -391,18 +464,18 @@ describe('stopping a worker', () => {
 
   it('AC2: the live view\'s state line shows it held once the stop exits 0', async () => {
     stopped({ exit: 0, stdout: 'x\n', stderr: '', before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'parked', held: true, stage: '4/9 verify', at: at(10, 14) } });
-    await screen.findByText(/running$/);
+    await screen.findByText('Running');
     fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop and hold' })); });
     expect((await screen.findByText(/◆ held/)).closest('[data-state-line]').textContent).toBe('◆ held held by you at 10:14 · 4/9 Verify');
-    expect(screen.queryByText(/● running/)).toBeNull();
+    expect(screen.queryByText('Running')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Stop worker…' })).toBeNull();
   });
 
   it('AC3: a stop that exits 11 with its state unchanged shows the refusal as written beside the button, and nothing reads as stopped', async () => {
     const refusal = "queue: DS-676's worker has already printed AUTOPILOT_DONE, so the next pass records it done and stops its session: nothing was changed";
     stopped({ exit: 11, stdout: '', stderr: `${refusal}\n`, before: { state: 'running', held: false, stage: '4/9 verify' }, after: { state: 'running', held: false, stage: '4/9 verify', at: null } });
-    await screen.findByText(/running$/);
+    await screen.findByText('Running');
     fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop and hold' })); });
     const alert = await screen.findByRole('alert');
@@ -412,12 +485,12 @@ describe('stopping a worker', () => {
     expect(alert.closest('section[aria-label="Actions"]').querySelector('button').textContent).toBe('Stop worker…');
     expect(screen.queryByText(/held/)).toBeNull();
     expect(screen.queryByText(/^Stopped/)).toBeNull();
-    expect(screen.getByText(/running$/)).toBeTruthy();
+    expect(screen.getByText('Running')).toBeTruthy();
   });
 
   it('Esc and Keep running close the confirm and post nothing', async () => {
     const s = stopped({ exit: 0 });
-    await screen.findByText(/running$/);
+    await screen.findByText('Running');
     fireEvent.click(screen.getByRole('button', { name: 'Stop worker…' }));
     fireEvent.keyDown(screen.getByRole('group', { name: 'Stop DS-676' }), { key: 'Escape' });
     expect(screen.queryByRole('group', { name: 'Stop DS-676' })).toBeNull();
@@ -617,7 +690,7 @@ describe('a worker\'s live view', () => {
 
   it('DS-743 AC4: the live view offers Stop worker… and no longer says Desk has no stop button', async () => {
     focused();
-    await screen.findByText(/running$/);
+    await screen.findByText('Running');
     expect(screen.getByRole('button', { name: 'Stop worker…' })).toBeTruthy();
     expect(screen.queryByText(NO_STOP)).toBeNull();
   });

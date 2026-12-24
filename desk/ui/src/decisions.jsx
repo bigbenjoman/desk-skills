@@ -1,14 +1,21 @@
-// The Decisions screen (screen-spec 10): the calls desk took on its recommendation since the latest
-// check-in, grouped by ticket, the ticket with the newest call first and the newest call first within
-// it. Each shows its question as it was asked, what was chosen and the other options. Read from
-// GET /api/decisions, again on each snapshot and whenever the stream's decisions badge carries a new `rev`.
+// The Decisions screen (screen-spec 10), as its approved board draws it: the calls desk took on its
+// recommendation since the latest check-in, grouped by ticket, the ticket with the newest call first and
+// the newest call first within it. Each shows its question as it was asked, what was chosen and the other
+// options, beside where its ticket is now (the snapshot's row). Read from GET /api/decisions, again on
+// each snapshot and whenever the stream's decisions badge carries a new `rev`.
+// /decisions is every repo's, /decisions/<repo> one repo's, and /decisions/<repo>/<check> one repo's
+// opened from a health check (health.jsx decisionsPath), whose evidence stays above them.
 import { Hold, Unanswered } from './loading.jsx';
+import { BoardHead, BoardTable, Callout, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
 import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
-import { PageHead } from './health.jsx';
+import { Evidence } from './health.jsx';
 import { clock } from './system.jsx';
+import { stateOf } from './ticket.jsx';
+import { stageName } from './words.js';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
+const plain = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 // The items as groups by ticket: [{ ticket, repo, items }], in the order above.
 function byTicket(items) {
@@ -21,51 +28,98 @@ function byTicket(items) {
   return [...groups.values()];
 }
 
-function Decision({ d }) {
-  const others = d.options.filter((o) => o !== d.chose);
+const TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
+// Where a ticket is now, from the snapshot's rows: { stage, word, tone, running }. One the snapshot does
+// not hold is Unknown, never guessed from its decision.
+function whereNow(snapshot, repo, ticket) {
+  const slug = (snapshot?.repos ?? []).find((r) => r.name === repo)?.slug;
+  const row = (snapshot?.tickets?.[slug] ?? []).find((t) => t.key === ticket);
+  if (!row) return { stage: 'Unknown', word: 'Unknown', tone: 'neutral', running: false };
+  const [, word, tone] = stateOf(row);
+  const stage = typeof row.stage === 'string' ? row.stage : row.stage?.label;
+  return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TONE[tone] ?? 'neutral', running: row.state === 'running' };
+}
+
+function Decision({ d, now, snapshot, go, routes }) {
+  const others = (d.options ?? []).filter((o) => o !== d.chose);
+  const page = `/t/${encodeURIComponent(d.repo)}/${encodeURIComponent(d.ticket)}`;
+  const toTicket = d.ticket && routes.ticket;
+  const toWorker = d.ticket && now.running && routes.workers;
   return (
-    <li className="flex flex-col gap-2.5 rounded-lg border border-border bg-card px-4 py-3.5" data-decision={d.id}>
-      <div className="flex items-baseline gap-1.5 text-[12.5px]">
-        <span className="font-mono font-medium">{d.ticket}</span>
-        <span className="text-muted-fg tabular-nums">· {clock(d.at)} · {d.repo}</span>
-      </div>
-      <p className="m-0 text-sm leading-[21px]" data-question="">{d.question}</p>
-      <p className="m-0 flex items-start gap-2 text-[13.5px]" data-chose="">
-        <span aria-hidden="true" className="text-done">✓</span>
-        <span><b className="font-semibold">Chose</b> {d.chose}{d.was && <span className="text-muted-fg"> (overridden{d.by ? ` by ${d.by}` : ''}; desk chose {d.was})</span>}</span>
-      </p>
-      {others.length > 0 && (
-        <p className="m-0 flex items-start gap-2 text-[13px] text-muted-fg" data-others="">
-          <span aria-hidden="true">○</span>
-          <span>{others.length === 1 ? 'Other option' : 'Other options'}: {others.join('; ')}</span>
+    <tr className={ROW} data-decision={d.id} data-row={d.id}>
+      <td className={`${CELL} align-top`}>
+        {toTicket ? <TextLink data-place={`ticket-${d.id}`} onClick={() => go?.(page)}>{d.ticket}</TextLink> : <span className="font-medium">{d.ticket ?? 'No ticket'}</span>}
+        <span className="block text-xs text-muted-fg tabular-nums">{clock(d.at)}</span>
+      </td>
+      <td className={`${CELL} truncate align-top`}><RepoLink name={d.repo} snapshot={snapshot} routes={routes} go={go} /></td>
+      <td className={`${CELL} truncate align-top`} title={now.stage} data-stage="">{now.stage}</td>
+      <td className={`${CELL} align-top`}><Tag tone={now.tone} data-disposition="">{now.word}</Tag></td>
+      <td className={`${CELL} align-top break-words`}>
+        <p className="m-0 leading-5" data-question="">{d.question}</p>
+        <p className="m-0 mt-1 leading-5" data-chose="">
+          <b className="font-semibold">Chose</b> {d.chose}{d.was && <span className="text-muted-fg"> (overridden{d.by ? ` by ${d.by}` : ''}; desk chose {d.was})</span>}
         </p>
-      )}
-    </li>
+        {others.length > 0 && <p className="m-0 mt-1 text-xs leading-[18px] text-muted-fg" data-others="">{others.length === 1 ? 'Other option' : 'Other options'}: {others.join('; ')}</p>}
+      </td>
+      <td className={`${CELL} align-top`}>
+        {toWorker ? <TextLink data-place={`inspect-${d.id}`} aria-label={`Worker on ${d.ticket}`} onClick={() => go?.(`/workers/${encodeURIComponent(d.repo)}/${encodeURIComponent(d.ticket)}`)}>Worker</TextLink>
+          : toTicket ? <TextLink data-place={`inspect-${d.id}`} aria-label={`Ticket ${d.ticket}`} onClick={() => go?.(page)}>Ticket</TextLink> : <span className="text-muted-fg">None</span>}
+      </td>
+    </tr>
   );
 }
 
-export function Decisions({ snapshot, get = (u, o) => fetch(u, o) }) {
+// The health check the decisions were opened from, as it reads now.
+function Incident({ id, get, snapshot, go }) {
+  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
+  const row = read?.body?.rows.find((r) => r.id === id) ?? null;
+  return (
+    <Callout tone={row?.state === 'failed' ? 'warn' : 'plain'} data-incident={id} role="region" aria-label={`Health check ${id}`}>
+      <div className="flex items-start gap-3">
+        <b className="shrink-0 font-semibold">{row?.name ?? id}{row?.state === 'ok' ? ' passes now' : ''}</b>
+        <div className="min-w-0 flex-1">
+          {row ? <Evidence row={row} /> : read?.error ? <Unanswered error={read.error} retry={() => readAgain('/api/health')} />
+            : read ? <p className="m-0">The latest health read does not list this check.</p> : <Hold className="h-5 w-full" />}
+        </div>
+        <TextLink className="shrink-0" data-place="back-to-health" onClick={() => go?.('/health')}>Back to Health</TextLink>
+      </div>
+    </Callout>
+  );
+}
+
+const COLS = [{ name: 'Ticket', w: 12 }, { name: 'Repository', w: 14 }, { name: 'Stage', w: 14 }, { name: 'Disposition', w: 13 }, { name: 'Reason', w: 37 }, { name: 'Inspect', w: 10 }];
+
+export function Decisions({ path = '/decisions', go, routes = {}, snapshot, get = (u, o) => fetch(u, o) }) {
+  const [repo = null, check = null] = path.split('/').slice(2).filter(Boolean).map(plain);
   const read = useRead(get, '/api/decisions', `${snapshot?.at} ${snapshot?.decisions?.rev}`, "desk can't read the decisions.");
   const d = read?.body ?? null;
   const error = read?.error ?? null;
-  const groups = d ? byTicket(d.items) : [];
+  const filter = useFilter('decisions-filter');
+  const inRepo = (d?.items ?? []).filter((i) => !repo || i.repo === repo).map((i) => ({ i, now: whereNow(snapshot, i.repo, i.ticket) }));
+  const shown = inRepo.filter(({ i, now }) => filter.keeps([i.ticket, i.repo, i.question, i.chose, ...(i.options ?? []), now.stage, now.word], now.word));
+  const nowOf = new Map(shown.map(({ i, now }) => [i, now]));
+  const groups = byTicket(shown.map(({ i }) => i));
   return (
     <main className="flex h-full min-h-0 flex-col" aria-label="Decisions">
-      <PageHead title="Decisions" sub={d && `${d.items.length} since ${sinceText(d)}`} />
-      <div className="flex max-w-[980px] flex-col gap-3.5 overflow-auto p-5">
-        {!d && !error && <Hold className="h-9 w-full" />}
+      <BoardHead title="Decisions" line={d && `${d.items.length} since ${sinceText(d)}`} url="/api/decisions" data-sub="" />
+      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-auto pb-6 ${GUTTER}`}>
+        {check && <Incident id={check} get={get} snapshot={snapshot} go={go} />}
+        <RepoTabs label="Decisions by repository" all="All decisions" base="/decisions" repos={repoNames(snapshot, d?.items, repo)} current={repo} go={go} />
+        <Filters noun="decisions" by="disposition" filter={filter} groups={inRepo.map(({ now }) => now.word)} n={d ? shown.length : null} />
+        {!d && !error && <Hold className="h-9 w-full shrink-0" />}
         {error && <Unanswered error={error} retry={() => readAgain('/api/decisions')} />}
-        {d && !d.items.length && <p className="m-0 text-sm text-muted-fg" data-empty="">No decisions taken since {sinceText(d)}.</p>}
-        {/* A call that says something new can take another line, moving every card under it, so the cards are
+        {d && !inRepo.length && <p className="m-0 text-[13px] text-muted-fg" data-empty="">No decisions taken{repo ? ` in ${repo}` : ''} since {sinceText(d)}.</p>}
+        {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
+        {/* A call that says something new can take another line, moving every row under it, so the rows are
             then drawn afresh together. */}
         {groups.length > 0 && (
-          <div key={JSON.stringify(d.items)} className="flex flex-col gap-3.5">
+          <BoardTable key={JSON.stringify(d.items)} label="Decisions" cols={COLS}>
             {groups.map((g) => (
-              <section key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket} in ${g.repo}`} data-group={g.ticket}>
-                <ul className="m-0 flex list-none flex-col gap-2.5 p-0">{g.items.map((i) => <Decision key={i.id} d={i} />)}</ul>
-              </section>
+              <tbody key={`${g.repo} ${g.ticket}`} aria-label={`${g.ticket ?? 'No ticket'} in ${g.repo}`} data-group={g.ticket ?? ''}>
+                {g.items.map((i) => <Decision key={i.id} d={i} now={nowOf.get(i)} snapshot={snapshot} go={go} routes={routes} />)}
+              </tbody>
             ))}
-          </div>
+          </BoardTable>
         )}
       </div>
     </main>
