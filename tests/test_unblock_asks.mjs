@@ -228,10 +228,12 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC3 every call that puts a PR to the person carries its code', [made.length > 40, made.filter(([, after]) => !after.startsWith(', act'))], [true, []]);
   const [, body] = read('undraft.mjs').split('export function undraftCall(');
   t('and undraftCall gives each of its own first', body.split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/\bperson\((.{0,10})/g)].map((m) => m[1])).filter((a) => !/^'[a-z]+',/.test(a)), []);
-  // Each park desk itself writes in the pass, but those whose step is the ticket's own, by file.
+  // Each park desk itself writes in the pass, but those whose step is the ticket's own (what its specs, its
+  // worktree setup or its interrupted build need) or a hold's, counted by file: a new one says its code.
   const passes = readdirSync(join(HERE, '..', 'desk', 'bin', 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => `pass/${f}`);
   const parks = [...passes, 'pass.mjs'].flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l) && /\bq\('park', |yield \{ type: 'park(?:-ask)?',|push\(\{ type: 'park',/.test(l) && !/\bact\b|'--act'|kindArgs\(/.test(l)).map(() => f));
-  t('AC3 every other park of desk\'s carries its code', Object.fromEntries([...new Set(parks)].sort().map((f) => [f, parks.filter((x) => x === f).length])), {});
+  t('AC3 every other park of desk\'s carries its code', Object.fromEntries([...new Set(parks)].sort().map((f) => [f, parks.filter((x) => x === f).length])),
+    { 'pass.mjs': 4, 'pass/advance.mjs': 2, 'pass/cloud-advance.mjs': 1, 'pass/parks.mjs': 3, 'pass/spawn-loop.mjs': 3 });
   t('and every code written there is one there is', [...new Set(makers.flatMap((f) => [...read(f).matchAll(/\bact: '([a-z-]+)'|\bperson\('([a-z-]+)',/g)].map((m) => m[1] ?? m[2])))].filter((a) => !isAct(a)), []);
   // Each reason desk-q gives for a PR needing the person, but the three whose record says the code, and a closed one.
   const codes = [...new Set([...read('desk-q-model.mjs').matchAll(/needs\(\{ code: '([a-z-]+)'/g)].map((m) => m[1]))].filter((c) => !['blocked', 'draft', 'stuck', 'closed'].includes(c));
