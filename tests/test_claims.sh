@@ -6,7 +6,7 @@
 # after (hours)", a ticket whose worktree is clean is requeued with its branch kept and pushed once,
 # and one with uncommitted changes stays claimed and says so once. A live session changes nothing, and
 # the row at 0 never releases. A check after merge the batch's archive waits on is released past the
-# hours however active its session (DS-1552). Runs the real pass.mjs with stub claude and gh. Scratch HOME only.
+# hours however active its session (DS-1552), and any claim on one lapses after 7 days (DS-1862). Runs the real pass.mjs with stub claude and gh. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -177,8 +177,8 @@ session sid-left old; q add K-16 Story A; q set K-16 state=triaged "branch=feat/
 q park K-16 --claimed-by sid-left; rm "$T/home/.claude/projects/-work-repo/sid-left.jsonl"; echo '{"ticket":"K-16","assignee":"Chris Anthony"}' > "$T/state/triage/K-16.json"
 node --input-type=module -e '
 const { addClaim } = await import(process.argv[1]);
-addClaim({ item: "follow:K-13", session: "sid-orch", ticket: "K-13", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
-addClaim({ item: "follow:K-15", session: "sid-orch", ticket: "K-15", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
+addClaim({ item: "follow:K-13", session: "sid-orch", ticket: "K-13", at: new Date(Date.now() - 48 * 3600e3).toISOString() }, process.argv[2]);
+addClaim({ item: "follow:K-15", session: "sid-orch", ticket: "K-15", at: new Date(Date.now() - 48 * 3600e3).toISOString() }, process.argv[2]);
 addClaim({ item: "follow:K-14", session: "sid-orch", ticket: "K-14" }, process.argv[2]);' "$B/not-now.mjs" "$T/state"
 claim_of(){ node --input-type=module -e 'const N = await import(process.argv[1]); console.log(N.claimOf(N.readRegister(process.argv[2]), process.argv[3])?.session ?? "none")' "$B/not-now.mjs" "$T/state" "$1"; }
 out=$(node "$B/pass.mjs" 2>&1)
@@ -187,5 +187,42 @@ check "DS-1552 AC2 the person is told once, with the reason" '[ "$(grep -c "^PUS
 check "DS-1861 AC2 one on someone else's ticket is released as theirs again, and not pushed to the person" '[ "$(claim_of follow:K-15)" = none ] && grep -q "follow:K-15: released .*, so needs-you lists the check as Chris Anthony.s again" <<< "$out" && ! grep -q "^PUSH: .*follow:K-15" <<< "$out"'
 check "DS-1861 AC2 a claim dropped from someone else's ticket says its park needs them again, not the person" '[ "$(field K-16 park.claim)" = null ] && grep -q "K-16: session sid-left.s transcript is gone, so its claim is dropped: its park stays and it needs Chris Anthony again" <<< "$out"'
 check "DS-1552 AC2 a claim made since the wait began, inside the hours, stays" '[ "$(claim_of follow:K-14)" = sid-orch ] && ! grep -q "follow:K-14: " <<< "$out"'
+
+# ---- DS-1862 AC2: a claim on a check after merge lapses 7 days after it was made, though its session is
+# active, nothing waits on the check and the row is 0; needs-you then lists the check, saying so.
+# K-19's ticket is assigned to someone else (DS-1861).
+node -e '
+const fs = require("fs"); const p = process.argv[1]; const q = JSON.parse(fs.readFileSync(p, "utf8"));
+const at = "2026-01-01T00:00:00Z";
+for (const [key, pr] of [["K-17", 17], ["K-18", 18], ["K-19", 19]]) q.tickets[key] = { key, story: "Story", lane: "A", state: "done", added_at: at, result: { pr }, merged_at: at,
+  pr_status: { pr, state: "MERGED", merged_at: at }, follow_on: [{ step: `check the refund totals of ${key} look right`, row: null }] };
+fs.writeFileSync(p, JSON.stringify(q));' "$DESK_QUEUE"
+echo '{"ticket":"K-19","assignee":"Chris Anthony"}' > "$T/state/triage/K-19.json"
+node --input-type=module -e '
+const { addClaim } = await import(process.argv[1]);
+const ago = (d) => new Date(Date.now() - d * 24 * 3600e3).toISOString();
+addClaim({ item: "follow:K-17", session: "sid-orch", ticket: "K-17", at: ago(8) }, process.argv[2]);
+addClaim({ item: "follow:K-18", session: "sid-orch", ticket: "K-18", at: ago(6) }, process.argv[2]);
+addClaim({ item: "follow:K-19", session: "sid-orch", ticket: "K-19", at: ago(8) }, process.argv[2]);' "$B/not-now.mjs" "$T/state"
+config 0
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
+check "DS-1862 AC2 a dry run says which claim would lapse, and lapses none" '[ "$(claim_of follow:K-17)" = sid-orch ] && grep -q "follow:K-17: would release session sid-orch.s claim: it lapsed unrun after 7 days" <<< "$out"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1862 AC2 a claim over 7 days old lapses, its session active and the row 0" '[ "$(claim_of follow:K-17)" = none ] && grep -q "follow:K-17: released session sid-orch.s claim: it lapsed unrun after 7 days, so needs-you lists the check for you again" <<< "$out"'
+check "DS-1862 AC2 the person is told" 'grep -q "^PUSH: .*follow:K-17 is yours again: its claim lapsed unrun after 7 days" <<< "$out"'
+check "DS-1861 AC2 one that lapsed on someone else's ticket is theirs again, and not pushed to the person" '[ "$(claim_of follow:K-19)" = none ] && grep -q "follow:K-19: released .* lapsed unrun after 7 days, so needs-you lists the check as Chris Anthony.s again" <<< "$out" && ! grep -q "^PUSH: .*follow:K-19" <<< "$out"'
+check "DS-1862 AC2 a claim under 7 days old stays" '[ "$(claim_of follow:K-18)" = sid-orch ] && ! grep -q "follow:K-18" <<< "$out"'
+# item_of <KEY> need|rawNeed: that field of the ticket's check after merge.
+item_of(){ node --input-type=module -e '
+const { followChecks } = await import(process.argv[1]); const { readFileSync } = await import("node:fs");
+console.log(followChecks({ slug: "acme__widgets", stateDir: process.argv[2], q: JSON.parse(readFileSync(process.argv[3], "utf8")) }).find((f) => f.t.key === `follow:${process.argv[4]}`).item[process.argv[5]]);' "$B/needs-you.mjs" "$T/state" "$DESK_QUEUE" "$1" "$2"; }
+item=$(item_of K-17 need)
+check "DS-1862 AC2 its item gives the check's text and says the claim lapsed unrun" 'grep -q "Check: check the refund totals of K-17 look right\. Session sid-orch claimed it on .*, and the claim lapsed unrun after 7 days\. Then say done\." <<< "$item"'
+item=$(item_of K-19 need)
+check "DS-1861 AC2 on someone else's ticket its item says the claim lapsed, then whose step it is" 'grep -q "the claim lapsed unrun after 7 days\. Then say done\. This is Chris Anthony.s step, not yours" <<< "$item"'
+item=$(item_of K-19 rawNeed)
+check "DS-1861 AC2 what that item is put off by names neither the lapse nor its owner" 'grep -q "Then say done\.$" <<< "$item" && ! grep -q "lapsed\|Chris" <<< "$item"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1862 AC2 a lapse is said once" '! grep -q "follow:K-17" <<< "$out"'
 
 echo "claims: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

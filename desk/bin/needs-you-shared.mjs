@@ -5,6 +5,22 @@ import { resolve } from 'node:path';
 
 // Text on one line, its runs of whitespace as single spaces.
 export const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+// `ms` as an age: 5m, 3h, 2d.
+export const since = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+// A follow item's need from its first "Check: " on (needs-you.mjs followItem's wording), whitespace folded:
+// what desk-q's and the digest's Checks after merge show. Any other item's need is kept whole.
+export function followCheckText(item) {
+  const need = one(item.need);
+  return item.kind === 'follow' && need.includes('Check: ') ? need.slice(need.indexOf('Check: ')) : need;
+}
+// A parked write awaiting approval, as listText prints it under its item: a header naming its kind and
+// target, the body line for line as the worker wrote it, and an end line, so the body is never cut or
+// reworded and nothing after it reads as part of it.
+export const approvalLines = (key, a) => [
+  `--- ${key} awaiting approval: ${a.kind} on ${a.target}, the exact text ---`,
+  ...String(a.body).split('\n'),
+  `--- end of ${key}'s text awaiting approval ---`,
+];
 // n, or null where it is no finite number: the earliest of a list of times that holds none.
 export const finite = (n) => (Number.isFinite(n) ? n : null);
 // Whether batch `b` could be read: it loaded with no error and has a queue.

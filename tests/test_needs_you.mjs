@@ -3509,7 +3509,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   writeFileSync(TR1687, '{}\n');
   const claimed = cli('claim', 'phi934', 'follow:P-1', '--by', 'sess-1687');
   t('issue-1687 AC2 claim <item> --by <session> records it, and says it is out of the count until done or idle',
-    `${claimed.code} ${/follow:P-1: claimed by session sess-1687\. desk-q shows it as checking \(sess-1687\) and leaves it out of your count until it is done, or session sess-1687 has been idle past §3b Release idle claims after \(12 hours\)\.$/.test(claimed.out.trim())}`, '0 true');
+    `${claimed.code} ${/follow:P-1: claimed by session sess-1687\. desk-q shows it as checking \(sess-1687\) and leaves it out of your count until it is done, or session sess-1687 has been idle past §3b Release idle claims after \(12 hours\), and for 7 days at most\.$/.test(claimed.out.trim())}`, '0 true');
   t('issue-1687 AC2 claimed, it is in checking, not follows, and not shown',
     `${phiCount().shown} ${phiCount().follows.length} ${phiCount().checking.map((f) => `${f.t.key} ${f.item.claim.session}`).join()}`, '0 0 follow:P-1 sess-1687');
   t('issue-1687 AC2 its Queue row says checking (<session>), still under For a session',
@@ -3537,7 +3537,7 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1502 AC1 claim refuses a --for that is not one word', `${badPerson.ok} ${/--for wants a person's name as one word/.test(badPerson.line)}`, 'false true');
   const forAvi = cli('claim', 'phi934', 'follow:P-1', '--for', 'avi');
   t('DS-1502 AC1 claim <item> --for <person> records it for that person, out of the count for 12 hours',
-    `${forAvi.code} ${/follow:P-1: claimed for avi\. desk-q shows it as checking \(avi\) and leaves it out of your count until it is done, or for 12 hours \(§3b Release idle claims after\)\.$/.test(forAvi.out.trim())}`, '0 true');
+    `${forAvi.code} ${/follow:P-1: claimed for avi\. desk-q shows it as checking \(avi\) and leaves it out of your count until it is done, or for 12 hours \(§3b Release idle claims after\), and for 7 days at most\.$/.test(forAvi.out.trim())}`, '0 true');
   t('DS-1502 AC1 claimed for a person, it is in checking with the person, and its Queue row says checking (<person>)',
     `${phiCount().checking.map((f) => `${f.t.key} ${f.item.claim.person}`).join()} ${/P-1 +▹ check .*checking \(avi\) · Check: /.test(scr())} ${/Checking \(avi\): follow:P-1.*claimed for them/.test(here('list', 'phi934').out)}`, 'follow:P-1 avi true true');
   NN.addClaim({ item: 'follow:P-1', person: 'avi', ticket: 'P-1', at: new Date(NOW - 13 * 3600e3).toISOString() }, join(env.HOME, '.desk-autopilot', 'acme__phi934'));
@@ -3600,6 +3600,68 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     [N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 12, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 3600e3 }, 12, NOW),
       N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 0, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, null, 12, NOW)].join(),
     'true,false,false,false');
+}
+
+// DS-1862: a claimed check can be read whole (list --item, list --json, claimed), and one whose claim a pass
+// lapsed (pass/check-claims.mjs) is the person's again, saying so, though a session could run it.
+{
+  const state = join(env.HOME, '.desk-autopilot', 'acme__read1862');
+  for (const s of ['sess-a1862', 'sess-b1862']) { mkdirSync(join(env.HOME, '.claude', 'projects', '-x'), { recursive: true }); writeFileSync(join(env.HOME, '.claude', 'projects', '-x', `${s}.jsonl`), '{}\n'); }
+  const merged = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(9 * 1440), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(9 * 1440) }, follow_on: [{ step, row: null }] });
+  put('read1862', { port: 4862, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'R-1': merged(61, 'check `node desk/bin/export.mjs` writes the export'), 'R-2': merged(62, 'check `node desk/bin/totals.mjs` prints the totals'),
+    'R-3': merged(63, 'check `node desk/bin/refunds.mjs` prints the refunds'),
+  } });
+  const newer = minsAgo(2 * 1440), older = minsAgo(3 * 1440), oldest = minsAgo(8 * 1440);
+  NN.addClaim({ item: 'follow:R-1', session: 'sess-a1862', ticket: 'R-1', at: newer }, state);
+  NN.addClaim({ item: 'follow:R-2', session: 'sess-b1862', ticket: 'R-2', at: older }, state);
+  const one = N.run(['list', '--no-settle', '--item', 'follow:R-1', 'read1862'], { reads: null }).out;
+  t('DS-1862 AC1 list --item on a claimed check prints its text, its repo, who claimed it and when, and no other check',
+    `${/ follow:R-1 \([^)]*read1862\) /.test(one.split('\n')[0])} ${one.includes(`claimed by session sess-a1862 2d ago, at ${newer}`)} ${one.includes('Check: check `node desk/bin/export.mjs` writes the export.')} ${one.includes('R-2')}`, 'true true true false');
+  const json = JSON.parse(N.run(['list', '--json', '--no-settle', 'read1862'], { reads: null }).out).checking ?? [];
+  const j1 = json.find((i) => i.key === 'follow:R-1') ?? {};
+  t('DS-1862 AC1 list --json gives every claimed check with the same',
+    `${json.length} ${/read1862/.test(j1.repo)} ${j1.session} ${j1.claimed_at === newer} ${!!j1.question?.includes('desk/bin/export.mjs')}`, '2 true sess-a1862 true true');
+  NN.addClaim({ item: 'follow:R-3', session: 'sess-a1862', ticket: 'R-3', at: oldest }, state);
+  const claimed = (...a) => N.run(['claimed', ...a]).out.trim().split('\n');
+  t('DS-1862 AC3 claimed lists each claimed check with its text and age, oldest first',
+    claimed('read1862').map((l) => `${/follow:(R-\d)/.exec(l)?.[1]} ${/ (\d+d) ago/.exec(l)?.[1]} ${/Check: check `node desk\/bin\/(\w+)/.exec(l)?.[1]}`).join(), 'R-3 8d refunds,R-2 3d totals,R-1 2d export');
+  t('DS-1862 AC3 --by keeps only that session\'s, with or without a repo',
+    `${claimed('read1862', '--by', 'sess-b1862').map((l) => /follow:(R-\d)/.exec(l)?.[1]).join()} ${claimed('--by', 'sess-b1862').map((l) => /follow:(R-\d)/.exec(l)?.[1]).join()} ${claimed('read1862', '--by', 'sess-none')[0]}`,
+    'R-2 R-2 No check after merge is claimed by sess-none in read1862.');
+  t('DS-1862 AC3 an argument it does not take is refused with the usage', N.run(['claimed', 'read1862', '--by']).code, 11);
+  // A put-off check stays put off when a claim on it lapses.
+  const c3 = NN.claimsIn(NN.readRegister(state)).find((c) => c.item === 'follow:R-3');
+  t('DS-1862 AC2 before a pass lapses it, it is still claimed and not the person\'s', N.needsCount(loadRepos().find((r) => r.slug === 'acme__read1862')).shown, 0);
+  t('DS-1862 AC2 a claim made since it was read is not lapsed', `${NN.lapseClaim({ ...c3, at: newer }, state)} ${NN.claimOf(NN.readRegister(state), 'follow:R-3')?.session}`, 'false sess-a1862');
+  t('DS-1862 AC2 a lapse is recorded once', `${NN.lapseClaim(c3, state)} ${NN.lapseClaim(c3, state)}`, 'true false');
+  const nc = N.needsCount(loadRepos().find((r) => r.slug === 'acme__read1862'));
+  t('DS-1862 AC2 lapsed, it is counted as the person\'s, not under For a session', `${nc.shown} ${nc.items.map((f) => f.t.key).join()} ${nc.follows.length} ${nc.checking.length}`, '1 follow:R-3 0 2');
+  const list = N.listText(N.collect({ word: 'read1862' }));
+  t('DS-1862 AC2 the list gives its text and says the claim lapsed unrun',
+    new RegExp(`follow:R-3 follow .*desk/bin/refunds\\.mjs.*Session sess-a1862 claimed it on ${oldest.slice(0, 10)}, and the claim lapsed unrun after 7 days\\. Then say done\\.`).test(list) && !list.includes('For a session:'), true);
+  t('DS-1862 claimed again, it is that session\'s to check and no longer says a claim lapsed',
+    `${N.claim({ word: 'read1862', item: 'follow:R-3', session: 'sess-b1862' }).ok} ${N.collect({ word: 'read1862' }).checking.find((i) => i.t.key === 'follow:R-3')?.need.includes('lapsed')}`, 'true false');
+  N.record({ word: 'read1862', ticket: 'follow:R-3', action: 'not-now' });
+  NN.addClaim({ item: 'follow:R-3', session: 'sess-b1862', ticket: 'R-3', at: oldest }, state);
+  t('DS-1862 AC3 a claimed check that is put off is listed too', claimed('read1862')[0].includes('follow:R-3'), true);
+  // What list --item prints for claimed check `key` first, and list --json's `checking` entry for it.
+  const listed = (key, ...word) => ({ text: N.run(['list', '--no-settle', '--item', key, ...word], { reads: null }).out.split('\n')[0],
+    json: JSON.parse(N.run(['list', '--json', '--no-settle', ...word], { reads: null }).out).checking.find((i) => i.key === key) ?? {} });
+  const off3 = listed('follow:R-3', 'read1862');
+  t('DS-1862 AC1 put off, a claimed check still prints its text, who claimed it and when, in both forms',
+    `${off3.text.includes(`claimed by session sess-b1862 8d ago, at ${oldest}`)} ${off3.text.includes('desk/bin/refunds.mjs')} ${off3.json.session} ${off3.json.claimed_at === oldest} ${!!off3.json.question?.includes('desk/bin/refunds.mjs')}`, 'true true sess-b1862 true true');
+  // A quiet repo, which an unscoped list does not show: its claimed checks are read all the same.
+  put('quiet1862', { port: 4863, beat: 120, tickets: { 'Q-1': merged(64, 'check `node desk/bin/quiet.mjs` prints the quiet total') } });
+  NN.addClaim({ item: 'follow:Q-1', session: 'sess-a1862', ticket: 'Q-1', at: newer }, join(env.HOME, '.desk-autopilot', 'acme__quiet1862'));
+  const q1 = listed('follow:Q-1');
+  t('DS-1862 AC1 with no repo named, a claimed check in a repo the home screen does not show is printed in both forms',
+    `${N.collect().scope.some((r) => r.name === 'quiet1862')} ${/quiet1862\) claimed by session sess-a1862 2d ago/.test(q1.text)} ${q1.text.includes('desk/bin/quiet.mjs')} ${/quiet1862/.test(q1.json.repo)} ${q1.json.session} ${q1.json.claimed_at === newer} ${!!q1.json.question?.includes('desk/bin/quiet.mjs')}`,
+    'false true true true sess-a1862 true true');
+  NN.lapseClaim(NN.claimsIn(NN.readRegister(state)).find((c) => c.item === 'follow:R-3'), state);
+  t('DS-1862 a put-off check stays put off when a claim on it lapses', N.collect({ word: 'read1862' }).items.some((i) => i.t.key === 'follow:R-3'), false);
+  const doneR3 = N.record({ word: 'read1862', ticket: 'follow:R-3', action: 'done' });
+  t('DS-1862 done ends the lapsed claim\'s record', `${doneR3.ok} ${NN.lapsedClaimOf(NN.readRegister(state), 'follow:R-3')}`, 'true null');
 }
 
 // issue-1745 AC2: a parked ticket's question a batch session claims (claim <KEY> --by <session>) is a
