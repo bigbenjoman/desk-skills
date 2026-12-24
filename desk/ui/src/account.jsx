@@ -100,7 +100,7 @@ export function AccountPage({ n, get, subs, now, write, go, models }) {
   else if (moved) body = <Closed title={`#${n} is another subscription now`}>The subscriptions were renumbered while this page was open. Open the one you want from the list.</Closed>;
   else if (row) body = <Account s={row} subs={subs} now={now} write={async (b) => { const r = await write(b); reload(); return r; }} go={go} models={models} />;
   else if (answer.code === 'restricted') body = <Closed title="This subscription belongs to another owner">Desk shows none of its figures, account or routes here, and changes nothing on it. Its owner can open it from their own Desk.</Closed>;
-  else if (answer.code === 'subscription') body = <Closed title={`There is no subscription #${n}`}>It may have been removed. The list shows every subscription on this computer.</Closed>;
+  else if (answer.code === 'no_subscription') body = <Closed title={`There is no subscription #${n}`}>It may have been removed. The list shows every subscription on this computer.</Closed>;
   else body = <Unanswered error={answer.code === 'down' ? "Desk's server didn't answer, so this subscription can't be read." : `desk couldn't read this subscription: ${answer.why || 'See the server log.'}`} retry={reload} />;
   return (
     <div ref={box} data-account={n} className={`flex flex-col gap-6 ${GUTTER} py-4.5`}>

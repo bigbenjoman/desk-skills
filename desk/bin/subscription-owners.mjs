@@ -7,7 +7,9 @@
 // Where another owner's snapshot cannot be read, whose the rest are cannot be told, so every one the session's
 // own snapshot does not name is restricted.
 import * as E from './desk-env.mjs';
-import { KIND_LABEL, loginAccount, loginLabelOf, numbered, readSubscriptions, subscriptionPools } from './logins.mjs';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import { defaultLogin, KIND_LABEL, loginAccount, loginLabelOf, loginsFolder, numbered, readSubscriptions, subscriptionPools } from './logins.mjs';
 import { othersHere, sessionOwner } from './models-owner.mjs';
 import { readModels } from './models-store.mjs';
 
@@ -22,8 +24,15 @@ function namedBy(owner, subs, now) {
   } catch { return null; }
 }
 
-// What a line of text can call subscription `s`: its name, its label and each account it is recorded on.
-const wordsOf = (s) => [s.name, s.account, loginAccount(s).email, s.tool === 'codex' ? loginLabelOf(s) : null].filter(Boolean).map((w) => w.toLowerCase());
+// Whether two paths are one folder: by the disk, which may ignore case or hold a link.
+function sameFolder(a, b) {
+  if (a === b) return true;
+  try { const [x, y] = [statSync(a), statSync(b)]; return x.dev === y.dev && x.ino === y.ino; } catch { return false; }
+}
+
+// What a line of text can call subscription `s`: its name, its label and each account it is recorded on. One an
+// owner's snapshot names and the file does not list (its row cannot be read, say) has no folder, and only its name.
+const wordsOf = (s) => (!s.dir ? [s.name] : [s.name, s.account, loginAccount(s).email, s.tool === 'codex' ? loginLabelOf(s) : null]).filter(Boolean).map((w) => w.toLowerCase());
 // Whether a text names one of `theirs`: by kind and name, or by a word that is not also one of `mine`'s. With
 // `shared`, also by a word that is, unless mine's kind comes before it (`codex work`, `codex login "work"`).
 function namesAny(theirs, mine, { shared = false } = {}) {
@@ -46,33 +55,58 @@ function namesAny(theirs, mine, { shared = false } = {}) {
   return (text) => text != null && any.test(String(text));
 }
 
+// An error of the subscriptions file (logins.mjs parseSubscriptions: `line <n>: <why>`), and what one quotes of its
+// row: a value in quotes, or a subscription's kind and name.
+const FILE_ERROR = /\bline \d+: [^\n]*/g;
+const quotesRow = (e) => /"|\b(?:claude|codex|opencode-go) (?!or\b)[\w.-]/.test(e);
+const withKinds = (e) => e.replaceAll('OpenCode Go row for ', 'opencode-go ');
+
 // Each listed subscription's allowance and whether it is another owner's.
-//   -> { restricted(kind, name), numbered(n): whether subscription #n is, pool(kind, name): the number of the
+//   -> { restricted(kind, name), reaches(kind, name): whether a desk-env logins command given `name` acts on a
+//        restricted one, numbered(n): whether subscription #n is, pool(kind, name): the number of the
 //        first login on its account, names(text): whether a text names a restricted one, mayName(text): whether it
-//        could name one, by a word a login of yours of another kind has too }
+//        could name one, by a word a login of yours of another kind has too, or by quoting a row of the file that
+//        cannot be read and is not known to be yours }
 export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
   const pools = subscriptionPools(subs);
   const { owner } = sessionOwner();
   const others = othersHere();
   const shut = new Set();
-  if (!others || others.length) {
-    const mine = (owner && namedBy(owner, subs, now)) || new Set();
+  const all = numbered(subs);
+  const listed = new Set(all.map((s) => keyOf(s.tool, s.name)));
+  const alone = !!others && !others.length;
+  const known = (!alone && owner && namedBy(owner, subs, now)) || new Set();
+  let unlisted = [];
+  if (!alone) {
     const theirs = (others ?? []).map((o) => namedBy(o, subs, now));
     const untold = !others || theirs.includes(null);
     for (const { kind, names } of pools) {
       const keys = names.map((n) => keyOf(kind, n));
-      if (keys.some((k) => mine.has(k))) continue;
+      if (keys.some((k) => known.has(k))) continue;
       if (untold || theirs.some((t) => keys.some((k) => t.has(k)))) keys.forEach((k) => shut.add(k));
     }
+    unlisted = [...new Set(theirs.flatMap((t) => [...(t ?? [])]))].filter((k) => !listed.has(k) && !known.has(k))
+      .map((k) => ({ tool: k.slice(0, k.indexOf(' ')), name: k.slice(k.indexOf(' ') + 1) }));
   }
-  const all = numbered(subs);
   const isShut = (s) => shut.has(keyOf(s.tool, s.name));
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));
   const first = new Map(pools.flatMap(({ kind, names }) => names.map((n) => [keyOf(kind, n), Math.min(...names.map((x) => at.get(keyOf(kind, x))))])));
   const [theirs, mine] = [all.filter(isShut), all.filter((s) => !isShut(s))];
-  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), numbered: (n) => theirs.some((s) => s.n === n),
-    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(theirs, mine), mayName: namesAny(theirs, mine, { shared: true }) };
+  // A name the file does not list is a removed login's, its folder's, or `default`, the tool's own (logins.mjs writeRule).
+  const reaches = (kind, name) => shut.has(keyOf(kind, name)) || (!listed.has(keyOf(kind, name))
+    && [...subs.removed.filter((r) => r.tool === kind && r.name === name).map((r) => r.dir), join(loginsFolder(kind), name), ...(name === 'default' ? [defaultLogin(kind).dir] : [])]
+      .some((dir) => theirs.some((s) => s.tool === kind && sameFolder(s.dir, dir))));
+  const named = namesAny([...theirs, ...unlisted], mine, { shared: true });
+  const yours = [...new Set([...known, ...mine.map((s) => keyOf(s.tool, s.name))])];
+  const isYours = (e) => yours.some((k) => ` ${withKinds(e)} `.split(k).slice(1).some((rest) => /^(?:[\s:,;]|$)/.test(rest)));
+  const mayName = (text) => named(text) || (!alone && (String(text ?? '').match(FILE_ERROR) ?? []).some((e) => quotesRow(withKinds(e)) && !isYours(e)));
+  return { restricted: (kind, name) => shut.has(keyOf(kind, name)), reaches, numbered: (n) => theirs.some((s) => s.n === n),
+    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(theirs, mine), mayName };
 }
+
+// The subscriptions file's errors as this owner may read them: one that may name another owner's subscription
+// keeps its line number alone.
+export const ownErrors = (errors, owners) => errors.map((e) => (owners.mayName(e) ? `${/^line \d+/.exec(e)?.[0] ?? 'a line'}: this row may belong to another owner, so what it says is not shown` : e));
 
 // A subscription row (GET /api/subscriptions) as another owner's reads: its number, its kind and which
 // role it is the default of, every other field empty.
@@ -83,7 +117,11 @@ export const restrictedRow = (s) => ({ n: s.n, kind: s.kind, name: null, account
 // the pin a write replaced, so an output naming another owner's subscription is left out. It can name one with no
 // kind, as a refusal's list of the logins does, so an output that only may name one is left out too.
 const WITHHELD = "Desk's answer names a subscription that belongs to another owner, so it is not shown.\n";
-export const ownWords = (ran, owners) => ({ ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.mayName(ran.stderr) ? WITHHELD : ran.stderr });
+// The file's errors in a refusal are cut one by one (ownErrors), so the line to fix is still named.
+export function ownWords(ran, owners) {
+  const stderr = String(ran.stderr ?? '').replace(FILE_ERROR, (e) => ownErrors([e], owners)[0]);
+  return { ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.mayName(stderr) ? WITHHELD : stderr };
+}
 
 // The snapshot's `subscriptions` (desk-q-json subscriptionsJson) without another owner's: their rows, the waits on
 // them, and the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one).

@@ -5,7 +5,7 @@
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
 // heartbeat and rounds with a stub probe; and desk-q's screen leaving its probes to a fresh heartbeat
 // and making them itself with the heartbeat stale or gone.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -430,14 +430,14 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC7 an unknown number is 409 with desk-env\'s reason', [nine.status, /no subscription #9/.test(nine.json?.stderr ?? '')], [409, true]);
   const nope = await api('PUT', '/api/repos/nope/coding', { subscription: 6, ...GMAIL });
   t('DS-1284 AC7 a repo that is not configured is 409 with desk-env\'s reason', [nope.status, /no repo config for "nope"/.test(nope.json?.stderr ?? '')], [409, true]);
-  t('DS-1284 AC7 reading an unknown number is 404', (await api('GET', '/api/subscriptions/9')).status, 404);
+  t('DS-1284 AC7 reading an unknown number is 404, with a code of its own', await api('GET', '/api/subscriptions/9').then((r) => [r.status, r.json?.error?.code]), [404, 'no_subscription']);
   const claudeModels = await api('GET', '/api/subscriptions/1/models');
   t('DS-1284 AC7 a Claude subscription has no models: 409 with desk-env\'s reason', [claudeModels.status, /only an OpenCode Go subscription takes a model/.test(claudeModels.json?.error?.message ?? '')], [409, true]);
   t('DS-1284 AC7 and nothing changed', snapOf(), snap);
   // The server's own refusals: each never reaches desk-env, which would answer 409.
   for (const [name, method, path, body, status, code] of [
     ['a role neither coding nor reviews', 'POST', '/api/subscriptions/6/role', { role: 'admin', ...GMAIL }, 400, 'role'],
-    ['a number that reads as a flag', 'POST', '/api/subscriptions/--json/role', { role: 'coding', ...GMAIL }, 404, 'subscription'],
+    ['a number that reads as a flag', 'POST', '/api/subscriptions/--json/role', { role: 'coding', ...GMAIL }, 404, 'no_subscription'],
     ['a model that reads as a flag', 'PUT', '/api/subscriptions/6/model', { model: '--json', ...GMAIL }, 400, 'model'],
     ['a write by number that does not name the subscription', 'PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro' }, 400, 'name'],
     ['a pin that is neither a number nor default', 'PUT', '/api/repos/studia-web/coding', { subscription: '6', ...GMAIL }, 400, 'subscription'],
@@ -503,6 +503,35 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       const r = await api(method, path, body);
       t(`DS-1884 AC3 ${name} is refused, naming none of its fields, and changes nothing`, [r.status, r.json?.error?.code, Object.keys(r.json ?? {}), hidden.test(JSON.stringify(r.json)), snapOf() === kept], [403, 'restricted', ['error'], false, true]);
     }
+    // Another owner's login whose folder has a name of its own, by that name or a link to it: desk-env logins takes either.
+    writeFileSync(env.DESK_SUBSCRIPTIONS, kept.replace('claude-logins/work`', 'claude-logins/theirs`'));
+    mkdirSync(join(H, '.claude-logins', 'theirs'), { recursive: true });
+    symlinkSync(join(H, '.claude-logins', 'theirs'), join(H, '.claude-logins', 'linked'));
+    const elsewhere = snapOf();
+    for (const body of [{ op: 'remove', name: 'theirs' }, { op: 'set', name: 'theirs', rule: 'off' }, { op: 'default', name: 'theirs' }, { op: 'remove', name: 'linked' }]) {
+      const r = await api('POST', '/api/logins', { tool: 'claude', ...body });
+      t(`DS-1884 AC3 logins ${body.op} by the folder name ${body.name} is refused, and changes nothing`, [r.status, r.json?.error?.code, snapOf() === elsewhere], [403, 'restricted', true]);
+    }
+    mkdirSync(join(H, '.claude-logins', 'fresh'), { recursive: true });
+    t('DS-1884 control: a folder no listed login has is still taken by its name', [(await api('POST', '/api/logins', { op: 'set', tool: 'claude', name: 'fresh', rule: 'unused' })).status, /`fresh`/.test(snapOf())], [200, true]);
+    rmSync(join(H, '.claude-logins', 'linked'));
+    for (const name of ['fresh', 'theirs']) rmSync(join(H, '.claude-logins', name), { recursive: true });
+
+    // The file's errors: a fee of another owner's, a row of theirs that cannot be read (so is not listed), one of an
+    // unknown login, and one of your own.
+    const broken = `${kept.replace(/(`~\/\.claude-logins\/work` \| `ops@studia\.example` \| )`unused`/, '$1`secret`').replace('`~/.codex-logins/cx2` | `-`', '`~/.codex-logins/cx2` | `x@y.example`')}\n## Fees\n\n| Tool | Name | Plan | Monthly fee (USD) |\n|---|---|---|---|\n| codex | cx1 | Pro | secret |\n| claude | personal | Max | lots |\n`;
+    writeFileSync(env.DESK_SUBSCRIPTIONS, broken);
+    const lineOf = (text) => broken.split('\n').findIndex((l) => l.includes(text)) + 1;
+    const HIDDEN = 'this row may belong to another owner, so what it says is not shown';
+    const withErrors = await api('GET', '/api/subscriptions');
+    t('DS-1884 AC3 the file\'s errors name no login that is or may be another owner\'s, only its line', withErrors.json?.errors,
+      [`line ${lineOf('`secret`')}: ${HIDDEN}`, `line ${lineOf('x@y.example')}: ${HIDDEN}`, `line ${lineOf('| Pro |')}: ${HIDDEN}`, `line ${lineOf('| lots |')}: claude personal: fee "lots" is not dollars`]);
+    for (const [name, path, body] of [['adding a Claude sign-in', '/api/logins', { op: 'add', tool: 'claude' }], ['adding an OpenCode Go one', '/api/subscriptions', { kind: 'opencode-go', name: 'new-go' }],
+      ['turning yours off', '/api/logins', { op: 'set', tool: 'claude', name: 'spare', rule: 'unused' }]]) {
+      const r = await api('POST', path, body), said = JSON.stringify(r.json);
+      t(`DS-1884 AC3 nor does ${name}, refused for them, which still names your own row`, [r.status, /secret|cx1|cx2|claude work/.test(said), /claude personal: fee/.test(said), said.includes(HIDDEN)], [409, false, true, true]);
+    }
+    writeFileSync(env.DESK_SUBSCRIPTIONS, kept);
     t('DS-1884 AC1 a login that shares the account lists the same routes, though the snapshot names only the other', (await api('GET', '/api/subscriptions/3')).json?.routes?.map((r) => [r.release, r.effort]), [['pro', 'low'], ['pro', 'high']]);
     const drawn = async () => (await E.buildModel(FIXED)).body.subscriptions;
     const mine = await drawn();

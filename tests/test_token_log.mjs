@@ -189,7 +189,14 @@ t('AC6 a missing token log is empty too', TL.readTokenLog(join(T, 'nowhere.jsonl
 const FIX = join(HERE, 'fixtures', 'costs-october');
 mkdirSync(process.env.DESK_COST_DIR, { recursive: true });
 copyFileSync(join(FIX, 'costs.md'), process.env.DESK_COSTS);
-copyFileSync(join(FIX, 'cache.json'), join(process.env.DESK_COST_DIR, 'cache.json'));
+// The October cache with its Vercel teams under costs.md's team ids, as a real reading keys them.
+const TEAM_IDS = { team_ben: 'team_KOo6OJNsSYLcB49QcY3hNJCc', team_prninja: 'team_YoeHAE4DdusnGIPLdmBGVmxh', team_voicepa: 'team_WgS8cmiltn5LhpHyiyBLNRxm' };
+const october = () => {
+  const o = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+  o.vercel.teams = Object.fromEntries(Object.entries(o.vercel.teams).map(([id, team]) => [TEAM_IDS[id] ?? id, team]));
+  return o;
+};
+writeFileSync(join(process.env.DESK_COST_DIR, 'cache.json'), JSON.stringify(october(), null, 2));
 const Q = await import('../desk/bin/desk-q-model.mjs');
 const bills = Q.billsJson({ now: FIXED });
 t('AC7 the header reads the month\'s charge and each supplier\'s', bills.header, 'Charged $899.97 in October, 1-26 · GitHub $620.52 · AWS $175.88 · Vercel $103.57');
@@ -197,19 +204,19 @@ const charges = Q.costsJson([], {}, { now: FIXED }).charges;
 t('AC7 the same figures desk-q\'s Costs screen shows for that cache (desk-q --json costs)', [bills.total, bills.suppliers.map((s) => [s.supplier, s.total])],
   [charges.total, charges.suppliers.map((s) => [s.supplier, s.total])]);
 t('AC8 a supplier not read today says since when and how old its figures are', bills.stale.map((s) => s.text), ["AWS hasn't answered since 25 Oct, so 1 figure is 2 days old."]);
-const noFail = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8').replace(/"failed": \{[^}]*\}/g, '"failed": null'));
+const noFail = JSON.parse(JSON.stringify(october(), null, 2).replace(/"failed": \{[^}]*\}/g, '"failed": null'));
 t('with no failed reading recorded it says when the figure was last read, not that the supplier stopped answering',
   Q.billsJson({ now: FIXED, cache: noFail }).stale.map((s) => s.text), ['AWS was last read on 25 Oct, so 1 figure is 2 days old.']);
 t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['forewatt', 'fansurge', 'shared', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.note, r.stale]), [
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],
   ['pranicuk', null, "◌ can't read: billed to GitHub account pranichealinguk", false], ['shared', 19.61, 'Vercel Pro plan $17.05 · GitHub storage $2.56', false]]);
 t('DS-1884 AC2 a bill nobody can read is marked unread with no amount, and a read one is not', bills.rows.filter((r) => ['forewatt', 'pranicuk'].includes(r.name)).map((r) => [r.name, r.total, r.unread ?? false]), [['forewatt', 119.42, false], ['pranicuk', null, true]]);
-const noAws = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+const noAws = october();
 noAws.aws.profiles.forewatt = { at: FIXED, failed: { at: FIXED, why: 'timed out' } };
 const short = Q.billsJson({ now: FIXED, cache: noAws });
 t('DS-1884 AC2 a bill that failed is marked unread though the name has another supplier\'s figure', ((r) => [r.total > 0, r.unread, r.note])(short.rows.find((r) => r.name === 'forewatt')), [true, true, '◌ AWS bill not read']);
 t('DS-1884 AC2 its supplier\'s sum is marked short, and one with every bill read is not', short.suppliers.filter((s) => ['aws', 'vercel'].includes(s.supplier)).map((s) => [s.supplier, s.unread ?? false]).sort(), [['aws', true], ['vercel', false]]);
-const covered = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+const covered = october();
 covered.aws.profiles.forewatt = { at: FIXED, covered: 'voicepa-admin', failed: null };
 const inOther = Q.billsJson({ now: FIXED, cache: covered });
 t('DS-1884 a bill counted in the profile that covers it is not unread', [inOther.rows.find((r) => r.name === 'forewatt').unread ?? false, inOther.suppliers.find((s) => s.supplier === 'aws').unread ?? false], [false, false]);
@@ -218,7 +225,7 @@ covered.aws.profiles['voicepa-admin'] = { at: FIXED, covered: 'prninja-admin', f
 t('DS-1884 nor is one whose covering profile is itself covered by a third that was read', forewattUnread(covered), false);
 covered.aws.profiles['prninja-admin'] = { at: FIXED, covered: 'voicepa-admin', failed: null };
 t('DS-1884 AC2 profiles that only cover each other hold no bill, so it is unread', forewattUnread(covered), true);
-const lastMonth = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+const lastMonth = october();
 lastMonth.vercel.period = { year: 2026, month: 9, from: '2026-09-01', to: '2026-09-30' };
 for (const id of new Set(readFileSync(process.env.DESK_COSTS, 'utf8').match(/team_\w+/g))) lastMonth.vercel.teams[id] = { at: FIXED, lines: [], total: 0, failed: null };
 const older = Q.billsJson({ now: FIXED, cache: lastMonth });
@@ -226,21 +233,51 @@ t('DS-1884 AC2 a Vercel bill last read for an earlier month is unread', [older.r
   [[true, true], { supplier: 'vercel', label: 'Vercel', total: null, unread: true }]);
 lastMonth.vercel.period = { year: 2026, month: 10, from: '2026-10-01', to: '2026-10-26' };
 t('DS-1884 control: read this month and charging nothing, it is not', Q.billsJson({ now: FIXED, cache: lastMonth }).rows.filter((r) => ['pr-ninja', 'voicepa'].includes(r.name)).map((r) => r.unread ?? false), [false, false]);
-const newTeam = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
-for (const v of Object.values(newTeam.vercel.teams)) v.lines = v.lines.filter((l) => l.name !== 'pr-ninja');
+const newTeam = october();
+delete newTeam.vercel.teams[TEAM_IDS.team_prninja];
 t('DS-1884 AC2 a name whose Vercel team was never read is unread, though another team was', Q.billsJson({ now: FIXED, cache: newTeam }).rows.find((r) => r.name === 'pr-ninja').unread ?? false, true);
 const never = Q.billsJson({ now: FIXED, cache: { ...noAws, aws: null } });
 t('DS-1884 AC2 a supplier never read has no sum, and each name it bills is unread', [never.suppliers.find((s) => s.supplier === 'aws')?.total, ['fansurge', 'voicepa', 'desk-skills'].map((n) => never.rows.find((r) => r.name === n).unread ?? false)], [null, [true, true, false]]);
+// Two names billed by one source alone: an AWS profile that forewatt's covers, and a Vercel team that charged nothing.
+const { readCosts } = await import('../desk/bin/costs.mjs');
+const { exists, entries, budget } = readCosts(join(FIX, 'costs.md'));
+const more = { exists, budget, entries: [...entries, { supplier: 'aws', key: 'linked', name: 'linked', repo: null, credit: null }, { supplier: 'vercel', key: 'quiet', name: 'quiet', repo: null, teamId: 'team_quiet', team: 'quiet', plan: 'hobby' }] };
+const lone = october();
+lone.aws.profiles.linked = { profile: 'linked', name: 'linked', covered: 'forewatt', at: FIXED, failed: null };
+lone.vercel.teams.team_quiet = { team: 'quiet', plan: 'hobby', owner: 'quiet', at: FIXED, total: 0, lines: [], failed: null };
+for (const e of more.entries) if (e.name === 'pranicuk') e.readable = true;
+lone.github.repos['pranichealinguk/pranicuk'] = { name: 'pranicuk', at: FIXED, total: 0, items: [], failed: null };
+lone.github.shared.pranichealinguk = { at: FIXED, total: 0, items: [], failed: null };
+const loneRows = (b) => b.rows.filter((r) => ['linked', 'quiet'].includes(r.name)).map((r) => [r.name, r.total, r.note, r.unread ?? false, r.uncharged ?? false]);
+const allRead = Q.billsJson({ now: FIXED, cache: lone, costs: more });
+t('DS-1884 AC2 a name whose only bill was read and gave it no figure is not unread, and says why it has none', loneRows(allRead), [['linked', null, 'AWS bill counted under forewatt', false, true], ['quiet', null, 'Nothing charged this month', false, true]]);
+t('DS-1884 AC2 and with every bill read, nothing is marked unread', [allRead.rows.filter((r) => r.unread).map((r) => r.name), allRead.suppliers.filter((s) => s.unread).map((s) => s.supplier)], [[], []]);
+lone.vercel.teams.team_quiet = { ...lone.vercel.teams.team_quiet, lines: undefined, failed: { at: FIXED, why: 'timed out' } };
+lone.aws.profiles.forewatt = { ...lone.aws.profiles.forewatt, lines: undefined, total: undefined };
+t('DS-1884 AC2 control: each is unread where its bill was not read', loneRows(Q.billsJson({ now: FIXED, cache: lone, costs: more })).map((r) => [r[0], r[3], r[4]]), [['linked', true, false], ['quiet', true, false]]);
+// A name with two sources of one supplier, one of them just added and not read yet.
+const twice = { exists, budget, entries: [...entries, { supplier: 'aws', key: 'fansurge-eu', name: 'fansurge', repo: null, credit: null }] };
+t('DS-1884 AC2 a second profile not read yet leaves its name\'s sum unread', ((r) => [r.total, r.unread, r.note])(Q.billsJson({ now: FIXED, cache: october(), costs: twice }).rows.find((r) => r.name === 'fansurge')), [55.19, true, '◌ AWS bill not read']);
+// GitHub's shared charge is a call of its own, which can fail with every repo's read.
+const noShared = october();
+noShared.github.shared.bigbenjoman = { failed: { at: FIXED, why: 'HTTP 502' } };
+const sharedOf = (b) => { const { stale: _s, ...r } = b.rows.find((x) => x.name === 'shared'); return [r, b.suppliers.find((s) => s.supplier === 'github').unread ?? false]; };
+t('DS-1884 AC2 GitHub\'s shared charge failing leaves the shared row and GitHub\'s sum unread', sharedOf(Q.billsJson({ now: FIXED, cache: noShared })), [{ name: 'shared', total: 17.05, note: '◌ GitHub shared bill not read · Vercel Pro plan $17.05', unread: true }, true]);
+noShared.vercel.shared = null;
+for (const team of Object.values(noShared.vercel.teams)) team.lines = team.lines.filter((l) => l.name != null);
+t('DS-1884 AC2 and with nothing else shared, there is still a shared row, with no amount', sharedOf(Q.billsJson({ now: FIXED, cache: noShared })), [{ name: 'shared', total: null, note: '◌ GitHub shared bill not read', unread: true }, true]);
+noShared.github.shared.bigbenjoman = { ...october().github.shared.bigbenjoman, failed: { at: FIXED, why: 'HTTP 502' } };
+t('DS-1884 control: with this month\'s shared charge kept from an earlier reading it is not unread', sharedOf(Q.billsJson({ now: FIXED, cache: noShared }))[0], { name: 'shared', total: 2.56, note: 'GitHub storage $2.56' });
 t('the total says how many bills are old',[bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);
 // The Bills tab folds the rows charged $0.00, `shared` aside (costs.jsx BillsTab; its fold is costs.test.jsx's AC8).
 // No October project totals $0.00: yield-index's GitHub and AWS charges are $0.00 but Vercel charged it $0.48.
 // With that one charge at $0.00 too, its row reads $0.00 (not "no figure"), which is the row the tab folds.
 const zeroFold = (b) => b.rows.filter((r) => r.total === 0 && r.name !== 'shared').map((r) => r.name);
 t('AC8 the October cache as read has no project at $0.00', zeroFold(bills), []);
-const freeYield = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
-const yieldLine = freeYield.vercel.teams.team_ben.lines.find((l) => l.name === 'yield-index');
-Object.assign(yieldLine, { build: 0, other: 0, charged: 0 });
-freeYield.vercel.teams.team_ben.total = 17.16;
+const freeYield = october();
+const benTeam = freeYield.vercel.teams[TEAM_IDS.team_ben];
+Object.assign(benTeam.lines.find((l) => l.name === 'yield-index'), { build: 0, other: 0, charged: 0 });
+benTeam.total = 17.16;
 freeYield.vercel.names['yield-index'] = 0;
 const freeBills = Q.billsJson({ now: FIXED, cache: freeYield });
 t('AC8 a project every supplier charged $0.00 is a $0.00 row for the Bills tab to fold', zeroFold(freeBills), ['yield-index']);
@@ -250,14 +287,9 @@ t('with no cost sources the Bills tab says how to add them', Q.billsJson({ now: 
 
 // ---- Try again's reading: one supplier, the last good figures kept where it fails, and the time it tried
 const CC = await import('../desk/bin/cost-cache.mjs');
-const { readCosts } = await import('../desk/bin/costs.mjs');
 const RETRY = join(T, 'retry');
 mkdirSync(RETRY, { recursive: true });
-// The October cache with its Vercel teams under costs.md's team ids, as a real reading keys them.
-const seeded = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
-const TEAM_IDS = { team_ben: 'team_KOo6OJNsSYLcB49QcY3hNJCc', team_prninja: 'team_YoeHAE4DdusnGIPLdmBGVmxh', team_voicepa: 'team_WgS8cmiltn5LhpHyiyBLNRxm' };
-seeded.vercel.teams = Object.fromEntries(Object.entries(seeded.vercel.teams).map(([id, team]) => [TEAM_IDS[id] ?? id, team]));
-writeFileSync(join(RETRY, 'cache.json'), JSON.stringify(seeded));
+writeFileSync(join(RETRY, 'cache.json'), JSON.stringify(october()));
 const NEXT_DAY = FIXED + 86400e3;
 const others = [];
 const tried = await CC.refresh({ dir: RETRY, costs: readCosts(join(FIX, 'costs.md')), now: NEXT_DAY, force: true, only: 'vercel',

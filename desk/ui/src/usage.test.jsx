@@ -371,7 +371,7 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
     const one = /^\/api\/subscriptions\/(\d+)$/.exec(url);
     if (one) {
       const r = rows.find((x) => x.n === Number(one[1]));
-      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'subscription', message: `There is no subscription #${one[1]}.` } }, 404);
+      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'no_subscription', message: `There is no subscription #${one[1]}.` } }, 404);
     }
     const mp = /^\/api\/subscriptions\/(\d+)\/model$/.exec(url);
     if (mp && init?.method === 'PUT') {
@@ -736,8 +736,16 @@ describe('DS-1884 a subscription\'s page', () => {
   });
 
   it('a number nobody has, a server that is down and a plan with no route each say so', async () => {
-    accountPage(() => jsonOf({ error: { code: 'subscription', message: 'There is no subscription #1.' } }, 404));
+    accountPage(() => jsonOf({ error: { code: 'no_subscription', message: 'There is no subscription #1.' } }, 404));
     expect(await screen.findByRole('heading', { name: 'There is no subscription #1' })).toBeTruthy();
+    cleanup();
+    let out = true;
+    accountPage(() => (out ? jsonOf({ error: { code: 'subscription', message: '#1 changed while it was read. Read it again.' } }, 409) : jsonOf({ ...apiRows()[0], shared_with: [], routes: [] })));
+    expect((await screen.findByRole('alert')).textContent).toContain("desk couldn't read this subscription: #1 changed while it was read. Read it again.");
+    expect(screen.queryByRole('heading', { name: /There is no subscription/ })).toBe(null);
+    out = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: '#1 Claude Ultra' })).toBeTruthy();
     cleanup();
     accountPage(() => { throw new TypeError('fetch failed'); });
     expect((await screen.findByRole('alert')).textContent).toContain("Desk's server didn't answer, so this subscription can't be read.");

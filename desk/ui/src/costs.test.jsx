@@ -341,6 +341,22 @@ describe('the Bills tab', () => {
     expect(document.body.textContent).not.toContain('$0.00');
   });
 
+  it('DS-1884 AC2: an unread row whose known part is $0.00 is Unknown, and is not folded away with the $0.00 projects', async () => {
+    const rows = [{ name: 'short', total: 0, note: '◌ AWS bill not read', stale: false, unread: true }, { name: 'nothing', total: 0, note: null, stale: false }];
+    openUsage({ path: '/usage/bills', bills: () => ({ ...BILLS, stale: [], total: 0, suppliers: [{ supplier: 'aws', label: 'AWS', total: 0, unread: true }, { supplier: 'github', label: 'GitHub', total: 0 }], rows }) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 1 project at $0.00' }));
+    expect(billRows().map((r) => r.slice(0, 3))).toEqual([['short', 'Unknown', 'Unknown'], ['nothing', 'Unknown', '$0.00'], ['Total so far', '', 'Unknown']]);
+    expect(figures()).toEqual([['Charged so far1 bill not read', 'Unknown'], ['AWS', 'Unknown'], ['GitHub', '$0.00']]);
+  });
+
+  it('DS-1884 AC2: a row whose bill was read and charged it nothing of its own leaves the total and shares whole', async () => {
+    const rows = [...BILLS.rows, { name: 'linked', total: null, note: 'AWS bill counted under default', stale: false, uncharged: true }];
+    openUsage({ path: '/usage/bills', bills: () => ({ ...BILLS, rows }) });
+    await screen.findByRole('heading', { name: /^Bills/ });
+    expect(figures()[0]).toEqual(['Charged', '$676.23']);
+    expect(billRows().filter((r) => ['default', 'linked'].includes(r[0]))).toEqual([['default', '65%', '$441.24', 'AWS only, no repo in desk'], ['linked', '–', '–', 'AWS bill counted under default']]);
+  });
+
   it('DS-1884 AC2: with no bill read at all the charge is unknown, never $0.00', async () => {
     openUsage({ path: '/usage/bills', bills: () => ({ state: 'unread', text: 'No cost reading yet. desk-q reads them in the background.' }) });
     await screen.findByText(/^No cost reading yet/);

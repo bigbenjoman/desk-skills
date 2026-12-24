@@ -426,6 +426,8 @@ function triedLine(tried, label) {
 
 // A bill nobody has read: never $0.00, and never a share worked out without it.
 const UnknownBill = () => <span data-unknown="" className="text-muted-fg">Unknown</span>;
+// A sum with a bill of it unread says what is known so far, and with nothing known it is unknown.
+const charge = (total, unread, sofar = '') => (total == null || (unread && total === 0) ? <UnknownBill /> : `${usd(total)}${unread ? sofar : ''}`);
 const BILL_COLS = [{ name: 'Cost centre', w: 24 }, { name: 'Share', w: 12 }, { name: 'Charged', w: 18 }, { name: 'Notes', w: 46 }];
 
 // The Bills tab (approved board v3 `usage/bills`): this month's charges as desk-q's Costs screen has them, in the
@@ -451,13 +453,15 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const staleNow = new Set(b.stale.map((s) => s.supplier));
   // A try whose supplier is no longer stale: its new figures where it read, else why it did not.
   const settled = Object.entries(tries).filter(([s, t]) => t.phase !== 'busy' && !staleNow.has(s));
-  const zero = b.rows.filter((r) => r.total === 0 && r.name !== 'shared');
+  const zero = b.rows.filter((r) => r.total === 0 && !r.unread && r.name !== 'shared');
   const rows = zeros ? b.rows : b.rows.filter((r) => !zero.includes(r));
   // A share is of the whole month's charge, so with one bill unread no share can be told, and the total is a floor.
-  const unread = b.rows.filter((r) => r.unread || (r.total == null && !r.free)).length;
-  const share = (r) => (r.free ? '–' : unread || r.total == null ? <UnknownBill /> : b.total > 0 ? `${Math.round((r.total / b.total) * 100)}%` : '0%');
-  const figures = [{ id: 'total', label: unread ? 'Charged so far' : 'Charged', sub: unread ? `${plural(unread, 'bill')} not read` : null, value: usd(b.total) },
-    ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, sub: s.unread && s.total != null ? 'So far' : null, value: s.total == null ? <UnknownBill /> : usd(s.total) }))];
+  // A row on a free plan, or whose bill was read and charged it nothing of its own, has no share and hides none.
+  const bare = (r) => r.free || r.uncharged;
+  const unread = b.rows.filter((r) => r.unread || (r.total == null && !bare(r))).length;
+  const share = (r) => (bare(r) ? '–' : unread || r.total == null ? <UnknownBill /> : b.total > 0 ? `${Math.round((r.total / b.total) * 100)}%` : '0%');
+  const figures = [{ id: 'total', label: unread ? 'Charged so far' : 'Charged', sub: unread ? `${plural(unread, 'bill')} not read` : null, value: charge(b.total, unread) },
+    ...(b.suppliers ?? []).map((s) => ({ id: s.supplier, label: s.label, sub: s.unread && s.total ? 'So far' : null, value: charge(s.total, s.unread) }))];
   return (
     <div className={`flex flex-col gap-4 py-4.5 ${GUTTER}`}>
       <h2 className="m-0 text-[17px] font-semibold tracking-tight" data-bills-header="">{`Bills${b.month ? ` · ${b.month}` : ''}`}</h2>
@@ -495,12 +499,12 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
             <tr key={`${i} ${r.name}`} data-bill={r.name} className={ROW}>
               <td className={`${CELL} truncate`} title={r.name}>{r.name}</td>
               <td key={`share ${b.total} ${r.total}`} className={`${CELL} tabular-nums`}>{share(r)}</td>
-              <td key={`charged ${r.total}`} className={`${CELL} tabular-nums`}>{r.free ? 'Free plan' : r.total == null ? <UnknownBill /> : `${usd(r.total)}${r.unread ? ' so far' : ''}`}</td>
+              <td key={`charged ${r.total}`} className={`${CELL} tabular-nums`}>{r.free ? 'Free plan' : r.uncharged ? '–' : charge(r.total, r.unread, ' so far')}</td>
               <td className={`${CELL} ${r.stale ? 'text-needs' : 'text-muted-fg'}`}>{r.note ?? ''}</td>
             </tr>
           ))}
           <tr className={`${ROW} font-semibold`} data-bill="total">
-            <td className={CELL}>{unread ? 'Total so far' : 'Total'}</td><td className={CELL} /><td key={b.total} className={`${CELL} tabular-nums`}>{usd(b.total)}</td>
+            <td className={CELL}>{unread ? 'Total so far' : 'Total'}</td><td className={CELL} /><td key={b.total} className={`${CELL} tabular-nums`}>{charge(b.total, unread)}</td>
             <td className={`${CELL} font-normal text-muted-fg`}>{b.total_note ?? ''}</td>
           </tr>
         </tbody>
