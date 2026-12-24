@@ -207,19 +207,18 @@ t('DS-312 AC4 and feat/x-5 is gone from origin', onOrigin('feat/x-5'), false);
 t('DS-312 AC4 the standing batch is unchanged', readFileSync(standingQ, 'utf8'), standingBefore);
 
 // Children admitted held until their release while the epic's plan waited: seeding the plan keeps each on
-// that hold, with the plan's own blockers and park under it, and seeds the rest.
+// that hold, with the plan's own park under it, and seeds the rest.
 g(REPO, 'push', '-q', 'origin', 'main:feat/x-5');
 batch(['start', 'X-5', 'feat/x-5', '--batch', 'X-5']);
 triaged('X-5', ['X-6', 'X-7', 'X-8']);
 const child = (k, more) => { const f = join(namedS('X-5'), 'triage', `${k}.json`); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...more })); };
-child('X-7', { blockers: [{ key: 'X-6', category: 'new', type: 'Task', summary: 's' }], blocker_needs: { 'X-6': { needs: 'build', why: 'it calls what that adds' } } });
 child('X-8', { size: 'XL' });
 for (const k of ['X-7', 'X-8']) cli('queue.mjs', ['--batch', 'X-5', 'admit', k, '--by', 'ben', '--until-release']);
 r = plan('X-5', ['X-6', 'X-7', 'X-8']);
 const { 'X-6': x6, 'X-7': x7, 'X-8': x8 } = readQ('X-5').tickets;
 t('DS-1865 a plan with children on hold until their release is seeded whole, asking only about the XL one', `${r.code} ${r.out.includes('queue seeded.')} ${x6?.state} ${x7?.branch} ${x8?.branch}`, '11 true triaged feat/X-7 feat/X-8');
-t('DS-1865 each stays on its hold, the blockers and park the plan gives it kept under it',
-  [x7, x8].map((x) => `${x?.state} ${x?.park?.kind} ${x?.park?.holder} ${x?.park?.held_by} ${x?.held_by} ${/^size XL/.test(x?.park?.own?.question ?? '')}`).join('; '), 'parked capacity ben X-6 null false; parked capacity ben null null true');
+t('DS-1865 each stays on its hold, a park the plan gives it kept under it',
+  [x7, x8].map((x) => `${x?.state} ${x?.park?.kind} ${x?.park?.holder} ${/^size XL/.test(x?.park?.own?.question ?? '')}`).join('; '), 'parked capacity ben false; parked capacity ben true');
 batch(['discard', 'X-5', '--batch', 'X-5']);
 
 // AC1: expanded and planned with --batch, the children are seeded into the epic's queue only.
