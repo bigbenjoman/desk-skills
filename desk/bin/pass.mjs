@@ -7042,7 +7042,6 @@ function holdForTalk(key, talk, cause = 'step') {
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
-  // Whatever starts next, a cloud session included: the last session here must have ended first.
   const writer = writerHold(t, { state: STATE, bootMs });
   if (writer) return worktreeHold(writer);
   if (runsInCloud(t)) return null;
@@ -7574,21 +7573,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict?.type !== 'start') continue;
   startedNow.add(t.key);
-  if (verdict.how === 'resume') {
+  // The starts that carry on in the ticket's own worktree (pass/start-local.mjs).
+  const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
+  if (carryOn) {
     // eslint-disable-next-line no-await-in-loop
-    await resumeKilled(CTX, t);
-    if ((usageStop && !CHAIN) || envStop) break;
-    continue;
-  }
-  if (verdict.how === 'checkpoint') {
-    // eslint-disable-next-line no-await-in-loop
-    await startFromCheckpoint(CTX, t, verdict.pick);
-    if ((usageStop && !CHAIN) || envStop) break;
-    continue;
-  }
-  if (verdict.how === 'handoff') {
-    // eslint-disable-next-line no-await-in-loop
-    await spawnHandoff(CTX, t, verdict.pick);
+    await carryOn(CTX, t, verdict.pick);
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
@@ -7727,8 +7716,6 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
-  // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.
-  // Nor may its resume file, where this round was not resumed: desk-ticket resumes from one it finds.
   setAsideRound(STATE, t.key, { resume: !resumed.stage });
   // A ticket first spawned before spawned_at was recorded keeps its earliest round's start: that
   // round's log was moved aside above, and the history measures from it.

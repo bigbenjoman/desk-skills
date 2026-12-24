@@ -385,7 +385,8 @@ export const resumeFilePath = (worktree, key) => join(worktree, '.claude', `desk
 export const workerResumePath = (stateDir, key) => join(stateDir, 'resume', `${key}.json`);
 
 // Moves an earlier session's handoff briefing and resume file aside to `.old`, so neither stands in for
-// the new session's. `resume: false` keeps the resume file, for a round that is resumed.
+// the new session's (desk-ticket resumes from a resume file it finds). `resume: false` keeps the resume
+// file, for a round that is resumed.
 export function setAsideRound(stateDir, key, { resume = true } = {}) {
   for (const p of [handoffPath(stateDir, key), ...(resume ? [workerResumePath(stateDir, key)] : [])]) if (existsSync(p)) renameSync(p, `${p}.old`);
 }
