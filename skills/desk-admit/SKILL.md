@@ -108,6 +108,7 @@ node ~/.claude/desk/bin/intake.mjs admit <TICKET>... --by <who> [--front] [--ses
 - `--session`: only when this session runs the batch (it started it with `/desk-autopilot`, and
   runs its passes); step 2's `is run by a session` row says when.
 - `--base <branch>`: read `references/base.md`.
+- `--until-release`: queue it now, start it only on the user's word: read `references/until-release.md`.
 
 It triages each ticket afresh (a minute or two each), as many at once as config §3b
 "Triage concurrency" allows, and admits each one as soon as it and its blockers in the call are
