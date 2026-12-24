@@ -2818,10 +2818,15 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
   const month = monthText(c.period).replace('–', '-');
   const header = `Charged ${usd(c.total)} in ${month}${c.suppliers.map((s) => ` · ${SUPPLIER_LABEL[s.supplier]} ${usd(s.total)}`).join('')}`;
   // The suppliers that bill a name and gave it no figure this month: one whose call failed, or not read yet.
-  // Vercel is read by team, so a name it charged nothing is read all the same.
+  // A name with no figure is read all the same where its Vercel team was and charged it nothing, or where the
+  // profile that covers its AWS one holds this month's.
   const failed = unreadSources({ cache: fc, costs });
-  const lacking = (x) => suppliersOf(x.name).filter((s) => failed.some((u) => u.supplier === s && u.names.includes(x.name))
-    || !(s === 'neon' && x.freePlan) && (!c.suppliers.some((r) => r.supplier === s) || (s !== 'vercel' && !x.reads.some((r) => r.supplier === s))));
+  const profiles = fc?.aws?.profiles ?? {};
+  const thisMonth = (p) => !!p?.lines && p.period?.year === c.period.year && p.period?.month === c.period.month;
+  const readWithNone = { vercel: (e) => !!fc?.vercel?.teams?.[e.teamId]?.lines, aws: (e) => thisMonth(profiles[profiles[e.key]?.covered]) };
+  const isRead = (x, s) => x.reads.some((r) => r.supplier === s) || (s === 'neon' && x.freePlan)
+    || (!!readWithNone[s] && costs.entries.filter((e) => e.name === x.name && e.supplier === s).every(readWithNone[s]));
+  const lacking = (x) => suppliersOf(x.name).filter((s) => failed.some((u) => u.supplier === s && u.names.includes(x.name)) || !isRead(x, s));
   const short = new Set();
   const rows = c.names.map((x) => {
     const lacks = lacking(x);

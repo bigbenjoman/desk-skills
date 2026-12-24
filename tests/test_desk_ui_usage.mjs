@@ -516,6 +516,9 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       [[[null, null], [null, null], ['ben@studia.example', null]], ['personal']]);
     const took = await api('POST', '/api/subscriptions/6/role', { role: 'reviews', ...GMAIL });
     t('DS-1884 AC3 a write that replaces it as the default does not name it', [took.status, took.json?.was, hidden.test(JSON.stringify(took.json)), /cx1/.test(took.json?.stdout ?? '')], [200, null, false, false]);
+    writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replaceAll('`cx2`', '`work`'));
+    t('DS-1884 AC3 nor where a login of yours of another kind has its name', O.ownWords({ exit: 0, stdout: 'claude personal: default; work: unused\n', stderr: '' }, O.subscriptionOwners({ now: FIXED })).stdout, '');
+    writeFileSync(env.DESK_SUBSCRIPTIONS, snapOf().replace('| `codex` | `work` |', '| `codex` | `cx2` |'));
     t('DS-1884 control: a write naming only your own keeps desk-env\'s words', O.ownWords({ exit: 0, stdout: '#1 claude personal workers\n', stderr: '' }, owners).stdout, '#1 claude personal workers\n');
     t('DS-1884 AC3 the snapshot every window gets leaves them out, and the account a repo on one names', [mine.claude.map((x) => x.name), mine.codex.map((x) => x.name), hidden.test(JSON.stringify(mine))], [['personal', 'spare'], ['cx2'], false]);
 

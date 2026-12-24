@@ -209,6 +209,13 @@ noAws.aws.profiles.forewatt = { at: FIXED, failed: { at: FIXED, why: 'timed out'
 const short = Q.billsJson({ now: FIXED, cache: noAws });
 t('DS-1884 AC2 a bill that failed is marked unread though the name has another supplier\'s figure', ((r) => [r.total > 0, r.unread, r.note])(short.rows.find((r) => r.name === 'forewatt')), [true, true, '◌ AWS bill not read']);
 t('DS-1884 AC2 its supplier\'s sum is marked short, and one with every bill read is not', short.suppliers.filter((s) => ['aws', 'vercel'].includes(s.supplier)).map((s) => [s.supplier, s.unread ?? false]).sort(), [['aws', true], ['vercel', false]]);
+const covered = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+covered.aws.profiles.forewatt = { at: FIXED, covered: 'voicepa-admin', failed: null };
+const inOther = Q.billsJson({ now: FIXED, cache: covered });
+t('DS-1884 a bill counted in the profile that covers it is not unread', [inOther.rows.find((r) => r.name === 'forewatt').unread ?? false, inOther.suppliers.find((s) => s.supplier === 'aws').unread ?? false], [false, false]);
+const newTeam = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+for (const v of Object.values(newTeam.vercel.teams)) v.lines = v.lines.filter((l) => l.name !== 'pr-ninja');
+t('DS-1884 AC2 a name whose Vercel team was never read is unread, though another team was', Q.billsJson({ now: FIXED, cache: newTeam }).rows.find((r) => r.name === 'pr-ninja').unread ?? false, true);
 const never = Q.billsJson({ now: FIXED, cache: { ...noAws, aws: null } });
 t('DS-1884 AC2 a supplier never read has no sum, and each name it bills is unread', [never.suppliers.find((s) => s.supplier === 'aws')?.total, ['fansurge', 'voicepa', 'desk-skills'].map((n) => never.rows.find((r) => r.name === n).unread ?? false)], [null, [true, true, false]]);
 t('the total says how many bills are old',[bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);

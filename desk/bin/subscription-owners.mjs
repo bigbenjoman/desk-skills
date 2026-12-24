@@ -35,7 +35,8 @@ function namesAny(theirs, mine) {
 
 // Each listed subscription's allowance and whether it is another owner's.
 //   -> { restricted(kind, name), numbered(n): whether subscription #n is, pool(kind, name): the number of the
-//        first login on its account, names(text): whether a text names a restricted one }
+//        first login on its account, names(text): whether a text names a restricted one, mayName(text): whether it
+//        holds a word that could be one's, though a login of yours of another kind has it too }
 export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
   const pools = subscriptionPools(subs);
   const { owner } = sessionOwner();
@@ -56,7 +57,7 @@ export function subscriptionOwners({ subs = readSubscriptions(E.subscriptionsPat
   const at = new Map(all.map((s) => [keyOf(s.tool, s.name), s.n]));
   const first = new Map(pools.flatMap(({ kind, names }) => names.map((n) => [keyOf(kind, n), Math.min(...names.map((x) => at.get(keyOf(kind, x))))])));
   return { restricted: (kind, name) => shut.has(keyOf(kind, name)), numbered: (n) => all.some((s) => s.n === n && isShut(s)),
-    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(all.filter(isShut), all.filter((s) => !isShut(s))) };
+    pool: (kind, name) => first.get(keyOf(kind, name)) ?? null, names: namesAny(all.filter(isShut), all.filter((s) => !isShut(s))), mayName: namesAny(all.filter(isShut), []) };
 }
 
 // A subscription row (GET /api/subscriptions) as another owner's reads: its number, its kind and which
@@ -65,9 +66,10 @@ export const restrictedRow = (s) => ({ n: s.n, kind: s.kind, name: null, account
   coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label: KIND_LABEL[s.kind] ?? s.kind, model_label: 'n/a', pool: s.n });
 
 // A desk-env command's output ({ exit, stdout, stderr }) as this owner may read it: desk-env names the default or
-// the pin a write replaced, so an output naming another owner's subscription is left out.
+// the pin a write replaced, so an output naming another owner's subscription is left out. It can name one with no kind, so a
+// success, which the window never shows, is left out where it only may name one; a refusal, which it shows, is not.
 const WITHHELD = "Desk's answer names a subscription that belongs to another owner, so it is not shown.\n";
-export const ownWords = (ran, owners) => ({ ...ran, stdout: owners.names(ran.stdout) ? '' : ran.stdout, stderr: owners.names(ran.stderr) ? WITHHELD : ran.stderr });
+export const ownWords = (ran, owners) => ({ ...ran, stdout: owners.mayName(ran.stdout) ? '' : ran.stdout, stderr: owners.names(ran.stderr) ? WITHHELD : ran.stderr });
 
 // The snapshot's `subscriptions` (desk-q-json subscriptionsJson) without another owner's: their rows, the waits on
 // them, and the account each repo on one names, whether it runs there or cannot (off, or a Codex or Go one).
