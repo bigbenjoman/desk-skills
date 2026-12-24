@@ -1,16 +1,15 @@
 #!/usr/bin/env node
-// Generate the --settings file for a headless worker or a triage pass.
+// Generate the --settings file for a headless worker.
 //
 //   worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file>
 //                              [--branch <branch>] [--database <name|none|shared>] [--dry]
-//   worker-settings.mjs triage --ticket <TICKET> --out <file>
 //
 // Prints one `CONFIG_DENIED: <§3 key> (<setting>)` line per capability the user's config §3 does not
 // grant, so the spawner can tell the worker what it must park on instead of attempting; one
 // `CONFIG_GRANT: <command>` line per one-off grant the person approved in an answer (batch-state.mjs),
 // allowed exactly once; one `CONFIG_WARN: <text>` line per configured command that could not be allow-listed;
-// one `CONFIG_READ_REPO: <owner/name> at <path>` line per clone the worker may read; and, in worker
-// mode, one `TOOLCHAIN_PROBE: <command>` line per toolchain binary: the harmless `<bin> --version`
+// one `CONFIG_READ_REPO: <owner/name> at <path>` line per clone the worker may read; and
+// one `TOOLCHAIN_PROBE: <command>` line per toolchain binary: the harmless `<bin> --version`
 // (behind §4 Command prefix) the preflight runs to prove each allow rule actually executes.
 //
 // THE MODEL: an explicit allow-list. The worker runs under `dontAsk`, which refuses anything no allow
@@ -58,7 +57,7 @@
 //     and IGNORES Write(...) rules (it says so at startup), so a Write deny protects nothing.
 //   - Absolute paths in Edit rules need a DOUBLE leading slash: Edit(//abs/...) is honoured,
 //     Edit(/abs/...) is SILENTLY IGNORED, in both directions.
-//   - Workers are launched with --setting-sources "" (spawn-worker.sh, triage.sh), so the user's own
+//   - Workers are launched with --setting-sources "" (spawn-worker.sh), so the user's own
 //     settings, which may allow Bash(*), never widen this list. That also drops the user-level
 //     attribution hook, so it is re-registered here. The named review agents alone come back, as
 //     spawn-worker.sh's --agents file (worker-agents.mjs), which adds no permission or hook.
@@ -109,8 +108,8 @@ for (let i = 0; i < rest.length; i++) {
   if (k === '--dry') opt.dry = true;
   else if (k.startsWith('--')) opt[k.slice(2)] = rest[++i];
 }
-if (!['worker', 'triage'].includes(mode) || !opt.ticket || !opt.out || (mode === 'worker' && !opt.wt)) {
-  console.error('usage: worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file> [--branch <b>] [--database <db|none|shared>] [--dry]\n       worker-settings.mjs triage --ticket <TICKET> --out <file>');
+if (mode !== 'worker' || !opt.ticket || !opt.out || !opt.wt) {
+  console.error('usage: worker-settings.mjs worker --ticket <TICKET> --wt <worktree> --out <file> [--branch <b>] [--database <db|none|shared>] [--dry]');
   process.exit(2);
 }
 if (!E.SAFE_ID.test(opt.ticket) || opt.ticket.includes('..')) { console.error(`FAIL: ticket '${opt.ticket}' is not a safe id`); process.exit(2); }
@@ -257,8 +256,8 @@ const granted = [];
 // absent: sed and awk (both can execute: GNU sed `e`, awk `system()`), cp and mv (they write anywhere,
 // past the Write rules), sort and uniq (`--compress-program`, output files), xargs, tee.
 const READS = ['rg', 'grep', 'find', 'ls', 'cat', 'head', 'tail', 'wc', 'diff', 'jq', 'pwd', 'basename', 'dirname', 'realpath', 'stat', 'du', 'file', 'tr', 'cut'];
-// A worker's (not triage's): echo, printf and true write only to stdout; a redirect after one is a
-// file write, which the harness polices.
+// echo, printf and true write only to stdout; a redirect after one is a file write, which the harness
+// polices.
 const STDOUT = ['echo', 'printf', 'true'];
 const READ_DENY = [
   ...bash('rg', ' *--pre*'),
@@ -337,39 +336,12 @@ const JIRA_READ = [' get', ' view', ' search', ' comments', ' whoami', ' fields'
 // `transitions` is the read desk-jira requires before any `transition`. The write is denied as
 // `transition` plus a space, and bare, which cannot match `transitions` however the harness bounds a prefix.
 const JIRA_TRANSITION_DENY = [...bash('desk-jira', ' transition *'), ...exact('desk-jira', ' transition')];
-// Issue links are Bea's, filed interactively after the user approves an epic: never a worker's or a
-// triage pass's to make or remove, whatever config §3 jira-edit says.
+// Issue links are Bea's, filed interactively after the user approves an epic: never a worker's to make
+// or remove, whatever config §3 jira-edit says.
 const JIRA_NEVER = [' link', ' unlink'];
 
-if (mode === 'triage') {
-  // Read-only by construction: no Edit, Write only to this ticket's triage records.
-  // A triage pass runs in the main checkout, beside the real env files, where a recursive search
-  // (`grep -rn KEY .`), a glob (`cat .e*`) or a list file (`file -f .e*`) names no env file for a
-  // deny rule to match, and the working-directory check allows it. So it gets no shell read command
-  // and no desk-jira command that reads a local file (`md2wiki`, `lint`): it reads files with the
-  // Read, Grep and Glob tools, which the env-file Read rules cover, and with git, which reads only
-  // tracked files: `--no-index` (and `git diff` given a path outside the tree, which implies it),
-  // `--untracked`, `--no-exclude-standard`, blame's revision and contents files, and input redirects
-  // are denied.
-  allow.push(
-    ...bash('git', ...GIT_READ), ...GIT_READ_EXACT.flatMap((t) => exact('git', t)),
-    ...bash('desk-jira', ...JIRA_READ),
-    ...bash('gh', ' pr list', ' pr view', ' issue view'),
-    `Edit(${abs(STATE)}/triage/${T}.json)`, `Edit(${abs(STATE)}/triage/${T}.challenge.json)`,
-  );
-  deny.push(
-    ...READ_DENY, ...CREDS_DENY, ...CLOUD_DENY, ...envDeny([MAIN_ROOT].filter(Boolean)),
-    ...READS.flatMap((b) => bash(b)),
-    // git takes any unique prefix of a long option: `--u` is `--untracked`, `--no-e` `--no-exclude-standard`.
-    ...bash('git', ...GIT_DENY, ...GIT_LOCAL, ' rebase', ' push', ' worktree', ' grep *--u*', ' grep *--no-e*',
-      ' diff /*', ' diff * /*', ' diff ~/*', ' diff * ~/*', ' blame *-S*', ' blame *--ignore-rev*'),
-    // Input read from a file (`git cat-file --batch-check < .env` echoes each line): no redirect at all.
-    'Bash(*<*)',
-    ...bash('gh', ...GH_DENY, ' pr create', ' pr edit', ' pr comment', ' pr review', ' issue comment', ' run rerun'),
-    ...bash('desk-jira', ' edit', ' comment', ' create', ' attach', ' labels', ' md2wiki', ' lint', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
-    ...[...new Set([PM, ...FORBIDDEN])].filter(Boolean).flatMap((b) => bash(b)),
-  );
-} else {
+// The worker's own rules, in a scope of their own.
+{
   const WT = opt.wt.replace(/\/+$/, '');
   const DEFAULT = E.defaultBranch();
   const BRANCH = (opt.branch ?? '').trim();
@@ -957,11 +929,11 @@ if (existsSync(HOOK)) {
 // Where §5 AI attribution is forbidden, /desk-setup turns Claude Code's trailer instruction off in the
 // repo's .claude/settings.local.json, which --setting-sources "" drops too. Without this a worker is
 // told to add the trailer and the hook above blocks its commit. Read as the hook reads it.
-if (mode === 'worker' && E.attributionForbidden(cfg('ai-attribution'))) {
+if (E.attributionForbidden(cfg('ai-attribution'))) {
   settings.attribution = { commit: '', pr: '', sessionUrl: false };
 }
 // Blocks a worker's first attempt to end its turn with a background task running (claude -p kills
-// it). It acts only under DESK_AUTOPILOT_WORKER=1, so triage sessions are untouched.
+// it). It acts only under DESK_AUTOPILOT_WORKER=1.
 const STOP_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-worker-stop.py');
 if (existsSync(STOP_HOOK)) {
   settings.hooks = { ...settings.hooks, Stop: [{ hooks: [{ type: 'command', command: `python3 "${STOP_HOOK}"`, timeout: 30 }] }] };
@@ -979,7 +951,7 @@ if (existsSync(REREAD_HOOK)) {
 // (DESK_AUTOPILOT_WORKER=1 with DESK_HANDOFF_FILE, which spawn-worker.sh exports), and is registered
 // only while the ticket has the lever, so with Phase 0 levers unset a worker hands off at stage ends.
 const HANDOFF_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-handoff.py');
-if (mode === 'worker' && (E.leverOn('handoff-threshold') || E.leverValue('handoff-threshold') != null) && existsSync(HANDOFF_HOOK)) {
+if ((E.leverOn('handoff-threshold') || E.leverValue('handoff-threshold') != null) && existsSync(HANDOFF_HOOK)) {
   const h = () => ({ hooks: [{ type: 'command', command: `python3 "${HANDOFF_HOOK}"`, timeout: 30 }] });
   const hooks = settings.hooks || {};
   settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), h()], Stop: [...(hooks.Stop || []), h()], SessionStart: [...(hooks.SessionStart || []), h()] };
@@ -999,7 +971,7 @@ if (opt.wrappers && existsSync(HINTS_HOOK)) {
 // With the meter lever on, the same hook file reports after every tool call what the worker's session
 // has used so far (turns, context, cost, time). On its own lever, whether or not wrappers is on.
 const METER_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-worker-hints.py');
-if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
+if (E.leverOn('meter') && existsSync(METER_HOOK)) {
   const hooks = settings.hooks || {};
   settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), { hooks: [{ type: 'command', command: `python3 "${METER_HOOK}" --meter "${join(E.binDir(), 'meter-cost.mjs')}"`, timeout: 10 }] }] };
 }
@@ -1008,7 +980,7 @@ if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
 // Validate before writing: a silently-ignored settings file is full permissions.
 const p = JSON.parse(JSON.stringify(settings)).permissions;
 if (!p.deny.length) { console.error('FAIL: deny list is empty — refusing to write settings'); process.exit(1); }
-if (mode === 'worker' && !opt.probes.length) {
+if (!opt.probes.length) {
   console.error('FAIL: no toolchain allow rule — config §4 Package manager and the Toolchain command rows are unset. Run /desk-setup; refusing to guess a toolchain.');
   process.exit(1);
 }
@@ -1029,4 +1001,4 @@ for (const d of denied) console.log(`CONFIG_DENIED: ${d}`);
 for (const g of granted) console.log(`CONFIG_GRANT: ${g}`);
 for (const w of warns) console.log(`CONFIG_WARN: ${w}`);
 for (const l of opt.readRepoLines ?? []) console.log(l);
-if (mode === 'worker') for (const pr of opt.probes) console.log(`TOOLCHAIN_PROBE: ${pr}`);
+for (const pr of opt.probes) console.log(`TOOLCHAIN_PROBE: ${pr}`);

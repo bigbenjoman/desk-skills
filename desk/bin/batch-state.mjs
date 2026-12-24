@@ -93,7 +93,7 @@ export function readJsonOrRefuse(path, action) {
 // one goes through statePath, which refuses a name not declared here.
 export const STATE_PATHS = Object.freeze({
   triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
-  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls', triageAside: 'triage/<KEY>.earlier.json',
 });
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
@@ -208,6 +208,8 @@ export function openTicketPrs(queues) {
   }
   return [...out].sort((a, b) => a - b);
 }
+// Whether that PR is open, as far as its last read status says.
+export const onOpenPr = (t) => ownPr(t) != null && !['CLOSED', 'MERGED'].includes(t.pr_status?.state);
 // A parked ticket's own PR, when one merging leaves only its after-merge steps: none once a worker was
 // sent back on it already (merged_tail), so a park of that worker's stays the person's.
 export function mergedTailPr(t) {
@@ -1157,11 +1159,21 @@ export function labelPark(r, stepLabels = [], inputLabels = []) {
   return l ? `${PERSON_STEP_PREFIX}labelled ${l} ${input ? INPUT_ROW : '(config §4 Person-step labels)'}, so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch` : null;
 }
 export const personStepPark = (t) => t?.state === 'parked' && parkKind(t) === 'person-step';
-// A queue ticket parked at triage for its own reason (lanePark, designPark, sizePark, labelPark): a hold
-// waits beside that park rather than replacing it, so no release sends it to a worker.
+// A ticket whose last triage did not finish: triage.sh set its record aside as <KEY>.earlier.json, and
+// only a triage that finishes removes it. What that record says is unverified, so no worker starts on
+// it: plan-batch parks the ticket on this, queue.mjs requeue refuses it whatever is answered, so
+// needs-you offers no resume, and no pass starts it (pass/shared.mjs unverifiedStart).
+export const triageAsidePath = (stateDir, key) => statePath(stateDir, 'triageAside', key);
+export const triageUnfinished = (stateDir, key) => existsSync(triageAsidePath(stateDir, key));
+const UNFINISHED_PREFIX = 'its last triage did not finish';
+export const unfinishedParkText = (key) => `${UNFINISHED_PREFIX}, so its record is unverified: run triage.sh ${key}, then plan again`;
+export const unfinishedPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(UNFINISHED_PREFIX);
+// A queue ticket parked at triage for its own reason (lanePark, designPark, sizePark, labelPark,
+// unfinishedPark): a hold waits beside that park rather than replacing it, so no release sends it to a
+// worker.
 export const triagePark = (t) => {
   const q = String(t?.park?.question ?? '');
-  return t?.state === 'parked' && (personStepPark(t) || q.startsWith(DESIGN_PARK_PREFIX)
+  return t?.state === 'parked' && (personStepPark(t) || unfinishedPark(t) || q.startsWith(DESIGN_PARK_PREFIX)
     || OVERSIZED.some((s) => q.startsWith(sizePark(s)))
     || ['C', 'D'].some((l) => q.startsWith(laneParkHead(l, true)) || q.startsWith(laneParkHead(l, false))));
 };
