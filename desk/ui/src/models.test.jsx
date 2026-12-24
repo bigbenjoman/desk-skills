@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
 import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
-import { eligibility, rationale } from './models-route.js';
+import { eligibility, factsOf, rationale } from './models-route.js';
 import { commandOf, sourceNotice } from './models-sources.js';
 import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
@@ -761,6 +761,37 @@ describe('DS-1886 the route drawer', () => {
     await drawn(drawer);
     expect(facts(drawer, 'Benchmark result')).toEqual({ 'Coding index': '58', Components: 'Terminal 61', 'Harness / version': 'Claude Code 2.1.300', Tokens: 'Fresh input 1.24m, output 41k', Time: '14.9 min', 'API cost': '£1.28',
       'Plan cost': 'Not estimated. The API cost isn’t what your plan charges.' });
+  });
+
+  it('a result with a cost and a time but no index still gives the tokens and harness version its source gave', async () => {
+    const costed = [effort('medium', null, 1.64, 14.9, null)];
+    const observations = [seen('cost_per_task', 1.64e6, 'micro', { currency: 'USD' }), seen('tokens_per_task', 41000, 'tokens', { token_class: 'output' })];
+    const { drawer } = await openAt('Pro 5 · Medium, route details', { ranked: () => rankedBody('balance', [model('Pro 5', costed), SWIFT()]), detail: () => detailBody({ observations }) });
+    await drawn(drawer);
+    expect(facts(drawer, 'Benchmark result')).toMatchObject({ Components: 'Not in this source', 'Harness / version': 'Claude Code 2.1.300', Tokens: 'Output 41k' });
+  });
+
+  it('two accounts on one plan with the very same line each keep it, and neither stays once both are read again', async () => {
+    const pool = (id, used) => ({ ...DETAIL().pools[0], id, routes: ['medium'], windows: [{ ...DETAIL().pools[0].windows[0], used }] });
+    const both = (used) => detailBody({ pools: [pool('pool', used), pool('second', used)], routes: [full('medium', 'claude', { effort: 'medium', entitlements: [access('a', 'pool'), access('b', 'second')] })] });
+    let used = 40;
+    const get = serve({ detail: () => both(used) }), at = (rev) => <Models path="/models" go={() => {}} get={get} snapshot={snap(rev)} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(opener());
+    const [only] = await drawn(screen.getByRole('dialog'));
+    const weekly = () => within(only).getAllByRole('listitem').map((x) => x.textContent).filter((x) => x.startsWith('Weekly'));
+    const line = (n) => `Weekly: ${n}% used, resets 28 Dec 2026, 17:00 UTC`;
+    expect(weekly()).toEqual([line(40), line(40)]);
+    used = 55;
+    rerender(at(2));
+    await waitFor(() => expect(weekly()).toEqual([line(55), line(55)]));
+  });
+
+  it('a route’s last start is unknown where the ledger can’t be matched to it, not said to be none', async () => {
+    const at = (more) => full('medium', 'claude', { effort: 'medium', ...more });
+    const last = (r) => Object.fromEntries(factsOf(r, PRO()))['Last start'];
+    expect([last(at()), last(at({ missing: { last_start: 'not_observed' } })), last(at({ missing: { last_start: 'unreadable' } }))]).toEqual(['None recorded', 'Unknown, not observed', 'Unknown, couldn’t be read']);
   });
 
   it('AC2 an endpoint nothing vouches for is not eligible, and all that is missing is listed', async () => {

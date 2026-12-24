@@ -46,7 +46,7 @@ const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 export const providerName = (p) => PROVIDER[p] ?? p;
 export const planLabel = (p) => `${PLAN[p.kind] ?? p.kind}${p.plan ? ` · ${p.plan}` : ''}`;
-const uniq = (xs) => [...new Set(xs)];
+export const uniq =(xs) => [...new Set(xs)];
 export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
 // never names a plan it cannot be run on.

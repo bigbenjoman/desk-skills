@@ -1,4 +1,5 @@
 // What the Models screen's pages share (models.jsx, models-compare.jsx, models-route.jsx, performance.jsx): their controls, table, credits and notices.
+import { Hold } from './loading.jsx';
 import { linkOf } from './models-catalogue.js';
 
 export const CONTROL = 'h-[33px] rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground';
@@ -30,6 +31,14 @@ export function Site({ name, site }) {
   return <a href={to} title="Opens in your browser" className="text-focus underline underline-offset-2" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(to); }}>{name}</a>;
 }
 export const Sites = ({ credits }) => credits.map((c, i) => <span key={c.site}>{i > 0 && (i === credits.length - 1 ? ' and ' : ', ')}<Site {...c} /></span>);
+
+// What stands in for a part being read: `text`, then a bar for each of `bars`, its width in per cent, with `children` between.
+export const Placeholder = ({ text, bars, children }) => (
+  <div aria-busy="true">
+    <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">{text}</p>{children}
+    <div aria-hidden="true" className="flex flex-col gap-6 rounded-lg border border-border px-4 py-[22px]">{bars.map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div>
+  </div>
+);
 
 export function Notice({ title, children, action = null, ...data }) {
   return (

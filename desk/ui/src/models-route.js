@@ -1,12 +1,9 @@
 // What the route drawer (models-route.jsx) says of one model's routes, as GET /api/models/<id> gives them: whether each
 // can be used and why, what it runs with, and what nobody has shown of it. The server judges; this only words it.
-import { effortName, harnessName, planLabel, poundsOf, providerName, readText, scoreText } from './models-catalogue.js';
+import { effortName, harnessName, planLabel, poundsOf, providerName, readText, scoreText, uniq } from './models-catalogue.js';
 import { sourceName } from './models-sources.js';
 import { windowWord } from './usage-figures.js';
-import { listed, plural } from './words.js';
-
-const uniq = (xs) => [...new Set(xs)];
-const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
+import { capital, listed, plural } from './words.js';
 
 // ---- whether it can be used ------------------------------------------------------------------------------
 const NO_RIGHTS = 'Desk has no licence in force to use its source’s list';
@@ -76,7 +73,7 @@ function priceText(micro, currency, fx) {
   return gbp == null ? `${text} ${currency}` : `£${text}`;
 }
 const PARTS = [['input', 'fresh input'], ['cache_read', 'cache read'], ['cache_write', 'cache write'], ['cache_write_5m', '5-minute cache write'], ['cache_write_1h', '1-hour cache write'], ['output', 'output with reasoning']];
-const partsText = (prices, currency, fx, missing = {}) => cap(PARTS.filter(([k]) => prices[k] != null || missing[k]).map(([k, name]) => `${name} ${prices[k] != null ? priceText(prices[k], currency, fx) : MISSING[missing[k]] ?? 'unknown'}`).join(', '));
+const partsText = (prices, currency, fx, missing = {}) => capital(PARTS.filter(([k]) => prices[k] != null || missing[k]).map(([k, name]) => `${name} ${prices[k] != null ? priceText(prices[k], currency, fx) : MISSING[missing[k]] ?? 'unknown'}`).join(', '));
 // Each price list that gives one for the route, desk's own only where no source does.  -> [{ text, from }]
 export function pricesOf(r, fx) {
   const from = r.listings.filter((l) => l.currency).map((l) => ({ text: partsText(l, l.currency, fx, l.missing), from: `${sourceOfListing(l)}, ${readText(l.as_of).split(',')[0]}${l.held.length ? ', not confirmed' : ''}` }));
@@ -90,7 +87,7 @@ const usedText = (w) => (w.used == null ? `not read` : w.unit === 'percent' ? `$
 export function limitsOn(r, id, pools) {
   const mine = pools.filter((p) => r.entitlements.some((e) => e.pool_id === p.id));
   const lines = mine.flatMap((p) => p.windows.filter((w) => w.model_ids === null || w.model_ids.includes(id))
-    .map((w) => `${cap(windowWord(w.window) ?? w.window.replaceAll('_', ' '))}: ${usedText(w)}${w.resets_at ? `, resets ${readText(w.resets_at)}` : ''}${w.used != null && w.stale ? '. This reading has expired' : ''}`));
+    .map((w) => `${capital(windowWord(w.window) ?? w.window.replaceAll('_', ' '))}: ${usedText(w)}${w.resets_at ? `, resets ${readText(w.resets_at)}` : ''}${w.used != null && w.stale ? '. This reading has expired' : ''}`));
   const others = new Set(mine.flatMap((p) => p.routes).filter((x) => x !== r.id)).size;
   return { lines, shared: others ? `Shared with ${plural(others, 'other route')}` : null };
 }
@@ -112,7 +109,7 @@ export const factsOf = (r, m) => [
   ['Tools', r.tools.length ? r.tools.join(', ') : 'None recorded'],
   ['Weight licence', m.weights === 'closed' ? 'Closed weights' : m.weight_licence ?? 'Unknown'],
   ['Credentials', r.covered ? 'Your plan’s own sign-in, not tested here' : 'Unverified'],
-  ['Last start', r.last_start ? readText(r.last_start) : 'None recorded'],
+  ['Last start', r.last_start ? readText(r.last_start) : r.missing.last_start ? lacking(r, 'last_start') : 'None recorded'],
 ];
 
 // What nobody has shown of route `r`, whose model has `m.efforts`: what holds it, then each fact and figure not to hand.
@@ -123,19 +120,23 @@ export function missingOf(r, m) {
     !r.listings.length && 'no source’s list confirms this path',
     !r.listings.some((l) => l.currency) && !r.list_price && 'no price is recorded',
     !m.efforts.some((e) => e.effort === r.effort && e.measured) && `no coding result${r.effort == null ? ' without an effort set' : ` at ${effortName(r.effort)}`}`,
-  ].filter(Boolean).map(cap);
+  ].filter(Boolean).map(capital);
 }
 
 // ---- the benchmark ---------------------------------------------------------------------------------------
 const tokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}m` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const TOKEN = { input: 'fresh input', cache_read: 'cache read', cache_write: 'cache write', output: 'output', reasoning: 'reasoning' };
-// What the result behind effort row `e` also measured, from the model's `observations`, newest first.
+// The figures a row can hold, by the metric each was measured as (desk-ui-models.mjs FIGURES).
+const ROW = [['coding_index', 'coding_index'], ['cost_per_task', 'cost_micro'], ['time_per_task', 'time_s']];
+// What the result behind effort row `e` also measured, from the model's `observations`, newest first. That result is
+// the one that gave the first figure the row has.
 //   -> { components, tokens, harness }, each null where its source gives none
 export function behind(e, observations) {
+  const [metric, figure] = ROW.find(([, k]) => e[k] != null);
   const like = observations.filter((o) => o.effort === e.effort && o.harness === e.harness && o.version === e.version && o.basis === e.basis && o.source.site === e.source.site);
-  const top = like.find((o) => o.metric === 'coding_index' && o.value === e.coding_index);
+  const top = like.find((o) => o.metric === metric && o.value === e[figure]);
   const same = like.filter((o) => o.value != null && o.harness_version === top?.harness_version && o.route_id === top?.route_id && o.as_of === top?.as_of);
-  const said = (xs) => (xs.length ? cap(xs.join(', ')) : null);
+  const said = (xs) => (xs.length ? capital(xs.join(', ')) : null);
   return {
     components: said(same.filter((o) => o.metric.startsWith('coding_index.')).map((o) => `${o.metric.slice('coding_index.'.length).replaceAll('_', ' ')} ${o.unit === 'share' ? `${Math.round(o.value * 100)}%` : `${o.value}${o.unit === 'percent' ? '%' : ''}`}`)),
     tokens: said(same.filter((o) => o.metric === 'tokens_per_task').map((o) => `${TOKEN[o.token_class]} ${tokens(o.value)}`)),

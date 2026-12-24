@@ -13,14 +13,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { ResourceStamp, Unanswered } from './loading.jsx';
 import {
   activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { Compare, useCompared } from './models-compare.jsx';
 import { MAX_PICKED, pickOf as tickOf, pickedModel } from './models-compare.js';
-import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Site, Sites, Sub, Table, Tag, Th } from './models-parts.jsx';
+import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Placeholder, Site, Sites, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { RouteDrawer } from './models-route.jsx';
 import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
@@ -72,11 +72,9 @@ const Credit = memo(function Credit({ body, children }) {
 const BARS = [92, 78, 86, 70, 88, 74, 82];
 function Loading({ what = 'model scores' }) {
   return (
-    <div aria-busy="true">
-      <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">Loading {what}…</p>
+    <Placeholder text={`Loading ${what}…`} bars={BARS}>
       <div aria-hidden="true" className="mb-[18px] h-[109px] rounded-lg border border-border bg-subtle" />
-      <div aria-hidden="true" className="flex flex-col gap-6 rounded-lg border border-border px-4 py-[22px]">{BARS.map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div>
-    </div>
+    </Placeholder>
   );
 }
 

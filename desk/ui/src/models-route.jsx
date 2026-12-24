@@ -4,9 +4,9 @@
 import { useId, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { Icon } from './icons.jsx';
-import { Hold, Unanswered } from './loading.jsx';
+import { Unanswered } from './loading.jsx';
 import { costText, effortName, indexText, nameAt, readText, timeText } from './models-catalogue.js';
-import { Site, Sub, Tag } from './models-parts.jsx';
+import { Placeholder, Site, Sub, Tag } from './models-parts.jsx';
 import { behind, eligibility, factsOf, inOrder, isAt, limitsOn, missingOf, pricesOf, provenance, rationale } from './models-route.js';
 import { keptNotice } from './models-sources.js';
 import { readAgain, readTrusted, readUrl } from './resources.js';
@@ -30,7 +30,8 @@ function Facts({ label, head, rows }) {
     </div>
   );
 }
-const Lines = ({ of }) => <ul className="m-0 list-none p-0">{of.map((x) => <li key={x} className="mt-1 first:mt-0">{x}</li>)}</ul>;
+// By place, as two accounts on one plan can have the very same line.
+const Lines = ({ of }) => <ul className="m-0 list-none p-0">{of.map((x, i) => <li key={i}className="mt-1 first:mt-0">{x}</li>)}</ul>;
 
 // `detail` is the model as read, null until it is, or for good where that read `failed`.
 function Benchmark({ e, effort, detail, failed, fx }) {
@@ -114,8 +115,8 @@ export function RouteDrawer({ m, effort, order, fx, owner, again, get, go, onClo
         {kept && <p role="status" className="mt-3 mb-0 rounded-lg bg-needs-bg px-4 py-3 text-[13px] text-needs">{kept.text} <button type="button" className="font-medium text-foreground underline underline-offset-2" onClick={() => readAgain(url)}>Try again</button></p>}
         <Benchmark e={e} effort={effort} detail={detail} failed={!!error} fx={fx} />
         <h3 className={H3}>Provider routes</h3>
-        {!read && <div aria-busy="true"><p role="status" className={SAID}>Loading its routes…</p><div aria-hidden="true" className="flex flex-col gap-5 rounded-lg border border-border px-4 py-5">{[84, 70, 90, 62].map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div></div>}
-        {error && <Unanswered error={error}retry={() => readAgain(url)} />}
+        {!read && <Placeholder text="Loading its routes…" bars={[84, 70, 90, 62]} />}
+        {error && <Unanswered error={error} retry={() => readAgain(url)} />}
         {detail && <Routes detail={detail} m={m} effort={effort} order={order} fx={fx} />}
         <p className="mt-3 mb-0 flex gap-5 border-t border-border pt-4">
           <a href="/usage/subscriptions" className={LINK} onClick={to('/usage/subscriptions')}>View subscriptions</a>

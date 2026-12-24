@@ -45,7 +45,8 @@
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
 // covers it) and when its price last moved, for REPRICED_MS. One of a retired model can never be run.
 // In a model's detail it also has `catalogue_held`, the part of `held` that is its sources' lists', `listings`, what each source that lists its path says of it (listingsOf), `list_price`,
-// what desk's own undated list charges for it (worker-cost.mjs listPrices), and `last_start`, null where none is known.
+// what desk's own undated list charges for it (worker-cost.mjs listPrices), and `last_start`, null where the ledger
+// holds none, with why in `missing` where which repos to look in is not known.
 //
 // A source is { id, kind, status, code, good_at, until, retry_at, attribution, licence, site }, with `plan`, `of` and
 // `short` (how many of its `of` accounts are at that status) on a quota's. `kind` is `scores`, `speeds`, `models`,
@@ -323,12 +324,20 @@ const listingsOf = (r, feeds) => feeds.filter((f) => f.state === 'current' && f.
   id: f.id, as_of: f.as_of, held: row.held, source: sourceOf(f),
   currency: row.currency, input: row.input, output: row.output, cache_read: row.cache_read, cache_write: row.cache_write, missing: row.missing ?? {} })));
 
-function oneModel(s, id, feeds, cw, now) {
+// The runs the usage ledger holds of the owner's repos, by the id of the route each ran on (ranOn).
+async function startsOf(s, cw) {
+  const { readLines, readUsageLog } = await import('./usage-ledger.mjs');
+  const repos = new Set(reposOf(cw));
+  return Map.groupBy(readLines(readUsageLog().filter((l) => repos.has(l.repo))), (l) => ranOn(l, s).route_id);
+}
+
+async function oneModel(s, id, feeds, cw, now) {
   const m = s.models.find((x) => x.id === id);
   if (!m) throw notFound();
   const routes = s.routes.filter((r) => r.model_id === id), mine = new Set(routes.map((r) => r.id));
-  const started = Map.groupBy(cw.state === 'applied' ? cw.body.entries.filter((e) => mine.has(e.route_id)) : [], (e) => e.route_id);
-  const extra = (r) => ({ catalogue_held: r.catalogue_held, listings: listingsOf(r, feeds), list_price: listPrices(r.path), last_start: newest((started.get(r.id) ?? []).map((e) => e.legacy.at)) });
+  const started = cw.state === 'applied' ? await startsOf(s, cw) : null;
+  const untold = started ? {} : { last_start: cw.state === 'unreadable' ? 'unreadable' : 'not_observed' };
+  const extra = (r) => ({ catalogue_held: r.catalogue_held, listings: listingsOf(r, feeds), list_price: listPrices(r.path), last_start: newest((started?.get(r.id) ?? []).map((l) => l.started_at)), missing: { ...r.missing, ...untold } });
   return { ...modelLine(m, routes), missing: m.missing ?? {}, aliases: s.aliases.filter((a) => a.model_id === id).map((a) => ({ name: a.name, from: a.from, to: a.to })),
     routes: routes.map((r) => ({ ...routeFull(r, now), ...extra(r) })), pools: s.pools.filter((p) => p.routes.some((r) => mine.has(r))).map(poolOf), observations: s.observations.filter((o) => o.model_id === id).sort(newer).map(evidenceOf) };
 }
@@ -553,7 +562,7 @@ export async function modelsRead(path, query, now = Date.now()) {
     if (read === 'models') { const c = catalogue(s, params, now); return { body: page(read, params, c.items, from, now, c.more) }; }
     // As the catalogue does, so the window keeps the model or comparison it has rather than hearing that it is gone.
     const untold = s.state === 'unreadable' ? { body: page(read, params, [], from, now) } : null;
-    if (read === 'model') return untold ?? { body: page(read, params, [oneModel(s, id, owner ? readCatalogue(owner, { now }) : [], owner ? readCrosswalk(owner) : { state }, now)], from, now) };
+    if (read === 'model') return untold ?? { body: page(read, params, [await oneModel(s, id, owner ? readCatalogue(owner, { now }) : [], owner ? readCrosswalk(owner) : { state }, now)], from, now) };
     if (read === 'compare') {
       if (!params.ids) throw new Refused(400, 'filter', `ids names 1 to ${MAX_COMPARE} routes or models.`);
       const ids = params.ids.split(',');

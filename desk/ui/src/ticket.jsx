@@ -18,7 +18,7 @@ import { useKept } from './kept.js';
 import { BUTTON, clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 import { WorkerLive } from './workers.jsx';
-import { listed, stageName } from './words.js';
+import { capital, listed, stageName } from './words.js';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
@@ -42,7 +42,6 @@ export function stageOf(t) {
   return label == null || label === '' ? null : /^\d+$/.test(label) ? `Stage ${label}` : capital(stageName(label));
 }
 
-const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 // A ticket's state as a tag: green for one that can go or is done, amber for one held on the person, red for
 // one that failed, plain otherwise.
 export const TAG_TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
