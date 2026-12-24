@@ -156,6 +156,7 @@ export const COMMANDS = Object.freeze({
   'lfs.mjs': { need: R, 'in-use': R },
   'linked-issues.mjs': { '': W },
   'local-gate.mjs': { match: R, run: W, suites: R, attest: W, revoke: W },
+  'local-inference.mjs': { assess: R, simulate: R },
   'lock-caller-watch.mjs': { '': W },
   'locked-run.mjs': { bound: R, run: W },
   'loop-tick.mjs': { check: W, pace: W, 'could-not': W },

@@ -342,6 +342,11 @@ describe('AC7 eight agents on one Mac', () => {
     expect(cells(rowOf('Loose')).slice(3)).toEqual(['195Agents not given', '–', 'Not tested at 8']);
   });
 
+  it('a run with its memory known that names no build says its details are not given', async () => {
+    await show('/models/local', { local: () => localBody([open('Unnamed', 30, run('not_tested', { build: null }))]) });
+    expect(cells(rowOf('Unnamed')).slice(4)).toEqual(['24', 'Details not given']);
+  });
+
   it('its coding indexes are credited from its own read, whatever became of the ranked one', async () => {
     const get = vi.fn(async (url) => (url.includes('view=local') ? json(localBody()) : json({ error: { code: 'read', message: 'no' } }, 500)));
     render(<Models path="/models/local" go={() => {}} get={get} snapshot={snap(1)} />);

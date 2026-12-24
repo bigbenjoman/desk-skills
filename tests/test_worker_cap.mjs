@@ -15,6 +15,7 @@ import {
   changeLine,
   claimRoom,
   heldLine,
+  jobReservations,
   lockShareOf,
   logChange,
   logPath,
@@ -22,6 +23,7 @@ import {
   raiseBlockers,
   readMemory,
   readState,
+  reservationWhy,
   usageOf,
   workerCapRows,
   writeState,
@@ -191,6 +193,17 @@ const roomy = { busy: 4, ready: 3, availGb: 8, swapGb: 0, lockShare: 0.1, usage:
   let s = null; let c = null;
   for (const m of [0, 5, 10, 15]) { const r = nextCap(s, { ...roomy, ...wsl }, rows, 5, at(m)); s = r.state; c = c ?? r.change; }
   t('issue-1593 AC5 WSL: free memory at 0.4 GB with 9 GB available never lowers the cap', [wsl.availGb, c, s.low], [9, null, 0]);
+}
+
+// DS-1901 AC1: a job whose model runs on another computer reserves on each, counted apart.
+{
+  const r = jobReservations({ worker: { host: 'laptop', memory_gb: 3 }, inference: { host: 'studio', memory_gb: 10 } });
+  t('DS-1901 AC1 one reservation on each computer', r, { worker: { on: 'laptop', slots: 1, memory_gb: 3 }, inference: { on: 'studio', slots: 1, memory_gb: 10 } });
+  const laptop = { on: 'laptop', slots: 2, memory_gb: 6 };
+  t('DS-1901 AC1 it fits up to the last place and GB', [reservationWhy(r.worker, laptop, []), reservationWhy(r.worker, laptop, [r.worker])], [null, null]);
+  t('DS-1901 AC1 no place or no memory left', [reservationWhy(r.worker, laptop, [r.worker, r.worker]), reservationWhy(r.worker, { ...laptop, memory_gb: 5 }, [r.worker])], ['slots_full', 'memory_full']);
+  t('DS-1901 AC1 a reservation counts against its own computer alone', reservationWhy(r.inference, laptop, []), 'wrong_host');
+  t('DS-1901 AC1 a figure nobody measured is no room', [reservationWhy({ ...r.worker, memory_gb: null }, laptop, []), reservationWhy(r.worker, { ...laptop, memory_gb: null }, [])], ['capacity_unknown', 'capacity_unknown']);
 }
 
 // AC3 the state, the log and the profile row a change rewrites.

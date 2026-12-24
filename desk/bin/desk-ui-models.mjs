@@ -39,7 +39,8 @@
 // in the last whole month (usage-ledger.mjs planCosts). Work is one model's only where every run of its ticket was.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
-// (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
+// (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL
+// (local-inference.mjs localVerdict).
 //
 // A route says what its plan's allowance was last read as (`quota`: `read`, `stale` or `unread`, null where no plan
 // covers it) and when its price last moved, for REPRICED_MS. One of a retired model can never be run.
@@ -55,6 +56,7 @@ import { atCacheShare, costBill } from './costs.mjs';
 import { addMonths } from './day-keys.mjs';
 import * as E from './desk-env.mjs';
 import { legacyIdentity } from './launched-model.mjs';
+import { LOCAL, localVerdict, sourceOf } from './local-inference.mjs';
 import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
@@ -80,7 +82,6 @@ const FIGURES = { coding_index: ['coding_index', 'points'], cost: ['cost_per_tas
 const FX = { USD: { gbp: 0.78, as_of: '2026-12-23' } };
 // The name desk starts a worker on where a repo's config names no other.
 const DEFAULT_MODEL = 'opus';
-const LOCAL = { agents: 8, memory_gb: 256, min_tokens_per_second: 20 };
 // The task a cache assumption is priced on: one size for every model, with no cache writes, its input sent over
 // requests each short enough for a model's standard price, never the higher one some charge for a long prompt.
 const EXAMPLE = { input: 1_000_000, output: 100_000 };
@@ -158,7 +159,6 @@ function page(read, params, items, from, now, more = {}) {
 }
 
 // ---- the figures ---------------------------------------------------------------------------------------
-const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence, attribution: o.source.attribution ?? null });
 const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
 const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
@@ -248,27 +248,10 @@ function effortsOf(rows, routes, basis, score = () => null) {
 }
 
 // ---- eight agents on one Mac ---------------------------------------------------------------------------
-// One local run's verdict. A test with more agents than asked for gives the most each of the fewer could
-// have, which can show it too slow and never that it passes, and its context counts for their share alone;
-// one with fewer shows nothing.
-function verdictOf(o, scored) {
-  const { agents, weights_gb } = o.run;
-  const context_gb = o.run.context_gb != null && agents > LOCAL.agents ? o.run.context_gb * LOCAL.agents / agents : o.run.context_gb;
-  const memory = weights_gb == null ? null : weights_gb + (context_gb ?? 0);
-  const total = o.value;
-  const each = total != null && agents >= LOCAL.agents ? total / LOCAL.agents : null;
-  const fast = each != null && agents === LOCAL.agents && each >= LOCAL.min_tokens_per_second;
-  const verdict = memory > LOCAL.memory_gb ? 'too_big'
-    : each != null && each < LOCAL.min_tokens_per_second ? 'too_slow'
-      : !fast || weights_gb == null ? 'not_tested'
-        : !scored ? 'fast_no_score' : context_gb == null ? 'not_tested' : 'passes';
-  return { verdict, memory_gb: memory, weights_gb, context_gb, total_tokens_per_second: total, tokens_per_second_each: each, at_most: each != null && agents > LOCAL.agents,
-    tested_agents: total == null ? null : agents, context_per_agent: o.run.context_per_agent, build: o.run.build, host: o.run.host, as_of: o.as_of, source: sourceOf(o) };
-}
 const NO_RUN = { verdict: 'not_tested', memory_gb: null, weights_gb: null, context_gb: null, total_tokens_per_second: null, tokens_per_second_each: null, at_most: false, tested_agents: null,
   context_per_agent: null, build: null, host: null, as_of: null, source: null };
 // The most a model's runs show it can do, one of them.
-const localOf = (runs, scored) => runs.map((o) => ({ o, l: verdictOf(o, scored) }))
+const localOf = (runs, scored) => runs.map((o) => ({ o, l: localVerdict(o, scored) }))
   .sort((a, b) => VERDICTS.indexOf(a.l.verdict) - VERDICTS.indexOf(b.l.verdict) || largest(a.l.tokens_per_second_each, b.l.tokens_per_second_each) || newer(a.o, b.o))[0]?.l ?? NO_RUN;
 
 // Every model of snapshot `s` with its routes and rows, and what `order` ranks a row by among them.

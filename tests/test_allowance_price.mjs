@@ -87,6 +87,10 @@ const priced = (s, route) => { const p = s.provenance[route].allowance_price; re
 const cheap = snap(weekly(0.05)), dear = snap(weekly(0.6));
 t('the snapshot records each route\'s price beside its reading', [priced(dear, OPUS), priced(dear, SOL)], [[1, 'seven_day', null], [0.6667, 'seven_day', null]]);
 t('an endpoint route\'s price is unknown with the reason, never zero', priced(dear, GLM), [null, null, 'endpoint_plan']);
+{
+  const local = checkPolicy({ ...block, candidates: [cand({ provider: 'local', model: 'open-coder' })] });
+  t('a local route has no plan, so its price is unknown as its own reason', priced(snap(null, local), local.policy.candidates[0].route), [null, null, 'local_route']);
+}
 t('a route with no login here to run on has no price', priced(snap({ missing: 'not signed in' }), OPUS), [null, null, 'no_login']);
 t('the policy\'s own settings price it', priced(snap(weekly(0.05), checkPolicy({ ...block, allowance: { reserve: 0.1, band: 0.05 } })), OPUS), [1, 'seven_day', null]);
 t('a policy whose allowance settings are not sound is invalid', checkPolicy({ ...block, allowance: { band: 2 } }).invalid, 'allowance');
