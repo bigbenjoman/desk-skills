@@ -209,28 +209,25 @@ describe('AC3 the table by keyboard', () => {
     expect(within(region).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Hide efforts for Pro 5']);
   });
 
-  it('a picked row stays picked through another order and choice, up to four, and Compare shows the picked alone', async () => {
+  it('a picked row stays picked through another order and choice, a fifth is refused with why, and Compare opens', async () => {
     const items = ['A', 'B', 'C', 'D', 'E'].map((id, i) => model(id, [effort('high', 50 - i, 1, 10, 90 - i)], { rank: i + 1 }));
-    await show('/models', { ranked: (order) => rankedBody(order, items) });
+    const { go } = await show('/models', { ranked: (order) => rankedBody(order, items) });
     const box = (id) => screen.getByLabelText(`Compare ${id}`);
+    const refused = () => document.querySelector('[data-refused]').textContent;
     expect(screen.getByRole('button', { name: 'Compare (0)' }).disabled).toBe(true);
     for (const id of ['A', 'C', 'D', 'E']) fireEvent.click(box(id));
-    expect(box('B').disabled).toBe(true);
+    expect(refused()).toBe('');
+    fireEvent.click(box('B'));
+    expect([box('B').checked, refused()]).toEqual([false, 'You can compare up to 4 models. Untick one to add B.']);
     box('C').focus();
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
     expect(box('C').checked).toBe(true);
     expect(document.activeElement).toBe(box('C'));
     fireEvent.click(box('E'));
+    expect(refused()).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    expect(names()).toEqual(['A', 'C', 'D']);
-    fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    expect(names()).toHaveLength(5);
-    // Untick the last while comparing, and the next tick starts over with every row still there.
-    fireEvent.click(screen.getByRole('button', { name: 'Compare (3)' }));
-    for (const id of ['A', 'C', 'D']) fireEvent.click(box(id));
-    expect(names()).toHaveLength(5);
-    fireEvent.click(box('B'));
+    expect(go).toHaveBeenCalledWith('/models/compare');
     expect(names()).toHaveLength(5);
   });
 });

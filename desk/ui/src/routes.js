@@ -28,8 +28,8 @@ export const SCREENS = [
   { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4', icon: 'message-square' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5', icon: 'chart-column' },
-  // /models is the ranked catalogue; /models/efforts and /models/local its other views. Its shortcut is the next
-  // one free, so the screens after it keep theirs.
+  // /models is the ranked catalogue; /models/efforts and /models/local its other views, and /models/compare
+  // sets the models ticked in it side by side. Its shortcut is the next one free, so the screens after it keep theirs.
   { id: 'models', path: '/models', label: 'Models', key: '9', icon: 'layers' },
   // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.

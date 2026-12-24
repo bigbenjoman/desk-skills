@@ -42,7 +42,7 @@ export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
 const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
 const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
-const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
+export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 const uniq = (xs) => [...new Set(xs)];
 const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
