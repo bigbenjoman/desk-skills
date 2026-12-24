@@ -228,7 +228,7 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   const made = makers.flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/[{,] ?call: '(?:person|stuck)'(.{0,12})|^\s*call: 'person'(.{0,12})/g)].map((m) => [f, m[1] ?? m[2]])));
   t('AC3 every call that puts a PR to the person carries its code', [made.length > 40, made.filter(([, after]) => !after.startsWith(', act'))], [true, []]);
   const [, body] = read('undraft.mjs').split('export function undraftCall(');
-  t('and undraftCall gives each of its own first', body.split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/\bperson\((.{0,10})/g)].map((m) => m[1])).filter((a) => !/^'[a-z]+',/.test(a)), []);
+  t('and undraftCall gives each of its own first', body.split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/\bperson\((.{0,20})/g)].map((m) => m[1])).filter((a) => !/^'[a-z]+',/.test(a)), []);
   // Each park desk itself writes in the pass, but those whose step is the ticket's own (what its specs, its
   // worktree setup or its interrupted build need) or a hold's, counted by file: a new one says its code.
   const passes = readdirSync(join(HERE, '..', 'desk', 'bin', 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => `pass/${f}`);

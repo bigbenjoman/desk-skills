@@ -1,5 +1,5 @@
 // suite: unblock map (the roots that hold a repo's blocked tickets, ranked, with the path that clears them)
-// layer: L1
+// layer: L2
 // covers: desk/bin/unblock-view.mjs desk/bin/merge-lifts.mjs desk/bin/desk-q-json.mjs
 // buildView over in-memory batches, and unblockView and desk-q over fixture queues under a throwaway HOME,
 // DESK_HOME and config root. Nothing touches your real ~/.claude or state.

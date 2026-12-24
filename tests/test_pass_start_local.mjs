@@ -410,7 +410,7 @@ for (const [what, out, extra] of [
   const why = 'handed off to "2", which no session starts at, so no session was spawned';
   const { ctx, rec } = spawnCtx(state, { handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: why }) });
   await spawnHandoff(ctx, { key: 'DS-8', worktree: wt, handoff_stage: '2' }, { vars: {}, row: 'login=null', line: '' });
-  t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
+  t('AC4 a refused start parks, to be requeued', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', '--act', 'requeue', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
 }
