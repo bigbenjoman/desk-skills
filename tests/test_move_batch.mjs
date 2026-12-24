@@ -210,6 +210,8 @@ const staying = {
   // The repo's record of each supervisor round, and a trim of it in progress (supervisor.mjs noteRound).
   'supervisor.rounds.jsonl': '{"at":"then","steps":{}}\n',
   'supervisor.rounds.jsonl.tmp.4242': '{"at":"then","steps":{}}\n',
+  // What the unblock pass would do (unblock-pass.mjs).
+  'unblock-ledger.jsonl': '{"at":"then","root":"r"}\n',
   'ref/acme__web/f.txt': 'a read-only clone is the repo\'s, not a batch\'s\n',
   'batches/OTHER/parks/O-1.json': '{"question":"other batch"}',
 };
