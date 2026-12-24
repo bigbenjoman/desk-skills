@@ -118,7 +118,7 @@ Q.queueRun({ queuePath: queuePath(OMEGA), stateDir: join(env.HOME, '.desk-autopi
 t('the subprocess counter sees a queue.mjs run', seen.spawns.length, 1);
 
 // ---- AC1, AC2: a Queue with parked tickets
-const q = screen({ kind: 'repo', slug: OMEGA });
+const q = screen({ kind: 'repo', slug: OMEGA }, { rows: 26 });
 await sleep(20);
 // The selectable rows in the order drawn: the running ticket in the other batch, then this batch's.
 const order = q.frame().flatMap((x) => /^[› ]\s.*?\b([A-Z]-\d+)\b/.exec(x)?.[1] ?? []);
