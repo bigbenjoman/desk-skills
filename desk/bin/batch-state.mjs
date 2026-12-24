@@ -432,7 +432,7 @@ export function parkKindOf(question) {
   if (q.startsWith(`${HELD_PREFIX}: blocked until `) || q.startsWith(`${HELD_PREFIX}: its label `)) return 'date';
   if (q.startsWith(UNTIL_PREFIX)) return 'until';
   if (q.startsWith(HELD_PREFIX)) return 'hold';
-  if (/^(?:a|the) person's step: /.test(q)) return 'person-step'; // "the", as parks were worded before DS-1861
+  if (/^(?:a|the) person's step: /.test(q)) return 'person-step'; // a park already recorded may open with "the"
   return 'question';
 }
 // Ticket `t`'s park kind: the one its park records, else the one its question opens as.
