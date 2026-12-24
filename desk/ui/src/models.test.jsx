@@ -528,6 +528,14 @@ describe('DS-1890 AC3 what is announced', () => {
     expect(sourceNotice({ ...s, status: 'refused', code: 'rights_expired' }, NOW).text).toContain('Desk has no licence in force to use it.');
   });
 
+  it('a source put back to an earlier copy is held until it is refreshed, and says so', async () => {
+    const held = model('Held 3', [effort('high', 68, 0.3, 6, 98)], { runnable: false, routes: [route('codex', { runnable: false, held: ['rolled_back'], quota: 'read' })] });
+    await show('/models', { ranked: () => rankedBody('balance', [held, PRO()]), sources: () => sourcesBody({ codex: { status: 'stale', code: 'rolled_back', until: null } }) });
+    await waitFor(() => expect(notices().codex).toBe(`Codex model list: an earlier copy was put back. Showing the last good copy, read ${when(inHours(-1))}. Refresh it before using its routes. See the sources`));
+    expect(names()).toEqual(['Pro 5']);
+    expect(document.querySelector('[data-pick]').dataset.pick).toBe('Pro 5');
+  });
+
   it('Refresh says it is working and what it came to, and only ever reads what Desk has saved', async () => {
     const { get } = await show();
     const button = screen.getByRole('button', { name: 'Refresh' });
