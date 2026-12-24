@@ -200,7 +200,7 @@ const html = (slug) => readFileSync(join(dir, 'pages', `${slug}.html`), 'utf8');
   };
   const first = run('shop'), again = run('acme/shop');
   t('DS-1809 AC3 with no map yet it says it builds one first', first.out.slice(0, 2), ['No unblock map yet, building it first…', 'Opened the unblock map of shop in your browser. Built just now.']);
-  t('DS-1809 AC1 then the headline and the path in order', [first.code, first.out.slice(2)], [0, ['', '1 blocked ticket(s) come down to 1 root(s). First: S-3, which frees 1 (you).', '1. answer S-3 (you): closes 1']]);
+  t('DS-1809 AC1 then the headline and the path in order', [first.code, first.out.slice(2)], [0, ['', '1 blocked ticket(s) come down to 1 root(s). First: S-3, which frees 1 (you).', '1. answer S-3 (you): lets start 1, closes 1']]);
   t('DS-1809 AC2 it opens that repo\'s page', readFileSync(urls, 'utf8').trim().split('\n')[0], pathToFileURL(join(own, '.desk-autopilot', 'unblock', 'pages', 'acme__shop.html')).href);
   t('DS-1809 a map just built opens as it is', [again.code, again.out[0].startsWith('Opened the unblock map of shop in your browser. Built '), again.out.slice(1)], [0, true, first.out.slice(2)]);
   const none = run('nope');
