@@ -205,7 +205,7 @@ export function logMarkers(h, t) {
 // An environment park: the worker parked or stopped (`verb`) when the computer could not run commands.
 function* hostPark(t, fault, verb) {
   const question = `environment: ${fault} — this computer could not run commands when its worker ${verb}, so nothing about the ticket changed. Free the space, then requeue it with queue.mjs requeue ${t.key}`;
-  yield { type: 'park', key: t.key, question };
+  yield { type: 'park', key: t.key, question, cause: 'machine' };
   yield say(t.key, 'parked', `${t.key}: ${question}`);
 }
 

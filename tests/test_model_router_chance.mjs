@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULTS, chanceOf, chanceReport, chanceSettings, finishedTickets, renderReport } from '../desk/bin/model-router-chance.mjs';
 import { authorise } from '../desk/bin/model-router-classify.mjs';
 import { launchAttempt, stopCause } from '../desk/bin/model-router-evidence.mjs';
+import { loadPolicy } from '../desk/bin/model-router.mjs';
+import { stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
@@ -36,18 +38,18 @@ const put = (file, row) => appendFileSync(file, `${JSON.stringify(row)}\n`);
 // One ticket whose attempts started an hour apart from `start`, merged an hour after the last unless `merged` is
 // false (its PR then closed unmerged) or null (still open).
 //   each attempt: { kind, path, model (its init event's, null for none), effort, outcome (one that never
-//   started), stop (its stop row's fields) }
+//   started), stop (its stop row's fields, null for no row), fix (the kind of fix try it is) }
 function ticket(b, key, attempts, { start = daysAgo(10), merged = true, size = 'M', type = 'Story' } = {}) {
   writeFileSync(join(b.S, 'triage', `${key}.json`), JSON.stringify({ ticket: key, type, size, files_in_scope: ['a.mjs'], existing_coverage: [], unknowns: [], inputs_hash: 'abcdef0123456789' }));
-  attempts.forEach(({ kind = 'fresh', path = 'main', model = OPUS, effort = 'high', outcome = 'spawned', stop = {} }, i) => {
+  attempts.forEach(({ kind = 'fresh', path = 'main', model = OPUS, effort = 'high', outcome = 'spawned', stop = {}, fix = 'checks' }, i) => {
     const at = start + i * HOUR;
     const session = outcome === 'spawned' ? `${key}-s${i}` : null;
-    const a = launchAttempt(b.S, { key }, { kind, path, configured: 'opus', drawn: 'opus', now: () => at });
+    const a = launchAttempt(b.S, { key, fix: kind === 'fix' ? { kind: fix } : null }, { kind, path, configured: 'opus', drawn: 'opus', now: () => at });
     a.end(outcome, { preflight: 'opus', session });
     if (!session) return;
     put(join(b.S, 'workers', `${key}.runs.jsonl`), { at: iso(at), ticket: key, session, attempt: a.attempt, runner: 'claude', stage: '0', model: 'opus', effort, desk_commit: 'x' });
     if (model) put(join(b.S, 'logs', `${key}.log`), { type: 'system', subtype: 'init', session_id: session, model });
-    put(join(b.S, 'workers', `${key}.stops.jsonl`), { session, class: 'done', reaped: false, host_action: 'record-done', at: iso(at + HOUR / 2), ...stop });
+    if (stop) put(join(b.S, 'workers', `${key}.stops.jsonl`), { session, class: 'done', reaped: false, host_action: 'record-done', at: iso(at + HOUR / 2), ...stop });
   });
   const pr = b.pr++;
   const end = start + attempts.length * HOUR;
@@ -58,6 +60,8 @@ const read = (b) => finishedTickets(b.S, { ...REPO, q: b.q, entries: [], merges:
 const ask = (b, over = {}, opts = {}) => chanceOf(read(b), { ...KEY, ...over }, { now: NOW, ...opts });
 const small = { min_tickets: 1, window_days: 90 };
 const LIMIT = { class: 'failed', host_action: 'resume-usage' };
+const HANDOFF = { class: 'handoff', host_action: 'start-stage-4b' };
+const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
 
 // ---- no history ------------------------------------------------------------------------------------
 {
@@ -104,7 +108,7 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
   const b = batch();
   ticket(b, 'ST-1', [{ outcome: 'usage_limit' }, { outcome: 'usage_limit' }, { stop: LIMIT }, { kind: 'restarted' }]);
   ticket(b, 'ST-2', [{ stop: { class: 'killed', host_action: 'requeue' } }, {}]);
-  ticket(b, 'ST-3', [{ stop: { class: 'handoff', host_action: 'start-stage-4b' } }, { kind: 'resumed', path: 'handoff', stop: { class: 'handoff', host_action: 'resume-reboot' } }, { kind: 'restarted' }]);
+  ticket(b, 'ST-3', [{ stop: HANDOFF }, later({ stop: { class: 'handoff', host_action: 'resume-reboot' } }), { kind: 'restarted' }]);
   const got = ask(b, {}, { settings: small });
   t('AC3 attempts stopped by a limit, an outage or the machine are left out and counted by cause',
     [got.tickets, got.accepted, got.stopped], [3, 3, { usage_limit: 3, died: 1, machine: 1 }]);
@@ -117,6 +121,17 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
     { class: 'failed', host_action: 'start-stage-7' }, { class: 'killed', reaped: true, host_action: 'park' }, { class: 'failed', host_action: 'mark-failed' },
     { class: 'parked', host_action: 'requeue' }, { class: 'failed', host_action: 'resume-budget' }, { class: 'done', host_action: 'record-done' },
   ].map(stopCause), ['usage_limit', 'machine', 'died', 'outage', null, null, null, null, null]);
+  // Rows as their stoppers write them, whose class and action alone do not say what cut the session short.
+  const at = iso(daysAgo(10) + HOUR / 2);
+  const moved = (over) => stopRowOf({ actions: [{ type: 'kill', cause: 'usage_limit' }], after: { state: 'triaged' }, at, ...over });
+  const full = stopRowOf({ actions: [{ type: 'park', cause: 'machine' }], markers: { park: 'x' }, after: { state: 'parked', park: {} }, at });
+  const m = batch();
+  ticket(m, 'ST-7', [{ stop: moved() }, { kind: 'restarted' }]);
+  ticket(m, 'ST-8', [{ stop: moved({ handoffWritten: true }) }, later()]);
+  ticket(m, 'ST-9', [{ stop: full }, { kind: 'restarted' }]);
+  const cuts = ask(m, {}, { settings: small });
+  t('AC3 so are one moved off its login at a limit, with a handoff or without, and one the computer could not run commands for',
+    [cuts.tickets, cuts.accepted, cuts.stopped], [3, 3, { usage_limit: 2, machine: 1 }]);
   // A session resumed after its limit, whose last row is its own end, was not cut short.
   const c = batch();
   ticket(c, 'ST-6', [{ stop: LIMIT }]);
@@ -133,12 +148,30 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
   ticket(b, 'TR-2', [{}, { kind: 'restarted' }]);
   ticket(b, 'TR-3', [{}], { merged: false });
   t('AC4 nor is one restarted, or one whose PR closed unmerged', [ask(b, {}, { settings: small }).tickets, ask(b, {}, { settings: small }).accepted], [3, 0]);
-  ticket(b, 'TR-4', [{}, { kind: 'resumed', path: 'handoff' }, { kind: 'resumed', path: 'handoff' }]);
+  ticket(b, 'TR-4', [{ stop: HANDOFF }, later({ stop: { class: 'parked', host_action: 'park' } }), later()]);
   t('AC4 the fresh sessions of its later stages are the same attempt', [ask(b, {}, { settings: small }).tickets, ask(b, {}, { settings: small }).accepted], [4, 1]);
   // Work after the merge is not another try at it.
   ticket(b, 'TR-5', [{}, { kind: 'fix' }]);
   b.merges.find((m) => m.ticket === 'TR-5').at = iso(daysAgo(10) + 0.75 * HOUR);
   t('AC4 an attempt started after the merge is not one it took', ask(b, {}, { settings: small }).accepted, 2);
+
+  // A later stage started again after its session fell short is another attempt, a cut one between them or not.
+  const c = batch();
+  const short = [{ class: 'failed', host_action: 'mark-failed' }, { class: 'killed', reaped: true, host_action: 'park' }, {}];
+  short.forEach((stop, i) => ticket(c, `TR-1${i}`, [{ stop: HANDOFF }, later({ stop }), later()]));
+  ticket(c, 'TR-13', [{ stop: HANDOFF }, later({ stop: short[0] }), later({ stop: LIMIT }), later()]);
+  t('AC4 a later stage that failed, stalled or stopped short and was started again was not accepted first time', [ask(c, {}, { settings: small }).tickets, ask(c, {}, { settings: small }).accepted], [4, 0]);
+
+  // A try told to change no code sends nothing back; one that follows it still does.
+  const d = batch();
+  ticket(d, 'TR-20', [{}, { kind: 'fix', fix: 'rereview' }, { kind: 'fix', fix: 'capture', stop: LIMIT }]);
+  ticket(d, 'TR-21', [{}, { kind: 'fix', fix: 'rereview' }, { kind: 'fix', fix: 'review' }]);
+  const codeless = ask(d, {}, { settings: small });
+  t('AC4 a review or screenshot try that changes no code is not another attempt, and a fix after it is', [codeless.tickets, codeless.accepted, codeless.stopped], [2, 1, { usage_limit: 1 }]);
+
+  const e = batch();
+  ticket(e, 'TR-30', [{ stop: null }, later()]);
+  t('a first attempt whose session left no word of how it ended, with a start after it, is left out', chanceReport(read(e), { settings: small, now: NOW }).left_out, { end_unrecorded: 1 });
 }
 
 // ---- AC6: the actual model --------------------------------------------------------------------------
@@ -146,8 +179,8 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
   const b = batch();
   ticket(b, 'UM-1', [{ model: null }]);
   ticket(b, 'UM-2', [{ model: null }, { kind: 'restarted' }]);
-  ticket(b, 'UM-3', [{}, { kind: 'resumed', path: 'handoff', model: null }]);
-  ticket(b, 'UM-4', [{}, { kind: 'resumed', path: 'handoff', model: SONNET }]);
+  ticket(b, 'UM-3', [{ stop: HANDOFF }, later({ model: null })]);
+  ticket(b, 'UM-4', [{ stop: HANDOFF }, later({ model: SONNET })]);
   const r = chanceReport(read(b), { settings: small, now: NOW });
   t('AC6 an attempt whose model no init event confirmed is left out, and a later one is not made the first', [r.chances, r.left_out], [[], { model_unconfirmed: 3, several_models: 1 }]);
   ticket(b, 'UM-5', [{}, { kind: 'fix', model: null }]);
@@ -181,17 +214,18 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
   const cli = (...args) => spawnSync(process.execPath, [join(BIN, 'model-router-chance.mjs'), ...args], { cwd: b.S, env, encoding: 'utf8' });
   t('the command refuses settings it cannot use', [cli().status, /model-router\.json is not usable: chance/.test(cli().stderr)], [1, true]);
   set({ chance: { min_tickets: 1 } });
+  // What a start reads: the queue, the batch's state folder and the usage folder, whose model-router.json holds
+  // the recommendation policy.
+  const held = () => [b.S, dir].flatMap((root) => readdirSync(root, { recursive: true, withFileTypes: true })
+    .map((f) => [join(f.parentPath, f.name), f.isFile() ? readFileSync(join(f.parentPath, f.name), 'utf8') : null])).sort();
+  const policy = loadPolicy(dir);
+  const before = held();
   const ran = cli('--scores', join(b.S, 'scores.json'), '--json');
   t('the command prints the chances with the score beside them', [ran.status, ran.stderr, JSON.parse(ran.stdout || '{}').chances?.map((c) => [c.route, c.chance, c.public_score?.source])], [0, '', [[ROUTE, 1, 'Example Bench']]]);
+  t('AC7 measuring a chance leaves the queue, the batch\'s records and the router settings a start reads as they were', held(), before);
+  set({});
+  t('AC7 and its settings change nothing in the router\'s policy', loadPolicy(dir), policy);
   t('and refuses an argument it does not know', cli('--score').status, 2);
-}
-
-// ---- AC7: no start reads it -------------------------------------------------------------------------
-{
-  const files = readdirSync(BIN, { recursive: true }).filter((f) => /\.(mjs|sh|js)$/.test(f) && f !== 'model-router-chance.mjs');
-  const users = files.filter((f) => /(?:from\s+|import\(\s*)['"][^'"]*model-router-chance\.mjs|\bnode\s+\S*model-router-chance\.mjs/.test(readFileSync(join(BIN, f), 'utf8')));
-  t('AC7 the scan reads the pass and its start paths', ['pass.mjs', 'spawn-worker.sh', join('pass', 'start-local.mjs')].every((f) => files.includes(f)), true);
-  t('AC7 nothing that starts a worker, or anything else in desk, imports or runs the chance', users, []);
 }
 
 console.log(fails ? `\n${fails} failure(s)` : '\nall ok');

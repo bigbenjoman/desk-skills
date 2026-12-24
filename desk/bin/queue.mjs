@@ -882,7 +882,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
       try { text = readFileSync(join(stateDir(), 'logs', `${key}.log`), 'utf8'); } catch { /* no log: no markers */ }
       // Ended here by --end-paused, or gone on its own: a died session reads as killed.
       const ended = endedLive?.key === key && endedLive.session === t.session_id;
-      pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
+      pausedStop = { sid: t.session_id, text, actions: [{ ...(ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }), cause: 'usage_limit' }] };
     } else if (!p && unstarted?.never && unstarted.key === key && unstarted.session === (t.session_id ?? null)) {
       // A start that never came up (neverCameUp) has no worker to stop. The pass lock keeps a pass from
       // starting it meanwhile; one running now may be, so the requeue waits for it to finish.

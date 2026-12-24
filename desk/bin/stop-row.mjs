@@ -24,6 +24,8 @@
 //   owner                who acts next: desk (the merge driver, a resume, a clears_when a script settles,
 //                        batch-state.mjs settlesByScript) or person
 //   clears_when          a parked ticket's clears_when as recorded, else null
+//   cause                only where its stopper named what cut the session short, which the rest of the row
+//                        cannot say: usage_limit (moved off its login) or machine (it could not run commands)
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settlesByScript } from './batch-state.mjs';
@@ -66,7 +68,8 @@ export function stopRowOf({ actions, markers = {}, after, handoffWritten = false
         : after.state === 'done' ? 'done' : 'failed';
   const owner = after.state === 'failed' || (after.state === 'parked' && !settlesByScript(after)) ? 'person' : 'desk';
   const clears = after.state === 'parked' ? (after.park?.clears_when ?? null) : null;
-  return { class: cls, end_marker_inferred: !end, marker: end ? MARKERS[end] : null, reaped, left_running: live && !reaped, host_action: host, owner, clears_when: clears, at };
+  const cause = actions.find((a) => a.cause)?.cause;
+  return { class: cls, end_marker_inferred: !end, marker: end ? MARKERS[end] : null, reaped, left_running: live && !reaped, host_action: host, owner, clears_when: clears, ...(cause ? { cause } : {}), at };
 }
 
 // logMarkers' reading of a worker log's whole text `logText`, for ticket `t`: its markers as

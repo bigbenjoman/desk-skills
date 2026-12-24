@@ -5,8 +5,9 @@
 // A finished ticket has merged (the merge log) or ended without merging (model-router-report.mjs
 // ticketOutcomes), and counts once, dated when it did. Its attempts are model-router-evidence.mjs
 // attemptEvidence's up to its first merge, and its first attempt is its first start with the sessions that
-// carried it on: a later stage's fresh session, or the start that replaced one cut short. It was accepted
-// where the ticket merged with no other attempt and no fix try run.
+// carried it on: the one after a session that handed off or parked on its own question, or that replaced
+// one cut short. A start after any other ending (failed, stalled, done and sent back) is another attempt.
+// It was accepted where the ticket merged with no other attempt and no fix try that could change code.
 //
 // An attempt cut short by a usage limit, an outage or the machine (stopCause), or never started, is left
 // out and counted by cause. A finished ticket is left out, and counted by reason (LEFT_OUT), where its first
@@ -24,14 +25,14 @@
 //   node model-router-chance.mjs [--scores <scores.json>] [--json]
 //       every route, kind and difficulty with a finished ticket in the window; scores.json is
 //       {"<model>": {"value": <n>, "source": "<name>", "date": "<ISO date>"}}
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
-import { SAFE_ID, ghRepo, queueFile, stateDir } from './desk-env.mjs';
+import { ghRepo, queueFile, stateDir } from './desk-env.mjs';
 import { readLog } from './merge-log.mjs';
 import { only, plain, settingsPath } from './model-router-classify.mjs';
-import { UNKNOWN, attemptEvidence } from './model-router-evidence.mjs';
+import { NO_CODE, UNKNOWN, attemptEvidence, launchKeys } from './model-router-evidence.mjs';
 import { ticketOutcomes } from './model-router-report.mjs';
 import { parseRoute, routeId } from './model-router.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -44,12 +45,14 @@ const LEFT_OUT = Object.freeze({
   merge_unrecorded: 'the queue says it merged and the merge log does not say when',
   launch_unrecorded: 'a start of it left no launch evidence',
   no_first_attempt: 'no first attempt ran to its own end',
+  end_unrecorded: 'how a session of its first attempt ended was not recorded, and another start came after it',
   model_unconfirmed: 'no init event named the model a session of its first attempt ran on',
   several_models: 'its first attempt ran on more than one model',
   route_unrecorded: 'its first start left no start record',
 });
+// The stop-row classes (stop-row.mjs) of a session whose work the next start goes on with.
+const CARRIED = Object.freeze(['handoff', 'parked']);
 const DAY_MS = 86_400_000;
-const LAUNCH = '.launch.jsonl';
 const ms = (iso) => Date.parse(iso ?? '');
 const add = (into, k, n = 1) => { into[k] = (into[k] ?? 0) + n; };
 const total = (counts) => counts.reduce((sum, c) => { for (const [k, n] of Object.entries(c)) add(sum, k, n); return sum; }, {});
@@ -80,15 +83,17 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
   const last = its.at(-1);
   const stopped = {};
   const tries = [];
-  let cut = false;
+  // Whether the next start carries the attempt on: null where the last session's end was not recorded. A
+  // session cut short leaves it as it was, so the start that replaces it stands in its place.
+  let carries = false;
+  let unrecorded = false;
   for (const a of its) {
     const cause = a.started ? a.result?.cut : a.outcome;
     if (cause) add(stopped, cause);
-    if (!a.started) continue;
-    if (cause) { cut = true; continue; }
-    // A stage's fresh session carries the attempt on, and so does the start that replaced one cut short.
-    if (tries.length && (a.kind === 'resumed' || (cut && a.kind !== 'fix'))) tries.at(-1).push(a); else tries.push([a]);
-    cut = false;
+    if (!a.started || cause || a.kind === NO_CODE) continue;
+    if (tries.length === 1 && carries === null && a.kind !== 'fix') unrecorded = true;
+    if (carries && a.kind !== 'fix') tries.at(-1).push(a); else tries.push([a]);
+    carries = a.result ? CARRIED.includes(a.result.class) : null;
   }
   const base = { ticket, finished: merged?.at ?? last?.result?.at ?? last?.at ?? null, stopped };
   const leave = (left) => ({ ...base, left });
@@ -97,6 +102,7 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
   const first = tries[0];
   // A fix try mends an earlier attempt, so it is never a first one.
   if (!first || first[0].kind === 'fix') return leave('no_first_attempt');
+  if (unrecorded) return leave('end_unrecorded');
   const models = new Set(first.map((a) => outcomes.attempts.find((o) => o.attempt === a.attempt)?.actual_model ?? null));
   if (models.has(null)) return leave('model_unconfirmed');
   if (models.size > 1) return leave('several_models');
@@ -116,14 +122,11 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
 //   opts: q (its queue), repo (the slug), ghRepo (its GitHub name), entries (the usage ledger's session
 //   lines), merges (the merge log's events)
 export function finishedTickets(state, { q, repo, ghRepo: gh, entries, merges }) {
-  let names = [];
-  try { names = readdirSync(join(state, 'workers')); } catch { return []; }
   const ended = ticketOutcomes(q);
   const spawns = spawnRecords(state);
-  const keys = names.filter((f) => f.endsWith(LAUNCH)).map((f) => f.slice(0, -LAUNCH.length)).filter((k) => SAFE_ID.test(k));
   // A ticket neither the queue nor the merge log says has ended is not read: its logs are the slow part.
   const logged = new Set(merges.filter((m) => m?.event === 'merged').map((m) => m.ticket));
-  return keys.filter((k) => ended.has(k) || logged.has(k)).flatMap((ticket) => {
+  return launchKeys(state).filter((k) => ended.has(k) || logged.has(k)).flatMap((ticket) => {
     const attempts = attemptEvidence(state, ticket, spawns);
     const outcomes = attemptOutcomes({ repo, ghRepo: gh, ticket, attempts, entries, merges });
     return ticketResult({ ticket, attempts, outcomes, starts: spawns.filter((r) => r.ticket === ticket), ended: ended.get(ticket) }) ?? [];
