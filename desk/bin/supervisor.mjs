@@ -1062,12 +1062,12 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   if (batches.some((b) => { const t = lastTick(b.state); return t?.driver && t.began > start; })) driverWanted = true;
   if (!named && lightWaiting(batches[0].state)) driverWanted = true;
   startDriver(batches);
-  // After the passes, which leave the evidence it reads: before them, the first round after the computer
-  // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
-  // still to come.
-  if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
   mapRefresh(batches[0].state);
+  // After the passes and the maps, which leave the evidence it reads: before them, the first round after the
+  // computer slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence
+  // is still to come.
+  if (!named && ran) promiseCheck(batches[0].state, start);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);

@@ -230,6 +230,10 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'file', path: '<state>/batches/*/archive-ready.json' }, when: SUPERVISED },
   { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md "keeps `code` in `<state>/supervisor.json`"',
     window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
+  // The view a map was drawn from, which only a good build writes: a failed one redraws the page alone. Unchanged
+  // inputs are built again after 10 minutes, so a quiet machine leaves it too.
+  { id: 'unblock-map', what: 'each tick rebuilds the unblock maps when something has changed, and at least every 10 minutes', source: 'docs/guide/desk-q.md "tick rebuilds the maps when something has changed"',
+    window: '1h', evidence: { kind: 'file', path: '<autopilot>/unblock/pages/*.json', words: 'a newly built unblock map' }, when: SUPERVISED },
   { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },

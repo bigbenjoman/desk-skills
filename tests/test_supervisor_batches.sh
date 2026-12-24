@@ -877,11 +877,16 @@ GS="$HOME/.desk-autopilot/acme__widgets"
 W="$GS/promises-watch.json"; BEAT="$GS/orchestrators/beat.json"; REL="$HOME/.desk-autopilot/maintenance/release.json"
 opened(){ node -e 'for (const f of process.argv.slice(1)) try { console.log(Object.keys(JSON.parse(require("fs").readFileSync(f, "utf8")).open).join("\n")); } catch { /* none */ }' "$W" "$HOME/.desk-autopilot/promises/promises-watch.json"; }
 asked(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).asks.map((a) => a.flow ?? "").join("\n")); } catch { /* none */ }' "$1/asks.json"; }
-slept(){ rm -rf "$W" "$HOME/.desk-autopilot/promises" "$GS/asks.json"; mkdir -p "$(dirname "$BEAT")" "$(dirname "$REL")"; touch -t 202001010000 "$BEAT" "$REL"; }
+DREW="$HOME/.desk-autopilot/unblock/pages/acme__widgets.json"
+slept(){ rm -rf "$W" "$HOME/.desk-autopilot/promises" "$GS/asks.json"; mkdir -p "$(dirname "$BEAT")" "$(dirname "$REL")" "$(dirname "$DREW")"; touch -t 202001010000 "$BEAT" "$REL" "$DREW"; }
 bq "$DESK_HOME/repos/acme__widgets/queue.json" p1 true "$RUNNING"; verdict "$NOTHING"
 slept; touch "$T/pass.leaves"; out=$(tick; opened)
 check "DS-1569 AC1: the first tick after the computer slept raises no flow its own pass refreshes" '[ -f "$W" ] && ! grep -qxE "supervisor-tick|release-check|supervisor-pass|supervisor-code" <<< "$out"'
+check "DS-1808: nor for the unblock map, which the tick rebuilds before the check" '[ -s "$DREW" ] && ! grep -qx unblock-map <<< "$out"'
+# A refresh that builds nothing, in place of the real one.
+rm -f "$T/bin/unblock-refresh.mjs"; echo "console.log(JSON.stringify({ ran: false, why: 'busy' }));" > "$T/bin/unblock-refresh.mjs"
 rm -f "$T/pass.leaves"; slept; out=$(tick; opened)
+check "DS-1808: a tick that rebuilds no map has the unblock-map flow raised" 'grep -qx unblock-map <<< "$out"'
 check "DS-1569 AC1: one whose pass leaves nothing is still raised" 'grep -qx supervisor-tick <<< "$out" && grep -qx release-check <<< "$out"'
 out="$(cd "$T/repo" && DESK_AUTOPILOT_STATE="$T/state2" node "$T/bin/desk-env.mjs" promises --watch 2>&1; asked "$T/state2")"
 check "DS-1569 AC7: a second repo's check raises its own stopped flow, and none the first raised for the machine" 'asked "$GS" | grep -qx release-check && grep -qx supervisor-tick <<< "$out" && ! grep -qxE "release-check|checkin-digest" <<< "$out"'
