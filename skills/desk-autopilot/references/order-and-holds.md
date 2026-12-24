@@ -278,6 +278,12 @@ desk-needs-you) naming the label: they fix it or let it start. A date-held ticke
 hold` puts behind blockers waits on them first; once they release it, the pass reads its label again.
 The merge driver never releases a date hold: only its day, or the person, does.
 
+**A ticket whose last triage did not finish does not start.** `triage.sh` sets its earlier record aside
+(`triage/<TICKET>.earlier.json`) until a triage of it finishes, and while it is aside no pass starts the
+ticket, whatever released it: the pass says `not spawning <TICKET>: the last triage of each did not
+finish`. Run `triage.sh <TICKET>` again. A resume, a handoff and a try on its own open PR still start,
+as their work began on a triage that finished.
+
 **To hold a ticket back on purpose, hold it on a condition, never park it.** `queue.mjs hold <TICKET>
 --until "<condition>" --reason "<why>"` holds a triaged ticket until `<owner/name> has <N> running`
 (that repo's running tickets across its live batches) or `after <ISO time with its zone>`. The pass

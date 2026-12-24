@@ -15,9 +15,8 @@ needs-you item (`unset:<key>`), and `/desk-update` asks the row.
 Enforcement is the rule, not the wording: see the contract §2.
 
 **A worker's settings are an allow-list** (`worker-settings.mjs`, written to
-`$DESK_STATE/workers/<TICKET>.settings.json`; a triage pass gets
-`$DESK_STATE/workers/<TICKET>.triage.settings.json`, read-only). Both live outside the repo, and
-`pass.mjs` creates worker worktrees with `setup-worktree.sh --for-worker`, so the worker gets **no
+`$DESK_STATE/workers/<TICKET>.settings.json`; a triage call runs on Codex, under the read limits in
+`triage-profile.mjs`). It lives outside the repo, and `pass.mjs` creates worker worktrees with `setup-worktree.sh --for-worker`, so the worker gets **no
 copy of your `.claude/settings.local.json`** and none of your own allows reach it. Whatever §3 says,
 a worker cannot:
 
