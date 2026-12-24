@@ -561,6 +561,28 @@ out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
 
+# --until-release admits a graph with every check as usual, held until each ticket's own release.
+rec UR-1 A; rec UR-2 A '"blockers":[{"key":"UR-1","category":"new"},{"key":"UR-9","category":"new"}]'
+out=$(admit UR-2 UR-1 --by ben --until-release); rc=$?
+check "DS-1865 AC1: two linked stories are admitted in one call, each held until its release" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.UR-1.state) $(qget tickets.UR-1.park.kind)" = "parked capacity" ] && [ "$(qget tickets.UR-2.state) $(qget tickets.UR-2.park.kind)" = "parked capacity" ]'
+check "DS-1865 the lines say so, name the blockers, and promise no tick" \
+  'grep -q "^admitted UR-1 by ben into batch b1 (lane A, size S), held until its release$" <<< "$out" && grep -q "^admitted UR-2 .*held until its release, held behind UR-1, waiting for UR-9" <<< "$out" && grep -q "^nothing starts UR-1 UR-2 until released, one at a time: node .*queue.mjs release <TICKET>$" <<< "$out" && ! grep -q "next tick picks" <<< "$out"'
+check "DS-1865 the hold keeps its blockers" '[ "$(qget tickets.UR-2.park.held_by)" = "UR-1|UR-9" ] && [ "$(qget tickets.UR-2.park.held_outside)" = UR-9 ] && [ "$(qget tickets.UR-2.held_by)" = null ]'
+was=$(jq -cS .tickets "$DESK_QUEUE"); n=$(count "$T/triage.calls")
+out=$(admit UR-2 UR-1 --by ben --until-release); rc=$?
+check "DS-1865 AC3: the same call again changes no record and triages nothing" \
+  '[ $rc -eq 0 ] && [ "$(jq -cS .tickets "$DESK_QUEUE")" = "$was" ] && [ "$(count "$T/triage.calls")" = "$n" ] && grep -q "^UR-1 is already in batch b1 (parked), still held until queue.mjs release UR-1$" <<< "$out"'
+out=$(admit UR-2 UR-1 --by ben)
+check "DS-1865 AC3: nor does one without the flag lift the hold" '[ "$(jq -cS .tickets "$DESK_QUEUE")" = "$was" ]'
+out=$(admit H-1 --until-release)
+check "DS-1865 a ticket already in the batch with no such hold is named as not held" '[ "$(qget tickets.H-1.state)" = triaged ] && grep -q "^H-1 is already in batch b1 (triaged), and is not held until a release" <<< "$out"'
+rec UR-3 C; rec UR-4 A '"type":"Epic","branch":"feat/UR-4"'
+out=$(admit UR-3 UR-4 --until-release); rc=$?
+check "DS-1865 refusal: a lane C ticket is refused on hold as it is without one" '[ $rc -eq 11 ] && grep -q "^not admitted UR-3: lane C: needs a plan$" <<< "$out" && [ "$(qget tickets.UR-3)" = undefined ]'
+check "DS-1865 AC1 refusal: an epic is refused, so no feature batch starts and no plan is drafted" \
+  'grep -q "^not admitted UR-4: an epic: admitting it starts its feature batch and drafts its plan" <<< "$out" && ! grep -q "started feature batch" <<< "$out" && [ "$(qget tickets.UR-4)" = undefined ]'
+
 # A ticket whose blocker is a dead root of the wait graph (post-launch here) would wait on it for ever.
 DEAD_ROOTS=on config yes '`none`'
 rec DR-1 A '"blockers":[{"key":"LATE-1","category":"new","priority":"Post-launch"}]'

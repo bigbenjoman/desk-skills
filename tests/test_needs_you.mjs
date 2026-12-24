@@ -4503,6 +4503,22 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
 }
 
+// A cycle through a ticket on hold until its release: its blockers are in the hold's park, which no set
+// ends, so the command printed takes the one that leads back out of there, and the queue accepts it.
+{
+  const laid = (by) => ({ state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: by, since: minsAgo(30) } });
+  put('psi1865', { port: 4765, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    'U-1': { state: 'triaged', lane: 'A', cycle_link: 'U-2' }, 'U-2': laid('U-1|U-3'), 'U-3': { state: 'triaged', lane: 'A' },
+  }, triage: { 'U-1': { blockers: [{ key: 'U-2', category: 'new' }] } } });
+  const need = N.collect({ word: 'psi1865' }).items.find((i) => i.t.key === 'link:U-1:U-2')?.need ?? '';
+  t('DS-1865 a cycle through a hold until release takes the blocker out of that hold',
+    /If U-2, removing U-2's link leaves its hold, so take U-1 out of U-2's hold, which stays until its release \(queue\.mjs set U-2 park\.held_by=U-3 freed_from=U-1\), then hold U-1 behind it \(queue\.mjs hold U-1 U-2\), and this clears/.test(need), true);
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const u2 = { key: 'U-2', ...laid('U-1|U-3') };
+  applySet(u2, (/queue\.mjs set U-2 ([^)]*)\)/.exec(need)?.[1] ?? 'state=triaged').split(' '));
+  t('DS-1865 and the queue takes that command, keeping the hold', `${u2.state} ${u2.park.kind} ${u2.park.held_by}`, 'parked capacity U-3');
+}
+
 // DS-657 AC1/AC2: a link item counts the ticket on the link and every ticket held behind that one, and
 // ranks by it, as the link is the only item the held chain is listed under.
 {
