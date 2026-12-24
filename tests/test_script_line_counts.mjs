@@ -42,7 +42,7 @@ t(`AC3 one line more than ${SLACK} under fails naming the count to record`, leng
 t('AC3 a drop fails in mode warn too', sort('warn', { soft: [], hard: ['x'] }).failures, ['x']);
 t('a recorded script that does not exist fails', lengthProblems({ [P]: 500 }, {}).under, [`${P} is recorded in ${COUNTS_PATH} but does not exist: take it off`]);
 t('a mode other than warn or fail fails', [modeProblems('fail'), modeProblems('warm'), modeProblems(undefined).length], [[], [`${COUNTS_PATH} mode is "warm", not one of warn or fail`], 1]);
-t('AC4 AC9 a raised count is named with the base count and the new one', raised({ [P]: 500 }, { [P]: 520 }), [`${COUNTS_PATH} raises ${P} from 500 at the base to 520`]);
+t('AC4 AC9 a raised count is named with the base count and the new one, and what to do instead', raised({ [P]: 500 }, { [P]: 520 }), [`${COUNTS_PATH} raises ${P} from 500 at the base to 520: leave the count, as new code goes in a module under desk/bin/pass/ or beside the script`]);
 t('AC5 a lowered or unchanged count is not raised', raised({ [P]: 500, b: 7 }, { [P]: 300, b: 7 }), []);
 t('a script the base does not list is not raised', raised({}, { [P]: 500 }), []);
 
