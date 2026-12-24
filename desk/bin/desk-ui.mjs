@@ -68,9 +68,10 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear --key <entry>, in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
-//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {}            not-now.mjs clear --key <entry> for the item the
-//                                 Inbox lists as put off under <KEY> (put_off_items), however long ago: asked
-//                                 again from now on; none is 400 and runs nothing
+//   POST /api/repos/<slug>/tickets/<KEY>/bring-back {batch?, entry_key?}  not-now.mjs clear --key <entry> for the
+//                                 item the Inbox lists as put off under <KEY> (put_off_items), however long ago:
+//                                 asked again from now on. `batch` and `entry_key`, the item's own as the list
+//                                 gives them, find its entry in the register; none is 400 and runs nothing
 //   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
 //                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
 //                                 nothing written) is 409. One that took tells the change stream at once
@@ -111,7 +112,8 @@
 //                                 body adds its number `n` and `key_file`, where its key goes
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record,
 // undo-not-now and bring-back <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which
-// needs-you must list for the repo (bring-back: among its put_off_items); for answer it is a ticket key.
+// needs-you must list for the repo (bring-back with no entry_key: among its put_off_items); for answer it is
+// a ticket key.
 // DESK_UI_TEST_BIN names the folder those commands run from, read only under a test HOME.
 //
 // The ticket page: GET /api/repos/<slug>/tickets/<KEY> is desk-q-model.mjs ticketPageJson, from the batch
@@ -927,39 +929,58 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const clearEntry = (entryKey, stateDir) => ({ args: ['clear', '--key', entryKey], shown: ['clear', '--key', entryKey],
     at: { env: { ...E.otherRepoEnv(), DESK_AUTOPILOT_STATE: stateDir } } });
 
-  // The newest not-now entry for the key across those registers, put off in the last UNDO_MS.
-  async function planUndo(batches, repo, key) {
+  // The newest entry for the key, in the registers in `dirs`, that still puts it off and that `takes`
+  // takes, given the entry and its age: { e, stateDir }, or null.
+  async function newestPutOff(dirs, key, takes) {
     const { readRegister, expired } = await import('./not-now.mjs');
     const now = clock();
     let best = null;
-    for (const dir of registerDirs(batches)) {
+    for (const dir of dirs) {
       const reg = readRegister(dir);
       if (!reg.ok) continue;
       for (const e of reg.entries.values()) {
         const at = Date.parse(e.at);
-        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !(now - at <= UNDO_MS)) continue;
+        if (e.ticket !== key || e.dismissed || e.claim || expired(e, now) || !takes(e, now - at)) continue;
         if (!best || at > best.at) best = { at, e, stateDir: dir };
       }
     }
+    return best;
+  }
+
+  // The newest not-now entry for the key across the repo's registers, put off in the last UNDO_MS.
+  async function planUndo(batches, repo, key) {
+    const best = await newestPutOff(registerDirs(batches), key, (_e, age) => age <= UNDO_MS);
     if (!best) return { refuse: [400, 'undo', `${repo} ${key} has nothing put off in the last ${UNDO_MS / 60000} minutes to take back.`] };
     return clearEntry(best.e.key, best.stateDir);
   }
 
-  // The item needs-you lists as put off for the key (its put_off_items, read as planRecord reads an
-  // item), the one put off last where two batches list it: its entry is cleared, however old. An entry
-  // the list no longer counts as put off (ended, dropped, or asked again since its inputs changed) is
-  // not one, so a key with no such item is refused.
-  async function planBringBack(batches, repo, key) {
+  // The register entry that puts the item off is cleared, however old. The Inbox sends the item's `batch`
+  // and `entry_key` as its list gives them, and they find the entry in the register itself. The item is
+  // never looked for in a second list: one read for this repo alone can name it by another batch, or read
+  // another batch's record of it, and so not hold what the Inbox shows. Two batches can put off one key
+  // (base-push), each its own item, so `batch` says whose register it is: a named batch's own, or, where it
+  // is the repo's name (needs-you-put-off.mjs offBatch), the standing batch's or desk's home. An entry that
+  // has ended or was dropped is refused.
+  // With no `entry_key`, it is the item put off last of those this repo's list has under the key, so a key
+  // whose item is asked again, its old entry left behind, is refused.
+  async function planBringBack(batches, repo, key, { batch, entry_key: entry }) {
+    const none = { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
+    if (entry !== undefined) {
+      const { standingDir } = await import('./needs-you-shared.mjs');
+      const named = batches.find((b) => b.batch != null && b.word === batch);
+      const dirs = batch === undefined ? registerDirs(batches) : named ? [named.stateDir] : batch === repo ? [standingDir(batches[0]), E.deskHome()] : [];
+      const best = await newestPutOff(dirs, key, (e) => e.key === entry);
+      return best ? { ...clearEntry(entry, best.stateDir), relist: true } : none;
+    }
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', '--item', key, repo], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
     let off;
-    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key); } catch { off = null; }
+    try { off = JSON.parse(listed.stdout).put_off_items.filter((i) => i.key === key && i.entry_key && (batch === undefined || i.batch === batch)); } catch { off = null; }
     if (listed.exit !== 0 || !off) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${cutText(listed.stderr.trim(), 300)}`);
     const { readRegister } = await import('./not-now.mjs');
     const held = (row) => registerDirs(batches).find((dir) => { const reg = readRegister(dir); return reg.ok && reg.entries.get(row.entry_key)?.at === row.put_off_at; });
     const [best] = off.map((row) => ({ row, stateDir: held(row) })).filter((x) => x.stateDir)
       .sort((a, b) => Date.parse(b.row.put_off_at) - Date.parse(a.row.put_off_at));
-    if (!best) return { refuse: [400, 'bring-back', `Nothing is put off for ${key} in ${repo}, so there is nothing to bring back.`] };
-    return { ...clearEntry(best.row.entry_key, best.stateDir), relist: true };
+    return best ? { ...clearEntry(best.row.entry_key, best.stateDir), relist: true } : none;
   }
 
   async function write(req, res, path, kind, slugPart, keyPart) {
@@ -969,7 +990,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); }
     catch { return refuse(res, 400, 'body', 'Send the request as JSON.'); }
     if (!(kind === 'answer' ? KEY : ITEM_KEY).test(key)) return refuse(res, 400, 'ticket', kind === 'answer' ? 'That is not a ticket key.' : 'That is not a needs-you item key.');
-    if ((kind === 'undo-not-now' || kind === 'bring-back') && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if (kind === 'undo-not-now' && Object.keys(body).length) return refuse(res, 400, 'body', 'Send {} and nothing else.');
+    if (kind === 'bring-back' && !Object.entries(body).every(([k, v]) => ['batch', 'entry_key'].includes(k) && typeof v === 'string' && v.length <= 200)) return refuse(res, 400, 'body', 'Send the item\'s batch and entry_key as the list names them, and nothing else.');
     const { text } = body;
     if (text !== undefined && (typeof text !== 'string' || text.length > MAX_TEXT)) return refuse(res, 400, 'text', `The text must be a string of at most ${MAX_TEXT} characters.`);
     if (kind === 'record' && (typeof body.action !== 'string' || !VERB.test(body.action) || NOT_HERE.has(body.action))) return refuse(res, 400, 'action', 'That action is not one this route records.');
@@ -983,7 +1005,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!body.approve && body.digest !== undefined) return refuse(res, 400, 'digest', 'Only an approval takes digest, the hash of the text it approves.');
     }
     return runPlanned(res, path, slug, kind, WRITES[kind], ({ Q, batches, repo }) => (kind === 'record' ? planRecord(repo, key, body)
-      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key) : planAnswer(Q, batches, slug, repo, key, body)));
+      : kind === 'undo-not-now' ? planUndo(batches, repo, key) : kind === 'bring-back' ? planBringBack(batches, repo, key, body) : planAnswer(Q, batches, slug, repo, key, body)));
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
