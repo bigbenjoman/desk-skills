@@ -505,6 +505,7 @@ say('reply', result(GOOD));
     .replace('| Phase 0 levers | `none` | `none` |', '| Phase 0 levers | `none` | `codex` |\n| Codex review | `none` | `finder=gpt-6.2-sol:medium refuter=gpt-6.1-sol:low timeout=20` |'));
   writeFileSync(join(T, 'stub', 'codex'), `#!/usr/bin/env bash
 [ "$1" = --version ] && { echo "codex-cli 1.0.0"; exit 0; }
+[ "$1 $2" = "exec --help" ] && { [ "$(cat "${T}/codex-mode")" = old ] && echo "Usage: codex exec [OPTIONS]"; exit 0; }
 [ "$1 $2" = "mcp list" ] && { echo '[]'; exit 0; }
 out=""; prev=""; model=""
 for a in "$@"; do [ "$prev" = --output-last-message ] && out="$a"; [ "$prev" = -m ] && model="$a"; prev="$a"; done
@@ -530,6 +531,9 @@ esac
   t('DS-1474 AC1 AC2 every model refused refuses the spawn, naming each role refused', [r.status, /CODEXM FAIL +\(config fault: config §3b Codex review \(codex-models\) finder model gpt-6.2-sol is not servable/.test(r.out), /refuter model gpt-6.1-sol is not servable/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true, true]);
   r = probed('limit');
   t('DS-1474 a probe failing for any other reason is the review\'s to meet: the spawn goes ahead, saying so', [r.status, r.passed, /CODEXM skipped +\(desk-codex probe exited 1/.test(r.out)], [0, true, true]);
+  r = probed('old');
+  t('DS-1935 a codex CLI lacking a flag desk passes does not stop the spawn, which says reviews run same-vendor', [r.status, r.passed, codexCalls(), /CODEXM skipped +\(config fault: this host's codex-cli 1\.0\.0 does not accept .*--no-subagents.*reviews will be same-vendor\)/.test(r.out)], [0, true, [], true]);
+  rmSync(join(T, 'deskhome', 'hosts'), { recursive: true, force: true });
   // With the preflight lever on, a pass stands only for the Codex review row it probed.
   const CROSS_ON = join(T, 'cross-on.md');
   writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
