@@ -285,6 +285,14 @@ if (!pw.entry) {
   c = null;
   try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
   t('DS-1603: one that never settles throws its replacement, not a page change', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
+  // Replaced by the very click that lands on it: the fresh one was never focused, so the click does not count.
+  await open('react');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => document.querySelector('#composer-root').addEventListener('focusin', (e) => { e.target.blur(); e.target.replaceWith(e.target.cloneNode()); }));
+  thrown = null;
+  c = null;
+  try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
+  t('DS-1722: one replaced as each click lands throws its replacement, not a route', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
   // Replaced once while a covered click waits on it, the page then stalled past the check that follows
   // the click's timeout, as a loaded CI runner does, and the fresh one holding no focus: still a replacement.
   await open('react');

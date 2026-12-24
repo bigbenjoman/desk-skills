@@ -178,6 +178,9 @@ async function focusFrom(first, textarea, focus, tried) {
     await whileReplaced(async () => {
       await textarea.scrollIntoViewIfNeeded({ timeout: focus });
       await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
+      // A click can land on a textarea that is replaced at once: the fresh one was never focused.
+      const on = await textarea.evaluate((el) => document.activeElement === el, null, { timeout: focus });
+      if (!on && await wasReplaced(first, textarea, PROBE_MS)) throw new Error('Element is not attached to the DOM: the textarea was replaced as the click focused it');
     }, focus, textarea);
     tried.push({ looked: 'a click on the textarea', found: 'focused' });
     return 'click';
