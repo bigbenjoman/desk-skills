@@ -36,7 +36,7 @@ import {
   MODEL, PROJECTION_VERSION, PROVIDER, QUESTION_VERSION, SCHEMA, assessProjection, keepLines, only, plain, prune, rowsOf, settingsPath,
   validProjection,
 } from './model-router-classify.mjs';
-import { launchEvidence } from './model-router-evidence.mjs';
+import { launchEvidence, launchKeys } from './model-router-evidence.mjs';
 import { isoTime, leverOf, loadPolicy, parseRoute, recommend, takeSnapshot } from './model-router.mjs';
 import { usageDir } from './usage-pace.mjs';
 
@@ -111,9 +111,7 @@ function pruneStore(dir, cutoff) {
 
 // Each start recorded in `state`, oldest first: its launch line as read, with its ticket.
 function starts(state) {
-  let keys = [];
-  try { keys = readdirSync(join(state, 'workers')).filter((f) => f.endsWith('.launch.jsonl')).map((f) => f.slice(0, -'.launch.jsonl'.length)); } catch { return []; }
-  return keys.filter((k) => SAFE_ID.test(k)).flatMap((k) => launchEvidence(state, k).launches.map((l) => ({ ...l, ticket: k })))
+  return launchKeys(state).flatMap((k) => launchEvidence(state, k).launches.map((l) => ({ ...l, ticket: k })))
     .filter((l) => Number.isFinite(Date.parse(l.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
