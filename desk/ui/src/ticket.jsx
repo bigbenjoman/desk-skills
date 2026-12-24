@@ -1,5 +1,6 @@
-// The ticket page (screen-spec §6.1-6.7), at /t/<repo>/<KEY>[/live|/pr|/jira|/cost]: the header and its
-// state line, then the Overview, Live, PR & CI, Jira or Cost tab. Read only. The ticket comes from the server's
+// The ticket page (screen-spec §6.1-6.7, drawn as the approved Dispatch board), at
+// /t/<repo>/<KEY>[/live|/pr|/jira|/cost]: the header, then the Overview (its state line first), Live,
+// PR & CI, Jira or Cost tab. Read only. The ticket comes from the server's
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
 import { useEffect, useRef, useState } from 'react';
@@ -10,13 +11,14 @@ import { useRead } from './fetch-json.js';
 import { readAgain, ticketUrl } from './resources.js';
 import { usePreload } from './preload.js';
 import { Icon } from './icons.jsx';
+import { BTN, TABLE, TABLE_BOX, Tag, TD, TextLink, TH, TITLE } from './boards.jsx';
 import { TicketLink, typing } from './frame.jsx';
-import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
+import { inboxItemPath, ticketAt, ticketPath, workerPath } from './routes.js';
 import { useKept } from './kept.js';
 import { BUTTON, clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 import { WorkerLive } from './workers.jsx';
-import { listed, stageName } from './words.js';
+import { capital, listed, stageName } from './words.js';
 
 export const NO_FILES = 'No files listed. The worker decides scope.';
 export const NO_PR = 'No PR yet. The worker opens one at stage 7/9 (PR).';
@@ -30,11 +32,23 @@ export const STATE = {
   failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'], follow: ['▹', 'check', 'wait'], fyi: ['·', 'fyi', 'wait'], putoff: ['◇', 'put off', 'wait'],
 };
 export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
-const RULE = { run: 'border-l-run bg-run-bg', ready: 'border-l-ready bg-ready-bg', merge: 'border-l-merge bg-merge-bg', wait: 'border-l-border bg-subtle',
-  needs: 'border-l-needs bg-needs-bg', fail: 'border-l-fail bg-fail-bg', done: 'border-l-done bg-done-bg' };
 export const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
+// Where a ticket is in its work, as the Queue and the Overview say it: its worker's last stage (a marker, or
+// a bare stage number), or the step its state means. Null where neither is known.
+const STEP = { ready: 'Queued', waiting: 'Queued', queued: 'Triage', merging: 'Merge', checks: 'Merge', done: 'Complete' };
+export function stageOf(t) {
+  if (STEP[t.state]) return STEP[t.state];
+  const label = t.stage?.label ?? (typeof t.stage === 'object' ? null : t.stage);
+  return label == null || label === '' ? null : /^\d+$/.test(label) ? `Stage ${label}` : capital(stageName(label));
+}
 
-const capital = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+// A ticket's state as a tag: green for one that can go or is done, amber for one held on the person, red for
+// one that failed, plain otherwise.
+export const TAG_TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
+export function StateTag({ t, ...data }) {
+  const [, word, tone] = stateOf(t);
+  return <Tag tone={TAG_TONE[tone]} {...data}>{capital(word)}</Tag>;
+}
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
 const stageText = (s) => (s ? `stage ${stageName(s.label)}${s.at ? ` since ${clock(s.at)}` : ''}` : 'stage not reported yet');
 
@@ -78,52 +92,70 @@ export function stateLine(t) {
 }
 
 const external = (url) => () => window.desk?.openExternal?.(url);
-const BTN = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-[13px] font-medium hover:bg-muted';
 const BTN_PRIMARY = `inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium hover:opacity-90 ${BUTTON.primary}`;
-const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
-const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
+const SMALL = 'text-[12.5px]';
 
-function Header({ t, tab, go, base, api, answer, converse }) {
+// The header, the same on every tab. `queue` opens the ticket's Queue, where that screen exists.
+function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
   // The open tab's own read is stamped at the tab strip's end, its section header.
   const stamp = !api ? null : tab === 'pr' ? (t.pr || t.unread) && <ResourceStamp url={`${api}/pr`} source="GitHub" />
     : tab === 'jira' ? <ResourceStamp url={`${api}/jira`} source="Jira" /> : null;
-  const [glyph, word, tone] = stateOf(t);
-  const line = stateLine(t);
+  const tone = stateOf(t)[2];
   const meta = [t.type, t.size && `size ${t.size}`, t.lane && t.lane !== '?' && `lane ${t.lane}`, t.pos != null && t.places != null && `position ${t.pos} of ${t.places}`].filter(Boolean).join(' · ');
   const tabs = [['overview', 'Overview', base], ['live', 'Live', `${base}/live`], ['pr', 'PR & CI', `${base}/pr`], ['jira', 'Jira', `${base}/jira`], ['cost', 'Cost', `${base}/cost`]];
   return (
-    <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4">
-      <div className="flex items-center gap-1 text-xs text-muted-fg">{t.repo} <Icon name="chevron-right" size={12} /> Queue <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{t.key}</b><ResourceStamp url={api} /></div>
-      {/* One line, as tall as its buttons whether or not they are drawn yet: the meta truncates rather than
-          wrap the row, so a late figure never moves the title, state line or tabs under it. */}
-      <div data-key-row="" className="flex min-h-8 items-center gap-2.5">
-        <span className="shrink-0 text-xl font-semibold tracking-tight"><TicketLink ticket={t.key} browse={t.jira_browse} /></span>
-        <span className={`shrink-0 text-[13px] font-medium ${TEXT[tone]}`} data-state={t.state}><span aria-hidden="true">{t.unread ? null : glyph}</span> {t.unread ? <Hold pending={t.pending} className="h-4 w-20">—</Hold> : word}</span>
-        {meta && <span className="min-w-0 truncate text-[13px] text-muted-fg">{meta}</span>}
+    <header className="flex flex-col gap-2.5 px-5 pt-4 min-[1200px]:pt-5">
+      <div className="flex items-center gap-4">
+        <h1 className={`${TITLE} [&_*]:font-sans [&_*]:font-semibold`}><TicketLink ticket={t.key} browse={t.jira_browse} /></h1><ResourceStamp url={api} />
+      </div>
+      {/* One line whether or not the meta is read: it truncates rather than wrap, so it never moves the title under it. */}
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2.5 text-[13px]">
+        {queue ? <TextLink className="shrink-0" title={`Open ${t.repo}'s Queue`} onClick={queue}>{t.repo}</TextLink> : <span className="shrink-0">{t.repo}</span>}
+        <span aria-hidden="true" className="text-muted-fg">/</span><span aria-current="page" className="shrink-0">{t.key}</span>
+        {meta && <span className="min-w-0 truncate text-xs text-muted-fg">{meta}</span>}
+      </nav>
+      {/* As tall as its buttons whether or not they are drawn yet. */}
+      <div data-key-row="" className="flex min-h-8 flex-wrap items-center gap-2.5">
+        {(t.title || t.unread) && <h2 className="m-0 max-w-[110ch] min-w-0 text-[17px] leading-6 font-semibold tracking-tight">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h2>}
+        {t.unread ? <Hold pending={t.pending} className="h-5 w-16">—</Hold> : <StateTag t={t} data-state={t.state} />}
         <span className="ml-auto flex shrink-0 gap-2">
           {t.unread && <Hold pending={t.pending} className="h-8 w-32" />}
+          {answer && tone === 'needs' && <button type="button" className={BTN} onClick={answer}>Answer in Inbox</button>}
           {t.pr?.url && <button type="button" className={BTN} onClick={external(t.pr.url)}>Open PR #{t.pr.number} <Icon name="arrow-up-right" size={12} /></button>}
           {t.jira_browse && <button type="button" className={BTN} onClick={external(`${t.jira_browse}${t.key}`)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
           {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}
         </span>
       </div>
-      {/* The title's row and a two-line state line are held whether or not they are read, so neither moves what is under it. */}
-      {t.title || t.unread ? <h1 className="max-w-[110ch] text-[15px] leading-[22px] font-medium">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : t.title}</h1>
-        : <div aria-hidden="true" className="h-[22px]" />}
-      <div className={`flex items-center gap-3 rounded-r-md border-l-3 px-3.5 py-2 ${RULE[line.tone]}`}>
-        <p data-state-line="" className="min-h-[42px] min-w-0 grow text-sm leading-[21px]">
-          <b className="font-semibold">{t.unread ? <Hold pending={t.pending} className="h-5 w-96">—</Hold> : line.lead}</b>{!t.unread && line.rest ? ` ${line.rest}` : ''}
-        </p>
-        {answer && line.tone === 'needs' && <button type="button" className={BTN_XS} onClick={answer}>Answer in Inbox</button>}
-      </div>
-      <nav aria-label="Ticket" className="flex gap-4 text-[13px]">
+      <nav aria-label="Ticket" className="flex gap-6 border-b border-border text-[13px] font-medium">
         {tabs.map(([id, label, to]) => (
           <button key={id} type="button" aria-current={tab === id ? 'page' : undefined} onClick={() => go(to)}
-            className={`-mb-px border-b-2 pb-2 ${tab === id ? 'border-foreground font-medium' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</button>
+            className={`-mb-px border-b-2 py-2.5 whitespace-nowrap ${tab === id ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</button>
         ))}
-        {stamp && <span className="ml-auto pb-2">{stamp}</span>}
+        {stamp && <span className="ml-auto py-2.5 font-normal">{stamp}</span>}
       </nav>
     </header>
+  );
+}
+
+// Where the ticket stands, the Overview's first row: its Queue, stage and status, and whether it moves
+// without the person (stateLine).
+function Standing({ t, queue }) {
+  const line = stateLine(t);
+  const held = (w, text) => (t.unread ? <Hold pending={t.pending} className={`h-5 ${w}`}>—</Hold> : text);
+  return (
+    <div className={TABLE_BOX}>
+      <table className={TABLE}>
+        <thead><tr>{['Queue', 'Stage', 'Status', 'Reason'].map((c) => <th key={c} scope="col" className={TH}>{c}</th>)}</tr></thead>
+        <tbody>
+          <tr className="align-top">
+            <td className={`${TD} whitespace-nowrap`}>{queue ? <TextLink onClick={queue}>{t.repo}</TextLink> : t.repo}</td>
+            <td className={`${TD} whitespace-nowrap`} data-stage="">{held('w-20', stageOf(t) ?? '–')}</td>
+            <td className={TD}>{held('w-16', <StateTag t={t} />)}</td>
+            <td className={`${TD} w-[60%]`}><p data-state-line="" className="m-0 leading-5">{held('w-64', <><b className="font-semibold">{line.lead}</b>{line.rest ? ` ${line.rest}` : ''}</>)}</p></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -150,7 +182,7 @@ function Reason({ lane, text }) {
   return (
     <Card title={`Why lane ${lane}`}>
       <p className={`m-0 text-[13.5px] leading-[21px] whitespace-pre-wrap ${long && !all ? 'line-clamp-5' : ''}`}>{text}</p>
-      {long && <button type="button" data-place="reason" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <TextLink data-place="reason" className={`${SMALL} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</TextLink>}
     </Card>
   );
 }
@@ -163,19 +195,35 @@ function Files({ files }) {
       {files.length === 0 ? <p className="m-0 text-muted-fg">{NO_FILES}</p> : (
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0 font-mono text-[12.5px]">
           {shown.map((f) => <li key={f} className="break-all">{f}</li>)}
-          {files.length > shown.length && <li><button type="button" data-place="files" className={LINK} onClick={() => setAll(true)}>Show {files.length - shown.length} more</button></li>}
+          {files.length > shown.length && <li><TextLink data-place="files" className={SMALL} onClick={() => setAll(true)}>Show {files.length - shown.length} more</TextLink></li>}
         </ul>
       )}
     </Card>
   );
 }
 
-export function Overview({ t, go = null }) {
+export function Overview({ t, go = null, queue = null, routes = {} }) {
+  return (
+    <div className="flex flex-col gap-3.5 p-5">
+      <Standing t={t} queue={queue} />
+      {routes.decisions && <TextLink className="self-start text-[13px]" onClick={() => go('/decisions')}>Review routing decisions<span aria-hidden="true"> →</span></TextLink>}
+      {routes.workers && t.state === 'running' && (
+        <div className="rounded-lg border border-border bg-subtle px-4 py-3.5 text-[13px]">
+          <TextLink onClick={() => go(workerPath(t.repo, t.key))}>Inspect worker<span aria-hidden="true"> →</span></TextLink>
+        </div>
+      )}
+      {!t.unread && <Details t={t} go={go} />}
+    </div>
+  );
+}
+
+// What is under the board's own rows: the schedule, the lane, the files, what it collides with and its worker.
+function Details({ t, go }) {
   const w = t.worker ?? {};
   const model = [w.model, w.effort && w.effort !== 'default' && `effort ${w.effort}`].filter(Boolean).join(' · ') || null;
   const schedule = t.schedule ?? [];
   return (
-    <div className="grid gap-5 p-5 min-[1200px]:grid-cols-[2fr_1fr]">
+    <div className="grid gap-5 min-[1200px]:grid-cols-[2fr_1fr]">
       <div className="flex min-w-0 flex-col gap-4">
         <Card title={<><Icon name="calendar" size={14} />Schedule</>}>
           {schedule.length ? (
@@ -250,12 +298,12 @@ function Checks({ checks, get, base }) {
           return [
             <tr key={id} data-check={c.status} className="border-b border-faint">
               <td className={`px-3 py-2 ${cls}`} aria-hidden="true">{glyph}</td>
-              <td className="px-3 py-2">{can ? <button type="button" aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)} className={LINK}>{c.name}</button> : c.name}</td>
+              <td className="px-3 py-2">{can ? <TextLink aria-expanded={open === id} onClick={() => setOpen(open === id ? null : id)} className={SMALL}>{c.name}</TextLink> : c.name}</td>
               <td className="px-3 py-2 text-muted-fg">{c.kind ?? ''}</td>
               <td className={`px-3 py-2 ${cls}`}>{c.status}</td>
               <td className="px-3 py-2 font-mono text-xs">{took(c.duration_s)}</td>
               <td className="px-3 py-2 font-mono text-xs text-muted-fg">{c.runner ?? ''}</td>
-              <td className="px-3 py-2">{c.url && <button type="button" className={`${LINK} inline-flex items-center gap-0.5 text-muted-fg`} onClick={external(c.url)} title={`Open ${c.name}'s job on GitHub`}>Job <Icon name="arrow-up-right" size={12} /></button>}</td>
+              <td className="px-3 py-2">{c.url && <TextLink className={`${SMALL} inline-flex items-center gap-0.5 text-muted-fg`} onClick={external(c.url)} title={`Open ${c.name}'s job on GitHub`}>Job <Icon name="arrow-up-right" size={12} /></TextLink>}</td>
             </tr>,
             open === id && <tr key={`${id} log`}><td /><td colSpan={6} className="px-3 pb-3"><JobLog get={get} base={base} job={c.job_id} /></td></tr>,
           ];
@@ -317,7 +365,7 @@ function Description({ html }) {
   return (
     <div data-jira-description="">
       <Html html={html} className={long && !all ? 'max-h-60 overflow-hidden' : ''} />
-      {long && <button type="button" data-place="description" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <TextLink data-place="description" className={`${SMALL} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</TextLink>}
     </div>
   );
 }
@@ -371,7 +419,7 @@ function JiraTab({ t, get, base, answer }) {
     <div className="flex min-w-0 flex-col gap-4 p-5" data-jira-state={read?.state ?? 'loading'}>
       {!read && <Hold className="h-9 w-full" />}
       {read?.state === 'none' && (
-        <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<button type="button" className={`${LINK} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></button></>}</p>
+        <p className="m-0 text-[13px] text-muted-fg">{read.text}{read.issue && <>{' '}<TextLink className={`${SMALL} inline-flex items-center gap-0.5`} onClick={external(read.issue.url)}>Open issue #{read.issue.number} <Icon name="arrow-up-right" size={12} /></TextLink></>}</p>
       )}
       {(read?.state === 'auth' || read?.state === 'error') && (
         // A refused token reads no differently again until /desk-setup adds one, so only Jira's silence offers Try again.
@@ -424,22 +472,28 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   // are drawn while its own read waits on GitHub.
   usePreload(get, here ? [ticketPath(name, key)] : [], snapshot);
   if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
-  if (!p) return <div className="flex min-h-full flex-col">
-    <Header api={api} t={{ key, repo: name, unread: true, pending: !t?.error }} tab={tab} go={go} base={ticketPath(name, key)} />
-    <div className="p-5">{t?.error ? <Unanswered error={t.error} retry={() => readAgain(api)} /> : <Hold className="h-9 w-full" />}</div>
-  </div>;
+  const queue = routes.repos ? () => go(`/repos/${p?.slug ?? repo.slug}`) : null;
+  if (!p) {
+    const unread = { key, repo: name, unread: true, pending: !t?.error };
+    return <div className="flex min-h-full flex-col">
+      <Header api={api} t={unread} tab={tab} go={go} base={ticketPath(name, key)} queue={queue} />
+      {t?.error ? <div className="p-5"><Unanswered error={t.error} retry={() => readAgain(api)} /></div>
+        : tab === 'overview' ? <Overview t={unread} queue={queue} />
+          : <div className="p-5"><Hold className="h-9 w-full" /></div>}
+    </div>;
+  }
   const base = ticketPath(p.name, p.key);
   // Opens this ticket's item in the Inbox, drawn only once the Inbox route exists.
   const answer = routes.inbox && here ? () => go(inboxItemPath(repo.slug, key)) : null;
   return (
     <div className="flex min-h-full" inert={!here || undefined} aria-busy={!here || undefined}>
       <div className="flex min-w-0 grow flex-col">
-        <Header api={p.api} t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} />
+        <Header api={p.api} t={t} tab={TABS.includes(tab) ? tab : 'overview'} go={go} base={base} answer={answer} converse={can ? () => setStarting(true) : null} queue={queue} />
         {tab === 'pr' ? <PrTab t={t} get={get} base={p.api} />
           : tab === 'jira' ? <JiraTab t={t} get={get} base={p.api} answer={answer} />
             : tab === 'cost' ? <CostTab ticket={p.key} get={get} base={p.api} />
             : tab === 'live' ? <WorkerLive key={`${p.slug}/${p.key}`} embedded slug={p.slug} repo={p.name} ticket={p.key} title={t.title} get={get} go={go} Events={Events} />
-              : <Overview t={t} go={go} />}
+              : <Overview t={t} go={go} queue={queue} routes={routes} />}
       </div>
       {can && starting && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
     </div>

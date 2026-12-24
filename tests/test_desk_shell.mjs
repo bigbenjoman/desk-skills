@@ -434,14 +434,15 @@ t('no camera, microphone, location or web notifications; the Copy buttons may wr
     f.permCheck()(null, 'media'), f.permCheck()(null, 'clipboard-sanitized-write')],
   [[false, false, false, false, false, true], false, true]);
 
-// AC3 and AC4: openExternal opens GitHub and the configured Jira sites, and nothing else.
+// AC3 and AC4: openExternal opens GitHub, the sites Models credits and the configured Jira sites, and nothing else.
 await shell.connect();
 await settle();
 const ext = async (url, frame = `${ORIGIN}/`) => [await f.ipc['desk:open-external'](from(win, frame), url), f.opened.at(-1) === url];
 f.opened.length = 0;
 t('a GitHub link opens in the browser', await ext('https://github.com/bigbenjoman/desk-skills/pull/1'), [true, true]);
 t('a configured Jira site\'s link opens in the browser', await ext('https://acme.atlassian.net/browse/DS-721'), [true, true]);
-const refused = ['file:///etc/passwd', 'https://evil.example/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
+t('DS-1885 a source the Models screen credits opens in the browser', await ext('https://artificialanalysis.ai/'), [true, true]);
+const refused = ['file:///etc/passwd', 'https://evil.example/', 'https://artificialanalysis.ai.evil.example/', 'http://artificialanalysis.ai/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
   'https://user:pw@github.com/', 'https://gist.github.com/x', 'https://other.atlassian.net/browse/X', 'javascript:alert(1)', 'not a url', 42, { href: 'https://github.com/' }];
 const before2 = f.opened.length;
 t('any other URL opens nothing', [await Promise.all(refused.map((u) => f.ipc['desk:open-external'](from(win), u))), f.opened.length - before2], [refused.map(() => false), 0]);
@@ -706,11 +707,11 @@ t('DS-735 a link is desk:// followed by one of the app\'s routes', [
   'desk://t/desk-skills/DS-676', 'desk://t/desk-skills/DS-676/pr', 'desk://t/desk-skills/BUG-119-5', 'desk://t/desk-skills/issue-81/', 'desk://inbox',
   'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x',
   'desk://t/desk-skills/audit.DS-676', 'desk://t/widgets/cleanup', 'desk://t/desk-skills/base-red-release-1.2',
-  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills'].map(deepLinkRoute),
+  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills', 'desk://models', 'desk://models/local', 'desk://models/compare', 'desk://models/performance', 'desk://models/sources'].map(deepLinkRoute),
 ['/t/desk-skills/DS-676', '/t/desk-skills/DS-676/pr', '/t/desk-skills/BUG-119-5', '/t/desk-skills/issue-81', '/inbox',
   '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676',
   '/t/desk-skills/audit.DS-676', '/t/widgets/cleanup', '/t/desk-skills/base-red-release-1.2',
-  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills']);
+  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills', '/models', '/models/local', '/models/compare', '/models/performance', '/models/sources']);
 t('DS-735 AC4 a path that is not a route, or a key not shaped like a ticket key, opens the Inbox', [
   'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/-DS-676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
   'desk://t/desk-skills/DS-676/bogus', 'desk://t/desk-skills/DS-676/pr/x', 'desk://constructor', 'desk://__proto__', 'desk://usage/x', 'https://desk/t/a/DS-1', 42, null,

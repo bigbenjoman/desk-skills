@@ -1,11 +1,14 @@
-// The Repos screen (screen-spec §4), at /repos: one row per repo with desk-q's home figures, each named
-// batch under its repo, and any repo whose setup was never finished. Read only. A row opens its Queue
-// (/repos/<id>, queue.jsx), and a repo's Needs-you cell the Inbox filtered to that repo. The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
+// The Repos screen (screen-spec §4, drawn as the approved Dispatch board), at /repos: the totals, then one
+// row per repo with desk-q's home figures, each named batch under its repo, and any repo whose setup was
+// never finished. Read only. A row opens its Queue (/repos/<id>, queue.jsx), and a repo's Needs-you cell the
+// Inbox filtered to that repo. The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
-import { ResourceStamp } from './loading.jsx';
+import { Callout, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, TD, TextLink, TH, TITLE } from './boards.jsx';
+import { Hold, ResourceStamp } from './loading.jsx';
 import { fullName, TicketLink } from './frame.jsx';
+import { useKept } from './kept.js';
 import { useMoved, useRead } from './connection.jsx';
 import { inboxRepoPath, ticketPath } from './routes.js';
 import { useHoverPreload } from './preload.js';
@@ -13,7 +16,17 @@ import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
 
 const DASH = <span className="text-muted-fg">–</span>;
-const COLS = [['Repo'], ['Last pass'], ['Run', 'r'], ['Ready', 'r'], ['Merging', 'r'], ['Wait', 'r'], ['Needs you'], ['Done', 'r'], ['All done by'], ['Workers']];
+const COLS = ['Repo', 'Last pass', 'Run', 'Ready', 'Merging', 'Wait', 'Needs you', 'Done', 'Workers'];
+const SMALL = 'mt-0.5 block text-xs font-normal text-muted-fg';
+// The owner a repo's slug names: `acme__desk` is acme's.
+const ownerOf = (slug) => (slug.includes('__') ? slug.slice(0, slug.indexOf('__')) : null);
+// A repo's name over its owner, as two lines.
+const Name = ({ r, open = null, muted = false }) => (
+  <>
+    {open ? <TextLink onClick={() => open()} title={fullName(r.slug)} className={muted ? 'font-normal! text-inherit!' : ''}>{r.name}</TextLink> : <span className="font-medium">{r.name}</span>}
+    {ownerOf(r.slug) && <span className={SMALL}>{ownerOf(r.slug)}</span>}
+  </>
+);
 
 // Most needs-you first, then most running; a repo desk can't read goes last.
 export const sortRepos = (repos) => [...repos].sort((a, b) => (!!a.error - !!b.error) || (b.needs_you ?? 0) - (a.needs_you ?? 0) || (b.running ?? 0) - (a.running ?? 0));
@@ -36,13 +49,15 @@ function SlotCard({ r, id, open }) {
   );
 }
 
-function Workers({ r, open }) {
+// `all` opens the Workers screen, where it exists and the repo has a worker running.
+function Workers({ r, open, all = null }) {
   const id = useId();
   const w = r.workers;
   if (!w) return DASH;
+  const count = `${w.running} of ${w.allowed ?? w.cap}`;
   return (
-    <span className="flex items-center gap-2 whitespace-nowrap">
-      <span className="tabular-nums">{w.running} of {w.allowed ?? w.cap}</span>
+    <span className="flex flex-col items-start gap-1 whitespace-nowrap tabular-nums">
+      {all && w.running > 0 ? <TextLink data-place="workers" onClick={() => all()}>View {count}<span aria-hidden="true"> →</span></TextLink> : <span>{count}</span>}
       {w.ready_no_place > 0 && (
         <span className="group relative" onClick={(e) => e.stopPropagation()}>
           <button type="button" aria-describedby={id} data-callout=""
@@ -74,28 +89,27 @@ function RepoRow({ r, go, routes }) {
   const inbox = r.needs_you > 0 && routes?.inbox ? (e) => { e.stopPropagation(); go(inboxRepoPath(r.name)); } : null;
   if (r.error) {
     return (
-      <tr data-repo={r.id} className="border-b border-faint">
-        <td className="px-3 py-2 font-medium">{fullName(r.slug)}</td>
-        <td colSpan={COLS.length - 1} className="px-3 py-2 text-fail">✕ desk can't read this repo: {r.error}</td>
+      <tr data-repo={r.id}>
+        <td className={TD}><Name r={r} /></td>
+        <td colSpan={COLS.length - 1} className={`${TD} text-fail`}>✕ desk can't read this repo: {r.error}</td>
       </tr>
     );
   }
   return (
-    <tr data-repo={r.id} data-preload={`/repos/${r.id}`} onClick={open} className={`cursor-pointer border-b border-faint hover:bg-muted ${r.supervisor_off ? 'text-muted-fg' : ''}`} data-muted={r.supervisor_off ? '' : undefined}>
-      <td className="px-3 py-2"><button type="button" onClick={(e) => { e.stopPropagation(); open(); }} className={`rounded-sm text-left hover:underline ${r.supervisor_off ? '' : 'font-medium'}`}>{fullName(r.slug)}</button></td>
-      <td className="px-3 py-2" data-cell="last-pass"><LastPass r={r} /></td>
-      <td className="px-3 py-2 text-right tabular-nums">{r.running}</td>
-      <td className="px-3 py-2 text-right tabular-nums">{r.ready}</td>
-      <td className="px-3 py-2 text-right tabular-nums">{r.merging}</td>
-      <td className="px-3 py-2 text-right tabular-nums">{r.waiting}</td>
-      <td className="px-3 py-2 whitespace-nowrap" data-cell="needs" onClick={inbox ?? undefined}>
-        {inbox ? <button type="button" title={`Open ${r.name}'s items in the Inbox`} className="rounded-sm font-medium text-needs hover:underline">◆ {r.needs_you}</button>
+    <tr data-repo={r.id} data-preload={`/repos/${r.id}`} onClick={open} className={`cursor-pointer hover:bg-subtle ${r.supervisor_off ? 'text-muted-fg' : ''}`} data-muted={r.supervisor_off ? '' : undefined}>
+      <td className={TD}><Name r={r} open={open} muted={r.supervisor_off} /></td>
+      <td className={TD} data-cell="last-pass"><LastPass r={r} /></td>
+      <td className={`${TD} tabular-nums`}>{r.running}</td>
+      <td className={`${TD} tabular-nums`}>{r.ready}</td>
+      <td className={`${TD} tabular-nums`}>{r.merging}</td>
+      <td className={`${TD} tabular-nums`}>{r.waiting}</td>
+      <td className={`${TD} whitespace-nowrap`} data-cell="needs" onClick={inbox ?? undefined}>
+        {inbox ? <button type="button" data-place="needs" title={`Open ${r.name}'s items in the Inbox`} className="rounded-sm font-medium text-needs hover:underline">◆ {r.needs_you}</button>
           : r.needs_you > 0 ? <span className="font-medium text-needs">◆ {r.needs_you}</span> : DASH}
-        {r.put_off > 0 && <span className="ml-1.5 text-xs text-muted-fg">+{r.put_off} put off</span>}
+        {r.put_off > 0 && <span className={SMALL}>+{r.put_off} put off</span>}
       </td>
-      <td className="px-3 py-2 text-right tabular-nums">{r.done}</td>
-      <td className="px-3 py-2 whitespace-nowrap">{r.all_done_by}</td>
-      <td className="px-3 py-2" data-cell="workers"><Workers r={r} open={openTicket} /></td>
+      <td className={`${TD} whitespace-nowrap tabular-nums`} data-cell="done">{r.done}{r.all_done_by && <span className={SMALL} title="When all of its tickets should be done">{/\d/.test(r.all_done_by) ? `all by ${r.all_done_by}` : r.all_done_by}</span>}</td>
+      <td className={TD} data-cell="workers"><Workers r={r} open={openTicket} all={routes?.workers ? () => go('/workers') : null} /></td>
     </tr>
   );
 }
@@ -104,45 +118,32 @@ function RepoRow({ r, go, routes }) {
 function BatchRow({ b, go }) {
   const open = () => go(`/repos/${b.id}`);
   return (
-    <tr data-repo={b.id} data-under="" data-preload={`/repos/${b.id}`} onClick={open} className="cursor-pointer border-b border-faint text-muted-fg hover:bg-muted">
-      <td className="py-2 pr-3 pl-8"><button type="button" onClick={(e) => { e.stopPropagation(); open(); }} className="rounded-sm text-left hover:underline">{b.name}</button></td>
-      <td className="px-3 py-2">batch</td>
-      <td className="px-3 py-2 text-right tabular-nums">{b.running}</td>
-      <td className="px-3 py-2 text-right">{DASH}</td><td className="px-3 py-2 text-right">{DASH}</td><td className="px-3 py-2 text-right">{DASH}</td>
-      <td className="px-3 py-2">{b.needs_you > 0 ? <span className="font-medium text-needs">◆ {b.needs_you}</span> : DASH}</td>
-      <td className="px-3 py-2 text-right">{DASH}</td><td className="px-3 py-2">{DASH}</td><td className="px-3 py-2">{DASH}</td>
+    <tr data-repo={b.id} data-under="" data-preload={`/repos/${b.id}`} onClick={open} className="cursor-pointer text-muted-fg hover:bg-subtle">
+      <td className={`${TD} pl-6!`}><button type="button" onClick={(e) => { e.stopPropagation(); open(); }} className="rounded-sm text-left hover:underline">{b.name}</button></td>
+      <td className={TD}>batch</td>
+      <td className={`${TD} tabular-nums`}>{b.running}</td>
+      <td className={TD}>{DASH}</td><td className={TD}>{DASH}</td><td className={TD}>{DASH}</td>
+      <td className={TD}>{b.needs_you > 0 ? <span className="font-medium text-needs">◆ {b.needs_you}</span> : DASH}</td>
+      <td className={TD}>{DASH}</td><td className={TD}>{DASH}</td>
     </tr>
   );
 }
 
-function Stat({ label, glyph, tone, value, sub }) {
-  return (
-    <div className="flex min-w-40 flex-col gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-      <span className="text-xs font-medium text-muted-fg">{label}</span>
-      <span className="text-2xl font-semibold tracking-tight tabular-nums"><span className={`mr-1.5 text-base ${TEXT[tone]}`} aria-hidden="true">{glyph}</span>{value}</span>
-      {sub && <span className="text-xs text-muted-fg">{sub}</span>}
-    </div>
-  );
-}
-
-// A fold that opens on its summary (board 8): closed on load with its headline, "Show" or "Hide" at its end.
+// A fold that opens on its summary: closed on load, its title and headline on one ruled line.
 function Fold({ title, line, id, children }) {
   return (
-    <details className="group rounded-lg border border-border bg-card" data-fold={id}>
-      <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 rounded-lg px-4 py-3 hover:bg-subtle [&::-webkit-details-marker]:hidden">
-        <span aria-hidden="true" className="text-muted-fg transition-transform group-open:rotate-90">›</span>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-sm font-semibold">{title}</span>
-          <span className="text-[13px] text-muted-fg" data-line="">{line}</span>
-        </span>
-        <span className="ml-auto text-[13px] font-medium text-muted-fg"><span className="group-open:hidden">Show</span><span className="hidden group-open:inline">Hide</span></span>
+    <details className="group border-b border-border" data-fold={id}>
+      <summary className="flex cursor-pointer list-none items-baseline gap-2 rounded-sm py-3.5 text-[13px] font-semibold [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="text-[10px] transition-transform group-open:rotate-90">▶</span>
+        <span className="shrink-0">{title}</span><span aria-hidden="true">·</span>
+        <span className="min-w-0" data-line="">{line}</span>
       </summary>
-      <div className="border-t border-border">{children}</div>
+      <div className="mb-3.5 rounded-lg border border-border bg-card">{children}</div>
     </details>
   );
 }
 
-const TH = 'h-9 px-4 text-xs font-medium text-muted-fg';
+const FOLD_TH = 'h-9 px-4 text-xs font-medium text-muted-fg';
 // Merge time by stage and time parked by cause, moved here from the Levers page (board 8): GET /api/levers/ops,
 // read again with each new Levers build.
 export function MergeAndParking({ snapshot, get }) {
@@ -152,13 +153,13 @@ export function MergeAndParking({ snapshot, get }) {
   if (!ops || (!ops.merge && !ops.parked)) return null;
   const { merge, parked } = ops;
   return (
-    <section aria-labelledby="mp-h" className="flex flex-col gap-3">
-      <h2 id="mp-h" className="m-0 flex items-baseline gap-3 text-[15px] font-semibold">Merge time and parking<span className="text-[13px] font-normal text-muted-fg">all repos</span></h2>
+    <section aria-labelledby="mp-h" className="flex flex-col">
+      <h2 id="mp-h" className="m-0 flex items-baseline gap-3 text-[17px] leading-6 font-semibold tracking-tight">Merge time and parking<span className="text-[13px] font-normal text-muted-fg">all repos</span></h2>
       {merge && (
         <Fold id="merge" title="Merge time by stage" line={merge.line}>
           <table className="w-full border-collapse text-[13px]">
-            <thead><tr className="border-b border-border"><th scope="col" className={`${TH} text-left`}>Repo</th><th scope="col" className={`${TH} text-right`}>Merged PRs</th>
-              {merge.stages.map((s) => <th key={s.key} scope="col" className={`${TH} text-right`}>{s.label}</th>)}</tr></thead>
+            <thead><tr className="border-b border-border"><th scope="col" className={`${FOLD_TH} text-left`}>Repo</th><th scope="col" className={`${FOLD_TH} text-right`}>Merged PRs</th>
+              {merge.stages.map((s) => <th key={s.key} scope="col" className={`${FOLD_TH} text-right`}>{s.label}</th>)}</tr></thead>
             <tbody>
               {merge.rows.map((r) => (
                 <tr key={r.repo} className="border-b border-border" data-repo={r.repo}>
@@ -175,7 +176,7 @@ export function MergeAndParking({ snapshot, get }) {
       {parked && (
         <Fold id="parked" title="Time parked by cause" line={parked.line}>
           <table className="w-full border-collapse text-[13px]">
-            <thead><tr className="border-b border-border"><th scope="col" className={`${TH} text-left`}>Cause</th><th scope="col" className={`${TH} text-right`}>Hours</th><th scope="col" className={`${TH} text-right`}>Tickets</th></tr></thead>
+            <thead><tr className="border-b border-border"><th scope="col" className={`${FOLD_TH} text-left`}>Cause</th><th scope="col" className={`${FOLD_TH} text-right`}>Hours</th><th scope="col" className={`${FOLD_TH} text-right`}>Tickets</th></tr></thead>
             {parked.weeks.map((w) => (
               <tbody key={w.repo} data-repo={w.repo}>
                 <tr className="border-b border-border bg-subtle"><th colSpan={3} scope="rowgroup" className="h-8 px-4 text-left font-semibold">{w.head}</th></tr>
@@ -207,49 +208,69 @@ export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }
   const noSlot = repos.reduce((a, r) => a + (r.workers?.ready_no_place ?? 0), 0);
   const m = snapshot?.machine;
   const n = repos.length + idle.length + notSetUp.length;
+  // Nothing has said which repos there are: neither the read nor a snapshot.
+  const unread = !home && !snapshot?.repos;
+  const readyIn = repos.filter((r) => r.ready > 0).length;
+  const needs = snapshot?.needs_you?.count ?? sum('needs_you');
+  // What the search leaves: a repo by its own name, its owner's or one of its batches'.
+  const [find, setFind] = useKept('repos-find', '');
+  const shown = repos.filter((r) => matches(find, [r.name, fullName(r.slug), ...(r.batches ?? []).map((b) => b.name)]));
+  const shownIdle = idle.filter((name) => matches(find, [name]));
+  const shownUnset = notSetUp.filter((x) => matches(find, [fullName(x.slug)]));
+  const results = shown.length + shownIdle.length + shownUnset.length;
   // The row the pointer rests on, or focus lands on, has its Queue preloaded (preload.js).
   const hover = useHoverPreload(get, snapshot);
   return (
-    <div className="flex min-h-full flex-col">
-      <header className="flex items-baseline gap-3 border-b border-border px-5 pt-4 pb-3">
-        <h1 className="m-0 text-xl font-semibold tracking-tight">Repos</h1><ResourceStamp url="/api/repos" />
-        <span className="text-[13px] text-muted-fg">{n} repo{n === 1 ? '' : 's'}</span>
+    <div className={`${PAGE} gap-4`}>
+      <header className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <h1 className={TITLE}>Repos</h1><ResourceStamp className="ml-auto w-auto! max-w-none!" url="/api/repos" />
       </header>
-      <div className="flex flex-col gap-5 p-5">
-        <div className="flex flex-wrap gap-3">
-          <Stat label="Need you" glyph="◆" tone="needs" value={snapshot?.needs_you?.count ?? sum('needs_you')} sub={null} />
-          <Stat label="Running" glyph="●" tone="run" value={sum('running')} sub={m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null} />
-          <Stat label="Ready" glyph="○" tone="ready" value={sum('ready')} sub={noSlot ? `${noSlot} with no free slot` : null} />
-          <Stat label="Done" glyph="✓" tone="done" value={sum('done')} sub={null} />
-        </div>
-        {read?.error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{read.error} The table shows the last snapshot.</p>}
-        <div className="rounded-lg border border-border bg-card">
-          <table className="w-full border-collapse text-[12.5px]" {...hover}>
+      <Summary data-totals="" unread={unread} pending={!read} items={[
+        { id: 'repos', label: n === 1 ? 'Repository' : 'Repositories', value: n },
+        { id: 'running', label: 'Running', value: sum('running'), sub: m ? [m.cap != null && `cap ${m.cap}`, m.room != null && `room for ${m.room} more`].filter(Boolean).join(' · ') : null },
+        { id: 'ready', label: 'Ready', value: sum('ready'), sub: noSlot ? `${noSlot} with no free slot` : null },
+        { id: 'needs_you', label: 'Needs you', value: needs },
+      ]} />
+      {readyIn > 0 && (
+        <Callout tone="plain" data-callout-ready="">
+          <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <b className="font-semibold">{sum('ready')} ready {readyIn === 1 ? 'in one queue' : `across ${readyIn} queues`}</b>
+            <span>Confirm the route and available slots before starting.</span>
+            {routes.inbox && needs > 0 && <TextLink className="ml-auto" onClick={() => go('/inbox')}>Inspect holds<span aria-hidden="true"> →</span></TextLink>}
+          </p>
+        </Callout>
+      )}
+      {read?.error && <p role="alert" className="m-0 rounded-lg border border-fail-bd bg-fail-bg px-4 py-2 text-[13px]">{read.error}{snapshot?.repos ? ' The table shows the last snapshot.' : ''}</p>}
+      <div className="mt-2 flex items-center gap-2.5">
+        <Search label="Search repositories" value={find} onChange={setFind} />
+        {!unread && <Results n={results} />}
+      </div>
+      {unread ? !read && <Hold className="h-24 w-full" /> : n > 0 && !results ? <NoMatches clear={() => setFind('')} /> : (
+        <div className={TABLE_BOX}>
+          <table className={TABLE} {...hover}>
             <thead>
-              <tr className="border-b border-border text-left text-xs text-muted-fg">
-                {COLS.map(([c, r]) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${r ? 'text-right' : ''}`}>{c}{c === 'Needs you' ? ' ↓' : ''}</th>)}
-              </tr>
+              <tr>{COLS.map((c) => <th key={c} scope="col" aria-sort={c === 'Needs you' ? 'descending' : undefined} className={TH}>{c}</th>)}</tr>
             </thead>
             <tbody>
-              {repos.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} routes={routes} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
-              {idle.map((name) => (
-                <tr key={`idle ${name}`} data-repo={name} className="border-b border-faint text-muted-fg">
-                  <td className="px-3 py-2">{name}</td><td colSpan={COLS.length - 1} className="px-3 py-2">no batch yet</td>
+              {shown.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} routes={routes} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
+              {shownIdle.map((name) => (
+                <tr key={`idle ${name}`} data-repo={name} className="text-muted-fg">
+                  <td className={TD}>{name}</td><td colSpan={COLS.length - 1} className={TD}>no batch yet</td>
                 </tr>
               ))}
-              {notSetUp.map((x) => (
-                <tr key={`unset ${x.slug}`} data-repo={x.slug} className="border-b border-faint text-muted-fg">
-                  <td className="px-3 py-2">{fullName(x.slug)}</td>
-                  <td className="px-3 py-2" data-cell="last-pass" title="Its desk config is missing. Run /desk-setup in it to finish.">◌ not set up</td>
+              {shownUnset.map((x) => (
+                <tr key={`unset ${x.slug}`} data-repo={x.slug} className="text-muted-fg">
+                  <td className={TD}><Name r={x} /></td>
+                  <td className={TD} data-cell="last-pass" title="Its desk config is missing. Run /desk-setup in it to finish.">◌ not set up</td>
                   <td colSpan={COLS.length - 2} />
                 </tr>
               ))}
-              {n === 0 && <tr><td colSpan={COLS.length} className="px-3 py-4 text-center text-muted-fg">No repos set up yet. Run /desk-setup in a repo to add it.</td></tr>}
+              {n === 0 && <tr><td colSpan={COLS.length} className={`${TD} text-center text-muted-fg`}>No repos set up yet. Run /desk-setup in a repo to add it.</td></tr>}
             </tbody>
           </table>
         </div>
-        <MergeAndParking snapshot={snapshot} get={get} />
-      </div>
+      )}
+      <MergeAndParking snapshot={snapshot} get={get} />
     </div>
   );
 }

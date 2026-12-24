@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 135 DS-1858 (110 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
-// covers: desk/bin/needs-you.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/needs-you-logins.mjs desk/bin/needs-you-shared.mjs desk/bin/needs-you-uploads.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -4381,6 +4381,22 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     /If W-2, removing W-2's link leaves its hold, so take W-1 out of W-2's merge order \(queue\.mjs set W-2 merge_order=W-3\), then hold W-1 behind it \(queue\.mjs hold W-1 W-2\), and this clears/.test(need), true);
 }
 
+// A cycle through a ticket on hold until its release: its blockers are in the hold's park, which no set
+// ends, so the command printed takes the one that leads back out of there, and the queue accepts it.
+{
+  const laid = (by) => ({ state: 'parked', lane: 'A', held_by: null, park: { question: 'held for capacity: later', kind: 'capacity', held_for: 'later', holder: 'ben', from: 'triaged', until_release: true, held_by: by, since: minsAgo(30) } });
+  put('psi1865', { port: 4765, beat: 1, supervised: true, pattern: 'U-[0-9]+', tickets: {
+    'U-1': { state: 'triaged', lane: 'A', cycle_link: 'U-2' }, 'U-2': laid('U-1|U-3'), 'U-3': { state: 'triaged', lane: 'A' },
+  }, triage: { 'U-1': { blockers: [{ key: 'U-2', category: 'new' }] } } });
+  const need = N.collect({ word: 'psi1865' }).items.find((i) => i.t.key === 'link:U-1:U-2')?.need ?? '';
+  t('DS-1865 a cycle through a hold until release takes the blocker out of that hold',
+    /If U-2, removing U-2's link leaves its hold, so take U-1 out of U-2's hold, which stays until its release \(queue\.mjs set U-2 park\.held_by=U-3 freed_from=U-1\), then hold U-1 behind it \(queue\.mjs hold U-1 U-2\), and this clears/.test(need), true);
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const u2 = { key: 'U-2', ...laid('U-1|U-3') };
+  applySet(u2, (/queue\.mjs set U-2 ([^)]*)\)/.exec(need)?.[1] ?? 'state=triaged').split(' '));
+  t('DS-1865 and the queue takes that command, keeping the hold', `${u2.state} ${u2.park.kind} ${u2.park.held_by}`, 'parked capacity U-3');
+}
+
 // DS-657 AC1/AC2: a link item counts the ticket on the link and every ticket held behind that one, and
 // ranks by it, as the link is the only item the held chain is listed under.
 {
@@ -4973,6 +4989,20 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-580 a call, a product role or a passing "only" is not person-only',
     [DECIDE, 'The diff touches only user-facing copy, so could I skip the E2E run?', 'Only admins can delete invoices today. Should managers also be able to?',
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
+}
+
+// DS-1864 AC3: a park on a triage that did not finish offers no resume or answer, and takes none; a drop
+// followed by /desk-admit triages it afresh.
+{
+  const { unfinishedParkText } = await import('../desk/bin/batch-state.mjs');
+  put('ds1864ny', { port: 3911, beat: 1, supervised: true, tickets: {
+    'V-1': { state: 'parked', lane: 'A', open_questions: 0, park: { question: unfinishedParkText('V-1'), since: minsAgo(30) } },
+  } });
+  const i = N.collect({ word: 'ds1864ny' }).items.find((x) => x.t.key === 'V-1');
+  t('DS-1864 AC3 needs-you offers drop, then /desk-admit, on a triage that did not finish, never resume',
+    `${i?.kind} | ${i?.actions.map((a) => a[0]).join()} | ${i?.actions[0][1]?.includes('/desk-admit V-1')}`, 'session | drop,not-now | true');
+  const r = N.record({ word: 'ds1864ny', ticket: 'V-1', action: 'resume', text: 'go ahead' });
+  t('DS-1864 AC3 a resume recorded on it anyway is refused and leaves it parked', `${r.ok} ${queueOf('ds1864ny').tickets['V-1'].state}`, 'false parked');
 }
 
 // DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
@@ -6724,6 +6754,10 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   // builder, as trustItems builds it for each login untrustedByLogin names.
   const kr = loadRepos(Date.now(), 'kinds1521').find((b) => b.q);
   if (kr) { const ti = NY.trustItem(kr, { name: 'work' }, [{ slug: 'acme__kinds1521', fix: 'claude --trust' }]); SEEN.push({ r: ti.r, t: ti.t, ...ti.item }); }
+  // So is a stopped Codex login's, which needs a login folder too: blocked, and held after slow starts.
+  if (kr) for (const stop of [{ kind: 'mismatch', reason: 'startup model mismatch', at: 1, file: '/l/x' }, { kind: 'slow', count: 3, until: 2, at: 1, file: '/l/y' }]) {
+    const ci = NY.codexStopItem(kr, { name: 'work' }, stop); SEEN.push({ r: ci.r, t: ci.t, ...ci.item });
+  }
   const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   // done names what desk reads, or that it reads nothing, and what follows when the step does not show.
@@ -6753,6 +6787,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'others-prs': 'reviewing or merging other people\'s PRs',
     'macos-wait': 'the macOS lane passing a newer commit',
     'login-trust': 'answering a login\'s first-run prompt in its checkout',
+    'codex-stop': 'checking a Codex login\'s settings and removing the file that blocks it',
     'repair-wait': 'a repair slot freeing, which desk waits on',
     reviewer: 'fixing the review account',
     ticketless: 'merging or closing a PR desk did not open',
@@ -6800,14 +6835,15 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
   };
-  // login-trust is built from its builder above, in either part.
-  BUILT[PART].push('login-trust');
+  // login-trust and codex-stop are built from their builders above, in either part.
+  BUILT[PART].push('login-trust', 'codex-stop');
   // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
   const NOT_LISTED = ['usage'];
   t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');
   // Every kind the code returns, written out (`kind: 'x'`) or through a constant (`kind: NAME`, with
-  // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over.
-  const code = readFileSync(new URL('../desk/bin/needs-you.mjs', import.meta.url), 'utf8');
+  // `const NAME = 'x'`): a constant the scan cannot resolve fails rather than being passed over. The
+  // modules that build items of their own are read with it.
+  const code = ['needs-you', 'needs-you-logins', 'needs-you-uploads'].map((f) => readFileSync(new URL(`../desk/bin/${f}.mjs`, import.meta.url), 'utf8')).join('\n');
   const consts = new Map([...code.matchAll(/\bconst ([A-Z][A-Z\d_]*) = '([a-z-]+)'/g)].map((m) => [m[1], m[2]]));
   const named = [...code.matchAll(/\bkind: ([A-Z][A-Z\d_]*)\b/g)].map((m) => m[1]);
   t('DS-1521 AC5 every kind a constant names is read', named.filter((n) => !consts.has(n)).join(), '');

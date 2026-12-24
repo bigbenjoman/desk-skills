@@ -127,9 +127,12 @@ describe('shared loading states', () => {
   it('cold Queue, Ticket and Cost show their headings and tabs with no full-pane Reading', () => {
     const get = () => new Promise(() => {});
     const { unmount } = render(<Queue path="/repos/acme__desk" go={() => {}} get={get} />);
-    expect(screen.getByRole('heading', { name: 'desk' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'desk · Queue' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Board' })).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/Reading|nothing needs you|0 running/);
+    expect(document.body.textContent).not.toContain('Reading');
+    const figures = [...document.querySelectorAll('[data-counts] [data-figure] dd')];
+    expect(figures).toHaveLength(6);
+    expect(figures.every((dd) => dd.querySelector('[data-placeholder]') && dd.textContent === '')).toBe(true);
     unmount();
     const ticket = render(<TicketPage path="/t/desk/DS-1" go={() => {}} get={get} snapshot={{ repos: [{ name: 'desk', slug: 'acme__desk' }] }} />);
     expect(screen.getByRole('navigation', { name: 'Ticket' })).toBeTruthy();

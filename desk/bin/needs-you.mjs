@@ -131,7 +131,9 @@
 // checks them again). `reviewer` is the repo's too: its failing reviewer health check, naming every PR
 // the pass holds on it (done records nothing; the next pass checks again). `browser-signin:<id>` is the
 // machine's: a browser profile's GitHub login failing, which every repo's screenshot uploads with it wait on
-// (done records nothing; the next pass checks again). `upload-page` is the machine's too: the upload queue
+// (done records nothing; the next pass checks again). `codex-stop:<login>` is the machine's: a Codex login
+// blocked after a call reported another model, naming the command that clears it, or held after slow starts
+// (done records nothing; it goes once the login is clear). `upload-page` is the machine's too: the upload queue
 // paused because the uploader found no comment composer on GitHub's PR page, a desk fault every repo's
 // screenshot uploads wait on (done records nothing; an upload after desk is installed again clears it).
 // `upload-fault` is the repo's: its last pass could not run the upload queue, add a job to it or read its
@@ -213,6 +215,7 @@ import {
 import {
   EXIT,
   approveOf,
+  behindRelease,
   browserRead,
   capacityText,
   designParkUrls,
@@ -250,6 +253,7 @@ import {
   spinePark,
   targetsText,
   triagePark as parkedAtTriage,
+  unfinishedPark,
   unpromotedHolds,
 } from './batch-state.mjs';
 import {
@@ -328,10 +332,8 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
-  untrustedByLogin,
   userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
@@ -405,7 +407,6 @@ import {
   feedbackAnswer,
   feedbackItem,
 } from './feedback-options.mjs';
-import { sessionFile } from './find-playwright.mjs';
 import {
   ANSWERED_ITEM,
   DIAGNOSED,
@@ -460,10 +461,7 @@ import {
   postMergeOwed,
   staleUpload,
 } from './harvest.mjs';
-import {
-  browserSignins,
-  reviewerRecord,
-} from './health.mjs';
+import { reviewerRecord } from './health.mjs';
 import {
   TRIAL_DAYS,
   heldLog,
@@ -476,12 +474,7 @@ import {
   NAMED_MAX_BYTES,
   saveNamedFixtures,
 } from './live-read.mjs';
-import {
-  claudeAccount,
-  readSubscriptions,
-  repoSubscription,
-  untrustedRepos,
-} from './logins.mjs';
+import { claudeAccount } from './logins.mjs';
 import {
   lostAt,
   readRearm,
@@ -490,6 +483,7 @@ import { LEASE_KINDS } from './machine.mjs';
 import {
   MACOS_WORKFLOW,
   macosWait,
+  macosWaitHeld,
   macosWaitText,
 } from './maintenance.mjs';
 import {
@@ -520,6 +514,14 @@ import {
   parkHolder,
   pushClaim,
 } from './needs-you-holds.mjs';
+import {
+  CODEX_STOP,
+  SIGNIN,
+  TRUST,
+  codexStopItems,
+  signinItems,
+  trustItems,
+} from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import * as NO from './needs-you-only.mjs';
 import * as NYOff from './needs-you-put-off.mjs';
@@ -532,6 +534,7 @@ import {
   finite,
   itemTicket,
   one,
+  readable,
   standingDir,
 } from './needs-you-shared.mjs';
 import {
@@ -619,11 +622,6 @@ import {
   reviewStep,
 } from './undraft.mjs';
 import {
-  SIGNIN_CMD,
-  readUploadQueue,
-  waitingPrs,
-} from './upload-queue.mjs';
-import {
   DEAD_ROOTS_ROW,
   breakOf,
   buildGraph,
@@ -633,7 +631,6 @@ import {
   onDisk,
 } from './wait-graph.mjs';
 import { localWorkflows } from './workflow-yaml.mjs';
-import { findDisplay } from './x-display.mjs';
 import {
   execFileSync,
   spawnSync,
@@ -768,6 +765,7 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // it again here. A read that fails is null, and the item stays as it was.
 // What it reads, from GitHub and the checkout: needs-you-reads.mjs READS, re-exported for the suites.
 export { READS };
+export { codexStopItem, codexStopItems, trustItem, trustItems } from './needs-you-logins.mjs';
 export const OTHERS_PRS_MAX = 200;
 export const mergedRead = new Map();
 // The ticket's own PR merged in a configured repo other than r's, where it was built: that repo's
@@ -2193,7 +2191,10 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const order = keysOf(bt.merge_order);
     const cut = order.filter(onIt);
     const held = blockersOf(bt).filter(onIt);
-    if (!held.length && !cut.length) held.push(t.key);
+    // A hold until its release keeps b's blockers in its park: they are taken out there, and the hold stays.
+    const laid = behindRelease(bt);
+    const parked = laid.filter(onIt);
+    if (!held.length && !cut.length && !parked.length) held.push(t.key);
     // One command frees b from every hold in `held`: freeCommand on the last, with the others dropped first
     // and named in freed_from, so the merge driver's --deps do not hold b behind them still.
     const last = held.at(-1);
@@ -2201,6 +2202,7 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const freeAll = freeCommand({ ...bt, held_by: blockersOf(bt).filter((k) => !before.includes(k)).join('|') || null,
       freed_from: [...new Set([...keysOf(bt.freed_from), ...before])].join('|') || null }, last);
     const undo = [...(held.length ? [`release ${b}${held.length === 1 && last === t.key ? '' : ` from ${andList(held)}`} (${freeAll})`] : []),
+      ...(parked.length ? [`take ${andList(parked)} out of ${b}'s hold, which stays until its release (queue.mjs set ${b} ${shellArg(`park.held_by=${laid.filter((k) => !parked.includes(k)).join('|') || 'null'}`)} ${shellArg(`freed_from=${[...new Set([...keysOf(bt.freed_from), ...parked])].join('|')}`)})`] : []),
       ...(cut.length ? [`take ${andList(cut)} out of ${b}'s merge order (queue.mjs set ${b} ${shellArg(`merge_order=${order.filter((k) => !cut.includes(k)).join('|') || 'null'}`)})`] : [])];
     need = `${t.key} and ${about} are linked in Jira as blocking each other, so neither can wait for the other: ${b} is held behind ${t.key}, and ${t.key} does not start until this is settled. Which comes first? If ${t.key}, remove its "is blocked by ${b}" link in Jira; the next pass that reads its blockers clears this. If ${b}, removing ${b}'s link leaves its hold, so ${undo.join(', then ')}, then hold ${t.key} behind it (queue.mjs hold ${t.key} ${b}), and this clears`;
   } else {
@@ -2326,54 +2328,6 @@ function reviewerItems(batches) {
     since: finite(Math.min(...held.map((t) => timeOf(t.gate_hold.at) ?? Infinity))) } }];
 }
 
-// ---- the machine's browser sign-ins (health.mjs browserSignins): one item a login, whatever waits ---
-// While a browser profile's GitHub login fails, no repo's screenshot upload with it runs, so it is one
-// item for the machine, not one per repo or PR, naming the sign-in command and the uploads that wait.
-// It is shown in the batch whose pass tells it, else a batch of its repo, else the first; desk-q counts
-// it in its repo's row. done records nothing: the next pass that finds the login passing drops it.
-const SIGNIN = 'browser-signin';
-function signinItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
-  let jobs = null;
-  return browserSignins().flatMap((s) => {
-    const mine = (b) => b.slug === s.slug;
-    if (only && !only.some(mine)) return [];
-    const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? live[0];
-    if (!r) return [];
-    if (!jobs) { try { jobs = readUploadQueue().jobs; } catch { jobs = []; /* named as none waiting */ } }
-    const display = findDisplay({ background: true });
-    const prs = waitingPrs(jobs.filter((j) => !s.file || !j.profile || sessionFile(j.profile) === s.file));
-    return [{ r, dir: r.stateDir, t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
-      need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
-      note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
-      actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
-      since: timeOf(s.at) } }];
-  });
-}
-
-// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
-// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
-// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
-// every repo it has still to trust, with the command for each. It is listed in a batch of its first
-// repo, else the first; done records nothing: the first read that finds them all answered drops it.
-const TRUST = 'login-trust';
-export function trustItems(batches, only = null) {
-  const live = batches.filter((x) => !x.error && x.q);
-  if (!live.length) return [];
-  let untrusted;
-  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
-  return untrusted.flatMap(({ login, repos }) => {
-    const mine = (b) => repos.some((x) => x.slug === b.slug);
-    if (only && !only.some(mine)) return [];
-    return [trustItem(live.find(mine) ?? live[0], login, repos)];
-  });
-}
-// One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
-export const trustItem = (r, login, repos) => ({ r, dir: r.stateDir, t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
-  need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
-  actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
-  since: null } });
-
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
 // newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
@@ -2387,6 +2341,7 @@ function macosWaitItems(repos, named, now) {
   if (!r || (named && named.slug !== r.slug)) return [];
   return [{ r, dir: deskHome(), t: { key: MACOS_WAIT }, item: { kind: MACOS_WAIT, repoLevel: true,
     need: `${macosWaitText(w)}, so merged fixes do not run on this machine. ${w.fault ? 'Fix what stops that shard' : 'Find why the lane has not passed'}, then run it again (gh workflow run ${MACOS_WORKFLOW} --ref main), and say done`,
+    putOffNeed: macosWaitHeld(w),
     actions: [['done', 'the next release that installs a newer commit drops this item; until then it stays'], ['not-now']],
     since: timeOf(w.since) } }];
 }
@@ -2415,14 +2370,24 @@ export function leaseTrialAsk(now = Date.now()) {
 // The repo the trial's item is listed and counted under: the first readable batch the home screen
 // shows, in its order, else the first readable batch of any repo, so a quiet machine is still asked.
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
-const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
-// A machine item's row in `repos`, under its home slug (leaseTrialHome). A list for one repo loads only
-// that repo (loadRepos' `others`), but the home is the machine's, so it is then taken from a full load,
-// and a load that holds another repo's home has no row for it. -> the row, or null.
+// Every repo's batches: `repos`, or a full load where that is a list for one repo, which loads only that
+// repo (loadRepos' `others`).
+const everyRepo = (repos, now) => (repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+// A machine item's row in `repos`, under its home slug (leaseTrialHome), which is the machine's, so it is
+// taken from every repo, and a load that lacks the home repo has no row for it. -> the row, or null.
 function machineHome(repos, now) {
-  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+  const slug = leaseTrialHome(everyRepo(repos, now));
   return (slug && machineRow(repos, slug)) ?? null;
+}
+// Where a login's item (needs-you-logins.mjs) is listed when no batch in scope is of a repo it is about
+// (`mine`): such a repo's batch, though the home screen leaves it out, else, where none has one, the
+// machine's home. A list for one repo (`named`) lists it only where that is its repo, so the repo a list
+// of every repo names it by lists it too. -> the row, or null.
+function loginHome(repos, named, mine, now) {
+  const own = everyRepo(repos, now).find((b) => readable(b) && mine(b));
+  const r = own ? machineRow(repos, own.slug) : machineHome(repos, now);
+  return r && (!named || named.slug === r.slug) ? r : null;
 }
 // The lease-kinds row with `on` kinds set on and every other kind as it is now.
 const leaseRow = (modes, on) => LEASE_KINDS.map((k) => `${k}=${on.includes(k) ? 'on' : modes[k]}`).join(',');
@@ -2608,23 +2573,24 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 // review is answered and the next pass drops the request.
 const TICKETLESS = 'ticketless:';
 const reviewersOf = (p) => (Array.isArray(p.waiting_on) ? p.waiting_on.filter(Boolean).map(String) : []);
-// Why the merge is the person's, or null where the merge driver merges it (DS-1460 AC2, AC4).
-function ticketlessNeed(r, p) {
+// Why the merge is the person's, or null where the merge driver merges it (DS-1460 AC2, AC4): `need` in
+// full, and `why` in words every batch that records the PR shares, which its put-off is keyed on.
+function ticketlessHold(r, p) {
   const base = r.q.base ?? defaultOf(r);
   const opened = p.fence === false ? 'is under your handle with no desk fence' : 'was opened by a desk session';
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   let granted = false;
   try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
-  if (!granted) return `${opened}, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself`;
+  if (!granted) return { why: 'config §3 does not grant its merge', need: `${opened}, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself` };
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
-    return `${opened}, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
+    return { why: 'its merge deploys production', need: `${opened}, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}` };
   }
   // With no §4 Local review command, no review can be read at its head and no worker is sent to it, so
   // the driver holds it for a person (merge-driver.sh REVIEW_HOLD): the review is the person's.
   const review = String(repoConfigValue(r.slug, 'local-review') ?? '').trim().toLowerCase().split(/\s+/)[0];
   if (!review || review === 'todo' || review === 'none') {
-    return `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself`;
+    return { why: 'no review can be read at its head', need: `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself` };
   }
   // Last, as the holds above stand whichever batch records it. The driver's sweep skips any batch, the
   // standing one too, not handed over, with no tickets (a named one), being archived or with no merge
@@ -2635,16 +2601,17 @@ function ticketlessNeed(r, p) {
   // The light loop leaves a PR from the default branch alone (merge-driver.sh base_prs).
   const lightLoop = p.branch !== defaultOf(r) && lightLoopRuns(r.slug, base, defaultOf(r));
   if (skip && !sweptRecords(r.slug, p.pr) && !lightLoop) {
-    return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
+    return { why: 'no batch the merge driver sweeps records it', need: `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself` };
   }
   return null;
 }
-// Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
-// batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
+// Each recorded PR once for its repo, on a batch the driver sweeps where one records it, else on one it
+// skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }]. Among either, the
+// standing batch comes first, then the named ones by name, whatever order `batches` is in.
 function ticketlessOnce(batches) {
   const seen = new Set();
-  const rank = (x) => (batchSkip(x.slug, x.batch, x.q, x.stateDir) != null ? 2 : x.batch == null ? 0 : 1);
-  return [...batches].sort((a, b) => rank(a) - rank(b))
+  const rank = (x) => (batchSkip(x.slug, x.batch, x.q, x.stateDir) != null ? 2 : 0) + (x.batch == null ? 0 : 1);
+  return [...batches].sort((a, b) => rank(a) - rank(b) || String(a.batch).localeCompare(String(b.batch)))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
 }
@@ -2652,15 +2619,19 @@ function ticketlessOnce(batches) {
 // that move without the person, so one held red, in conflict or with no clean review at its head is
 // still in sight. -> [{ r, key, pr, text }], as `moving` lists them.
 const ADOPTED = 'no ticket owns it, so desk adopted it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds (no worker is sent, so a red check, a conflict or no clean review there holds it; its log says which)';
-const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessNeed(r, p) == null)
+const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessHold(r, p) == null)
   .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
+// It is put off for the repo, in the standing batch's register, on words that name no batch, title or
+// base, so a put-off holds whichever of its batches a list reads it from.
 function ticketlessItems(batches) {
   return ticketlessOnce(batches)
+    .map(({ r, p }) => ({ r, p, hold: ticketlessHold(r, p) }))
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
-    .filter(({ r, p }) => reviewersOf(p).length || ticketlessNeed(r, p) != null)
-    .map(({ r, p }) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
+    .filter(({ p, hold }) => reviewersOf(p).length || hold)
+    .map(({ r, p, hold }) => ({ r, dir: standingDir(r), t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
       ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
-      need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p)}`,
+      need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : hold.need}`,
+      ...(hold ? { putOffNeed: `PR #${p.pr} is yours to merge or close: ${hold.why}` } : {}),
       actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
       since: timeOf(p.since) } }));
 }
@@ -3075,11 +3046,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     const said = String(t.failed?.why ?? '').trim() ? '' : parkNeed(parkText(r, t));
     return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(noWorkerWork(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
   }
-  // Held by open tickets outside the batch, held inside it or not, with its question on them open. A
-  // blocker no batch holds is worked by nobody, so admitting it comes first when every such blocker is
-  // the person's to queue (notAdmittable); when one is not, it is its owner's or already under way, so
-  // nothing is recommended, admit is only offered and not-now says why. Answering says whether this one can
-  // start without them.
+  // Held by open tickets outside the batch, its question on them open. Admitting comes first when every
+  // blocker no batch holds is the person's to queue (notAdmittable); when one is its owner's or under way,
+  // nothing is recommended and not-now says why. Answering says whether this one can start without them.
   if (x.k === 'stuck') {
     const outside = outsideHolds(r, t), freeHolds = outside.filter((o) => !o.batch), free = freeHolds.map((o) => o.key);
     const single = free.length === 1;
@@ -3127,6 +3096,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     const sp = spinePark(t);
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check: approve records the spine done on its PR, and the tickets held behind it are released once that PR merges'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
+    if (unfinishedPark(t)) return { kind: 'session', need, note, actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh, and admits it only once that triage finishes`], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
     // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
     // as well, since the digest and pushes skip it.
@@ -3204,6 +3174,8 @@ function putOffKey(r, t, item) {
   const legacy = (was) => {
     const out = { ...was };
     if (typeof out.blockers === 'string') out.blockers = blockerList(out.blockers.split(',').filter(Boolean).map((p) => { const i = p.lastIndexOf(':'); return [p.slice(0, i), p.slice(i + 1)]; }));
+    // A ticketless PR's was keyed on its whole need.
+    if (item.kind === 'ticketless' && out.need === item.need) out.need = item.putOffNeed;
     if (item.putOffNeed && typeof out.need === 'string') out.need = out.need.replace(LEGACY_HOLD, '($1)');
     return out;
   };
@@ -3343,7 +3315,7 @@ export function needsCount(r) {
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
-  for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
+  for (const s of [...signinItems(own), ...trustItems(own), ...codexStopItems(own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   const fyi = [];
@@ -3422,7 +3394,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     const l = lookupItem(readRegister(dir), key);
     const holding = (l.status === 'put_off' || l.status === 'dismissed') && holds && behind >= HOLDS_BACK;
     if (l.status === 'dismissed' && !holding) return;
-    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); offList.push({ r, t, ...item, entry: l.entry }); return; }
+    if (l.status === 'put_off' && !holding) { putOff++; off.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since }); offList.push({ r, t, ...item, entry: l.entry, putOffDir: dir }); return; }
     if (l.status === 'changed') item.need = `${item.need} (${l.line})`;
     if (behind > 0 && say) item.need = `${item.need} (${(holding ? holdingWords : behindWords)(behind)})`;
     items.push({ r, t, ...item, putOffKey: key, putOffDir: dir, since, broken: false, ...(behind > 0 ? { behind } : {}) });
@@ -3506,8 +3478,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
-  for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  const loginRow = (mine) => loginHome(repos, named, mine, now);
+  for (const s of [...signinItems(inScope, loginRow), ...trustItems(inScope, loginRow), ...codexStopItems(inScope, loginRow)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3680,7 +3652,7 @@ export function causeOf(i) {
 // ticket's PR, and `approve` the write its park waits for the person to approve, its body verbatim.
 // A key record answers through recordRepoItem: an item of the repo's own, not a queue ticket's.
 function repoItem(ticket) {
-  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
+  return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(`${CODEX_STOP}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:');
 }
 // Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
 // item's only for an ask's answer (never a choice, whose options are named by the session that asked)

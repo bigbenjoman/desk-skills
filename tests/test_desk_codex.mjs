@@ -1,9 +1,10 @@
 // suite: desk-codex (codex review calls: final message only, timed out, no stdin, model and effort per role)
 // layer: L2
+// budget: 45 DS-1930 (35 CPU s at p90 over 40 CI runs, 2026-12-24)
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs desk/bin/codex-catalog.mjs
 // A fake codex on PATH records its argv and behaves as $T/mode says: answer (progress, then a final
 // message), hang, read stdin, or fail. Scratch config and state only.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +62,7 @@ const catalog = (slugs) => {
 catalog(['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.1-astra', 'gpt-6.1-terra']);
 const fake = join(T, 'bin', 'codex');
 writeFileSync(fake, `#!/usr/bin/env bash
-if [ "$1 $2" = "mcp list" ]; then echo '[]'; exit 0; fi
+if [ "$1 $2" = "mcp list" ]; then [ -f "${T}/latehold" ] && cp "${T}/latehold" "$CODEX_HOME/.desk-slow-starts"; echo '[]'; exit 0; fi
 m="$(printf '%s\\n' "$@" | grep -A1 -x -- -m | tail -1)"
 echo "provider: openai" >&2
 echo "model: $m" >&2
@@ -235,6 +236,19 @@ t('DS-1451 AC3 and the probe record does not stand for it', JSON.parse(readFileS
 t('DS-1856 a mismatch suppresses the answer and quarantines the native login', [r.out, existsSync(join(T, 'codex', '.desk-model-mismatch'))], ['', true]);
 t('DS-1856 a quarantined review login starts nothing', [codex(['finder', 'x']).status, existsSync(join(T, 'calls'))], [76, false]);
 rmSync(join(T, 'codex', '.desk-model-mismatch'));
+const slowUntil = Date.now() + 600_000;
+writeFileSync(join(T, 'codex', '.desk-slow-starts'), JSON.stringify({ count: 3, at: Date.now(), until: slowUntil, slug: null }));
+r = codex(['finder', 'x']);
+t('DS-1936 AC2 a login held after slow starts starts nothing, exit 76, saying when it lifts', [r.status, r.calls, r.err.includes(`waits until ${new Date(slowUntil).toISOString()}`)], [76, 0, true]);
+// The hold begins after the login was picked: the fake writes it as the call's own checks run codex.
+renameSync(join(T, 'codex', '.desk-slow-starts'), join(T, 'latehold'));
+for (const role of ['finder', 'refuter', 'probe']) {
+  rmSync(record, { force: true });
+  r = codex(role === 'probe' ? [role] : [role, 'x']);
+  t(`DS-1936 AC2 a ${role} that meets a hold begun after its login was picked waits too`, [r.status, r.calls, r.err.includes(`waits until ${new Date(slowUntil).toISOString()}`)], [76, 0, true]);
+  rmSync(join(T, 'codex', '.desk-slow-starts'));
+}
+rmSync(join(T, 'latehold'));
 rmSync(join(T, 'ranmodel'), { force: true });
 // The session logs alone: the login's catalog in the same folder stays.
 rmSync(join(T, 'codex', 'sessions'), { recursive: true, force: true });

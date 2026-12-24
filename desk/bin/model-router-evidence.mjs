@@ -20,8 +20,8 @@
 // build, and its routes stay unknown.
 // Run by hand, `node model-router-evidence.mjs <TICKET>` prints that ticket's launch evidence as read.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTriage } from './batch-state.mjs';
 import { SAFE_ID, stateDir } from './desk-env.mjs';
@@ -38,7 +38,11 @@ export const MAX_LINE_BYTES = 2048;
 export const MAX_FILE_BYTES = 1 << 20;
 export const UNKNOWN = 'unknown';
 // `fresh` only for pass.mjs's startsFresh; `restarted` is Stage 0 with a PR, session or login move behind it.
-export const KINDS = Object.freeze(['fresh', 'fix', 'resumed', 'restarted']);
+// `no_code` is a fix try told to change no code (CODELESS), whatever its start path calls it.
+export const NO_CODE = 'no_code';
+export const KINDS = Object.freeze(['fresh', 'fix', NO_CODE, 'resumed', 'restarted']);
+// The fix-tries.mjs kinds whose brief says to change no code: a review of a head, and missing screenshots.
+const CODELESS = Object.freeze(['rereview', 'capture']);
 // `main` is pass.mjs's spawn loop; the rest are pass/start-local.mjs spawnHandoff, pass/holds-run.mjs
 // spawnAudit, pass/start-basefix.mjs spawnBaseFix and pass/start-cloud.mjs spawnCloud and sendCloudFix.
 export const PATHS = Object.freeze(['main', 'handoff', 'hold_release', 'base_fix', 'cloud']);
@@ -94,6 +98,7 @@ export function append(state, key, line) {
 export function launchAttempt(state, t, { kind, path = 'main', configured, drawn, effective = null, on = true, now = Date.now }) {
   const started = now();
   const attempt = randomUUID();
+  const kindOf = kind === 'fix' && CODELESS.includes(t.fix?.kind) ? NO_CODE : KINDS.includes(kind) ? kind : UNKNOWN;
   let done = false;
   return {
     attempt,
@@ -105,7 +110,7 @@ export function launchAttempt(state, t, { kind, path = 'main', configured, drawn
         return append(state, t.key, {
           type: 'launch', v: EVIDENCE_VERSION, attempt, at: new Date(started).toISOString(), ticket: t.key,
           session: typeof session === 'string' && session ? session : null,
-          case_revision: c.revision, kind: KINDS.includes(kind) ? kind : UNKNOWN, path: PATHS.includes(path) ? path : UNKNOWN,
+          case_revision: c.revision, kind: kindOf, path: PATHS.includes(path) ? path : UNKNOWN,
           routes: { configured: model(configured), drawn: model(drawn), preflight: preflight === undefined ? null : model(preflight) },
           outcome: OUTCOMES.includes(outcome) ? outcome : UNKNOWN,
           elapsed_ms: Math.max(0, Math.round(now() - started)),
@@ -120,6 +125,14 @@ export function launchAttempt(state, t, { kind, path = 'main', configured, drawn
 }
 
 // ---- reading ------------------------------------------------------------------------------------
+const SUFFIX = basename(evidencePath('', ''));
+// Every ticket with launch evidence in `state`, or none where it has no workers folder.
+export function launchKeys(state) {
+  let names = [];
+  try { names = readdirSync(join(state, 'workers')); } catch { return []; }
+  return names.filter((f) => f.endsWith(SUFFIX)).map((f) => f.slice(0, -SUFFIX.length)).filter((k) => SAFE_ID.test(k));
+}
+
 const lines = (text) => text.split('\n').flatMap((l) => { try { const d = l ? JSON.parse(l) : null; return d ? [d] : []; } catch { return []; } });
 
 // Every launch line recorded for `key`, oldest first; a line of another version or shape is left out.
@@ -160,12 +173,13 @@ export function classify(line, inits) {
 }
 
 // `key`'s launch evidence: each recorded attempt classified, and each start runs.jsonl holds that no
-// attempt names, with only what its init confirms.
-export function launchEvidence(state, key) {
-  const inits = initModels(state, key);
+// attempt names, with only what its init confirms. `records` is spawnRecords(state), for a caller that
+// reads many tickets to read once, and `inits` initModels' answer where the caller has it without reading
+// every log (the usage ledger's `actual_model`).
+export function launchEvidence(state, key, records = spawnRecords(state), inits = initModels(state, key)) {
   const launches = launchLines(state, key).map((l) => classify(l, inits));
   const seen = new Set(launches.map((l) => l.session).filter(Boolean));
-  const historical = spawnRecords(state).filter((r) => r.ticket === key && !seen.has(r.session)).map((r) => {
+  const historical = records.filter((r) => r.ticket === key && !seen.has(r.session)).map((r) => {
     const init = inits.get(r.session);
     return { session: r.session, at: r.at ?? null, fresh_local: UNKNOWN, configured: UNKNOWN, drawn: UNKNOWN, preflight: UNKNOWN,
       effective: init ?? UNKNOWN, init: init === undefined ? UNKNOWN : 'confirmed' };
@@ -173,10 +187,25 @@ export function launchEvidence(state, key) {
   return { launches, historical };
 }
 
+// What cut a session short that was not its own work, from its stop row (stop-row.mjs stopRowOf), or null:
+//   usage_limit  it exited at a usage limit, or was moved off its login at one
+//   machine      stopped for a maintenance window or a planned reboot, or the computer could not run commands
+//   outage       its start was refused or never came up after it was recorded running, so it went back to wait
+//   died         its process ended with no marker and nothing of desk's ended it
+// An outage is only ever the row's named `cause`: a session that stopped short of its PR stage is sent back
+// with the same class and action. Any other session desk ended itself (`reaped`: hung, or stopped by a
+// person) has none.
+export function stopCause(row) {
+  const act = row?.host_action;
+  if (act === 'resume-usage') return 'usage_limit';
+  if (act === 'resume-maintenance' || act === 'resume-reboot') return 'machine';
+  return row?.cause ?? (row?.class === 'killed' && !row.reaped ? 'died' : null);
+}
+
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
-// session left, however many it did.  -> Map session -> { class, at }
+// session left, however many it did.  -> Map session -> { class, inferred (it printed no end marker), at, cut (stopCause) }
 function stopResults(state, key) {
-  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null }]));
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, inferred: d.end_marker_inferred === true, at: d.at ?? null, cut: stopCause(d) }]));
 }
 
 // `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
@@ -186,11 +215,11 @@ function stopResults(state, key) {
 //           its result came after that start
 // `started` is whether a session was started for it, and `starts` when each start of that session was
 // recorded, resumes included: one started again since it last stopped has no result yet. A start with no
-// launch line has a null attempt and `decision` false.
-export function attemptEvidence(state, key) {
-  const { launches, historical } = launchEvidence(state, key);
+// launch line has a null attempt and `decision` false. `spawns` and `inits` are as for launchEvidence.
+export function attemptEvidence(state, key, spawns = spawnRecords(state), inits = undefined) {
+  const { launches, historical } = launchEvidence(state, key, spawns, inits);
   const results = stopResults(state, key);
-  const records = Map.groupBy(spawnRecords(state).filter((r) => r.ticket === key), (r) => r.session);
+  const records = Map.groupBy(spawns.filter((r) => r.ticket === key), (r) => r.session);
   const once = (rows, id) => [...new Map(rows.map((r) => [r[id], r]).reverse()).values()];
   const all = [
     ...once(launches, 'attempt').map((l) => ({ ...l, decision: true, started: l.outcome === 'spawned' })),

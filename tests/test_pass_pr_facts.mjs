@@ -200,6 +200,10 @@ mirror('off', [[value(1)]]);
   t('AC6 with mirror reads off, a draft and a branch\'s PR are read as before', [before, calls], ['as before', [[`pr view 1 --repo o/r --json ${fields}`, null]]]);
   const ticked = Object.fromEntries(fields.split(',').map((f) => [f, `tick ${f}`]));
   t('with mirror reads off, a draft the supervisor tick holds is not read again', [F.draft(1, new Map([[1, ticked]])).headRefOid, calls.length], ['tick headRefOid', 1]);
+  const asked = [];
+  const R = prFacts({ repo: () => 'o/r', run: (args, opts) => { asked.push([args.join(' '), !!opts?.proven, !!opts?.fresh]); return { ok: true, out: JSON.stringify({ state: 'OPEN', headRefOid: 'h1', reviews: [{ id: 'r' }] }) }; } });
+  t('DS-1915 AC1 with mirror reads off, a draft\'s live reviews may be an earlier pass\'s once GitHub says it is unchanged', [R.liveReviews(1), asked],
+    [{ headRefOid: 'h1', reviews: [{ id: 'r' }] }, [['pr view 1 --repo o/r --json state,headRefOid,reviews', true, false]]]);
   const read = { ...live, ...p };
   t('AC6 a parked ticket\'s condition is read by the pass\'s own readers', [read.pr(1), read.checks(1), read.reviews(1)], ['live pr', 'live checks', 'live reviews']);
   t('AC6 no confirming read is added, and the kept reads stay', [F.confirm('ready', 1, {}), F.memo('kept'), calls.length], [null, 'kept', 1]);

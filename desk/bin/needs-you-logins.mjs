@@ -1,0 +1,98 @@
+// The needs-you items for the machine's logins: a browser profile's GitHub sign-in that fails, a Claude
+// login yet to trust repos' checkouts, and a Codex login desk's calls are stopped on. needs-you.mjs lists,
+// counts and answers each.
+import { resolve } from 'node:path';
+import { SLOW_HOLD_MS, SLOW_STARTS, loginStop } from './codex-holds.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { deskHome, subscriptionsPath, untrustedByLogin } from './desk-env.mjs';
+import { andList, clock, timeOf } from './desk-q-model.mjs';
+import { sessionFile } from './find-playwright.mjs';
+import { browserSignins } from './health.mjs';
+import { readSubscriptions, repoSubscription, shellWord, untrustedRepos } from './logins.mjs';
+import { finite, one, readable } from './needs-you-shared.mjs';
+import { SIGNIN_CMD, readUploadQueue, waitingPrs } from './upload-queue.mjs';
+import { findDisplay } from './x-display.mjs';
+
+// ---- the machine's browser sign-ins (health.mjs browserSignins): one item a login, whatever waits ---
+// While a browser profile's GitHub login fails, no repo's screenshot upload with it runs, so it is one
+// item for the machine, not one per repo or PR, naming the sign-in command and the uploads that wait.
+// It is shown in the batch whose pass tells it, else a batch of its repo, else where `home` says
+// (needs-you.mjs loginHome); desk-q counts it in its repo's row. It is put off for the machine, in desk's
+// home, whichever batch lists it. done records nothing: the next pass that finds the login passing drops it.
+export const SIGNIN = 'browser-signin';
+export function signinItems(batches, home = () => null) {
+  const live = batches.filter(readable);
+  let jobs = null;
+  return browserSignins().flatMap((s) => {
+    const mine = (b) => b.slug === s.slug;
+    const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? home(mine);
+    if (!r) return [];
+    if (!jobs) { try { jobs = readUploadQueue().jobs; } catch { jobs = []; /* named as none waiting */ } }
+    const display = findDisplay({ background: true });
+    const prs = waitingPrs(jobs.filter((j) => !s.file || !j.profile || sessionFile(j.profile) === s.file));
+    return [{ r, dir: deskHome(), t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
+      need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
+      note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
+      actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
+      since: timeOf(s.at) } }];
+  });
+}
+
+// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
+// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
+// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
+// every repo it has still to trust, with the command for each. It is listed in a batch of one of those
+// repos, else where `home` says (needs-you.mjs loginHome), and put off for the machine, in desk's home,
+// whichever batch lists it. done records nothing: the first read that finds them all answered drops it.
+export const TRUST = 'login-trust';
+export function trustItems(batches, home = () => null) {
+  const live = batches.filter(readable);
+  let untrusted;
+  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
+  return untrusted.flatMap(({ login, repos }) => {
+    const mine = (b) => repos.some((x) => x.slug === b.slug);
+    const r = live.find(mine) ?? home(mine);
+    return r ? [trustItem(r, login, repos)] : [];
+  });
+}
+// One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
+export const trustItem = (r, login, repos) => ({ r, dir: deskHome(), t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
+  need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
+  actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
+  since: null } });
+
+// ---- a Codex login desk's calls are stopped on (codex-holds.mjs loginStop): one item a login ----------
+// Blocked, by a call that reported another model or provider, until a person removes the file the command
+// names; or held after slow starts, which lifts by itself and stays one item until a call reports its
+// model. It is listed in a batch of the repo whose call stopped the login, else where `home` says
+// (needs-you.mjs loginHome), and put off for the machine, in desk's home. done records nothing: the first
+// read that finds the login's file gone drops it. Put off as the one block or run of slow starts it is: a
+// login held again in the same run stays put off, and a later block or run is listed again.
+export const CODEX_STOP = 'codex-stop';
+export function codexStopItems(batches, home = () => null) {
+  const live = batches.filter(readable);
+  let logins;
+  try { logins = codexLogins(); } catch { return []; }
+  return logins.flatMap((login) => {
+    const stop = loginStop(login.dir);
+    if (!stop) return [];
+    const mine = (b) => b.slug === stop.slug;
+    const r = live.find(mine) ?? home(mine);
+    return r ? [codexStopItem(r, login, stop)] : [];
+  });
+}
+// One login's item, in batch `r`, for what loginStop says stops it.
+export function codexStopItem(r, login, stop) {
+  const rm = `rm ${shellWord(stop.file)}`;
+  const words = stop.kind === 'mismatch'
+    ? { need: `codex ${login.name} is blocked (${one(stop.reason)}): desk could not match the model or provider a call on it reported to the one asked for, so it refuses every Codex call on that login until you clear it. Check the login's Codex settings, then run: ${rm}`,
+      done: 'once the file is removed, the next read finds the login clear and drops this item; until then it stays' }
+    : { need: `codex ${login.name} is held: its last calls, ${SLOW_STARTS} or more in a row, reported no model or provider as they started, so desk holds that login for ${SLOW_HOLD_MS / 60_000} minutes at a time and then tries one call. A busy computer does this and it clears by itself; if it stays, check that codex starts in a terminal. To lift it now, run: ${rm}`,
+      note: `${stop.count} calls in a row so far; the next is tried from ${clock(stop.until)}.`,
+      done: 'the first call that reports its model drops this item; until one does, it stays' };
+  return { r, dir: deskHome(), t: { key: `${CODEX_STOP}:${login.name}` }, item: { kind: CODEX_STOP, repoLevel: true,
+    need: words.need, putOffNeed: `${stop.kind} since ${new Date(stop.at).toISOString()}`, ...(words.note ? { note: words.note } : {}),
+    actions: [['done', words.done], ['not-now']],
+    doneSays: `noted: ${words.done}; done records nothing.`,
+    since: finite(stop.at) } };
+}

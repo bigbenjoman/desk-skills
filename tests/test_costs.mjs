@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   parseAwsConfig, parseVercelTeams, parseVercelProjects, matchName, propose, parseEdits,
-  renderCosts, parseCosts, readCosts, costsByName, costBill, cacheScenarios, atCacheShare,
+  renderCosts, parseCosts, readCosts, costsByName, costBill, cacheScenarios, atCacheShare, splitPlanFee,
 } from '../desk/bin/costs.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -207,6 +207,12 @@ is('GBP and usage with a kind of token no tariff has, or no route', [{ tokens: {
 const NO_ZONE = '2026-01-10T00:00:00';
 is('GBP a time with no zone is not a time', [bill(used({ at: NO_ZONE })).unknown, /not a sound tariff/.test(threw(() => bill(used(), { tariffs: [tariff({ from: NO_ZONE })] })))], [['time_unknown'], true]);
 const beside = cacheScenarios({ usage: [used({ tokens: { input: 1, cache_read: 0, output: 1, reasoning_in_output: false } })], tariffs: [tariff()], fx: [rate()] });
+const planFee = { name: 'acme plan', at: JAN, amount: 100, currency: 'USD', tax: null, tax_rate: null };
+is('DS-1876 AC1 a plan fee is split once: the parts add up to it, in dollars and in pounds', splitPlanFee({ fee: planFee, fx: [rate({ gbp: '0.5' })], weights: [1, 1, 1] }), { currency: 'USD', amount: [34, 33, 33], gbp: [17, 17, 16], missing: { gbp_with_tax: 'tax_unknown' } });
+is('DS-1876 what is left over goes to the largest remainder', splitPlanFee({ fee: planFee, weights: [1, 6, 0, 0.5] }).amount, [13, 80, 0, 7]);
+is('DS-1876 with no rate the pounds are unknown, not zero', [splitPlanFee({ fee: planFee, weights: [1] })].map((r) => [r.amount, r.gbp, r.missing.gbp]), [[[100], null, 'no_fx']]);
+is('DS-1876 AC2 with nothing to split by there is no split', splitPlanFee({ fee: planFee, weights: [0, 0] }).amount, null);
+is('DS-1876 a weight that is no number is refused', /not weights/.test(threw(() => splitPlanFee({ fee: planFee, weights: [1, null] }))), true);
 is('GBP reasoning said to be beside the output but not counted is unknown, at every cache share', Object.values(beside).map((b) => [whyOf(b, 'reasoning'), whyOf(b, 'output'), b.total.gbp.total]), Array(4).fill(['tokens_unknown', null, null]));
 
 // ---- the CLI, end to end (AC1, AC2, AC6, AC8, AC9)
