@@ -7,6 +7,7 @@ import { useKept } from './kept.js';
 import { client, newClient, restoreSaved, useResource } from './resources.js';
 import { json, memoryStore, stubServer } from './test-server.js';
 import { Queue as RealQueue } from './queue.jsx';
+import { ReposRoute } from './repos.jsx';
 
 const key = (value) => fireEvent.keyDown(window, { key: value, metaKey: true });
 beforeEach(() => { window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }); });
@@ -239,5 +240,79 @@ describe('screen history', () => {
     // A normal move to an unread Queue still keeps the old one visible until that read answers.
     fireEvent.click(screen.getByText('Other Queue'));
     expect(screen.getByText('DS-2 title').closest('[inert]')).toBeTruthy();
+  });
+
+  it('gives focus back to the control a page was opened from, in rows that take no focus themselves', async () => {
+    const home = (name, more) => ({ id: `acme__${name}`, slug: `acme__${name}`, name, error: null, live: true, last_pass_at: null, last_pass: '', running: 1, ready: 0, merging: 0, waiting: 0,
+      needs_you: 0, put_off: 0, done: 0, workers: null, all_done_by: '', batches: [], ...more });
+    const homes = [home('a'), home('b', { needs_you: 2 })];
+    const rows = ['DS-1', 'DS-2'].map((k) => ({ key: k, group: 'running', state: 'running', pos: null, title: `${k} title`, need: '', holders: [], behind: [] }));
+    const server = stubServer({ at: new Date().toISOString(), repos: [] });
+    const bodies = { '/api/repos': { repos: homes, no_batch: [], not_set_up: [] }, '/api/repos/acme__b': { id: 'acme__b', slug: 'acme__b', name: 'b', repo: 'b', figures: {}, passes: {}, rows } };
+    const get = (url, opts) => (bodies[url] ? Promise.resolve(json(bodies[url])) : server.get(url, opts));
+    render(<App deps={{ ...server, get, routes: { repos: ReposRoute, inbox: () => <p>Inbox screen</p>, ticket: () => <p>Ticket screen</p> } }} />);
+    await screen.findByRole('navigation', { name: 'Desk' });
+    key('2');
+    const control = (row, at = 0) => document.querySelector(row).querySelectorAll('a, button')[at];
+    const there = async (find, page) => {
+      act(() => find().focus());
+      const label = find().textContent;
+      fireEvent.click(find());
+      await screen.findByText(page);
+      expect(document.activeElement).toBe(document.body);
+      key('[');
+      await waitFor(() => expect(document.activeElement).toBe(find()));
+      expect(find().textContent).toBe(label);
+    };
+    await waitFor(() => expect(document.querySelector('[data-repo="acme__b"] button')).toBeTruthy());
+    await there(() => control('tr[data-repo="acme__b"]', 1), 'Inbox screen');
+    await there(() => control('tr[data-repo="acme__b"]'), 'DS-2 title');
+    fireEvent.click(control('tr[data-repo="acme__b"]'));
+    await screen.findByText('DS-2 title');
+    expect(document.querySelector('[data-row="DS-2"]').tabIndex).toBe(-1);
+    await there(() => control('[data-row="DS-2"]'), 'Ticket screen');
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    await there(() => control('[data-card="DS-2"]'), 'Ticket screen');
+  });
+
+  it('finds a control that is in no row by its words, among others saying the same', () => {
+    const entry = { values: {} };
+    const page = (names) => <div><HistoryScreen entry={entry}>{names.map((n, i) => <a key={i} href="#x">{n}</a>)}</HistoryScreen></div>;
+    const first = render(page(['DS-1', 'DS-2', 'DS-2', 'All changes']));
+    screen.getAllByText('DS-2')[1].focus();
+    first.unmount();
+    render(page(['New', 'DS-1', 'DS-2', 'DS-2']));
+    expect(document.activeElement).toBe(screen.getAllByText('DS-2')[1]);
+    cleanup();
+    render(page(['DS-1', 'DS-2']));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('finds a control by its group or fold, though the count in its words moved', () => {
+    const page = (entry, n) => <div><HistoryScreen entry={entry}>
+      <section data-group="held"><button>Fold</button><button>Show all 2</button></section>
+      <section data-group="waiting"><button>Fold</button><button>Show all {n}</button></section>
+      <details data-fold="merge" open><summary>Merge time, over {n} PRs</summary></details>
+    </HistoryScreen></div>;
+    for (const find of [() => document.querySelector('[data-group="waiting"]').lastElementChild, () => document.querySelector('summary')]) {
+      const entry = { values: {} };
+      const first = render(page(entry, 12));
+      act(() => find().focus());
+      first.unmount();
+      render(page(entry, 13));
+      expect(document.activeElement).toBe(find());
+      cleanup();
+    }
+  });
+
+  it('leaves focus to the nearest control before one that has gone, and to none when the row has', () => {
+    const entry = { values: {}, focus: ['data-worker', 'DS-1', 0, 2] };
+    const page = (id, names) => <div><HistoryScreen entry={entry}><article data-worker={id}>{names.map((n) => <button key={n}>{n}</button>)}</article></HistoryScreen></div>;
+    render(page('DS-1', ['Stop', 'Open']));
+    expect(document.activeElement).toBe(screen.getByText('Open'));
+    cleanup();
+    entry.focus = ['data-worker', 'DS-1', 0, 1];
+    render(page('DS-2', ['Stop', 'Open']));
+    expect(document.activeElement).toBe(document.body);
   });
 });

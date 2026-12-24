@@ -148,16 +148,24 @@ writeFileSync(join(T, 'config.md'), `## 0. Repo
 | Unit tests | \`bash tests/run.sh\` |
 `);
 const SID = '11111111-2222-3333-4444-555555555555';
+const project = join(T, 'home', '.claude', 'projects', '-test-repo');
+mkdirSync(project, { recursive: true });
+writeFileSync(join(project, `${SID}.jsonl`), JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5' } }) + '\n');
 // `claude agents --json` reports the session, so spawn-worker finds its pid at once; `claude --version`
-// (each start's spawn line) answers without being counted as a call; any other call
+// and `claude --help` (each start's spawn line) answer without being counted as a call; any other call
 // writes its argv, NUL-separated, to the next free $STUB_LOG.<n>, moved into place whole: a large
 // system prompt takes more than one write, and argv() below reads the file as soon as it is there.
 const stub = join(T, 'stub', 'claude');
 writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; exit 0; fi
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+if [ "$1" = --help ]; then exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
-printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+args=(); while [ "$#" -gt 0 ]; do
+  if [ "$1" = --settings ]; then args+=("$1" "$(cat "$2")"); shift 2
+  else args+=("$1"); shift; fi
+done
+printf '%s\\0' "\${args[@]}" > "$STUB_LOG.$n.tmp"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
 `);
 chmodSync(stub, 0o755);
@@ -320,7 +328,7 @@ t('effort AC6 a resume wins over a task, as its prompt does', flagOf(launch('eff
 const noTask = { DESK_CONFIG: effortCfg('0=low') };
 t('effort AC6 task and resume unnamed run at medium, passed',
   [flagOf(launch('eff-a', 'etask2', { ...noTask, AUTOPILOT_TASK: TASK })), flagOf(launch('eff-a', 'eres2', { ...noTask, AUTOPILOT_RESUME: RESUME }))], ['medium', 'medium']);
-t('effort AC3 the log records each start, model and effort', startsOf('eff-a').slice(0, 2).map((s) => `${s.stage} ${s.model} ${s.effort}`), ['0 default low', '4b default high']);
+t('effort AC3 the log records each start, model and effort', startsOf('eff-a').slice(0, 2).map((s) => `${s.stage} ${s.model} ${s.effort}`), ['0 opus low', '4b opus high']);
 t('effort AC3 a task and a resume are recorded as those starts', startsOf('eff-a').map((s) => s.stage), ['0', '4b', '5', '0', 'task', 'resume', 'task', 'resume']);
 
 const badCfg = { DESK_CONFIG: effortCfg('0=low 7=turbo') };
@@ -331,7 +339,8 @@ t('effort AC4 it is refused before the preflight spends anything', [r.status, /u
 
 const off = launch('eff-c', 'eoff', { DESK_CONFIG: effortCfg('0=turbo', 'codex') });
 t('effort AC5 lever off: no --effort, and the row is not read', [off.status, flagOf(off)], [0, 'none']);
-t('effort AC5 lever off: the launch arguments match a config with neither row', off.argv, launch('eff-c', 'eplain').argv);
+const comparableArgs = (w) => w.argv.map((arg, i) => w.argv[i - 1] === '--settings' ? arg.replace(/config(?:-effort-\d+)?\.md/g, 'config.md') : arg);
+t('effort AC5 lever off: the launch arguments and settings match a config with neither row', comparableArgs(off), comparableArgs(launch('eff-c', 'eplain')));
 t('effort AC3 lever off: the log shows effort default', startsOf('eff-c').map((s) => s.effort), ['default', 'default']);
 
 console.log(fails ? `${fails} failed` : 'all passed');

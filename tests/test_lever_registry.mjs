@@ -147,7 +147,7 @@ t('DS-1551 a repo whose Stage 7 already runs on its model is ineligible', `${pre
     writeFileSync(join(root, 'repos', 'a__b', 'config.md'), `## 3b. Autopilot\n\n| Field | Value |\n|---|---|\n| Worker models | \`${row}\` |\n`);
     return repoValuesOf('a__b', root)['worker-text-model'];
   };
-  t('DS-1551 the Stage 7 model read is text=, else a tier it tries, else the high tier\'s', ['default', 'default text=haiku', 'standard=opus high=fable', 'standard=sonnet high=opus', 'standard=sonnet high=opus text=opus', 'nonsense'].map((r, i) => textIn(`${r}${' '.repeat(i)}`)).join(' '), 'default haiku fable sonnet opus ');
+  t('DS-1551 the Stage 7 model read is text=, else a tier it tries, else the high tier\'s', ['default', 'default text=haiku', 'standard=opus high=fable', 'standard=sonnet high=opus', 'standard=sonnet high=opus text=opus', 'nonsense'].map((r, i) => textIn(`${r}${' '.repeat(i)}`)).join(' '), 'opus haiku  sonnet opus ');
   rmSync(root, { recursive: true, force: true });
 }
 

@@ -9,6 +9,7 @@
 // to the person with both sides). Any other answer, a dismissal included, and no answer at all, is an
 // escalation: no judge dismisses a finding. Each ruling is recorded on the ticket (`rulings`) with the
 // finding, the dispute, the outcome and the reasoning, and a dispute is ruled on once.
+import { fixedClaude } from './claude-policy.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,7 +196,8 @@ export function callJudge({ judge, prompt, cwd, timeout, spawn = spawnSync, clau
   }
   const c = login ? login() : { env };
   if (c.refuse || c.wait) return { why: `no Claude login could take the judge's call (${c.refuse ?? c.wait})` };
-  const r = spawn(claude, ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Read,Grep,Glob'], { ...opts, env: c.env ?? env, timeout: timeout * 1000 });
+  const call = fixedClaude(['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Read,Grep,Glob'], c.env ?? env);
+  const r = spawn(claude, call.args, { ...opts, env: call.env, timeout: timeout * 1000 });
   if (r.status !== 0) return { why: `the Claude judge gave no answer (${String(r.stderr ?? '').trim().split('\n').pop() || `exit ${r.status ?? r.signal}`})` };
   try {
     const text = String(JSON.parse(r.stdout).result ?? '');

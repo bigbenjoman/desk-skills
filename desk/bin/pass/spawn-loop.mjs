@@ -93,6 +93,10 @@ export function* decideSpawn(s) {
   const skip = { type: 'skip', key };
   const wait = (cause, line) => waitOn(key, cause, `${key}: ${line}`);
   if (s.stop) return yield { ...skip, stop: true };
+  // Before a cloud send, diagnosis, setup or stale-try recovery can change the record.
+  if (t.fix && !t.fix.finished && (t.fix.escalate === 'fable' || t.fix.model != null)) {
+    return yield { type: 'park-ask', key, line: 'Prohibited worker escalation. Keep the attempt for review.' };
+  }
   // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
   // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
   // start on its worktree.
@@ -242,10 +246,9 @@ export function* decideSpawn(s) {
   }
   // A new session starts on the repo's subscription, a cloud one too; a resumed one has its own, so it still goes ahead.
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
-  // Fable escalation try runs on its own fixed Claude model, so on a Go or Codex repo it starts on Claude.
   // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, fable: fixing && t.fix.escalate === 'fable', codexFix: !s.handoff && codexFixUp(t) };
+  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, codexFix: !s.handoff && codexFixUp(t) };
   if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it

@@ -2,6 +2,7 @@
 // read the merge commit an audit reviews. Each takes the pass context (pass/ctx.mjs) first and reads
 // the pass's state from it at the call, by its pass.mjs name (MAIN, STATE and BIN as its main, state
 // and bin).
+import { memLeases } from '../mem-lease.mjs';
 import {
   LANDED_FORMAT,
   landedOf,
@@ -46,11 +47,15 @@ export async function spawnAudit(ctx, { key, item, sha, model, task, brief, what
   const launch = launchAttempt(STATE, { key }, { kind: 'fresh', path: 'hold_release', configured: baseEnv.AUTOPILOT_MODEL, drawn: baseEnv.AUTOPILOT_MODEL, on: !ctx.dry });
   // On the login new work starts on: refused at the usage limit, it holds the batch as a ticket's start
   // does (limitPreflight), and the audit waits untried, naming the login that holds it.
-  const limited = limitPreflight(ctx, key, first, (vars) => preflight(ctx, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  let checkedEnv;
+  const limited = limitPreflight(ctx, key, first, (vars) => {
+    checkedEnv = { ...baseEnv, ...reviewVars(vars) };
+    return preflight(ctx, key, wt, checkedEnv);
+  });
   const { pre, wait } = limited;
   const pick = reviewOf(ctx, limited.pick);
-  const workerEnv = { ...baseEnv, ...pick.vars };
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
+  const workerEnv = { ...baseEnv, ...pick.vars, AUTOPILOT_MODEL: checkedEnv?.AUTOPILOT_MODEL };
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session, reservation: memLeases.get(key) });
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) { ended('usage_limit'); return { wait: 'window_tight', why: wait, preflight_usd }; }
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }

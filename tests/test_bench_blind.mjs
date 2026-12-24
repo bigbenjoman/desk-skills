@@ -162,7 +162,10 @@ writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
 const fs = require('fs');
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('codex-cli 9.9.9'); process.exit(0); }
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
 const at = (f) => a[a.indexOf(f) + 1];
+console.error('provider: openai');
+console.error('model: ' + at('-m'));
 const prompt = a[a.length - 1];
 const cd = at('--cd');
 const files = fs.readdirSync(cd);
@@ -184,12 +187,15 @@ const judged = benchOut('judge', [{ id: 'j1' }, { id: 'j2' }, { id: 'j3', only: 
 const home = join(dir, 'home');
 const codexHome = join(home, '.codex');
 for (const d of [codexHome, join(home, '.agents', 'skills', 'mine')]) mkdirSync(d, { recursive: true });
-for (const f of ['AGENTS.md', 'auth.json']) writeFileSync(join(codexHome, f), '{}');
+writeFileSync(join(codexHome, 'AGENTS.md'), '{}');
+writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
 const judgeRun = (dest, env) => {
   const log = join(dir, `${dest}.log`);
   writeFileSync(log, '');
   const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest)],
-    { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}`, STUB_LOG: log, ...env } });
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}:${process.env.PATH}`, STUB_LOG: log, ...env } });
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { ...res, calls };
 };

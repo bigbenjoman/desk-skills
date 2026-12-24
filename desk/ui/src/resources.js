@@ -38,6 +38,8 @@ const SAVED = [
   /^\/api\/levers\/[^/]+$/,
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
+  /^\/api\/models\?[^/]*$/,
+  /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
 
@@ -75,16 +77,37 @@ export async function readUrl(get, url) {
   return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
 }
 
+// readUrl for a list the server gives a page at a time: the first page's answer, holding every page's items. A list
+// that changed between two pages is read from its start again, and a page refused for asking too fast is asked for
+// again after `waitMs`; either still refused after TRIES is the answer.
+const TRIES = 3;
+export async function readPages(get, url, { waitMs = 1000 } = {}) {
+  let first = null, items = [], cursor = null, tries = 0;
+  for (;;) {
+    const d = await readUrl(get, cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
+    if (!d.ok) {
+      if (!['cursor_stale', 'rate_limit'].includes(d.code) || ++tries >= TRIES) return d;
+      if (d.code === 'rate_limit') await new Promise((ok) => { setTimeout(ok, waitMs); });
+      else { first = null; items = []; cursor = null; }
+      continue;
+    }
+    first ??= d;
+    items = items.concat(d.body.items ?? []);
+    cursor = d.body.next ?? null;
+    if (!cursor) return { ...first, ...(d.kept ? { kept: true } : {}), body: { ...first.body, items, next: null } };
+  }
+}
+
 // The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
 // meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
 // With `keep`, the answer for the url before stays while the new url is read (isPlaceholderData); an
-// answer younger than `fresh` ms is not read again as a screen opens.
-export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
+// answer younger than `fresh` ms is not read again as a screen opens. `read` is how it is read (readPages).
+export function useResource(get, url, again, { keep = false, fresh = 0, read = readUrl } = {}) {
   const now = useRef(get);
   now.current = get;
   const q = useQuery({
     queryKey: [url],
-    queryFn: url ? () => readUrl(now.current, url) : skipToken,
+    queryFn: url ? () => read(now.current, url) : skipToken,
     placeholderData: keep ? keepPreviousData : undefined,
     staleTime: fresh,
   }, client);

@@ -7,7 +7,7 @@
 //   node phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]
 //       one JSON row per ticket admitted in the window, across every batch, archived ones included,
 //       each costing the ticket's whole spend; `carried_in` is the in-window spend of tickets
-//       admitted earlier, so rows plus carried_in equal the report's total for the same --days, and
+//       admitted earlier; these cover queue tickets, excluding spend with no queue row or before current admission, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
 //   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
 //       [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
@@ -24,9 +24,10 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
-import { workerLogs, ticketCost, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
+import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
@@ -37,31 +38,28 @@ import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
 import { initModel, startModels } from './launched-model.mjs';
+import { checkEligibility, cliVersion, hostEvidence, readRights } from './host-eligibility.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads, startOpener } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
-import { readTokenLog, tokenLogPath, tokensView } from './token-log.mjs';
+import { readTokenLog, tokenLogPath, withUnrecorded, inWindow as roundsInWindow, totalWithPreflights, batchOf, sessionKey } from './token-log.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const NR = 'not recorded';
 
 // ---- what spawn-worker.sh records ----------------------------------------------------------------
-// The first line `claude --version` prints, or null when it fails or prints nothing.
-export function claudeVersion(run = () => spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] })) {
-  try {
-    const r = run();
-    return (r?.status === 0 && String(r.stdout ?? '').trim().split('\n')[0].trim()) || null;
-  } catch { return null; }
-}
+// The first line `claude --version` prints, or null when it fails or prints nothing (host-eligibility.mjs cliVersion).
+export const claudeVersion = (run) => cliVersion('claude', run);
 
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
 // was missing), and the bytes of the system prompt, first message and --agents file it was handed.
+// `host` is the host's worker policy and CLI eligibility (host-eligibility.mjs hostEvidence), where read.
 export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, textStep = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
-  installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
+  installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints(), host = null }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
     at: now.toISOString(), ticket, session,
@@ -86,6 +84,7 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
     system_bytes: n(systemBytes), prompt_bytes: n(promptBytes), agents_bytes: n(agentsBytes),
+    ...(host ? { host } : {}),
   });
 }
 
@@ -202,23 +201,25 @@ const addQuota = (into, readings) => {
   }
 };
 
-// `input` `output` `cost` add up every run that recorded its spend, whatever else its ticket did;
+// `input` `output` `cost` add up every run that recorded its spend, whatever else its ticket did, and
+// `left*` those no per-ticket figure can count (setSpend);
 // `acc*` only the accepted tickets whose every run did, which is what the per-ticket figure divides.
 const emptyFigures = () => ({
-  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, input: 0, output: 0, cost: 0,
+  tickets: 0, accepted: 0, runs: 0, unknownRuns: 0, usdOnly: 0, unpriced: 0, input: 0, output: 0, cost: 0, leftInput: 0, leftOutput: 0, leftCost: 0,
   accKnown: 0, accInput: 0, accOutput: 0, accCost: 0, accHours: [], fixTries: 0, repairs: {},
   parks: 0, answered: 0, denials: {}, reviewRounds: 0, quota: {}, badReadings: 0, starts: 0, spawns: [], ci: {},
 });
 
 // What one queue ticket's logs from `from` show: its spend (`cost` is every run that left a result
-// event plus every preflight), parks, review rounds, denials and readings, and each start as its
+// event or a Codex usage event plus every preflight, `unpriced` the Codex runs that ended with no known
+// dollars), parks, review rounds, denials and readings, and each start as its
 // session (empty when its log names none), the record of that session, or null for none, the desk skill
 // bytes it read and the model its session named. The batch figures and the per-ticket
-// rows both read a ticket through this, so the rows and their carried-in spend add up to the batch.
+// rows both read a ticket through this; spend without a queue row is counted separately.
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, unpriced: 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   // Each session's starts, in log order.
   const bySession = new Map();
@@ -227,7 +228,11 @@ function ticketFacts(state, t, from, records) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
-    if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
+    if (u) for (const k of ['input', 'output']) x[k] += u[k];
+    // A Codex run's dollars are its usage event's, as its rework's are (rework.mjs logStarts).
+    const codex = codexUsage(text);
+    x.cost += (codex ? codex.usd : u?.cost) ?? 0;
+    if (u && codex && codex.usd == null) x.unpriced += 1;
     const l = logFacts(text);
     const reads = deskReads(text);
     l.starts.forEach((s, i) => found(s.session ?? '', { read: reads[i].bytes, launched: initModel(s.init) }));
@@ -265,6 +270,8 @@ const startRecords = (x, pin = null) => {
     ...(s?.model != null ? { model: s.model } : {}), ...(s?.effort != null ? { effort: s.effort } : {}), ...(s?.escalate ? { escalate: s.escalate } : {}),
     ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
     ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
+    // The host it started on and the worker policy installed there.
+    ...(s?.host ? { host: s.host.name ?? null, policy_revision: s.host.policy_revision ?? null } : {}),
     ...models[i],
   }));
 };
@@ -275,8 +282,9 @@ const offPin = (t, s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbac
 const liveReworked = (q, t) => Object.hasOwn(q.tickets ?? {}, t.key) && reworked(t);
 
 // One batch's figures for the window from `since` (epoch ms). `answered` is the digest's answered
-// record ({ "<slug>/<ticket>/<hash>": ISO time }). A queue that cannot be read is { unreadable }.
-export function batchFigures({ queue, state, slug, since, answered = {} }) {
+// record ({ "<slug>/<ticket>/<hash>": ISO time }). `spend` is what the batch spent
+// (windowSpend `of`), queue row or none. A queue that cannot be read is { unreadable }.
+export function batchFigures({ queue, state, slug, since, answered = {}, spend }) {
   let q;
   try { q = readQueueFile(queue); } catch (e) { return { unreadable: e.message }; }
   const f = emptyFigures();
@@ -294,7 +302,6 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     keys.add(t.key);
     f.tickets += 1;
     if (merged) f.accepted += 1;
-    if (c) { f.runs += c.runs; f.unknownRuns += c.unknown; }
     const tries = (t.fix_tries ?? []).filter((y) => inWindow(y.at));
     for (const y of tries) add(f.repairs, { [y.kind ?? 'unknown']: 1 });
     // Per accepted ticket counts only accepted tickets' tries, as fix-tries.mjs counts a try.
@@ -306,8 +313,6 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
       const hours = ticketHours({ reworked: liveReworked(q, t), merged_at: t.merged_at, start_records: startRecords(own) });
       if (hours != null) f.accHours.push(hours);
     }
-    const spent = { input: x.input, output: x.output, cost: x.cost };
-    for (const k of Object.keys(spent)) f[k] += spent[k];
     f.parks += x.parks;
     f.reviewRounds += x.reviewRounds;
     add(f.denials, x.denials);
@@ -315,13 +320,13 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     f.badReadings += x.badReadings;
     f.starts += x.starts.length;
     f.spawns.push(...x.starts.map((s) => s.record).filter(Boolean));
-    // Spend fully recorded: a worker ran here, every run left a result event, and it is not a cloud
-    // worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
-    if (merged && c && !c.cloud && !c.unknown) {
+    // Spend fully recorded: a worker ran here, every run left a result event and known dollars, and it is
+    // not a cloud worker, which reports none. Anything less leaves the ticket out of the per-ticket figure.
+    if (merged && c && costComplete(x)) {
       f.accKnown += 1;
-      f.accInput += spent.input;
-      f.accOutput += spent.output;
-      f.accCost += spent.cost;
+      f.accInput += x.input;
+      f.accOutput += x.output;
+      f.accCost += x.cost;
     }
     if (t.branch) f.branches = [...(f.branches ?? []), t.branch];
   }
@@ -329,14 +334,72 @@ export function batchFigures({ queue, state, slug, since, answered = {} }) {
     const [s, ticket] = k.split('/');
     if (s === slug && keys.has(ticket) && inWindow(at)) f.answered += 1;
   }
+  setSpend(f, spend);
   return f;
 }
 
+// `f`'s spend figures from windowSpend's { spent, leftOut }.
+function setSpend(f, { spent, leftOut }) {
+  f.input = spent.total - spent.tokens.output;
+  f.output = spent.tokens.output;
+  f.cost = spent.usd;
+  f.runs = spent.rounds;
+  f.unknownRuns = spent.unknown;
+  f.usdOnly = spent.usd_only;
+  f.unpriced = spent.unpriced;
+  f.leftInput = leftOut.total - leftOut.tokens.output;
+  f.leftOutput = leftOut.tokens.output;
+  f.leftCost = leftOut.usd;
+}
+
+// What repo `slug` spent in [since, now]: every round, and every preflight that started no worker, each
+// given to the one batch it ran in. `all` of it, that of no known batch included, and `of(batch)`, each as
+// { spent, leftOut }, each a token-log.mjs totalWithPreflights.
+// `leftOut` is what no per accepted ticket figure counts: the ticket has no row in that batch, or joined
+// it after the round or preflight ended.
+export function windowSpend({ slug, batches, since, now, tokenLog }) {
+  const rows = batches.map((b) => {
+    let tickets = {};
+    try { tickets = everyTicket(readQueueFile(b.queue)); } catch { /* unreadable queue */ }
+    return { b, tickets, name: b.archived ?? batchOf(b.state), created: Date.parse(b.created ?? batchIdentity(b.state)?.created) };
+  });
+  const sources = new Map();
+  let every = readTokenLog(tokenLog);
+  const place = (x, ticket, at) => {
+    const t = x?.tickets[ticket];
+    return { b: x?.b, left: !t || at < Date.parse(t.added_at) };
+  };
+  const refused = [];
+  for (const x of rows) {
+    every = withUnrecorded(every, {
+      repos: [slug], statesOf: () => [x.b.state], since, until: now + 1, onSession: (r) => sources.set(sessionKey(r), x),
+      onPreflights: (p) => refused.push({ usd: p.usd, ...place(x, p.ticket, p.at) }),
+    });
+  }
+  const owner = (r) => {
+    // A moved batch keeps its logs, even when its recorded name or queue rows changed.
+    const source = sources.get(sessionKey(r));
+    if (source) return source;
+    const matching = rows.filter((x) => x.name === r.batch);
+    const holders = (matching.length ? matching : rows).filter((x) => Object.hasOwn(x.tickets, r.ticket));
+    const candidates = holders.length ? holders : matching;
+    if (!matching.length && candidates.length === 1) return candidates[0];
+    // Creation times distinguish successive archives and a new live batch of the same name.
+    const dated = candidates.filter((x) => x.created <= Date.parse(r.at)).sort((a, b) => b.created - a.created);
+    return dated[0] ?? candidates.find((x) => !Number.isFinite(x.created));
+  };
+  const ran = roundsInWindow(every, { repo: slug, since, until: now + 1 }).map((r) => ({ r, ...place(owner(r), r.ticket, Date.parse(r.at)) }));
+  const sum = (keep) => totalWithPreflights(ran.filter(keep).map((p) => p.r), refused.filter(keep));
+  const spendOf = (mine) => ({ spent: sum(mine), leftOut: sum((p) => mine(p) && p.left) });
+  return { all: spendOf(() => true), of: (b) => spendOf((p) => p.b === b) };
+}
+
+// The batches' figures added up, but for their spend, which the report sets from every round (setSpend).
 export function totalOf(list) {
   const f = emptyFigures();
   for (const b of list) {
     if (b.unreadable) continue;
-    for (const k of ['tickets', 'accepted', 'runs', 'unknownRuns', 'input', 'output', 'cost', 'accKnown', 'accInput', 'accOutput', 'accCost',
+    for (const k of ['tickets', 'accepted', 'accKnown', 'accInput', 'accOutput', 'accCost',
       'fixTries', 'parks', 'answered', 'reviewRounds', 'badReadings', 'starts']) f[k] += b[k];
     for (const k of ['repairs', 'denials', 'ci']) add(f[k], b[k]);
     for (const [r, q] of Object.entries(b.quota)) {
@@ -400,7 +463,7 @@ function admittedFacts(state, t, records) {
   x.c ??= ranInCloud(t) && t.cloud ? ticketCost(state, t) : null;
   return x;
 }
-const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown);
+const costComplete = (x) => !x.c || (!x.c.cloud && !x.c.unknown && !x.unpriced);
 
 // One admitted queue ticket's spend as its per-ticket row records it: { cost, cost_complete }.
 export function ticketSpend(state, t) {
@@ -411,7 +474,7 @@ export function ticketSpend(state, t) {
 // One row per ticket in a batch whose `added_at` falls in [since, until) (epoch ms), with every run
 // it made since, runs after `until` included: a row is the ticket's whole outcome. `cost` is what its
 // runs recorded plus its preflights, never an estimate: `cost_complete` is false when a run left no
-// result event or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
+// result event, a Codex run has no known dollars, or it ran in the cloud. `ciRuns` is failedRuns()'s list, or null when red CI was not
 // read, which leaves `ci_reds` null. -> { rows, carriedIn }: `carriedIn` is each ticket admitted
 // before `since` (or with no readable `added_at`) that spent in the window, with that spend as
 // batchFigures() counts it, so the rows' costs plus these equal the batch's `cost` for a window
@@ -628,13 +691,16 @@ function bytesLine(f) {
   return `instructions loaded at start: ${num(avg('system_bytes') + avg('prompt_bytes'))} bytes on average over ${s.length} start(s) (system prompt ${num(avg('system_bytes'))}, first message ${num(avg('prompt_bytes'))})`;
 }
 
+const exceptDollars = (n) => (n ? `, except the cost of ${n} Codex run(s)` : '');
 export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   if (f.unreadable) return [`queue unreadable: ${f.unreadable}`];
   const lines = [`tickets with work or a merge in the window: ${f.tickets}, accepted (PR merged): ${f.accepted}`];
-  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted)` : '';
-  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}`);
+  const unknown = f.unknownRuns ? ` (${f.unknownRuns} run(s) with no result event not counted${exceptDollars(f.usdOnly)})` : '';
+  const unpriced = f.unpriced ? ` (${f.unpriced} Codex run(s) with no known cost)` : '';
+  lines.push(`spent in the window: ${num(f.input)} input tokens · ${num(f.output)} output tokens · ${usd(f.cost)} API-equivalent${unknown}${unpriced}`);
+  if (f.leftInput || f.leftOutput || f.leftCost) lines.push(`left out of per accepted ticket figures (no queue row or before current admission): ${num(f.leftInput)} input tokens · ${num(f.leftOutput)} output tokens · ${usd(f.leftCost)} API-equivalent`);
   const left = f.accepted - f.accKnown;
-  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, no log in the window, or a cloud worker)` : '';
+  const leftOut = left ? `; ${left} accepted ticket(s) left out, their spend not fully recorded (a run with no result event, a Codex run with no known cost, no log in the window, or a cloud worker)` : '';
   lines.push(!f.accepted ? 'per accepted ticket: no ticket accepted'
     : !f.accKnown ? `per accepted ticket: ${NR}: no accepted ticket has its spend fully recorded${leftOut}`
       : `per accepted ticket: ${num(f.accInput / f.accKnown)} input tokens · ${num(f.accOutput / f.accKnown)} output tokens · ${usd(f.accCost / f.accKnown)} API-equivalent, over ${f.accKnown} of ${f.accepted}${leftOut}`);
@@ -657,14 +723,34 @@ export function figureLines(f, { ci, quotaMissing, perStart = false }) {
   return lines;
 }
 
+// Each host workers started on, as its own newest recorded start there saw it: its worker policy, desk
+// release and CLI, what that start could not verify, and whether the route is eligible at `now` against
+// the rights ledger `rights` (host-eligibility.mjs checkEligibility, which probes nothing).
+function hostLines(spawns, { rights, now }) {
+  const newest = new Map();
+  for (const s of spawns) {
+    const had = s.host?.name && newest.get(s.host.name);
+    if (s.host?.name && (!had || String(s.at) >= String(had.at))) newest.set(s.host.name, s);
+  }
+  if (!newest.size) return [`hosts: ${NR} (no start recorded its host)`];
+  return ['hosts, each as its newest start recorded it:', ...[...newest.values()].sort((a, b) => a.host.name.localeCompare(b.host.name)).map(({ host: h, at, desk_commit: c }) => {
+    const e = checkEligibility(h, { rights, now });
+    return `  ${h.name}: worker policy ${h.policy_revision ?? NR} on desk ${c ? short(c) : NR}, ${h.cli ?? 'cli'} ${h.cli_version ?? NR}, sign-in ${h.sign_in ?? NR}, `
+      + `model ${h.model_selection ?? NR}, started ${at}; unverified: ${h.unverified?.length ? h.unverified.join(', ') : 'none'}; now ${e.eligible ? 'eligible' : `held (${e.held.join(', ')})`}`;
+  })];
+}
+
 // The token log's rounds in the window (token-log.mjs), as Usage & costs totals them for the same
 // days: what desk recorded as each worker session ended, counted from when the log began, and each
-// session it lacks read from its worker log.
+// session it lacks read from its worker log. Its notional has the preflights that started no worker too
+// (totalWithPreflights), which are no round, so the line says how much they are.
 export function tokenLogLine(t) {
-  if (!t.rounds) return 'token log, rounds recorded in the window: none';
+  if (!t.rounds && !t.preflights) return 'token log, rounds recorded in the window: none';
   const kinds = `${num(t.tokens.cache_read)} cache read · ${num(t.tokens.cache_write)} cache write · ${num(t.tokens.input)} input · ${num(t.tokens.output)} output`;
-  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted` : '';
-  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional, over ${t.rounds} round(s)${unknown}`;
+  const unknown = t.unknown ? `, ${t.unknown} with no result line not counted${exceptDollars(t.usd_only)}` : '';
+  const unpriced = t.unpriced ? `, ${t.unpriced} Codex round(s) with no known cost` : '';
+  const refused = t.preflights ? ` (${usd(t.preflights)} of it preflights that started no worker)` : '';
+  return `token log, rounds recorded in the window: ${num(t.total)} tokens (${kinds}) · ${usd(t.usd)} notional${refused}, over ${t.rounds} round(s)${unknown}${unpriced}`;
 }
 
 export { archivedBatches, allBatches };
@@ -678,6 +764,7 @@ export function report({
   installed = readInstalled(), levers = E.levers(), answered = readJson(join(digestDir(), 'answered.json')),
   usageFiles = [], tokenLog = tokenLogPath(), contract = join(E.skillsDir(), 'desk-autopilot', 'references', 'autopilot-worker-contract.md'),
   memoryIndex = (() => { try { return join(E.memoryDir(), 'MEMORY.md'); } catch { return null; } })(),
+  rights = readRights(),
 } = {}) {
   const since = now - days * DAY_MS;
   const out = [`PHASE 0 BASELINE: ${slug}, the ${days} day(s) from ${new Date(since).toISOString()} to ${new Date(now).toISOString()}. Read-only: nothing is fetched, reset, checked out or written.`];
@@ -690,17 +777,19 @@ export function report({
 
   const { ciRuns, ciNote } = readCi({ ci, repo, since, gh });
 
+  const spend = windowSpend({ slug, batches, since, now, tokenLog });
   const figures = batches.map((b) => {
-    const f = existsSync(b.queue) ? batchFigures({ queue: b.queue, state: b.state, slug, since, answered }) : { unreadable: `no queue at ${b.queue}` };
+    const f = existsSync(b.queue) ? batchFigures({ queue: b.queue, state: b.state, slug, since, answered, spend: spend.of(b) }) : { unreadable: `no queue at ${b.queue}` };
     if (!f.unreadable && ciRuns) { const mine = new Set(f.branches ?? []); f.ci = ciCounts(ciRuns.filter((r) => mine.has(r.branch))); }
     return { b, f };
   });
   for (const { b, f } of figures) {
-    if (!f.unreadable && !f.tickets) continue;
+    if (!f.unreadable && !f.tickets && !f.runs && !f.cost) continue;
     out.push('', `batch ${b.name ?? '(standing)'}:`);
     out.push(...figureLines(f, { ci: ciNote, quotaMissing: `unreadable: ${NR} in this batch's logs`, perStart: true }).map((l) => `  ${l}`));
   }
   const total = totalOf(figures.map((x) => x.f));
+  setSpend(total, spend.all);
   if (ciRuns) total.ci = ciCounts(ciRuns);
   for (const file of usageFiles) {
     let text = '';
@@ -712,14 +801,14 @@ export function report({
     : `unreadable: no 7-day usage reading in any worker log or usage probe output since ${new Date(since).toISOString()}`;
   out.push('', `total${ciRuns ? ' (red CI counts every failed run in the repo, not only batch branches)' : ''}:`);
   out.push(...figureLines(total, { ci: ciNote, quotaMissing: missing }).map((l) => `  ${l}`));
-  const states = batches.map((b) => b.state);
-  out.push(`  ${tokenLogLine(tokensView({ rounds: readTokenLog(tokenLog), repo: slug, days, now, statesOf: (s) => (s === slug ? states : []) }).total)}`);
+  out.push(`  ${tokenLogLine(spend.all.spent)}`);
   const admitted = batches.flatMap((b) => {
     const got = existsSync(b.queue) ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until: now }) : { rows: [] };
     return got.rows ?? [];
   });
   out.push('', ...reworkLines(reworkSummary(admitted)));
   out.push('', ...pinMismatchLines(batches, since));
+  out.push('', ...hostLines(total.spawns, { rights, now }));
   out.push('', 'Usage readings name no login, so a 7-day window stands for the login it belongs to. Needs-you raised counts AUTOPILOT_PARK lines workers printed; answered counts answers recorded through the digest. Starts before workers recorded their desk commit and levers show as not recorded.');
   return out;
 }
@@ -737,10 +826,15 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex> [--codex-home <login folder>]] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--text-step <yes|no>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
-      console.log(spawnLine({ ticket, ...start, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
+      // A Codex start's sign-in is its own login folder's, never the default ~/.codex.
+      const codex = opt('--runner') === 'codex';
+      let host = null;
+      try { host = hostEvidence({ runner: codex ? 'codex' : 'claude', model: start.model, env: codex ? { ...process.env, AUTOPILOT_CODEX_HOME: opt('--codex-home') ?? '' } : process.env }); } catch { /* recorded as not read */ }
+      const claude = host?.cli === 'claude' ? host.cli_version : claudeVersion();
+      console.log(spawnLine({ ticket, ...start, claude, host, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
         finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), textStep: opt('--text-step'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';

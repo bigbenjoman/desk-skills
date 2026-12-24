@@ -159,7 +159,7 @@ const ORDER_KEYS = '↑↓ choose · shift+↑↓ move · space on or off · ent
 // runs, `save(args, said, undo, run)` desk-q's saveLogin, `ends(run)` its endsReread, `newer()` whether
 // R restarts. -> { order, chain(now), stale(), close(), open(), input(str, key) }; `order` is the open
 // editor's { on, items, at, from }, null while closed.
-export function fallbackControl({ repos, clock, say, busy, save, ends, newer }) {
+export function fallbackControl({ repos, clock, say, busy, save, ends, newer, goChecks }) {
   // The chain, read again at most every few seconds as each key draws Usage again, and at once after
   // any desk-env write (stale): it reads the subscriptions and the machine profile.
   let read = null;
@@ -170,7 +170,7 @@ export function fallbackControl({ repos, clock, say, busy, save, ends, newer }) 
     if (read && now - read.at < CHAIN_EVERY_MS && now >= read.at) return read.chain;
     let chain = null;
     try { rereadChangedMachineProfile(); } catch { /* read as last read */ }
-    try { chain = fallbackChain({ state: newestFallbackState(withOthers(repos()).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir))), now }); } catch { /* unreadable: no chain line */ }
+    try { chain = fallbackChain({ state: newestFallbackState(withOthers(repos()).flatMap((x) => (x.batches ?? [x]).map((b) => b.stateDir))), now, goChecks }); } catch { /* unreadable: no chain line */ }
     read = { at: now, chain };
     return chain;
   };

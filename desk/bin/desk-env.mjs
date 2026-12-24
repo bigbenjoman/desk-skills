@@ -1349,16 +1349,18 @@ export const workerLocalShare = () => parseLocalShare(resolve({ id: 'worker-loca
 // §3b "Cloud environment" (config-schema.mjs parseCloudEnv): null where unset or `none`.
 export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', fallback: rowDefault('cloud-env') }));
 // The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
-// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
+// `id`, or any of ids `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
 // as GitHub names are (slugOf). A repo whose rows do not parse is left out too.
-/** @param {string | null | undefined} id @param {{ self?: string | null, root?: string }} [opts] */
+/** @param {string | string[] | null | undefined} id @param {{ self?: string | null, root?: string }} [opts] */
 export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
-  if (!id) return [];
+  const mine = [id].flat().filter(Boolean);
+  if (!mine.length) return [];
   const me = String(self ?? '').toLowerCase();
   return configuredRepos(root).filter((r) => String(r.ghRepo).toLowerCase() !== me).flatMap((r) => {
     try {
       if (parseWorkerLocation(repoConfigValue(r.slug, 'worker-location', root) ?? 'local') !== 'cloud') return [];
-      return parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.id === id ? [r.ghRepo] : [];
+      const theirs = parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.ids ?? [];
+      return theirs.some((x) => mine.includes(x)) ? [r.ghRepo] : [];
     } catch { return []; }
   });
 }
@@ -1795,8 +1797,7 @@ export const loginFile = (state, key) => join(state, 'workers', `${key}.login.js
 // and every reader of round logs takes both. An empty log is left in place. The worker's login file
 // is copied to the same suffix, as the next round's start overwrites it and a round's usage readings
 // stay its login's. Returns the files moved.
-export function rotateRound(key, { answers = false } = {}) {
-  const state = stateDir();
+export function rotateRound(key, { answers = false, state = stateDir() } = {}) {
   const files = [join(state, 'logs', `${key}.log`), join(state, 'parks', `${key}.json`)];
   if (answers) files.push(join(state, 'answers', `${key}.txt`));
   const present = files.filter((f) => existsSync(f) && (!f.endsWith('.log') || statSync(f).size > 0));

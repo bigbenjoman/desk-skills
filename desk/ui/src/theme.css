@@ -7,21 +7,21 @@
 @import "@fontsource/geist-mono/500.css";
 @import "@fontsource/geist-mono/600.css";
 
-/* The canvas's tokens (docs/design/DS-691/project/index.html, version 4), light and dark, value for
-   value. <html data-theme> follows the Mac's appearance (useColorScheme); the media query covers the
-   moment before the script runs. */
+/* The canvas's tokens (docs/design/DS-691/project/index.html, version 4), light and dark, in the
+   approved Dispatch palette: yellow and ink, with cream and sand. <html data-theme> follows the Mac's appearance (useColorScheme); the media query covers the
+   moment before the script runs. --pick and --bar are the Models boards' own: a picked row, and a score's bar. */
 :root{
   --font-sans:"Geist","Geist Sans","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-mono:"Geist Mono","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
   --radius:6px;
-  --background:#ffffff; --foreground:#09090b;
+  --background:#ffffff; --foreground:#220a0f;
   --card:#ffffff; --popover:#ffffff;
-  --muted:#f4f4f5; --muted-fg:#6b6b73; --subtle:#fafafa; --faint:#f4f4f5;
-  --border:#e4e4e7; --input:#e4e4e7; --ring:#a1a1aa; --focus:#52525b;
-  --primary:#18181b; --primary-fg:#fafafa;
-  --secondary:#f4f4f5; --secondary-fg:#18181b;
+  --muted:#f5f2e8; --muted-fg:#655956; --subtle:#fcfbf5; --faint:#f5f2e8;
+  --border:#ded9ca; --input:#ded9ca; --ring:#c0b591; --focus:#220a0f;
+  --primary:#ffe500; --primary-fg:#220a0f;
+  --secondary:#f5f2e8; --secondary-fg:#220a0f;
   --destructive:#dc2626; --destructive-fg:#fafafa;
-  --sidebar:#fafafa; --sidebar-accent:#ececef;
+  --sidebar:#fcfbf5; --sidebar-accent:#fffdd3;
   --overlay:rgba(9,9,11,.36);
   --sh-sm:0 1px 2px rgba(9,9,11,.06);
   --sh-md:0 4px 12px -2px rgba(9,9,11,.10),0 2px 4px -2px rgba(9,9,11,.06);
@@ -30,21 +30,22 @@
   --ready:#475569; --ready-bg:#f1f5f9; --ready-bd:#cbd5e1;
   --merge:#7c3aed; --merge-bg:#f5f3ff; --merge-bd:#ddd6fe;
   --wait:#71717a;
-  --needs:#b45309; --needs-solid:#f59e0b; --needs-bg:#fffbeb; --needs-bd:#fcd34d;
-  --done:#15803d; --done-bg:#f0fdf4; --done-bd:#bbf7d0;
+  --needs:#75490f; --needs-solid:#f59e0b; --needs-bg:#fff1cd; --needs-bd:#fcd34d;
+  --done:#125a22; --done-bg:#e6f6e7; --done-bd:#bbf7d0;
   --fail:#b91c1c; --fail-bg:#fef2f2; --fail-bd:#fecaca;
   --c1:#dbeafe; --c2:#93c5fd; --c3:#3b82f6; --c4:#1e3a8a;
+  --pick:#fffdd3; --bar:#a4742c;
   color-scheme:light;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
-  --background:#09090b; --foreground:#fafafa;
-  --card:#0e0e10; --popover:#131316;
-  --muted:#1d1d21; --muted-fg:#a1a1aa; --subtle:#0e0e10; --faint:#151518;
-  --border:#27272a; --input:#34343a; --ring:#71717a; --focus:#a1a1aa;
-  --primary:#fafafa; --primary-fg:#18181b;
-  --secondary:#27272a; --secondary-fg:#fafafa;
+  --background:#220a0f; --foreground:#fffdd3;
+  --card:#220a0f; --popover:#30171d;
+  --muted:#41242b; --muted-fg:#c0b591; --subtle:#30171d; --faint:#30171d;
+  --border:#583d40; --input:#583d40; --ring:#c0b591; --focus:#ffe500;
+  --primary:#ffe500; --primary-fg:#220a0f;
+  --secondary:#41242b; --secondary-fg:#fffdd3;
   --destructive:#dc2626; --destructive-fg:#fafafa;
-  --sidebar:#0e0e10; --sidebar-accent:#1f1f23;
+  --sidebar:#30171d; --sidebar-accent:#41242b;
   --overlay:rgba(0,0,0,.6);
   --sh-sm:0 1px 2px rgba(0,0,0,.4);
   --sh-md:0 4px 14px -2px rgba(0,0,0,.5);
@@ -53,21 +54,22 @@
   --ready:#94a3b8; --ready-bg:rgba(148,163,184,.10); --ready-bd:rgba(148,163,184,.3);
   --merge:#a78bfa; --merge-bg:rgba(139,92,246,.12); --merge-bd:rgba(167,139,250,.35);
   --wait:#a1a1aa;
-  --needs:#fbbf24; --needs-solid:#f59e0b; --needs-bg:rgba(245,158,11,.09); --needs-bd:rgba(251,191,36,.38);
-  --done:#4ade80; --done-bg:rgba(34,197,94,.10); --done-bd:rgba(74,222,128,.32);
+  --needs:#ffe38d; --needs-solid:#f59e0b; --needs-bg:#4b3015; --needs-bd:rgba(251,191,36,.38);
+  --done:#a1edab; --done-bg:#163a20; --done-bd:rgba(74,222,128,.32);
   --fail:#f87171; --fail-bg:rgba(239,68,68,.10); --fail-bd:rgba(248,113,113,.38);
   --c1:#1e3a8a; --c2:#2563eb; --c3:#60a5fa; --c4:#dbeafe;
+  --pick:#463019; --bar:#ffe500;
   color-scheme:dark;
 }}
 :root[data-theme="dark"]{
-  --background:#09090b; --foreground:#fafafa;
-  --card:#0e0e10; --popover:#131316;
-  --muted:#1d1d21; --muted-fg:#a1a1aa; --subtle:#0e0e10; --faint:#151518;
-  --border:#27272a; --input:#34343a; --ring:#71717a; --focus:#a1a1aa;
-  --primary:#fafafa; --primary-fg:#18181b;
-  --secondary:#27272a; --secondary-fg:#fafafa;
+  --background:#220a0f; --foreground:#fffdd3;
+  --card:#220a0f; --popover:#30171d;
+  --muted:#41242b; --muted-fg:#c0b591; --subtle:#30171d; --faint:#30171d;
+  --border:#583d40; --input:#583d40; --ring:#c0b591; --focus:#ffe500;
+  --primary:#ffe500; --primary-fg:#220a0f;
+  --secondary:#41242b; --secondary-fg:#fffdd3;
   --destructive:#dc2626; --destructive-fg:#fafafa;
-  --sidebar:#0e0e10; --sidebar-accent:#1f1f23;
+  --sidebar:#30171d; --sidebar-accent:#41242b;
   --overlay:rgba(0,0,0,.6);
   --sh-sm:0 1px 2px rgba(0,0,0,.4);
   --sh-md:0 4px 14px -2px rgba(0,0,0,.5);
@@ -76,10 +78,11 @@
   --ready:#94a3b8; --ready-bg:rgba(148,163,184,.10); --ready-bd:rgba(148,163,184,.3);
   --merge:#a78bfa; --merge-bg:rgba(139,92,246,.12); --merge-bd:rgba(167,139,250,.35);
   --wait:#a1a1aa;
-  --needs:#fbbf24; --needs-solid:#f59e0b; --needs-bg:rgba(245,158,11,.09); --needs-bd:rgba(251,191,36,.38);
-  --done:#4ade80; --done-bg:rgba(34,197,94,.10); --done-bd:rgba(74,222,128,.32);
+  --needs:#ffe38d; --needs-solid:#f59e0b; --needs-bg:#4b3015; --needs-bd:rgba(251,191,36,.38);
+  --done:#a1edab; --done-bg:#163a20; --done-bd:rgba(74,222,128,.32);
   --fail:#f87171; --fail-bg:rgba(239,68,68,.10); --fail-bd:rgba(248,113,113,.38);
   --c1:#1e3a8a; --c2:#2563eb; --c3:#60a5fa; --c4:#dbeafe;
+  --pick:#463019; --bar:#ffe500;
   color-scheme:dark;
 }
 
@@ -113,6 +116,8 @@
   --color-sidebar: var(--sidebar);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-overlay: var(--overlay);
+  --color-pick: var(--pick);
+  --color-bar: var(--bar);
   --color-run: var(--run);
   --color-run-bg: var(--run-bg);
   --color-run-bd: var(--run-bd);
@@ -142,6 +147,11 @@
   /* Settings · App · Density Compact (screen-spec §9.2): everything drawn a little tighter. */
   html[data-density="compact"] body { zoom: 0.92; }
 }
+
+/* The approved boards draw the wordmark in the system font, not in the app's Geist. */
+.desk-brand { color:#220A0F; font-family:-apple-system,system-ui,sans-serif; font-size:18px; font-weight:670; letter-spacing:-.5px; }
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .desk-brand { color:#FFFDD3; }}
+:root[data-theme="dark"] .desk-brand { color:#FFFDD3; }
 
 /* Loading ink never pulses or changes the space reserved for a late figure. */
 .desk-hold { display:inline-block; position:relative; min-height:1em; vertical-align:middle; }

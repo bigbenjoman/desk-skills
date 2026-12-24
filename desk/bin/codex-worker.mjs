@@ -27,13 +27,15 @@
 // for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit or
 // signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
 // said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
-// `<KEY>.codex-final.md`.
+// `<KEY>.codex-final.md`. However it ends, the tokens and dollars it used go to the log first, as a
+// desk_codex_usage event (runUsage), for the usage ledger.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnAsync } from './build-memo.mjs';
 import { readRegistry, readRegistryAsync } from './claude-logins.mjs';
+import { HOLD, routeGuard, nativeModel } from './worker-policy.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
@@ -42,7 +44,8 @@ import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitl
 import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
 import { psArgs, psRows } from './ps-rows.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
-import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { codexRanAt, codexTokens, runSessionLog, sessionLog } from './codex-usage.mjs';
+import { codexUsageEvent } from './worker-cost.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
@@ -58,7 +61,7 @@ export function workerEnv(env, codexHome) {
 }
 
 // The codex command line for one call in worktree `wt`: the run's and the preflight's alike.
-export const workerArgs = ({ wt, last, prompt }) => execArgs({ sandbox: 'workspace-write', cd: wt, model: CODEX_MODEL, effort: CODEX_EFFORT, last, prompt, config: SANDBOX_CONFIG });
+export const workerArgs = ({ wt, last, prompt, model = CODEX_MODEL }) => execArgs({ sandbox: 'workspace-write', cd: wt, model, effort: CODEX_EFFORT, last, prompt, config: SANDBOX_CONFIG });
 
 // The numbered Codex subscription whose folder is `dir`, read as desk-env subscription list reads it, or
 // a bare one named by its folder where none is listed.
@@ -77,6 +80,7 @@ const SIGNIN_TEXT = /not logged in|log ?in again|codex login|401|unauthori[sz]ed
 // seconds or null), each read only once codex has failed.
 //   -> { kind: 'patch' | 'limit' | 'signed-out' | 'failed', why }
 export function outcome(r, { label, signIn, state, until, now = Date.now(), timeout, moved = null }) {
+  if (r.error === HOLD) return { kind: 'failed', why: HOLD };
   const v = codexVerdict(r, timeout);
   if (r.error) return { kind: 'failed', why: v.why };
   if (moved) return { kind: 'failed', why: `the worktree's git state changed while codex ran (${moved}), which its sandbox should have refused` };
@@ -147,11 +151,13 @@ export function siblingOf(wt, list = () => git(wt, 'worktree', 'list', '--porcel
 async function preflight(o, say = (l) => console.log(l)) {
   const sub = codexSubscription(o['codex-home']);
   const label = subName(sub);
+  const model = nativeModel(sub.dir, o.wt);
   say(`[preflight] ${o.ticket}`);
-  say(`[preflight] runner=codex on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}`);
+  say(`[preflight] runner=codex on ${label}, ${model} at ${CODEX_EFFORT}`);
   const fail = (line) => { say('[preflight] cost=unknown turns=unknown'); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
+  if (!model) return fail(`  MODEL  FAIL (${HOLD})`);
   const cat = readCatalog({ CODEX_HOME: sub.dir });
-  const unlisted = cat.unreadable ? null : notListed(cat, CODEX_MODEL, 'the Codex coding model (codex-exec.mjs CODEX_MODEL)');
+  const unlisted = cat.unreadable ? 'cannot verify the worker model catalogue' : notListed(cat, model, 'the Codex coding model (codex-exec.mjs model)');
   if (unlisted) return fail(`  MODEL  FAIL (${unlisted})`);
   const sibling = siblingOf(o.wt);
   if (!sibling) return fail('  SIBLING FAIL (no other worktree of this repo to prove a write outside this one is refused)');
@@ -161,7 +167,7 @@ async function preflight(o, say = (l) => console.log(l)) {
   mkdirSync(plan.dir, { recursive: true });
   const last = join(plan.dir, 'last-message.txt');
   try {
-    const r = await codexExec({ args: workerArgs({ wt: o.wt, last, prompt: preflightPrompt(plan) }), last, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: PREFLIGHT_TIMEOUT_S });
+    const r = await codexExec({ args: workerArgs({ wt: o.wt, last, model, prompt: preflightPrompt(plan) }), last, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: PREFLIGHT_TIMEOUT_S });
     const end = r.code === 0 && !r.timedOut && !r.error ? null : outcome({ ...r, message: r.message || 'x' }, { label, signIn: signInCommand(sub), timeout: PREFLIGHT_TIMEOUT_S,
       state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
     if (end?.kind === 'limit') { say(`[preflight] usage-limit: ${end.why}`); return fail(`  LIMIT  FAIL (${end.why}; it never moves to another subscription)`); }
@@ -240,6 +246,7 @@ export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = nul
     'Rules:',
     '- Edit files only inside this worktree. Never run git commit, git push, git stash, git checkout of another branch, gh, desk-jira, or anything that writes outside the worktree: the sandbox refuses them, and the supervisor does those steps.',
     '- There is no network. A step that needs it is one you leave for the supervisor: say so in your final message.',
+    '- Use the AWS CLI for permitted AWS work. Leave AWS calls requiring network access or additional permissions to the supervisor.',
     '- Run the tests your change touches, as narrowly as you can (the test files you changed or that cover your change, not the whole suite), and with --maxWorkers=1 on a Jest or Vitest run. desk-env reads this repo\'s config (desk-env cmds test-cmd prints its test command); its writes are refused to you.',
     '- Match the surrounding code\'s conventions and comment density. Do the minimum that correctly solves the ticket.',
     '- Finish with a final message: what you changed, file by file, and why; the tests you ran and their results; and anything you could not do.',
@@ -266,16 +273,43 @@ function failed(why) {
   return 1;
 }
 
+// What the run that started codex in `wt` at `since` (ms) used, from its session log in the Codex folder
+// `dir` (codex-usage.mjs runSessionLog): its tokens, and its dollars turn by turn, so a request past the
+// model's long-context threshold is priced as one. Unknown, with why, wherever the log does not say.
+//   -> worker-cost.mjs codexUsageEvent's `use`
+const unknownUse = (why) => ({ model: null, tokens: null, usd: null, why });
+export async function runUsage(dir, wt, since, until) {
+  try {
+    const log = runSessionLog(dir, wt, since, until);
+    if (!log) return unknownUse('Codex left no session log for the run');
+    const text = readFileSync(log, 'utf8');
+    const t = codexTokens(text);
+    if (!t || t.uncached + t.cacheRead + t.output === 0) return unknownUse('the run\'s Codex session log holds no token totals');
+    // Imported here: subscription-use.mjs reaches usage-probe.mjs, which reaches this module.
+    const { codexTurns } = await import('./subscription-use.mjs');
+    const { turns } = codexTurns(text, { from: -Infinity, to: Infinity });
+    const unpriced = [...new Set(turns.filter((x) => x.usd == null).map((x) => x.model ?? 'a model its session log does not name'))];
+    const why = unpriced.length ? `no API price is known for ${unpriced.join(', ')}` : turns.length ? null : 'the run\'s Codex session log dates none of its turns, so they have no price';
+    return { model: codexRanAt(text).model, tokens: { input: t.uncached, output: t.output, cache_read: t.cacheRead, cache_write: t.cacheWrite },
+      usd: why ? null : turns.reduce((n, x) => n + x.usd, 0), why };
+  } catch (e) { return unknownUse(`the run's Codex session log could not be read: ${String(e.message).split('\n')[0]}`); }
+}
+
+// A build that failed before codex started.
+const neverStarted = (why) => { console.log(codexUsageEvent(unknownUse('the run failed before Codex started'))); return failed(why); };
+
 async function run(o) {
   const sub = codexSubscription(o['codex-home']);
   const label = subName(sub);
+  const model = nativeModel(sub.dir, o.wt);
+  if (!model) return neverStarted(HOLD);
   const final = join(o.state, 'logs', `${o.ticket}.codex-final.md`);
   rmSync(final, { force: true });
   // No stage marker: a stage recorded on the ticket would make its next start a Claude resume at that
   // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
   let ticket;
   try { ticket = ticketText(o.state, o.ticket, deskJira); } catch (e) {
-    return failed(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
+    return neverStarted(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
   }
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
@@ -284,13 +318,13 @@ async function run(o) {
   // supervisor can leave those Codex did not touch out of the patch (codex-publish.mjs checkPatch).
   let setup = [];
   try { setup = setupFiles(o.wt); } catch { /* none read: each untracked env file is refused */ }
-  console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
+  console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${model} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
   // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
   // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
   const started = Date.now();
   const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
   const fixPr = /^\d+$/.test(o['fix-pr'] ?? '') ? Number(o['fix-pr']) : null;
-  const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief, fixPr }) }),
+  const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, model, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief, fixPr }) }),
     last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
@@ -301,6 +335,7 @@ async function run(o) {
   const exitFile = join(o.state, 'workers', `${o.ticket}.exit.json`);
   const sid = o['session-id'];
   const newer = sid ? supersededBy(runsFile(exitFile), sid) : null;
+  console.log(codexUsageEvent(await runUsage(sub.dir, o.wt, started, newer ? Date.parse(newer.at) : undefined)));
   if (newer) {
     console.log(`[codex-worker] stale: session ${sid} was superseded by ${o.ticket}'s later start ${newer.session}; it writes no park or exit evidence`);
     return 0;
@@ -309,6 +344,10 @@ async function run(o) {
     const own = startOf(runsFile(exitFile), sid);
     let observed = { model: null, effort: null };
     try { const log = sessionLog(sub.dir, o.wt, started); if (log) ({ model: observed.model, effort: observed.effort } = codexRanAt(readFileSync(log, 'utf8'))); } catch { /* no session evidence */ }
+    if (observed.model && observed.model !== model) {
+      routeGuard({ CODEX_HOME: sub.dir })?.();
+      Object.assign(end, { kind: 'failed', why: HOLD });
+    }
     try {
       mergeExit(exitFile, sid, { ...(o.attempt ?? own?.attempt ? { attempt: o.attempt ?? own.attempt } : {}), runner: 'codex',
         subscription: own?.subscription ?? o.subscription ?? sub.name, reason: exitReason(r, end), observed });
@@ -350,7 +389,7 @@ const isMain = (() => {
 if (isMain) {
   let o;
   try { o = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
-  if (o.cmd === 'model') console.log(`${CODEX_MODEL} ${CODEX_EFFORT}`);
+  if (o.cmd === 'model') { const model = nativeModel(o['codex-home']); if (model) console.log(`${model} ${CODEX_EFFORT}`); else process.exitCode = 1; }
   else if (o.cmd === 'preflight') preflight(o).then((c) => { process.exitCode = c; });
   else if (o.cmd === 'run') run(o).then((c) => { process.exitCode = c; });
   else { console.error('usage: codex-worker.mjs preflight|run|model …'); process.exit(2); }

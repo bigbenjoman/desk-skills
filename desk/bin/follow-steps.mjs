@@ -300,7 +300,7 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
 // its roots for follow-read.mjs (DESK_FOLLOW_ROOTS) and no RIPGREP_CONFIG_PATH. The machine's GitHub call
 // log (gh-calls.mjs logDir) is read beside `dirs`, by Read and by follow-read.mjs alike.
 export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = null, cwd, env = process.env, claude = process.env.DESK_FOLLOW_CLAUDE || 'claude', now = new Date(), tools = claudeTools }) {
-  const login = callLogin({ env, now: now.getTime() });
+  const login = callLogin({ env, now: now.getTime(), fixed: true });
   if (login.wait) return { wait: login.wait };
   const { version, tools: have, fallback } = tools({ state, claude, env: login.env });
   const { grant, missing } = followGrants(have);

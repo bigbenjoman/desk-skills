@@ -52,6 +52,7 @@
 // logged with no `read` field, whose query the log lost, as unknown, judged from its caller's own source:
 // a caller with no GraphQL mutation in it only reads, so its calls are held, and the rest stay unknown,
 // named with the caller's mutation sites.
+import { claudeHold } from './worker-policy.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -310,6 +311,7 @@ const NEVER = ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(git remote:*)', 'Bash(git
 // progress where it committed a change on that base. `run` stands in for spawnSync in tests.
 //   -> { ok: true, progress, said, seconds, cost } | { ok: false, why, seconds }
 export function runEscalation(row, e, repoDir, { run = spawnSync, now = () => Date.now(), ticket = null } = {}) {
+  if (claudeHold()) return { ok: false, why: claudeHold(), seconds: 0 };
   const start = now();
   const took = () => Math.round((now() - start) / 1000);
   const git = (args, cwd = repoDir) => run('git', args, { cwd, encoding: 'utf8' });

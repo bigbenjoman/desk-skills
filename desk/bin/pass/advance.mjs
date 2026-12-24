@@ -110,8 +110,11 @@ import {
 } from '../review-wait.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { crashOf } from '../undraft.mjs';
+import { workerModel } from '../worker-model.mjs';
 import {
+  fableOnly,
   limitName,
+  limitModel,
   resetText,
   usageLimit,
 } from '../usage-limit.mjs';
@@ -121,6 +124,7 @@ import {
   workerWrote,
   wroteSince,
 } from '../worker-cost.mjs';
+import { waitsForGo } from '../worker-endpoint.mjs';
 import {
   progressMs,
   suiteHoldMs,
@@ -202,7 +206,7 @@ export function logMarkers(h, t) {
 // An environment park: the worker parked or stopped (`verb`) when the computer could not run commands.
 function* hostPark(t, fault, verb) {
   const question = `environment: ${fault} — this computer could not run commands when its worker ${verb}, so nothing about the ticket changed. Free the space, then requeue it with queue.mjs requeue ${t.key}`;
-  yield { type: 'park', key: t.key, question };
+  yield { type: 'park', key: t.key, question, cause: 'machine' };
   yield say(t.key, 'parked', `${t.key}: ${question}`);
 }
 
@@ -283,7 +287,7 @@ export function* decideAdvance(s) {
     const seen = { wrote: false, live: registry.read && t.session_id ? registry.liveSids.has(t.session_id) : null, locked: !!s.locked, now: s.now };
     if (neverStarted(t, { ...seen, procs: 0 }) && neverStarted(t, { ...seen, procs: yield { type: 'session-procs', key: t.key, sid: t.session_id } })) {
       const handoff = t.handoff_stage != null ? String(t.handoff_stage) : null;
-      yield set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending'] : []));
+      yield { ...set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending'] : [])), cause: 'outage' };
       yield say(t.key, 'recovered', `${t.key}: its start never came up (running since ${t.running_at ?? 'a time not recorded'}, with no pid, no worker output in its log, and no process or registry entry for session ${t.session_id}): `
         + `recorded as an environment start failure, its worker slot freed, and queued to start again${handoff ? ` at Stage ${handoff}` : ''}`);
       return;
@@ -326,11 +330,11 @@ export function* decideAdvance(s) {
   for (const l of usage.limits.filter((x) => x.resumed)) {
     yield { type: 'note', line: `- [${t.key}] resumed after ${limitName(l.type)}${l.resetsAt != null ? ` (reset at ${resetText(l.resetsAt)})` : ''}` };
   }
-  const pausedOnLimit = pausedOn(limit, s.now);
+  const pausedOnLimit = t.resume_limits !== usage.limits.length && pausedOn(limit, s.now);
   // Kept by the usage-limit step only while the ticket is still running once every ticket has had its turn.
   // Waiting for a reset is not a stall either: the progress clock starts again once the hold lifts.
   const unpaused = !pausedOnLimit && !!t.usage_paused;
-  if (pausedOnLimit) yield { type: 'hold', key: t.key, limit, was: t.usage_paused };
+  if (pausedOnLimit && t.resume_limits !== usage.limits.length) yield { type: 'hold', key: t.key, limit, was: t.usage_paused, count: usage.limits.length };
   else if (unpaused) yield set(t.key, 'usage_paused=null', `progress_at=${new Date(s.now).toISOString()}`);
 
   // Log growth is the honest liveness signal: it comes from the harness, not from self-reporting.
@@ -721,7 +725,7 @@ export function* decideAdvance(s) {
     // and is then handled as any other exit below rather than resumed on every pass.
     if (yield { type: 'lifted', key: t.key, limit }) {
       const why = `exited at ${limitName(limit.type)}, which lifted (${liftedHow(limit, s.now)})`;
-      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`],
+      yield* setAndSay(t.key, ['state=triaged', 'resume=usage', `resume_why=${why}`, `resume_limits=${usage.limits.length}`, ...(limitModel(limit.type) ? [`usage_paused=${JSON.stringify({ type: limit.type, resets_at: limit.resetsAt })}`] : [])],
         'advanced', `${t.key} ${why}: queued to resume in its own session`);
     }
   } else {
@@ -759,10 +763,14 @@ export function* decideAdvance(s) {
     if (refused) {
       const code = yield { type: 'exit-code', key: t.key };
       const handoffAt = !resumedAs && t.handoff_stage != null ? String(t.handoff_stage) : null;
-      if (code != null && code !== 0 && (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt })) {
+      // Its Go subscription refused the start after the pass recorded it running (worker-endpoint.mjs
+      // runWorker): it made no session, so it goes back the same way, and the next start check waits for Go.
+      const goWait = waitsForGo(refused);
+      if (code != null && code !== 0 && (goWait || (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt }))) {
+        if (goWait) yield say(t.key, 'advanced', `${t.key}: its start was refused, so it waits: ${refused}`);
         const back = resumedAs ? [`resume=${resumedAs.resume ?? 'pending'}`, `resumes=${resumedAs.resumes ?? 'null'}`, 'resumed_as=null']
           : ['session_id=null', ...(handoffAt ? ['handoff=pending'] : [])];
-        yield set(t.key, 'state=triaged', 'port=null', ...back);
+        yield { ...set(t.key, 'state=triaged', 'port=null', ...back), cause: 'outage' };
         return;
       }
     }
@@ -923,6 +931,7 @@ export function* decideUsageLimit(s) {
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
   const { repoLogin, moves } = s;
+  const modelOnly = (limit) => !!limitModel(limit?.type);
   const retired = (key, login) => offRetiredFallback(s.retired ?? [], s.tickets[key], login, repoLogin);
   const off = (key, login) => (moves !== false || retired(key, login)) && !!repoLogin && !!login && !sameLogin(repoLogin, login);
   const onto = () => `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`;
@@ -940,7 +949,7 @@ export function* decideUsageLimit(s) {
   const running = [];
   for (const h of s.holds) {
     if (s.tickets[h.key]?.state !== 'running') {
-      if (s.tickets[h.key]?.usage_paused) yield set(h.key, 'usage_paused=null');
+      if (s.tickets[h.key]?.usage_paused && !(modelOnly(h.limit) && s.tickets[h.key]?.resume === 'usage')) yield set(h.key, 'usage_paused=null');
       continue;
     }
     running.push(h);
@@ -950,8 +959,11 @@ export function* decideUsageLimit(s) {
   // there could not run: each worker waits on its own login, as before.
   const stored = s.stored;
   const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
+  const modelLimits = [...(s.modelLimits ?? []), ...[...(pre ? [pre] : []), ...running].filter((h) => modelOnly(h.limit)).map((h) => ({ ...h.limit, login_dir: h.login?.dir }))];
+  const nextModel = (model, login) => workerModel(model, modelLimits, login, s.now);
   let holding = null;
   for (const h of [...(pre ? [pre] : []), ...running]) {
+    if (fableOnly(h.limit)) continue;
     if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
   }
   const holds = [];
@@ -963,16 +975,26 @@ export function* decideUsageLimit(s) {
   const onVendor = (key) => !!(s.tickets[key]?.login?.go || s.tickets[key]?.login?.codex);
   const toGo = (key, login) => (blocked && s.chainGo && sameLogin(repoLogin, login) && !fixing(key) && !onVendor(key) ? s.chainGo : null);
   for (const h of running) {
+    if (modelOnly(h.limit)) {
+      const model = nextModel(s.tickets[h.key]?.model, h.login);
+      if (model && (yield { type: 'resume-model', key: h.key, model, limit: h.limit, login: h.login })) {
+        yield say(h.key, 'advanced', `${h.key}: ${limitName(h.limit.type)}${untilText(h.limit)}: queued to resume on ${model} on the same login`);
+        continue;
+      }
+      holds.push(h);
+      continue;
+    }
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
     const go = toGo(h.key, h.login);
-    const moving = go || (!blocked && off(h.key, h.login));
+    const moving = !fableOnly(h.limit) && (go || (!blocked && off(h.key, h.login)));
     if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit, go))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
   for (const w of s.waiting ?? []) {
     const t = s.tickets[w.key];
+    if (modelOnly(t?.usage_paused)) continue;
     const go = toGo(w.key, w.login);
     if (blocked && !go) continue;
     // The limit it exited at, where its pause was marked: noted for its login once it moves.
@@ -988,7 +1010,9 @@ export function* decideUsageLimit(s) {
     }
   }
   if (holding) yield { type: 'usage-hold', hold: { type: holding.limit.type, resetsAt: holding.limit.resetsAt, preflight: holding === pre ? pre.key : null, login: holding.login } };
+  else if (pre && fableOnly(pre.limit)) yield say(null, 'advanced', 'The Fable-only refusal does not hold other models. Fable stays prohibited.');
   else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as this repo's subscription is another: spawns go ahead`);
+  else if (pre && modelOnly(pre.limit) && nextModel('opus', pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} holds only that model: workers use ${nextModel('opus', pre.login)} on the same login`);
   else if (pre) yield say(null, 'advanced', `${limitName(pre.limit.type)} lifted (${liftedHow(pre.limit, s.now)}): spawns and resumes go ahead`);
 }
 

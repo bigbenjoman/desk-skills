@@ -522,7 +522,7 @@ if [ "\$3" = preflight ]; then
   # WM-5's drawn finder fails beside a boundary check, so the preflight does not call it drawn-only.
   if [ "\$1" = WM-5 ]; then echo "[preflight] \$1"; echo "  W_OUT  OK       FAIL (wanted BLOCKED)"; echo "  FINDER-DRAWN  FAIL     (the CLI did not answer on haiku)"; exit 1; fi
   if [ "\${AUTOPILOT_FINDER_DRAWN:-}" = haiku ]; then echo "[preflight] \$1"; echo "  FINDER-DRAWN  FAIL     (the CLI did not answer on haiku)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
-  if [ "\$1" = WM-2 ] && [ -n "\${AUTOPILOT_MODEL:-}" ]; then echo "[preflight] \$1"; echo "  MODEL  FAIL     (no check answered on --model \$AUTOPILOT_MODEL)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
+  if [ "\$1" = WM-2 ] && [ "\${AUTOPILOT_MODEL:-}" = sonnet ]; then echo "[preflight] \$1"; echo "  MODEL  FAIL     (no check answered on --model \$AUTOPILOT_MODEL)"; echo "[preflight] drawn-only: every failure is a model a lever drew"; exit 1; fi
   echo "[preflight] pass"; exit 0
 fi
 echo "\$1 model=\${AUTOPILOT_MODEL:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}\${AUTOPILOT_FINDER_FALLBACK:+ finder_fallback=\$AUTOPILOT_FINDER_FALLBACK}" >> "$T/wm-spawns"
@@ -540,17 +540,17 @@ q add WM-3; q set WM-3 state=triaged lane=A branch=feat/WM-3 "$(wm_pin config ''
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1036 AC2 a ticket that drew sonnet starts on sonnet, and its queue entry names it" \
   'grep -qx "WM-1 model=sonnet fallback=" "$T/wm-spawns" && [ "$(field WM-1 model)" = "\"sonnet\"" ] && [ "$(field WM-1 model_fallback)" = null ]'
-check "DS-1036 a ticket on config starts on the row's model" 'grep -qx "WM-3 model= fallback=" "$T/wm-spawns" && [ "$(field WM-3 model)" = "\"default\"" ]'
+check "DS-1036 a ticket on config starts on the row's model" 'grep -qx "WM-3 model=opus fallback=" "$T/wm-spawns" && [ "$(field WM-3 model)" = "\"opus\"" ]'
 check "DS-1036 AC5 a drawn model the CLI cannot start on: the worker runs on the row's model, and its start names the model it drew" \
-  'grep -qx "WM-2 model= fallback=sonnet" "$T/wm-spawns" && [ "$(field WM-2 state)" = "\"running\"" ] && [ "$(field WM-2 model)" = "\"default\"" ] && [ "$(field WM-2 model_fallback)" = "\"sonnet\"" ] && echo "$out" | grep -q "WM-2 .*model=default (the worker-model lever drew sonnet, which the CLI could not start on)"'
+  'grep -qx "WM-2 model=opus fallback=sonnet" "$T/wm-spawns" && [ "$(field WM-2 state)" = "\"running\"" ] && [ "$(field WM-2 model)" = "\"opus\"" ] && [ "$(field WM-2 model_fallback)" = "\"sonnet\"" ] && echo "$out" | grep -q "WM-2 .*model=opus (the worker-model lever drew sonnet, which the CLI could not start on)"'
 check "DS-1036 the drawn model's preflight tells spawn-worker.sh it was drawn, so a rejection is not the preflight lever's step; the baseline's retry does not" \
-  'grep -qx "WM-2 model=sonnet drawn=1 finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-2 model= drawn= finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-3 model= drawn= finder= drawn_finder=" "$T/wm-preflights"'
+  'grep -qx "WM-2 model=sonnet drawn=1 finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-2 model=opus drawn= finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-3 model=opus drawn= finder= drawn_finder=" "$T/wm-preflights"'
 # DS-1259: each start attempt leaves one launch evidence line (model-router-evidence.mjs).
 launch(){ jq -c "$2" "$T/state-wm/workers/$1.launch.jsonl"; }
 check "DS-1259 AC1 a fresh start that drew sonnet records its attempt, session, routes and outcome" \
-  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",\"none\",true,$(field WM-1 session_id)]" ]'
+  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"opus\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",\"none\",true,$(field WM-1 session_id)]" ]'
 check "DS-1259 AC1 a forced fallback records the drawn route, the preflight-selected one and why" \
-  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"default\"},\"spawned\",{\"from\":\"sonnet\",\"reason\":\"model_rejected\"}]" ]'
+  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"opus\",\"drawn\":\"sonnet\",\"preflight\":\"opus\"},\"spawned\",{\"from\":\"sonnet\",\"reason\":\"model_rejected\"}]" ]'
 # AC4: the same three starts again with capture off, then with a sink that cannot be written: the
 # preflights and spawns they make are the same as with capture on.
 wm_trace(){ cat "$T/wm-preflights" "$T/wm-spawns" "$T/wm-whys"; }
@@ -577,7 +577,7 @@ q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"
 q add WM-5; q set WM-5 state=triaged lane=A branch=feat/WM-5 "$fm_pin"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside the row's, then the finders run on the row's, and the start says so" \
-  'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
+  'grep -qx "WM-4 model=opus drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model=opus drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model=opus fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
 check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
   '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
 check "DS-1259 AC1 a failed preflight is an attempt's outcome, with no session" '[ "$(launch WM-5 "[.outcome, .session]")" = "[\"preflight_failed\",null]" ]'
@@ -589,9 +589,9 @@ q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-
 node -e 'const fs = require("fs"); const [src, dst] = process.argv.slice(1); fs.writeFileSync(dst, fs.readFileSync(src, "utf8").replace(/^(\| `pr-images` .*)$/m, "$1\n| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |"))' "$DESK_CONFIG" "$T/config-wm6.md"
 out=$(DESK_CONFIG="$T/config-wm6.md" node "$B/pass.mjs" 2>&1)
 check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
-  'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
+  'grep -qx "WM-6 model=opus fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=opus (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
-  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",{\"from\":\"opencode-go/kimi-k3.1-pro\",\"reason\":\"endpoint_refused\"}]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
+  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"opus\",{\"from\":\"opencode-go/kimi-k3.1-pro\",\"reason\":\"endpoint_refused\"}]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
 # A ticket with a draft PR behind it that starts at Stage 0 again is no fresh local build.
 q set WM-6 state=done session_id=null
 q add WM-7; q set WM-7 state=triaged lane=A branch=feat/WM-7 draft_pr=97

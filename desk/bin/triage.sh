@@ -503,9 +503,10 @@ PROMPT_END
 # at its limit too, never a second Claude login.
 # With one login and no subscriptions file they run on this shell's own, as they always have. A
 # subscription no login here is signed in to runs neither: triage never falls back to another login.
-CALL_LOGIN="$(node "$DESK_RUN_BIN/call-login.mjs" dir 2>/dev/null)" || CALL_LOGIN=keep
+CALL_LOGIN="$(node "$DESK_RUN_BIN/call-login.mjs" dir --fixed 2>/dev/null)" || { echo "FAIL: could not verify the configured triage route" >&2; exit 1; }
 case "$CALL_LOGIN" in
-  keep|'') ;;
+  keep) ;;
+  '') echo "FAIL: could not verify a fixed triage route" >&2; exit 1 ;;
   none:*) echo "FAIL: $TICKET not triaged: ${CALL_LOGIN#none: }, and triage never runs on another login" >&2; exit 1 ;;
   default) unset CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_HOME ;;
   *) export CLAUDE_CONFIG_DIR="$CALL_LOGIN"; unset ANTHROPIC_API_KEY OPENAI_API_KEY CODEX_HOME ;;
@@ -527,7 +528,7 @@ FIRST_RC=0
 # again while they run.
 ADMITTED="$(node "$DESK_RUN_BIN/usage-ledger.mjs" admission "$TICKET" 2>/dev/null || true)"
 CALLS=$((CALLS + 1))
-desk_timeout 600 claude -p "$PROMPT" \
+desk_timeout 600 node "$DESK_RUN_BIN/claude-policy.mjs" -p "$PROMPT" \
   --setting-sources "" --strict-mcp-config \
   ${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"} \
   --settings "$SETTINGS" \
@@ -787,7 +788,7 @@ CHALLENGE_END
 
   cd "$MAIN"
   CALLS=$((CALLS + 1))
-  desk_timeout 420 claude -p "$CHALLENGE_PROMPT" \
+  desk_timeout 420 node "$DESK_RUN_BIN/claude-policy.mjs" -p "$CHALLENGE_PROMPT" \
     --setting-sources "" --strict-mcp-config \
     ${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"} \
     --settings "$SETTINGS" \

@@ -22,6 +22,27 @@ const BIN = join(ROOT, 'desk', 'bin', 'desk-ui.mjs');
 const SHELL = join(ROOT, 'desk', 'shell');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// All raster sizes are checked in, including the 1x and 2x native templates.
+const brand = (name) => readFileSync(join(SHELL, 'brand', name));
+const pngSize = (png) => [png.readUInt32BE(16), png.readUInt32BE(20)];
+for (const size of [16, 18, 24, 32, 36, 64, 128, 256, 512, 1024]) {
+  t(`DS-1878 Dispatch PNG at ${size}px`, pngSize(brand(`dispatch-${size}.png`)), [size, size]);
+}
+for (const [name, size] of [['template-16', 16], ['DeskTemplate', 18], ['template-32', 32], ['DeskTemplate@2x', 36]]) {
+  t(`DS-1878 ${name} PNG`, pngSize(brand(`${name}.png`)), [size, size]);
+}
+const icns = brand('Desk.icns');
+t('DS-1878 the Dock asset is an ICNS file', [icns.toString('ascii', 0, 4), icns.readUInt32BE(4)], ['icns', icns.length]);
+const iconSizes = {};
+for (let offset = 8; offset < icns.length; ) {
+  const length = icns.readUInt32BE(offset + 4);
+  if (length < 32 || offset + length > icns.length) throw new Error('Invalid ICNS chunk');
+  iconSizes[icns.toString('ascii', offset, offset + 4)] = pngSize(icns.subarray(offset + 8, offset + length))[0];
+  offset += length;
+}
+t('DS-1878 the Dock ICNS has the standard 1x and 2x icon sizes', iconSizes,
+  { icp4: 16, ic11: 32, icp5: 32, ic12: 64, ic07: 128, ic13: 256, ic08: 256, ic14: 512, ic09: 512, ic10: 1024 });
+
 const T = scratch('desk-shell-');
 const PORT = await freePort();
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -99,7 +120,7 @@ function fakeElectron({ lock = true, atLogin = false, taken = false } = {}) {
   }
   const electron = {
     BrowserWindow, Notification, Tray,
-    nativeImage: { createEmpty: () => ({ empty: true }) },
+    nativeImage: { createFromPath: (path) => ({ path, template: false, setTemplateImage(value) { this.template = value; } }) },
     globalShortcut: { register: (k, fn) => { if (taken) return false; shortcuts[k] = fn; return true; }, unregisterAll: () => { for (const k of Object.keys(shortcuts)) delete shortcuts[k]; } },
     shell: { openExternal: async (u) => { opened.push(u); } },
     session: { fromPartition: (p) => { ses.partition = p; return ses; } },
@@ -413,14 +434,15 @@ t('no camera, microphone, location or web notifications; the Copy buttons may wr
     f.permCheck()(null, 'media'), f.permCheck()(null, 'clipboard-sanitized-write')],
   [[false, false, false, false, false, true], false, true]);
 
-// AC3 and AC4: openExternal opens GitHub and the configured Jira sites, and nothing else.
+// AC3 and AC4: openExternal opens GitHub, the sites Models credits and the configured Jira sites, and nothing else.
 await shell.connect();
 await settle();
 const ext = async (url, frame = `${ORIGIN}/`) => [await f.ipc['desk:open-external'](from(win, frame), url), f.opened.at(-1) === url];
 f.opened.length = 0;
 t('a GitHub link opens in the browser', await ext('https://github.com/bigbenjoman/desk-skills/pull/1'), [true, true]);
 t('a configured Jira site\'s link opens in the browser', await ext('https://acme.atlassian.net/browse/DS-721'), [true, true]);
-const refused = ['file:///etc/passwd', 'https://evil.example/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
+t('DS-1885 a source the Models screen credits opens in the browser', await ext('https://artificialanalysis.ai/'), [true, true]);
+const refused = ['file:///etc/passwd', 'https://evil.example/', 'https://artificialanalysis.ai.evil.example/', 'http://artificialanalysis.ai/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
   'https://user:pw@github.com/', 'https://gist.github.com/x', 'https://other.atlassian.net/browse/X', 'javascript:alert(1)', 'not a url', 42, { href: 'https://github.com/' }];
 const before2 = f.opened.length;
 t('any other URL opens nothing', [await Promise.all(refused.map((u) => f.ipc['desk:open-external'](from(win), u))), f.opened.length - before2], [refused.map(() => false), 0]);
@@ -451,8 +473,9 @@ const g = fakeElectron();
 const gShell = createShell(g.electron, opts());
 const gWin = gShell.open();
 await settle();
-t('the menu-bar icon shows, as the needs-you glyph, and ⌃⌥D is registered',
-  [g.trays.length, g.trays[0]?.title, g.trays[0]?.tip, Object.keys(g.shortcuts), gShell.hotkey], [1, '◆', 'Desk', ['Control+Alt+D'], true]);
+t('DS-1878 the menu-bar icon uses the native Dispatch template, and ⌃⌥D is registered',
+  [g.trays.length, g.trays[0]?.image.path, g.trays[0]?.image.template, g.trays[0]?.tip, Object.keys(g.shortcuts), gShell.hotkey],
+  [1, join(SHELL, 'brand', 'DeskTemplate.png'), true, 'Desk', ['Control+Alt+D'], true]);
 t('no popover exists until it is asked for', [gShell.popover, g.windows.length], [null, 1]);
 const opened0 = Date.now();
 g.trays[0].events.click();
@@ -684,11 +707,11 @@ t('DS-735 a link is desk:// followed by one of the app\'s routes', [
   'desk://t/desk-skills/DS-676', 'desk://t/desk-skills/DS-676/pr', 'desk://t/desk-skills/BUG-119-5', 'desk://t/desk-skills/issue-81/', 'desk://inbox',
   'desk://inbox/desk-skills/DS-676/pr', 'desk://repos/desk-skills/queue', 'desk://usage', 'desk://t/desk-skills/DS-676?from=slack#x',
   'desk://t/desk-skills/audit.DS-676', 'desk://t/widgets/cleanup', 'desk://t/desk-skills/base-red-release-1.2',
-  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills'].map(deepLinkRoute),
+  'desk://settings', 'desk://settings/install', 'desk://settings/repos/bigbenjoman__desk-skills', 'desk://models', 'desk://models/local'].map(deepLinkRoute),
 ['/t/desk-skills/DS-676', '/t/desk-skills/DS-676/pr', '/t/desk-skills/BUG-119-5', '/t/desk-skills/issue-81', '/inbox',
   '/inbox/desk-skills/DS-676/pr', '/repos/desk-skills/queue', '/usage', '/t/desk-skills/DS-676',
   '/t/desk-skills/audit.DS-676', '/t/widgets/cleanup', '/t/desk-skills/base-red-release-1.2',
-  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills']);
+  '/settings', '/settings/install', '/settings/repos/bigbenjoman__desk-skills', '/models', '/models/local']);
 t('DS-735 AC4 a path that is not a route, or a key not shaped like a ticket key, opens the Inbox', [
   'desk://nowhere', 'desk://', 'desk://t/desk-skills', 'desk://t/desk-skills/-DS-676', 'desk://t/desk-skills/../../etc', 'desk://t/desk-skills/DS%2D676',
   'desk://t/desk-skills/DS-676/bogus', 'desk://t/desk-skills/DS-676/pr/x', 'desk://constructor', 'desk://__proto__', 'desk://usage/x', 'https://desk/t/a/DS-1', 42, null,
@@ -780,6 +803,8 @@ t('DS-735 a second launch with no link sends no route', [argvRun.windows.length,
 const pkg = JSON.parse(readFileSync(join(SHELL, 'package.json'), 'utf8'));
 t('the bundle identifier and name are fixed', [pkg.build.appId, pkg.build.productName, pkg.main], ['com.desk-skills.desk', 'Desk', 'main.mjs']);
 t('every file the app loads is packaged', ['main.mjs', 'app.mjs', 'preload.cjs', 'status.html', 'status.js'].every((x) => pkg.build.files.includes(x)), true);
+t('DS-1878 the package includes the templates and specifies the Dock icon',
+  [pkg.build.files.includes('brand/*.png'), pkg.build.mac.icon], [true, 'brand/Desk.icns']);
 t('the Electron major is pinned', /^\^\d+\.\d+\.\d+$/.test(pkg.devDependencies.electron), true);
 t('DS-735 AC5 the package declares the desk scheme, which electron-builder writes into Info.plist', pkg.build.protocols?.flatMap((p) => p.schemes), ['desk']);
 

@@ -39,6 +39,7 @@ import { PERSON_OFF } from '../person-use.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { batchScopeTotals } from '../scope-report.mjs';
 import { queueLine } from '../suite-wait.mjs';
+import { limitName } from '../usage-limit.mjs';
 import {
   causeByLine,
   listOf,
@@ -526,6 +527,9 @@ const ELIGIBILITY_CAUSES = [
 export function heldHoldOf(text) {
   const said = String(text ?? '');
   if (/^memory harm:/.test(said)) return { cause: 'harm', scope: 'machine', detail: said };
+  // machine-load.mjs loadWords, its figures read back for a view that words the hold itself.
+  const load = said.match(/^load ([\d.]+) on (\d+) cores? .*over the limit of ([\d.]+) a core/);
+  if (load) return { cause: 'load', scope: 'machine', numbers: { load: +load[1], cores: +load[2], limit: +load[3] }, detail: said };
   if (!/holds every spawn|^the GitHub budget holds new spawns/.test(said) && !/^config §3 \S+ is "[^"]*"$/.test(said)) return null;
   const [, cause, scope] = ELIGIBILITY_CAUSES.find(([re]) => re.test(said)) ?? [null, 'config', 'repo'];
   return { cause, scope, detail: said };
@@ -542,7 +546,7 @@ function eligibilityAction(text, bins) {
 
 // The hold that kept anything from spawning while something could have, as the pass record's `hold`,
 // or null: the first that applied this pass. Its fields:
-//   cause    test-lock, person, machine, repo-cap, base, memory, harm, collision, concurrency, or for
+//   cause    test-lock, person, machine, load, repo-cap, base, memory, harm, collision, concurrency, or for
 //            an eligibility hold maintenance, spawn-hold, usage, budget, github-budget, health or config
 //   scope    machine, repo or batch: what the cause holds
 //   numbers  the figures it was read from, or null
@@ -573,6 +577,10 @@ export function holdOf(s) {
   if (s.harmWhy) return h('harm', 'machine', { detail: s.harmWhy });
   if (s.lowMemory) return h('memory', 'machine', { numbers: { availGB: s.availGB, minAvailGB: s.minAvailGB } });
   if (s.lockHold) return s.lockHold;
+  if (s.machine.room <= 0 && s.machine.load) {
+    const { load, cores, limit } = s.machine.load;
+    return h('load', 'machine', { numbers: { load, cores, limit }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
+  }
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line, tickets: [...new Set(s.slotted ?? [])] });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
@@ -620,8 +628,9 @@ export function heldText(hold) {
 //   unspawned     the eligible keys still triaged as the pass ends
 //   hold          holdOf's hold, or null; a test-lock hold names only the tickets it held (`lockQueue`)
 //   usage, mem    the usage limit met mid-pass, or a local start refused its memory share, after `hold`
-//   login         { why, keys }: why the repo had no login to start a new session on (pass.mjs
-//                 noLoginWhy), and the keys the spawn loop stopped at its login step; or null
+//   login         { why, keys, stopped }: why the repo had no login to start a new session on (pass.mjs
+//                 noLoginWhy), the keys it stopped, and whether a start refused at the limit ended the
+//                 spawn loop, so the tickets after it were never reached; or null
 //   priority      { key: the higher key } the spawn loop held behind a higher priority
 //   archive       keys waiting for the person to archive their cloud PR's session
 //   lockQueue     keys the test-lock queue held
@@ -642,8 +651,9 @@ export function whyIdle(s) {
   if (s.spawned || !s.unspawned?.length) return null;
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
-  const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+  // A vendor's own refusal comes before Claude's hold, in the words promise-holds.mjs reads as a usage limit.
+  const whole = (s.login?.why && (s.usage || s.login.stopped) ? `the usage limit was met this pass: ${s.login.why}` : null) ?? (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
+    ?? (s.usage ? `${s.usage?.type ? limitName(s.usage.type) : 'the usage limit'} was met this pass` : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
       : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) {
     const cap = s.hold ? handCapHold(s.hold, s.handCap) : null;

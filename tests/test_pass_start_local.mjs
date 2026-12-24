@@ -1,5 +1,6 @@
 // suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
-// layer: L1
+// layer: L2
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   resumeKilled,
@@ -7,11 +8,16 @@ import {
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
 import { scratch } from './scratch.mjs';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -131,7 +137,7 @@ const spawnCtx = (state, extra = {}) => {
     DEFAULT_BRANCH: 'main', GH_REPO: 'o/r',
     E: { configValue: (k) => (k === 'dev-port' ? '3200' : null), ticketKind: () => ({ kind: 'jira' }), uuid: () => 'sid-new', rotateRound: () => {} },
     RESUME: { limit: 2 },
-    models: { finder: null, text: null, off: false, deep: 'opus' },
+    models: { finder: null, text: null, standard: 'sonnet', high: 'opus', deep: 'opus' },
     report: { parked: [], paused: [], spawned: [], stalled: [] },
     q: (...args) => { rec.q.push(args); return true; },
     recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
@@ -142,7 +148,7 @@ const spawnCtx = (state, extra = {}) => {
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
     },
     freePort: async () => 3238,
-    memHeld: () => null,
+    memHeld: (key) => { memLeases.set(key, 'lease-local'); return null; },
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
     leaseToWorker: (key, port) => rec.leases.push([key, port]),
     markFailed: (key, why) => rec.failed.push([key, why]),
@@ -178,7 +184,7 @@ const spawnCtx = (state, extra = {}) => {
   await resumeKilled(ctx, tk);
   t('AC3 nothing failed', j(rec.failed), '[]');
   t('AC3 its running row is recorded as at the merge-base', j(rec.running),
-    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
+    j([['DS-5', ['resume=null', 'usage_paused=null', 'model=opus', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
   t('AC3 no other queue write', j(rec.q), '[]');
   t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
     j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));
@@ -188,6 +194,36 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// Each way a resume ends logs its preflight as a resume's, so the log of the session it carries on is
+// never moved aside (worker-cost.mjs logPreflight).
+for (const [what, out, extra] of [
+  ['that starts', null, {}],
+  ['held for memory', null, { memHeld: () => 'memory is short' }],
+  ['whose preflight fails', '[preflight] cost=0.01 turns=1\n  W_IN   ?        FAIL (wanted OK)', {}],
+  ['refused at the usage limit', '[preflight] cost=0.01 turns=1\n[preflight] usage-limit: weekly', { onRepoLogin: () => false }],
+]) {
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const how = [];
+  const { ctx } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+    logPreflight: (key, cost, opts) => { how.push([key, opts]); return 0; }, ...extra });
+  const shOut = ctx.shOut;
+  if (out) ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out } : shOut(cmd, args, opts));
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'fix/DS-9', session_id: 'sid-9', model: 'opus', resume: 'killed', resumes: 0 });
+  t(`a resume ${what} logs its preflight as a resume's`, j(how), j([['DS-9', { resume: true }]]));
+}
+
+// A session paused on Fable resumes on Opus without changing its session or login.
+{
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const { ctx, rec } = spawnCtx(state, { inherits: false, checkLogin: () => ({ state: 'signed in' }), loginDirOf: () => loginDir, ownLogin: { dir: '/own', configDir: '/own' } });
+  await resumeKilled(ctx, { key: 'DS-1856', worktree: wt, branch: 'fix/DS-1856', session_id: 'sid-fable', model: 'claude-fable-5-2', resume: 'usage', resumes: 0 });
+  t('DS-1856 AC4 both the preflight and resumed worker use Opus', j(rec.spawns.map((s) => s.env.AUTOPILOT_MODEL)), j(['opus', 'opus']));
+  t('DS-1856 AC6 the login and session stay the same', j([rec.spawns[1].env.AUTOPILOT_LOGIN_DIR, rec.spawns[1].args.at(-1)]), j([loginDir, 'sid-fable']));
+  t('DS-1856 AC4 the recorded model is Opus', rec.running[0][1].includes('model=opus'), true);
 }
 
 // DS-1277 AC4: a worker that started on an OpenCode Go subscription resumes on it, its key file and
@@ -213,16 +249,35 @@ const spawnCtx = (state, extra = {}) => {
   writeFileSync(configFile, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n');
   const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
   Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
-  const loginDir = join(T, 'login-ds1277');
-  mkdirSync(loginDir, { recursive: true });
-  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
-  const go = { n: 1, name: 'plus', key_file: keyFile, model: EP, label: '#1 Go Plus' };
-  await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
-    login: { name: 'own', config_dir: loginDir, email: null, go } });
-  t('DS-1277 AC4 nothing waits or fails', j([rec.waits, rec.failed]), '[[],[]]');
-  t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
-    j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
-  t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+  const portFile = join(U, 'go-port');
+  const meter = spawn(process.execPath, [fileURLToPath(new URL('./go-usage-fixture.mjs', import.meta.url)), portFile,
+    fileURLToPath(new URL('./fixtures/opencode-go-usage.json', import.meta.url))], { stdio: 'inherit' });
+  const meterExit = once(meter, 'exit');
+  const savedMeter = process.env.DESK_OPENCODE_USAGE_URL;
+  try {
+    for (let i = 0; i < 100 && !existsSync(portFile); i++) await new Promise((r) => setTimeout(r, 50));
+    process.env.DESK_OPENCODE_USAGE_URL = `http://127.0.0.1:${readFileSync(portFile, 'utf8')}/v1/usage`;
+    const loginDir = join(T, 'login-ds1277');
+    mkdirSync(loginDir, { recursive: true });
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+    const go = { n: 1, name: 'plus', key_file: keyFile, model: EP, label: '#1 Go Plus' };
+    await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+      login: { name: 'own', config_dir: loginDir, email: null, go } });
+    t('DS-1277 AC4 nothing waits or fails', j([rec.waits, rec.failed]), '[[],[]]');
+    t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+      j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
+    t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+    unlinkSync(keyFile);
+    ctx.goFullWhy = () => '#1 Go Plus is no key (missing)';
+    ctx.heldBy = () => { throw new Error('a missing key must not record an intentional hold'); };
+    await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resumes: 0,
+      login: { name: 'own', config_dir: loginDir, email: null, go } });
+    t('DS-1855 a missing resume key waits without an intentional hold', ctx.loginHeld ?? null, null);
+  } finally {
+    if (meter.exitCode == null) meter.kill();
+    await meterExit;
+    if (savedMeter == null) delete process.env.DESK_OPENCODE_USAGE_URL; else process.env.DESK_OPENCODE_USAGE_URL = savedMeter;
+  }
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
@@ -290,6 +345,7 @@ const spawnCtx = (state, extra = {}) => {
   const lines = launchLines(state, 'DS-7');
   t('DS-1831 AC1 a handoff start records one launch line, naming the handoff path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
     j([['handoff', 'resumed', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-local');
   t('DS-1831 AC1 and the worker is given its attempt', rec.spawns[0].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
@@ -310,7 +366,7 @@ const spawnCtx = (state, extra = {}) => {
   mkdirSync(loginDir, { recursive: true });
   const asked = [];
   const extra = {
-    models: { finder: null, text: 'haiku', off: false, deep: 'opus' },
+    models: { finder: null, text: 'haiku', standard: 'sonnet', high: 'opus', deep: 'opus' },
     textModel: (tk, tierBase) => (tk.arm ? { env: { AUTOPILOT_MODEL: tk.arm, AUTOPILOT_EFFORT: 'high' }, base: 'haiku', text: tk.arm } : null),
     preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
     loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },

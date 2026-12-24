@@ -130,7 +130,7 @@ mkdirSync(join(dir, 'locks'));
 const PATH = [bin, dirname(process.execPath), ...process.env.PATH.split(':')].filter((p) => !existsSync(join(p, 'rtk'))).join(':');
 const run = (args, extra = {}) => {
   rmSync(stubLog, { force: true });
-  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, PATH, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot,
+  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, PATH, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot,
     DESK_LOCK_DIR: join(dir, 'locks'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...extra } });
 };
 const flags = ['--tasks', set, '--out', out, '--max-budget-usd', '1', '--total-budget-usd', '20', '--seed', '7'];
@@ -181,7 +181,7 @@ t('a scored run is reused, not paid for again', `${reused.status} ${reused.stdou
 // ---- rtk there, with no filter for this repo's suite ----
 writeFileSync(join(bin, 'rtk'), '#!/bin/sh\n[ "$1" = --version ] && echo "rtk 1.3.0" || cat\n');
 chmodSync(join(bin, 'rtk'), 0o755);
-const rtkRun = spawnSync(process.execPath, [SCRIPT, ...flags], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, PATH: `${bin}:${PATH}`, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_USAGE_DIR: join(dir, 'usage') } });
+const rtkRun = spawnSync(process.execPath, [SCRIPT, ...flags], { cwd: dir, encoding: 'utf8', env: { ...gitEnv, PATH: `${bin}:${PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_USAGE_DIR: join(dir, 'usage') } });
 t('AC4 rtk with nothing it supports spends nothing and names the commands', rtkRun.stdout.includes('rtk: stopped: unsupported commands: rtk 1.3.0 has no filter for bash tests/run.sh') && calls().length === 0, true);
 t('one command it supports is enough', rtkWhy({ version: '1.3.0' }, ['bash tests/run.sh', 'npx vitest run']), null);
 

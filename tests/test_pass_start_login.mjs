@@ -1,22 +1,28 @@
 // suite: pass start login: the login a new session starts on, and its preflight at the usage limit
 // layer: L1
+import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
+import { signInCommand } from '../desk/bin/logins.mjs';
+import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  freshPick,
+  goResumeHitLimit,
+  limitPreflight,
   noLogin,
   preflight,
   preflightHitLimit,
   repoLogin,
-  limitPreflight,
   reviewOf,
   reviewPick,
   reviewVars,
-  freshPick,
   startPick,
   subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
-import { signInCommand } from '../desk/bin/logins.mjs';
-import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
-import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
+import {
+  limitModel,
+  limitName,
+  usageLimit,
+} from '../desk/bin/usage-limit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -173,8 +179,8 @@ const reviewCtx = (limited) => {
   // DS-1274: a Fable escalation try runs on its fixed Claude model, so on the Go repo it starts on the
   // pass's own login, with no Go model or key in its variables; other work starts on the subscription.
   const fable = startPick(goCtx({}).ctx, { task: true, fable: true });
-  t('DS-1274 a Fable escalation try on a Go repo starts on the pass\'s own Claude login, no Go model or key', j([fable?.login === own, fable?.vars, fable?.go ?? null, fable?.row]), j([true, {}, null, 'login=null']));
-  t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
+  t('DS-1274 a Fable escalation try on a Go repo starts on the pass\'s own Claude login, no Go model or key', j([fable?.login === own, fable?.vars, fable?.go ?? null, fable?.row]), j([false, null, null, null]));
+  t('DS-1274 a prohibited escalation cannot start during a Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true }) === null, true);
   t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
 
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
@@ -204,8 +210,9 @@ const reviewCtx = (limited) => {
   t('DS-1277 AC8 a Go window filled mid-pass holds the start before its preflight, failing nothing',
     `${runs.length} ${/: new work waits, as #6 Go Plus is at its 5-hour limit until 14:00; it never moves to another subscription$/.test(r.wait ?? '')} ${r.pre?.failure}`, '0 true null');
   t('DS-1277 AC8 said once as a wait, and later picks this pass wait too', `${late.waits.length} ${late.waits[0]?.[0]} ${repoLogin(late.ctx)} ${late.waits.length}`, '1 usage-reset null 1');
-  const room = goCtx({});
-  room.ctx.goFullWhy = () => null;
+  const check = { state: "accepted", usage: { seven_day: { used: 40 } } };
+  const room = goCtx({ check });
+  room.ctx.goFullWhy = (go, carried) => { t("DS-1855 AC1 the start receives the gate check", carried, check); return null; };
   const roomRuns = [];
   t('DS-1277 with room the preflight runs', limitPreflight(room.ctx, 'DS-9', repoLogin(room.ctx), (vars) => { roomRuns.push(vars); return { failure: null, limit: false, cost: {} }; }).wait ?? roomRuns.length, 1);
 
@@ -232,12 +239,12 @@ const reviewCtx = (limited) => {
   const codexCtx = (states, extra = {}) => {
     const waits = [];
     const made = fakeCtx(states, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, subs: { logins: [pro], go: [] },
-      codexUntil: () => null, sayWait: (cause, line) => waits.push([cause, line]), ...extra });
+      nativeModel: () => 'gpt-6.2-sol', codexUntil: () => null, sayWait: (cause, line) => waits.push([cause, line]), ...extra });
     return { ...made, waits };
   };
   const { ctx, stalls } = codexCtx({ pro: { state: 'signed in' } });
   const pick = repoLogin(ctx);
-  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
+  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1303 AC1 keeping the pass\'s own login for everything else', pick?.login, own);
   t('DS-1303 AC1 its start line names the subscription', pick?.line, ' on #1 Codex (codex exec)');
   t('DS-1303 and nothing stalls', stalls.length, 0);
@@ -266,15 +273,15 @@ const reviewCtx = (limited) => {
 
   t('DS-1303 a review on a Codex-coding repo starts on the pass\'s own login', `${reviewPick(ctx)?.login === own} ${j(reviewPick(ctx)?.vars)}`, 'true {}');
   t('DS-1303 a pick on the Codex login reads as the pass\'s own for work that pushes', `${j(reviewOf(ctx, pick)?.vars)} ${j(reviewVars(pick.vars))}`, '{} {}');
-  t('DS-1303 a base fix or other task on a Codex repo takes the pass\'s own login', `${taskPick(ctx)?.login === own} ${j(taskPick(ctx)?.vars)}`, 'true {}');
+  t('DS-1303 a base fix or other task on a Codex repo takes the pass\'s own login', `${taskPick(ctx)?.login === own} ${j(taskPick(ctx)?.vars)}`, `true ${j(pick.vars)}`);
   // DS-1274: a round resuming at a later stage runs on Claude on a Codex repo, so a signed-out Codex
   // login does not hold it, while a fresh build still waits for that login.
   const outLater = codexCtx({ pro: { state: 'signed out' } });
-  t('DS-1274 a later-stage round on a Codex repo starts on the pass\'s own login, the Codex login signed out', `${startPick(outLater.ctx, { later: true })?.login === own} ${outLater.stalls.length}`, 'true 0');
+  t('DS-1274 a later-stage round on a Codex repo waits while the configured login is signed out', `${startPick(outLater.ctx, { later: true })?.login === own} ${outLater.stalls.length}`, 'false 1');
   t('DS-1274 a fresh build there still starts nothing', startPick(outLater.ctx, {}), null);
   // A round asked for as a later stage that resumeRound sends back to Stage 0 is a fresh Codex build again.
   const own0 = startPick(ctx, { later: true });
-  t('DS-1274 a later-stage round sent back to Stage 0 is picked on the Codex subscription again', j(freshPick(ctx, own0, { stage: null })?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
+  t('DS-1274 a later-stage round sent back to Stage 0 is picked on the Codex subscription again', j(freshPick(ctx, own0, { stage: null })?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1274 and with that login signed out it waits, starting nothing on Claude', freshPick(outLater.ctx, startPick(outLater.ctx, { later: true }), { stage: null }), null);
   t('DS-1274 one that does resume keeps the pass\'s own login', freshPick(ctx, own0, { stage: '4' }) === own0, true);
   t('DS-1274 a fix try keeps its own login', freshPick(ctx, own0, { stage: null, fixing: true }) === own0, true);
@@ -292,11 +299,11 @@ const reviewCtx = (limited) => {
   const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
   t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
-  t('DS-1303 a fix try or handoff on a Codex repo starts on the pass\'s own login even while Codex is signed out', taskPick(fixGone.ctx)?.login === own, true);
+  t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
-  t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
+  t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1304 AC7 and waits for that subscription while it is signed out', startPick(fixGone.ctx, { task: true, codexFix: true }), null);
-  t('DS-1304 a Fable escalation of it keeps its Claude model', startPick(ctx, { task: true, codexFix: true, fable: true })?.login === own, true);
+  t('DS-1304 a legacy Fable escalation is refused', startPick(ctx, { task: true, codexFix: true, fable: true }) === null, true);
 }
 // DS-1304 AC7: which fix tries are a Codex-built PR's review fix-ups.
 {
@@ -314,6 +321,31 @@ const reviewCtx = (limited) => {
   const subs = { logins: [{ ...repo, seq: 0, fee: { plan: 'Ultra' } }, { ...spare, seq: 1 }], go: [] };
   const { ctx } = fakeCtx({ work: { state: 'signed in', email: repo.account } }, { subs });
   t('DS-1277 AC10 a Claude start line names its subscription by number and plan', repoLogin(ctx)?.line, ' login=work on #1 Claude Ultra');
+}
+
+{
+  const { ctx } = fakeCtx({}, { logPreflight: () => {}, sayWait: () => {} });
+  const go = { label: '#4 Go' };
+  preflightHitLimit(ctx, { key: 'DS-1855' }, {}, repo, null, go, 'seven-day limit');
+  t('DS-1855 a base try Go refused names Go', ctx.loginHeld.includes('#4 Go'), true);
+  t('DS-1855 a Go refusal does not stop Claude work', !!ctx.usageStop, false);
+}
+// A Go resume refused at its limit, then a ticket whose Claude login is signed out: the sign-out is still
+// said to the person, and only the resume is among the tickets the hold refused.
+{
+  const p = passCtx({ env: {}, state: '/nowhere', writer: () => ({}), run: () => null, flushLines: () => [] });
+  const waits = [];
+  const logged = [];
+  const { ctx, stalls } = fakeCtx({ work: signedOutState }, { logPreflight: (key, cost, opts) => logged.push([key, opts]), sayWait: (kind, line) => waits.push([kind, line]),
+    loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+  goResumeHitLimit(ctx, { key: 'ABC-6' }, {}, { label: '#4 Go' }, 'seven-day limit');
+  t('DS-1855 a refused Go resume waits, naming Go', j(waits), j([['usage-reset', 'ABC-6: waits for #4 Go, whose preflight was refused at its usage limit (seven-day limit)']]));
+  t('a refused Go resume logs its preflight as a resume\'s', j(logged), j([['ABC-6', { resume: true }]]));
+  t('DS-1855 it leaves new work free to start', ctx.noLoginWhy, null);
+  repoLogin(ctx);
+  ctx.loginRefused.push('ABC-7');
+  t('DS-1855 a signed-out Claude login after it is still said to the person', stalls.length, 1);
+  t('DS-1855 and the ticket it stopped is not recorded as held on purpose', j(ctx.loginHeldRec().tickets), j(['ABC-6']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

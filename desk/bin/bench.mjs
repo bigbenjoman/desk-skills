@@ -53,6 +53,7 @@
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
 // An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
 // model: otherwise the bench is refused before any run.
+import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -314,6 +315,8 @@ export function keepSystem(arm, dir) {
   return join(dir, SYSTEM_FILE);
 }
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
+  const fixedEndpoint = arm.endpoint && command[1] === join(HERE, 'endpoint-proxy.mjs') && command[4] === arm.model && !/fable/i.test(arm.model);
+  if (!fixedEndpoint && claudeHold()) throw new Error(claudeHold());
   const file = join(dir, 'transcript.jsonl');
   const kept = keepSystem(arm, dir);
   const system = kept ? ['--append-system-prompt-file', kept] : [];
@@ -501,9 +504,10 @@ export function runBench(opts, log = () => {}) {
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
-      const refused = arm.refuse?.(env) ?? null;
+      const vendor = Q.armVendor(arm);
+      const refused = (vendor === 'codex' || (arm.endpoint && !/fable/i.test(arm.model)) ? null : claudeHold()) ?? arm.refuse?.(env) ?? null;
       if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
-      const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
+      const paid = guard.begin({ vendor, env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
       log(`run ${task.id} (${arm.name})`);
       const r = runOne(repo, task, arm, order, opts, out, dir, secrets, (res) => guard.end(paid, res.cost, res));

@@ -53,6 +53,11 @@ cat > "$T/stub/claude" <<'EOF'
 if [ "$1" = auth ]; then printf '{"loggedIn":true,"email":"%s@example.com"}\n' "$(basename "${CLAUDE_CONFIG_DIR:-$HOME/.claude}")"; exit 0; fi
 n=$(ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' ')
 printf '%s\0' "$@" > "$STUB_LOG.$n"
+prev=''
+for arg in "$@"; do
+  if [ "$prev" = --settings ]; then cp "$arg" "$(dirname "$STUB_LOG")/called-settings-$n.json"; break; fi
+  prev="$arg"
+done
 [ -z "${STUB_LOGINS:-}" ] || printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >> "$STUB_LOGINS"
 [ -z "${STUB_CACHE:-}" ] || printf '%s\n' "${FORCE_PROMPT_CACHING_5M-unset}" >> "$STUB_CACHE"
 # STUB_QUEUE is the queue another writer leaves while the call runs.
@@ -92,7 +97,10 @@ has(){ [ -f "$STUB_LOG.$1" ] && node -e '
 flags_ok(){ local n="$1" budget="$2"
   has "$n" -p && has "$n" --setting-sources "" && has "$n" --strict-mcp-config \
     && has "$n" --tools "Bash,Read,Write" \
-    && has "$n" --settings "$T/state/workers/fix-thing.triage.settings.json" \
+    && has "$n" --settings \
+    && has "$n" --model opus \
+    && jq -e '.model == "opus" and (.availableModels | index("opus"))' "$T/called-settings-$n.json" >/dev/null \
+    && [ "$(jq -c .permissions "$T/called-settings-$n.json")" = "$(jq -c .permissions "$T/state/workers/fix-thing.triage.settings.json")" ] \
     && has "$n" --permission-mode dontAsk \
     && has "$n" --add-dir "$T/state" && has "$n" --add-dir "$T/skills" \
     && has "$n" --max-budget-usd "$budget" && has "$n" --output-format stream-json && has "$n" --verbose; }

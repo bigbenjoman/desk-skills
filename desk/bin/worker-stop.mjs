@@ -115,13 +115,15 @@ export function supersededBy(runs, sid) {
 }
 
 // The attempt session `sid` ran, for its stop row: the attempt, runner and subscription its start
-// recorded, and how it ended and the model and effort it was seen running at where its exit record says.
-// Each read from its start, never from the repo's coding pin now. -> {} where neither is recorded.
+// recorded, the host it started on and the worker policy installed there, and how it ended and the model
+// and effort it was seen running at where its exit record says. Each read from its start, never from the
+// repo's coding pin or the host's policy now. -> {} where neither is recorded.
 function attemptOf(exitFile, sid) {
   const s = startOf(runsFile(exitFile), sid);
   const e = readExit(exitFile);
   const ended = e?.session === sid ? e : {};
-  return Object.fromEntries(Object.entries({ attempt: s?.attempt, runner: s?.runner, subscription: s?.subscription, reason: ended.reason, observed: ended.observed })
+  return Object.fromEntries(Object.entries({ attempt: s?.attempt, runner: s?.runner, subscription: s?.subscription, host: s?.host?.name,
+    policy_revision: s?.host?.policy_revision, reason: ended.reason, observed: ended.observed })
     .filter(([, v]) => v != null));
 }
 

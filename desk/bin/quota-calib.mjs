@@ -50,6 +50,7 @@ import { fileURLToPath } from 'node:url';
 import * as Q from './bench-quota.mjs';
 import { PROBE_ARGS, probeEnv, usageDir } from './usage-probe.mjs';
 import { weightsPath } from './usage-files.mjs';
+import { claudeHold } from './worker-policy.mjs';
 import { claudeLogins, loginKey, readRegistry, workerLoginDir } from './claude-logins.mjs';
 import { defaultLogin, loginEnv } from './logins.mjs';
 import { otherQueues } from './borrow.mjs';
@@ -95,6 +96,7 @@ const addUsage = (into, u) => {
 
 // One call on the login.  -> { ok: true, usage } | { ok: false, why }
 function runCall({ login, model, call, env, claude }) {
+  if (claudeHold()) return { ok: false, why: claudeHold() };
   const r = spawnSync(claude, chunkArgs(call.prompt, model), { env: probeEnv(env, login), encoding: 'utf8', timeout: CHUNK_TIMEOUT_MS, input: call.input ?? '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   if (r.error) return { ok: false, why: r.error.code === 'ETIMEDOUT' ? `no answer within ${CHUNK_TIMEOUT_MS / 60000} minutes` : r.error.message };
   if (r.status !== 0) return { ok: false, why: `${claude} exited ${r.status ?? r.signal}${(r.stderr ?? '').trim() ? `: ${cutText(r.stderr.trim().split('\n').pop(), 200)}` : ''}` };

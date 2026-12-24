@@ -165,7 +165,11 @@ say({ type: 'result', subtype: 'success', is_error: false, result: 'done', total
 chmodSync(join(bin, 'claude'), 0o755);
 // A stub codex: the Codex usage probe's call is logged and fails, so no case reaches the real binary.
 writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
-require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: process.argv.slice(2) }) + '\\n');
+const a = process.argv.slice(2);
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + a[a.indexOf('-m') + 1]);
+console.error('provider: openai');
+require('fs').appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a }) + '\\n');
 process.exit(1);
 `);
 chmodSync(join(bin, 'codex'), 0o755);
@@ -180,7 +184,7 @@ setUsage(0.1);
 const run = (args, extra = {}) => {
   rmSync(log, { force: true });
   return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: {
-    ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DISABLE_PROMPT_CACHING: '1',
+    ...gitEnv, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DISABLE_PROMPT_CACHING: '1',
     STUB_USAGE: usageFile, DESK_USAGE_DIR: join(dir, 'usage'), ...extra,
   } });
 };
@@ -411,7 +415,12 @@ t('DS-477 AC6 a failed after-run probe is not 0 points', results(join(dir, 'q-af
 t('DS-477 AC4 a failed after-run probe stops the bench', calls().length === 1 && /the Claude quota is unreadable for Claude login default after one \(a\): no new weekly reading: the usage probe failed/.test(r.stderr), true);
 
 // AC5: a Codex arm with no Codex reading stops before the run.
-r = qrun('q-codex', [task('one', 'FIX')], { CODEX_HOME: join(dir, 'codex-empty') }, ['--arm', 'c=gpt-5:high']);
+const emptyCodex = join(dir, 'codex-empty');
+mkdirSync(emptyCodex);
+writeFileSync(join(emptyCodex, 'auth.json'), '{"auth_mode":"chatgpt"}');
+writeFileSync(join(emptyCodex, 'config.toml'), 'model = "gpt-6.1-sol"\n');
+writeFileSync(join(emptyCodex, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
+r = qrun('q-codex', [task('one', 'FIX')], { CODEX_HOME: emptyCodex }, ['--arm', 'c=gpt-6.1-sol:high']);
 t('DS-477 AC5 no Codex reading stops', calls().filter((c) => c.tool !== 'codex').length === 0 && /the Codex quota is unreadable for Codex login codex-empty: no weekly reading: the Codex usage probe exited 1/.test(r.stderr), true);
 t('DS-477 AC5 the Codex usage probe ran once', calls().filter((c) => c.tool === 'codex').length, 1);
 

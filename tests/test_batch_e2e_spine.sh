@@ -213,7 +213,7 @@ check "AC1: a draft promotion PR from the base to main is open, titled with the 
 check "AC1: the children spawn"                                  '[ "$(state T-51)" = running ] && [ "$(state T-52)" = running ]'
 pass
 check "AC1: it is opened once"                                   '[ "$(grep -c "^pr create" "$T/gh.log")" = 1 ]'
-check "ledger: one ledger comment on the promotion PR, one row per child, with its state and model" '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-51 \| running \| — \| default \|$" && ledger | grep -qE "^\| T-52 \| running \| — \| default \|$" && [ "$(ledger | grep -c "^| T-")" = 2 ]'
+check "ledger: one ledger comment on the promotion PR, one row per child, with its state and model" '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-51 \| running \| — \| opus \|$" && ledger | grep -qE "^\| T-52 \| running \| — \| opus \|$" && [ "$(ledger | grep -c "^| T-")" = 2 ]'
 check "ledger: it is created once, and an unchanged one is not written again" '[ "$(grep -c "^pr comment 200" "$T/gh.log")" = 1 ] && ! grep -q "^api -X PATCH" "$T/gh.log"'
 
 # AC6: a parked child: the gate does not run, and the report lists it.
@@ -224,7 +224,7 @@ check "AC6: with a child parked the gate does not run, and the report names it" 
 node "$B/answer.mjs" T-51 "use makeFixture" >/dev/null 2>&1; q requeue T-51
 pass; finish T-51
 pass
-check "ledger: a child merging into the base rewrites its row in the same comment, with its PR" '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-52 \| merged \| #152 \| default \|$" && ledger | grep -qE "^\| T-51 \| in review \| #151 \| default \|$" && grep -q "^api -X PATCH repos/acme/widgets/issues/comments/901 --input -" "$T/gh.log" && [ "$(grep -c "^pr comment 200" "$T/gh.log")" = 1 ]'
+check "ledger: a child merging into the base rewrites its row in the same comment, with its PR" '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-52 \| merged \| #152 \| opus \|$" && ledger | grep -qE "^\| T-51 \| in review \| #151 \| opus \|$" && grep -q "^api -X PATCH repos/acme/widgets/issues/comments/901 --input -" "$T/gh.log" && [ "$(grep -c "^pr comment 200" "$T/gh.log")" = 1 ]'
 check "ledger: the PR body is never read or written, so the person's text is unchanged" 'cmp -s "$T/pr/200.body" "$T/pr/200.body.orig" && ! grep -q "^pr edit 200" "$T/gh.log" && ! grep -q "^api .*/pulls/200" "$T/gh.log" && ! grep -qE "^pr view 200 .*--json [^ ]*body" "$T/gh.log"'
 check "ledger: the reviewer's comment is left alone"            'grep -q "A reviewer: <!-- desk-autopilot:ledger --> looks odd" "$T/pr/200.comments"'
 
@@ -247,7 +247,7 @@ check "ledger: comments that cannot be read are reported, and the batch carries 
 rm "$T/pr/200.unreadable"
 wait_gate
 pass
-check "ledger: the next pass writes it, in the same comment"     '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-51 \| merged \| #151 \| default \|$" && cmp -s "$T/pr/200.body" "$T/pr/200.body.orig"'
+check "ledger: the next pass writes it, in the same comment"     '[ "$(ledgers)" = 1 ] && ledger | grep -qE "^\| T-51 \| merged \| #151 \| opus \|$" && cmp -s "$T/pr/200.body" "$T/pr/200.body.orig"'
 BWT="$T/wt/base-feat-E"
 check "AC3: the gate merged main into the base first"            'git -C "$T/origin.git" merge-base --is-ancestor main feat/E'
 check "AC3: it ran every acceptance spec in the base worktree, an earlier epic's included" 'grep -qx AC1 "$T/specs-run.log" && grep -qx AC2 "$T/specs-run.log" && grep -qx DoD4 "$T/specs-run.log" && grep -qx DoD5 "$T/specs-run.log"'

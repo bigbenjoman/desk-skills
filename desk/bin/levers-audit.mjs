@@ -142,12 +142,9 @@ export function auditBrief({ ticket, pr, sha, repo }) {
   ].join('\n');
 }
 
-// The repo's review model, as config §3b Worker models names it: the high tier, `default` when unset.
+// The repo's review model, as config §3b Worker models names it: the high tier, `default` when unreadable.
 export function reviewModel() {
-  try {
-    const m = workerModels();
-    return m.off ? 'default' : m.high ?? m.standard ?? 'default';
-  } catch { return 'default'; }
+  try { return workerModels().high; } catch { return 'default'; }
 }
 
 // The repo's measured weekly ticket spend: what its tickets merged in the last 28 days cost, over 4.

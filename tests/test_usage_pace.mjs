@@ -198,7 +198,9 @@ function world({ pacing, sub } = {}) {
   for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) symlinkSync(join(BIN, f), join(bin, f));
   writeFileSync(join(bin, 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
   writeFileSync(join(bin, 'spawn-worker.sh'), 'if [ "$3" = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=$1"; fi\n');
-  writeFileSync(join(W, 'stub', 'claude'), "#!/bin/sh\necho '[{\"sessionId\": \"live-1\"}]'\n", { mode: 0o755 });
+  writeFileSync(join(W, 'stub', 'claude'), `#!/bin/sh
+if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true}'; else echo '[{"sessionId":"live-1"}]'; fi
+`, { mode: 0o755 });
   writeFileSync(join(W, 'stub', 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const slug = 'acme__widgets';
   const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(W, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
@@ -215,7 +217,7 @@ function world({ pacing, sub } = {}) {
     '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${join(W, 'repo')}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, '',
     '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |', '',
     '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `2 / 3` | `2 / 3` |',
-    ...(pacing ? [`| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`] : []), '',
+    ...(pacing ? [`| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`] : []), ...(sub ? [`| Subscription | \`default\` | \`${sub.email}\` |`] : []), '',
   ].join('\n'));
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
@@ -225,7 +227,7 @@ function world({ pacing, sub } = {}) {
   } }));
   const penv = { ...gitEnv, PATH: `${join(W, 'stub')}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state,
     WT_DIR: join(W, 'wt'), AUTOPILOT_MIN_AVAIL_GB: '0', AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_PORT_FLOOR: String(floor += 100),
-    ...(sub ? { DESK_SUBSCRIPTIONS: sub.file, DESK_SUBSCRIPTION: sub.email } : {}) };
+    ...(sub ? { DESK_SUBSCRIPTIONS: sub.file } : {}) };
   const run = () => new Promise((res) => {
     const c = spawn('node', [join(BIN, 'pass.mjs')], { env: penv, cwd: join(W, 'repo') });
     let out = '';

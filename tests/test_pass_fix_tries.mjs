@@ -1107,7 +1107,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const upBudget = applied(drive(snap([[budgeted, green]]), { feedback: fb, judge: sameRuling('uphold') }))[0]?.call;
   t('issue-1923 under the budget, the try an uphold sends carries the uphold and no escalation step', j([upBudget?.call, upBudget?.fix?.upheld?.length, 'escalate' in (upBudget?.fix ?? {}), upBudget?.fix?.model]), j(['requeue', 1, false, undefined]));
   const stallBudget = applied(drive(snap([[tk({ ...budgeted, disputes: [] }), green]]), { feedback: fb }))[0]?.call;
-  t('issue-1923 the budget control: with no dispute, the try that pushed nothing takes its Fable step', stallBudget?.fix?.escalate, 'fable');
+  t('issue-1923 the budget control: with no dispute, the stalled try goes to diagnosis without model escalation', j([stallBudget?.call, stallBudget?.fix?.kind, stallBudget?.fix?.escalate]), j(['requeue', 'diagnosis', undefined]));
   const escSame = applied(drive(snap([[sameHead, green]]), { feedback: fb, judge: sameRuling('escalate') }))[0]?.call;
   t('issue-1923 an escalation on a try that pushed nothing goes to the person', j([escSame?.call, /^DISPUTED — /.test(escSame?.why ?? '')]), j(['stuck', true]));
   // The same, for a finding the review posted only inline: the body lists none of it.

@@ -26,12 +26,13 @@ export const PASS_HOLDS = [
   [/^the usage limit was met this pass/, 'a usage limit'],
   [/^no login could start a new session/, 'no login to start a session on'],
   [/^the machine budget: /, 'the machine\'s worker cap'],
+  [/^load \d.* over the limit of /, 'the computer\'s load limit'],
   [/^the repo's shared cap: /, 'the repo\'s worker cap'],
   [/^every slot is taken: /, 'the batch\'s worker cap'],
   [/^memory: \S+ available, under the \S+ spawn gate|^a local start was refused its memory share/, 'the memory budget'],
 ];
 
-const holdIn = (words) => PASS_HOLDS.find(([re]) => re.test(words))?.[1] ?? null;
+const holdIn = (words) => /^(the [A-Z][a-z]+ (?:weekly|5-hour) limit)(?:.*holds every spawn and resume| was met this pass)/.exec(words)?.[1] ?? PASS_HOLDS.find(([re]) => re.test(words))?.[1] ?? null;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The hold one line of a pass's report puts on ticket `key`, by name, else null.

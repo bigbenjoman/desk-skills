@@ -547,6 +547,16 @@ const vsnap = (tickets, fields = {}) => {
 {
   const base = { spawned: 0, unspawned: ['A', 'B', 'C', 'D', 'E', 'F'], hold: null, priority: { A: 'Z' }, archive: ['B'], lockQueue: ['C'],
     said: ['D: WORKTREE IN USE — pushing, so no worker was spawned'], slotted: ['E'], running: 2, concurrency: 2 };
+  const claudeHold = { cause: 'usage', scope: 'batch', numbers: null, holders: [], tickets: [], action: null, detail: "Claude's weekly limit holds every spawn" };
+  t("DS-1855 Claude's hold alone is the reason", whyIdle({ ...base, hold: claudeHold, usage: true }).line, `why idle: 6 eligible ticket(s) spawned nothing — ${claudeHold.detail}`);
+  t("DS-1855 AC3 the vendor refusal takes priority over Claude hold", whyIdle({ ...base, hold: claudeHold,
+    usage: true, login: { why: "Go preflight refused at its usage limit", keys: ["A"] } }).line,
+    "why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: Go preflight refused at its usage limit");
+  const goRefused = { why: 'new work waits for #4 Go, whose preflight was refused at its usage limit', keys: ['A'] };
+  t('DS-1855 AC3 a start Go refused with no Claude limit met names Go for every ticket the loop left', j(whyIdle({ ...base, login: { ...goRefused, stopped: true } })),
+    j({ line: `why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass: ${goRefused.why}`, unexplained: [] }));
+  t('DS-1855 AC3 and names it over Claude\'s hold', whyIdle({ ...base, hold: claudeHold, login: { ...goRefused, stopped: true } }).line.endsWith(goRefused.why), true);
+  t('DS-1855 a login that refused only some tickets leaves the others their own reasons', whyIdle({ ...base, login: { why: goRefused.why, keys: ['F'], stopped: false } }).line.includes(`F: no login could start a new session: ${goRefused.why}`), true);
   const w = whyIdle(base);
   t('DS-1132 AC2 eligible work and no spawn: the why-idle line names each ticket\'s reason', w.line,
     'why idle: 6 eligible ticket(s) spawned nothing — A: behind Z by priority; B: waiting for the person to archive its cloud PR\'s session; ' +
@@ -565,6 +575,7 @@ const vsnap = (tickets, fields = {}) => {
     j([holdOf({ spawned: 0, eligible: 2, machine: { room: 0, line: 'm' }, slotted: ['A', 'B', 'A'], repo: { room: 1 }, concurrency: 2 }).tickets, capped.tickets, holdOf({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 0, line: 'r' }, slotted: ['A'], concurrency: 2 }).tickets]), j([['A', 'B'], [], []]));
   t('DS-1647 AC2 with no cap set by hand the line is as it was', whyIdle({ ...base, hold: capped, handCap: null }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — the machine budget: machine budget: 1 of the machine\'s 1 worker(s) running across every repo: the machine is at its cap, so nothing starts this pass');
+  t('DS-1856 idle reporting names the model cap', whyIdle({ ...base, usage: { type: 'seven_day_opus' } }).line.includes('the Opus weekly limit was met this pass'), true);
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
   t('a spawn loop stopped at the pass\'s soft deadline is the reason, so no ticket is logged as unexplained', j(whyIdle({ ...base, soft: true })),
     j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does', unexplained: [] }));
@@ -662,6 +673,9 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1861 AC1 or as naming a reviewer where config names no other', free(approve)[0].includes('name another reviewer in config §4 Code reviewer with /desk-setup and ask them, then merge it'), true);
   t('DS-1861 one held for another step is pushed as before', free(hold)[0].includes('waits on you to merge it, under its'), true);
 }
+
+const { passHoldOn } = await import('../desk/bin/promise-holds.mjs');
+t('DS-1855 a vendor refusal remains a usage hold for promise tracking', passHoldOn(whyIdle({ spawned: 0, unspawned: ['DS-1'], usage: true, login: { why: 'new work waits for Go at its 7-day limit' } }).line, 'DS-1'), 'a usage limit');
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

@@ -20,6 +20,7 @@
 // With --finders it is the finder eval instead (finder-eval.mjs): reviewed PRs replayed at their
 // recorded heads through review seats, each scored on recall of known P0 and P1 findings and false
 // positives after refutation, against the eval file's pass rule.
+import { claudeHold } from './worker-policy.mjs';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve, basename } from 'node:path';
@@ -201,6 +202,7 @@ export function renderReport({ skill, tasksFile, tasks, results, budget, timeout
 
 // Runs every task in both arms, writes transcripts and report.md under opts.out, returns the report.
 export function runEval(opts, log = () => {}) {
+  if (claudeHold()) throw new Error(claudeHold());
   const skill = resolveSkill(opts.skill, opts.skillsDir);
   const tasks = loadTasks(opts.tasks);
   const out = resolve(opts.out || `skill-eval-${skill.name}-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`);

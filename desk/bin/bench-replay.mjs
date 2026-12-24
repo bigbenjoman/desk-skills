@@ -28,6 +28,7 @@
 //
 // prints, from the same batches' worker logs, how many model turns made one read-only tool call the
 // tool result before it already gave (bench-reuse.mjs). It runs no tool, calls no model and writes no file.
+import { claudeHold } from './worker-policy.mjs';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -254,6 +255,7 @@ function replayDecider(call, o) {
 
 // One model call. `read(reply, text)` -> { answers, reasons? } | { why }.  -> { ok, answers, …, tokens, cost } | { ok: false, why }
 function runReplay(args, cwd, read) {
+  if (claudeHold()) return { ok: false, why: claudeHold() };
   const p = spawnSync('claude', args, { cwd, env: armEnv(), encoding: 'utf8', timeout: REPLAY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   const text = String(p.stdout ?? '');
   const r = lastResult(text);

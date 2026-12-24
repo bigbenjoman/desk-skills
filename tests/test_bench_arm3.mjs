@@ -111,6 +111,9 @@ writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
 const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + val('-m'));
+console.error('provider: openai');
 const configs = a.filter((x, i) => a[i - 1] === '-c');
 let stdin = 'closed';
 try { if (fs.readFileSync(0, 'utf8').length) stdin = 'data'; } catch { stdin = 'unreadable'; }
@@ -121,7 +124,7 @@ const H = process.env.HOME, C = process.env.CODEX_HOME;
 const skills = [...ls(H, '.agents', 'skills'), ...ls(H, '.claude', 'skills'), ...ls(C, 'skills'), ...ls(C, 'plugins')];
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a, configs, stdin, cwd: process.cwd(), home: H, codexHome: C, skills,
   instructions: [read(C, 'AGENTS.md'), read(C, 'AGENTS.override.md')].filter(Boolean), auth: read(C, 'auth.json'), config: read(C, 'config.toml'), homeFile: read(H, '.toolrc') }) + '\\n');
-if (prompt.startsWith('nofix')) { fs.writeFileSync(path.join(C, 'auth.new'), '{"refreshed":true}'); fs.renameSync(path.join(C, 'auth.new'), path.join(C, 'auth.json')); }
+if (prompt.startsWith('nofix')) { fs.writeFileSync(path.join(C, 'auth.new'), '{"auth_mode":"chatgpt","refreshed":true}'); fs.renameSync(path.join(C, 'auth.new'), path.join(C, 'auth.json')); }
 if (prompt.includes('HANG')) { setInterval(() => {}, 1000); return; }
 const u = JSON.parse(fs.readFileSync(process.env.STUB_CODEX_USAGE, 'utf8'));
 u.used += 2; fs.writeFileSync(process.env.STUB_CODEX_USAGE, JSON.stringify(u));
@@ -156,9 +159,10 @@ for (const f of [join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md'), joi
   mkdirSync(dirname(f), { recursive: true });
   writeFileSync(f, 'the person\'s own\n');
 }
-const AUTH = '{"tokens":{}}', CONFIG = 'personality = "none"\n';
+const AUTH = '{"auth_mode":"chatgpt"}', CONFIG = `model = "${CODEX_MODEL}"\n`;
 writeFileSync(join(codexHome, 'auth.json'), AUTH);
 writeFileSync(join(codexHome, 'config.toml'), CONFIG);
+writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: CODEX_MODEL }] }));
 
 const log = join(dir, 'calls.jsonl');
 const calls = (tool) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.tool === tool) : []);
@@ -204,15 +208,15 @@ let r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed'
 if (r.status !== 0) console.log(r.stderr);
 t('runs to completion', r.status, 0);
 const cx = calls('codex'), cl = calls('claude');
-t('AC1 each task runs once per side', `${cx.length} codex, ${cl.length} claude`, '4 codex, 4 claude');
+t('AC1 each task runs once per side', `${cx.length} codex, ${cl.length} claude`, '4 codex, 0 claude');
 const flag = (c, f) => c.args[c.args.indexOf(f) + 1];
-t('AC1 the Codex sides on Codex Sol at medium and at high', cx.map((c) => `${flag(c, '-m')}:${c.configs[0]}`).sort().join(' '),
+t('AC1 the Codex sides on Codex Sol at medium and at high', cx.map((c) => `${flag(c, '-m')}:${c.configs.find((v) => v.startsWith('model_reasoning_effort='))}`).sort().join(' '),
   `${CODEX_MODEL}:model_reasoning_effort="high" ${CODEX_MODEL}:model_reasoning_effort="high" ${CODEX_MODEL}:model_reasoning_effort="medium" ${CODEX_MODEL}:model_reasoning_effort="medium"`);
-t('AC1 the Claude sides: Opus at medium, Sonnet with no effort named', cl.map((c) => `${flag(c, '--model')}:${c.args.includes('--effort') ? flag(c, '--effort') : 'default'}`).sort().join(' '),
-  'opus:medium opus:medium sonnet:default sonnet:default');
+t('DS-1856 each unqualified Claude arm is explicitly held',
+  JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).arm_stops.map((r) => r.arm).sort().join(), 'opus-medium,sonnet');
 const res = results(out);
 const wts = Object.values(res).map((x) => x.dir);
-t('AC1 every side has its own run', new Set(wts).size, 8);
+t('AC1 every side has its own run', new Set(wts).size, 4);
 t('AC1 each Codex side in its own checkout', new Set(cx.map((c) => flag(c, '--cd'))).size, 4);
 t('AC2 Codex runs in the workspace-write sandbox', cx.every((c) => flag(c, '--sandbox') === 'workspace-write'), true);
 t('AC2 with no network and neither temporary folder writable', cx.every((c) => SANDBOX_CONFIG.every((s) => c.configs.includes(s))), true);
@@ -227,35 +231,35 @@ t('AC3 its tokens come from its own session log', JSON.stringify(fixHigh.tokens)
 t('AC3 and the log is kept beside the result', existsSync(join(fixHigh.dir, 'codex-session.jsonl')), true);
 t('AC3 the model and effort the log names', `${fixHigh.ran_at.model} ${fixHigh.ran_at.effort}`, `${CODEX_MODEL} high`);
 t('AC3 its quota points are the Codex weekly rise during the run', `${fixHigh.quota.account} ${fixHigh.quota.points}`, 'Codex login codex-home 2');
-t('AC3 a Claude side reads the Claude allowance', /^Claude login/.test(res['fix.opus-medium'].quota.account), true);
+t('DS-1856 no unqualified Claude result exists', res['fix.opus-medium'], undefined);
 t('AC4 the sandbox refusal is in the result', JSON.stringify(fixHigh.refusals.map((x) => x.output)), JSON.stringify(['bash: /etc/outside: Operation not permitted']));
 t('AC4 naming the call it refused', /echo x > \/etc\/outside/.test(fixHigh.refusals[0].call), true);
 t('AC4 and the run carries on to its own result', fixHigh.status, 'accepted');
-t('a Codex side spends none of the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.04');
+t('a Codex side spends none of the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.00');
 
 // AC5: the report, Claude and Codex on separate allowance lines.
-const joined = { arms: Object.fromEntries(ARMS.map((a) => [a.name, { scores: [{ task: 'fix', score: 3, at: res[`fix.${a.name}`].at }] }])) };
+const joined = { arms: Object.fromEntries(ARMS.filter((a) => res[`fix.${a.name}`]).map((a) => [a.name, { scores: [{ task: 'fix', score: 3, at: res[`fix.${a.name}`].at }] }])) };
 const reportOf = () => renderReport({ out, run: loadRun(out), joined, baseline: { ok: false, why: 'none', path: 'x' } }).text;
 const report = reportOf();
 const row = (label, text = report) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
-t('AC5 all four sides side by side', report.includes('| Figure | Phase 0 baseline | codex-high | codex-medium | opus-medium | sonnet |'), true);
-t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2 / 1 of 2 / 1 of 2 / 1 of 2');
-t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
-t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50 / 50 / 20 / 20');
-t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
-t('AC5 the Claude allowance on its own line', /^— \/ — \/ Claude login \S+: 0\.1 \/ Claude login \S+: 0\.1$/.test(row('Claude quota points per accepted task (median), per account') ?? ''), true);
+t('AC5 both native sides are reported and blocked arms are named', ['codex-high', 'codex-medium', 'opus-medium', 'sonnet', 'Arms stopped'].every((name) => report.includes(name)), true);
+t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2');
+t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored)');
+t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50');
+t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2');
+t('DS-1856 blocked Claude arms have no measured allowance', row('Claude quota points per accepted task (median), per account'), '—');
 
 // A Codex side sees none of the person's skills, its login stays reachable, and a stored result that
 // records no isolation is not comparable.
 t('DS-1558 AC3 a Codex side sees no skill of the person\'s', cx.map((c) => c.skills.length).join(), '0,0,0,0');
 t('DS-1558 AC1 nor their user-level instructions', cx.map((c) => c.instructions.length).join(), '0,0,0,0');
-t('DS-1558 AC3 its login file and config are reachable', cx.every((c) => [AUTH, '{"refreshed":true}'].includes(c.auth) && c.config === CONFIG), true);
+t('DS-1558 AC3 its login file and config are reachable', cx.every((c) => [AUTH, '{"auth_mode":"chatgpt","refreshed":true}'].includes(c.auth) && c.config === CONFIG), true);
 t('DS-1558 AC1 and so is the rest of the home', cx.every((c) => c.homeFile === 'the person\'s own\n'), true);
 t('DS-1558 each run has a home of its own, gone afterwards', `${new Set(cx.map((c) => c.home)).size} ${cx.some((c) => existsSync(c.home))}`, '4 false');
-t('DS-1558 a sign-in refreshed during a run is kept by the login', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"refreshed":true}');
+t('DS-1558 a sign-in refreshed during a run is kept by the login', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"auth_mode":"chatgpt","refreshed":true}');
 t('DS-1558 the person\'s own files are left alone', existsSync(join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md')) && existsSync(join(codexHome, 'skills', 'mine', 'SKILL.md')), true);
 t('DS-1558 AC2 the result records the home it ran in', cx.some((c) => c.home === fixHigh.isolation.home && c.codexHome === fixHigh.isolation.codex_home), true);
-t('DS-1558 AC2 a Claude side records none', res['fix.opus-medium'].isolation, undefined);
+t('DS-1558 AC2 a Claude side records none', res['fix.opus-medium']?.isolation, undefined);
 const { dir: highDir, isolation, ...before } = fixHigh;
 writeFileSync(join(highDir, 'result.json'), JSON.stringify(before));
 const old = loadRun(out).tasks.find((x) => x.task === 'fix').runs.find((x) => x.arm === 'codex-high');
@@ -265,16 +269,16 @@ const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blin
 t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
 t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
-t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
+t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored');
 
 // A login that signs in again itself while a run refreshes its own copy keeps its own.
 process.env.DESK_USAGE_DIR = join(dir, 'usage');
 const iso = isolateHome(codexHome, gitEnv);
 rmSync(join(iso.env.CODEX_HOME, 'auth.json'));
 writeFileSync(join(iso.env.CODEX_HOME, 'auth.json'), '{"run":true}');
-writeFileSync(join(codexHome, 'auth.json'), '{"login":true}');
+writeFileSync(join(codexHome, 'auth.json'), '{"auth_mode":"chatgpt","login":true}');
 iso.end();
-t('DS-1558 a sign-in made by the login itself meanwhile is not overwritten', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"login":true}');
+t('DS-1558 a sign-in made by the login itself meanwhile is not overwritten', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"auth_mode":"chatgpt","login":true}');
 
 // AC2: a Codex side still running at the timeout is ended, and the run fails on it.
 const hung = join(dir, 'out-hang');
@@ -297,9 +301,9 @@ const uruns = Object.fromEntries(ures.tasks[0].runs.map((x) => [x.arm, x]));
 t('DS-1481 AC4 no Codex call ran', calls('codex').length, 0);
 t('DS-1481 AC4 each Codex side is not run, naming its model and the models the login offers', ['codex-medium', 'codex-high'].map((a) => `${uruns[a].status}: ${uruns[a].why}`).join(' | '),
   ['codex-medium', 'codex-high'].map((a) => `not run: stopped: bench arm ${a}'s model ${CODEX_MODEL} is not in this Codex login's catalog (${join(codexHome, 'models_cache.json')}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review`).join(' | '));
-t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,rejected,rejected');
-t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium');
-rmSync(join(codexHome, 'models_cache.json'));
+t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,not run,not run');
+t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium,opus-medium,sonnet');
+writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: CODEX_MODEL }] }));
 
 // The Fable side and the usage-credit gate.
 const event = (info) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: info });
@@ -322,60 +326,13 @@ t('AC4 an event not using it is not', usingOverage(event(ORG_OFF)), false);
 t('Fable is asked for by its flag alone', `${parseArgs(['--tasks', 'x', '--max-budget-usd', '1']).arms.length} ${parseArgs(['--tasks', 'x', '--max-budget-usd', '1', '--fable']).arms.at(-1).name}`, '4 fable');
 t('the Fable side has its own runner on a Claude model', `${typeof FABLE_ARM.runner} ${FABLE_ARM.model}`, 'function claude-fable-5-1');
 
-const creditsFile = join(dir, 'credits.json');
-const setCredits = (c) => writeFileSync(creditsFile, JSON.stringify(c));
-const work = join(home, '.claude-logins', 'work');
-mkdirSync(work, { recursive: true });
-const subs = join(dir, 'subs-two.md');
-writeFileSync(subs, `## Claude\n\n| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| claude | work | ~/.claude-logins/work | default |\n`);
-writeFileSync(join(setDir, 'over.json'), JSON.stringify({ tasks: [task('over', 'over: OVERAGE'), task('after', 'after: leave it')] }));
-const fableEnv = (name) => ({ STUB_CREDITS: creditsFile, DESK_SUBSCRIPTIONS: subs, DESK_USAGE_DIR: join(dir, `usage-${name}`) });
-
-setCredits({ default: ORG_OFF, work: { ...ON } });
-r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', join(dir, 'out-on'), '--seed', '1', '--fable'], fableEnv('on'));
-t('AC2 credits on any account refuses before any run', `${r.status} ${calls('claude').length} ${calls('codex').length}`, '2 0 0');
-t('AC2 naming the account and the reading', /Claude login work does not read usage credits off \(overageStatus allowed\)/.test(r.stderr), true);
-setCredits({ default: EMPTY, work: ORG_OFF });
-r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', join(dir, 'out-empty'), '--seed', '1', '--fable'], fableEnv('empty'));
-t('AC2 an empty balance refuses too', `${r.status} ${/Claude login default does not read.*out_of_credits/.test(r.stderr)}`, '2 true');
-setCredits({ default: ORG_OFF, work: { status: 'allowed' } });
-r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', join(dir, 'out-unknown'), '--seed', '1', '--fable'], fableEnv('unknown'));
-t('AC3 an account with no reading is refused as unknown', `${r.status} ${/Claude login work has an unknown usage credit state/.test(r.stderr)}`, '2 true');
-
-setCredits({ default: ORG_OFF, work: ORG_OFF });
-const onSides = join(dir, 'out-fable');
-r = run(['--tasks', setFile, '--max-budget-usd', '1', '--total-budget-usd', '20', '--out', onSides, '--seed', '4', '--fable'], { ...fableEnv('fable'), ANTHROPIC_API_KEY: 'sk-test', CLAUDE_CODE_OAUTH_TOKEN: 'token-test' });
-if (r.status !== 0) console.log(r.stderr);
-const fableRes = results(onSides);
-const fableCalls = calls('claude').filter((c) => flag(c, '--model') === FABLE_ARM.model);
-t('AC1 with credits off everywhere it runs', r.status, 0);
-t('AC1 each task on the Fable model', fableCalls.length, 2);
-t('a Fable run drops credentials that would bill instead of the login it checked, which the other sides keep', `${fableCalls.filter((c) => c.credential).length} ${calls('claude').filter((c) => flag(c, '--model') !== FABLE_ARM.model && c.credential).length}`, '0 4');
-// Four Opus and Sonnet runs with a guard probe before and after each keep the token. The two Fable runs'
-// guard probes (four) and the credit checks (two before any run, two before each Fable run) drop it.
-const probes = calls('probe');
-t('the quota guard reads a Fable run on the login it spends, and the other sides as they run', `${probes.filter((c) => c.credential === 'token-test').length} ${probes.filter((c) => c.credential === null).length}`, '8 10');
-t('AC1 and is scored like any side', `${fableRes['fix.fable'].status} ${fableRes['nofix.fable'].status}`, 'accepted rejected');
-const fableReport = renderReport({ out: onSides, run: loadRun(onSides), joined: { arms: Object.fromEntries([...ARMS, FABLE_ARM].map((a) => [a.name, { scores: [{ task: 'fix', score: 3 }] }])) }, baseline: { ok: false, why: 'none', path: 'x' } }).text;
-const fableRow = fableReport.split('\n').find((l) => l.startsWith('| Tasks accepted, of tasks run |'));
-t('AC5 Fable beside the other sides', fableReport.includes('| Figure | Phase 0 baseline | codex-high | codex-medium | fable | opus-medium | sonnet |'), true);
-t('AC5 with the same columns', fableRow.split(' | ').length, 7);
-
-const overOut = join(dir, 'out-over');
-r = run(['--tasks', join(setDir, 'over.json'), '--max-budget-usd', '1', '--total-budget-usd', '20', '--out', overOut, '--seed', '4', '--timeout', '60', '--fable'], fableEnv('over'));
-const overRes = results(overOut);
-// The Fable run alone, from its stderr.log (opened as claude starts; the stub writes none) to its
-// result.json: the whole bench's wall time also counts the other sides and a slow runner's load.
-const fableDir = overRes['over.fable']?.dir;
-const fableSecs = fableDir ? (statSync(join(fableDir, 'result.json')).mtimeMs - statSync(join(fableDir, 'stderr.log')).mtimeMs) / 1000 : null;
-t('AC4 the stub that never exits is ended by the watch, not the 60s timeout', fableSecs !== null && fableSecs < 50, true);
-const runJson = JSON.parse(readFileSync(join(overOut, 'run.json'), 'utf8'));
-const overStops = runJson.arm_stops?.[0]?.why ?? '';
-t('AC4 the run using overage is ended, well before its timeout', `${overRes['over.fable']?.status} ${/recorded a request using overage/.test(overRes['over.fable']?.why ?? '')}`, 'failed true');
-t('AC4 no further Fable run starts', runJson.tasks.find((x) => x.task === 'after').runs.find((x) => x.arm === 'fable').status, 'not run');
-t('AC4 the other sides carry on', runJson.tasks.find((x) => x.task === 'after').runs.find((x) => x.arm === 'sonnet').status, 'rejected');
-t('AC4 the task and the account are reported', /task over on Claude login \S+/.test(overStops) && r.stdout.includes('stopped fable: task over'), true);
-t('AC4 and in the report', renderReport({ out: overOut, run: loadRun(overOut), joined: null, baseline: { ok: false, why: 'none', path: 'x' } }).text.includes('## Arms stopped'), true);
+for (const credits of [ORG_OFF, EMPTY, ON, { status: 'allowed' }]) {
+  const creditsFile = join(dir, 'credits.json');
+  writeFileSync(creditsFile, JSON.stringify({ default: credits }));
+  const denied = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', join(dir, 'out-fable-denied'), '--seed', '1', '--fable'], { STUB_CREDITS: creditsFile });
+  t('DS-1856 requesting Fable is refused before any model or usage probe regardless of credit state',
+    [denied.status, calls('claude').length, calls('codex').length, calls('probe').length, /fixed non-Fable model cannot be verified/.test(denied.stderr)].join(), '2,0,0,0,true');
+}
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
 console.log('all bench arm 3 checks passed');

@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec } from '../desk/bin/codex-exec.mjs';
 import { spawnLine } from '../desk/bin/phase0-report.mjs';
 import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
-import { CODEX_EFFORT, exitReason, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { CODEX_EFFORT, exitReason, outcome, parkQuestion, preflightPlan, preflightVerdict, runUsage, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { runFacts, sessionLine } from '../desk/bin/usage-ledger.mjs';
+import { codexUsageEvent, spawnEvent } from '../desk/bin/worker-cost.mjs';
 import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -26,6 +28,9 @@ const home = join(dir, 'home');
 mkdirSync(home);
 const codexHome = join(dir, 'codex-pro');
 mkdirSync(codexHome);
+writeFileSync(join(codexHome, 'auth.json'), j({ auth_mode: 'chatgpt' }));
+writeFileSync(join(codexHome, 'config.toml'), `model = "${CODEX_MODEL}"\n`);
+writeFileSync(join(codexHome, 'models_cache.json'), j({ models: [{ slug: CODEX_MODEL }] }));
 
 // AC1/AC2: the command line, fixed: Codex's model at medium, workspace-write on the worktree, the sandbox config.
 {
@@ -112,15 +117,19 @@ writeFileSync(join(stubDir, 'codex'), `#!/usr/bin/env node
 const fs = require('fs'), path = require('path'), cp = require('child_process');
 const ctl = fs.existsSync(${j(stubCtl)}) ? JSON.parse(fs.readFileSync(${j(stubCtl)}, 'utf8')) : {};
 const a = process.argv.slice(2);
+if (a[0] === 'mcp') { console.log('[]'); process.exit(0); }
 if (a[0] === 'login') { process.stdout.write(ctl.STUB_SIGNIN || 'Logged in'); process.exit(ctl.STUB_SIGNIN ? 1 : 0); }
+process.stderr.write('provider: openai\\nmodel: ' + a[a.indexOf('-m') + 1] + '\\n');
 fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
 if (ctl.STUB_PIDFILE) fs.writeFileSync(ctl.STUB_PIDFILE, String(process.pid));
-// A session log as codex writes one: its session_meta names the folder it ran in, its turn_context the model and effort.
+// A session log as codex writes one: its session_meta names the folder it ran in, its turn_context the model
+// and effort, and a token_count event per STUB_TOKENS row carries the running total and that request's own.
 if (ctl.STUB_ROLLOUT) {
-  const d = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '05');
+  const d = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '05'), timestamp = new Date().toISOString();
   fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(d, 'rollout-' + Date.now() + '.jsonl'), [{ type: 'session_meta', payload: { cwd: process.cwd() } },
-    { type: 'turn_context', payload: ctl.STUB_ROLLOUT }].map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+  const counts = (ctl.STUB_TOKENS || []).map((info) => ({ timestamp, type: 'event_msg', payload: { type: 'token_count', info } }));
+  fs.writeFileSync(path.join(d, 'rollout-' + Date.now() + '.jsonl'), [{ timestamp, type: 'session_meta', payload: { cwd: process.cwd() } },
+    { timestamp, type: 'turn_context', payload: ctl.STUB_ROLLOUT }, ...counts].map((e) => JSON.stringify(e)).join('\\n') + '\\n');
 }
 if (ctl.STUB_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ctl.STUB_SLEEP * 1000);
 if (ctl.STUB_FAIL) { process.stderr.write(ctl.STUB_FAIL); process.exit(1); }
@@ -143,7 +152,7 @@ fs.writeFileSync(last, 'changed src.txt');
 chmodSync(join(stubDir, 'codex'), 0o755);
 
 const gitEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
-for (const k of Object.keys(gitEnv)) if (/^(DESK_|JIRA_|GIT_DIR$|GIT_WORK_TREE$|AUTOPILOT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$)/.test(k)) delete gitEnv[k];
+for (const k of Object.keys(gitEnv)) if (/^(DESK_|JIRA_|ANTHROPIC_|CLAUDE_CODE_|GIT_DIR$|GIT_WORK_TREE$|AUTOPILOT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$)/.test(k)) delete gitEnv[k];
 writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@example.com\n');
 const main = join(dir, 'main');
 const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { env: gitEnv, encoding: 'utf8' }).trim();
@@ -158,13 +167,16 @@ const state = join(dir, 'state');
 mkdirSync(join(state, 'tickets'), { recursive: true });
 mkdirSync(join(state, 'logs'), { recursive: true });
 writeFileSync(join(state, 'tickets', 'DS-1.md'), '# DS-1\n\nFix the widget.\n');
-const runEnv = { ...gitEnv, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
+writeFileSync(join(dir, 'subscriptions.md'), `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | pro | ${codexHome} | default |\n\n| Coding default |\n|---|\n| codex pro |\n`);
+const repoConfig = join(dir, 'repo.md');
+writeFileSync(repoConfig, '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n');
+const runEnv = { ...gitEnv, DESK_CONFIG: repoConfig, PATH: `${stubDir}:${process.env.PATH}`, DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), ...SECRETS };
 const worker = (cmd, ctl = {}, more = []) => {
   writeFileSync(stubCtl, j(ctl));
   return spawnSync(process.execPath, [join(BIN, 'codex-worker.mjs'), cmd, '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, ...more],
     { env: runEnv, cwd: wt, encoding: 'utf8' });
 };
-const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop());
+const lastCall = () => { const call = JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n').pop()); call.args = [call.args[0], ...call.args.slice(call.args.indexOf('--sandbox'))]; return call; };
 
 // AC1/AC3/AC5: a build leaves its patch uncommitted, its final message beside the log, and waits.
 {
@@ -184,7 +196,7 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC5 its park reaches the pass as the one marker harvest reads, with no stage that would make a requeue a Claude resume',
     `${said.length} ${said[0]?.[0]} ${said[0]?.[1].startsWith('codex patch: DS-1')}`, '1 AUTOPILOT_PARK true');
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
-  t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([null, true, 'feat: DS-1 Codex build', false]));
+  t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([1, true, 'feat: DS-1 Codex build', false]));
   t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
   git(wt, 'checkout', '--', 'src.txt');
 }
@@ -207,7 +219,7 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   const p2 = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
   const f = worker('run', { STUB_FAIL: 'panic' });
-  t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+  t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: .*panic/.test(f.stdout)}`, '1 true');
   // DS-1274: it closes with a result event, so the pass reads it as ended, not as a worker killed mid-run
   // that it would start again (harvest.mjs endedNormally, errorSubtype).
   t('DS-1274 a failed build ends with an error result the pass reads as ended, not killed', `${endedNormally(f.stdout)} ${errorSubtype(f.stdout)}`, 'true codex_failed');
@@ -275,7 +287,7 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   const pidFile = join(dir, 'stub-6.pid');
   writeFileSync(stubCtl, j({ STUB_SLEEP: 30, STUB_PIDFILE: pidFile }));
   const last = join(dir, 'last-6.md');
-  const r = await codexExec({ args: workerArgs({ wt, last, prompt: 'x' }), last, env: runEnv, cwd: wt, timeout: 1 });
+  const r = await codexExec({ args: workerArgs({ wt, last, prompt: 'x' }), last, env: { ...runEnv, CODEX_HOME: codexHome }, cwd: wt, timeout: 1 });
   const pid = Number(readFileSync(pidFile, 'utf8'));
   t('DS-1315 AC6 a run past its deadline is ended, its codex process gone', `${r.timedOut} ${await waitFor(() => !alive(pid))}`, 'true true');
   t('DS-1315 AC6 and its exit reason is a timeout', j([exitReason(r, { kind: 'failed' }), exitReason({ timedOut: false }, { kind: 'patch' })]), j(['timeout', 'patch']));
@@ -298,6 +310,52 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   const stop = JSON.parse(readFileSync(stopsFile(exitFile), 'utf8').trim().split('\n').pop());
   t('DS-1315 AC5 its stop row names the original attempt', j([stop.session, stop.attempt, stop.runner, stop.subscription, stop.by]), j(['sid-5', 'att-5', 'codex', 'pro', 'queue.mjs stop']));
   git(wt, 'checkout', '--', 'src.txt');
+}
+
+// What a run used, from Codex's own session log to its ledger line.
+{
+  const count = (input, cached, output, last) => ({ total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output }, last_token_usage: { input_tokens: last } });
+  const lineOf = (out, session) => {
+    const f = runFacts(`${spawnEvent({ session, model: CODEX_MODEL }, new Date('2026-12-05T10:00:00Z'))}${out}`);
+    return sessionLine({ repo: 'widgets', batch: 'b', t: { key: 'DS-1' }, f, file: 'DS-1.log', rec: { runner: 'codex', subscription: 'pro' }, endedAt: '2026-12-05T11:00:00Z', readers: { codex: () => [], go: () => [] } });
+  };
+  const used = (l) => j([l.tokens, l.usd == null ? null : l.usd.toFixed(6), l.why]);
+  const build = (session, ctl) => { const r = worker('run', ctl, ['--session-id', session]); git(wt, 'checkout', '--', 'src.txt'); return { r, line: lineOf(r.stdout, session) }; };
+  const ran = { STUB_ROLLOUT: { model: CODEX_MODEL, effort: CODEX_EFFORT } };
+
+  // The second request is past the model's long-context threshold: 0.134 at the base rate, then 0.47.
+  const a = build('u-1', { ...ran, STUB_TOKENS: [null, count(100000, 40000, 1000, 100000), count(400000, 240000, 3000, 300000)] });
+  t('DS-1912 AC1 AC4 a build that leaves a patch records its tokens, and its cost with the long-context rate', used(a.line), j([{ input: 160000, output: 3000, cache_read: 240000, cache_write: 0 }, '0.604000', null]));
+  t('DS-1912 AC1 on the model that ran', j([a.line.model, a.line.models]), j([CODEX_MODEL, { [CODEX_MODEL]: 403000 }]));
+  t('DS-1912 AC7 its patch waits for the pass as before: one park marker, no result event', j([a.r.status, workerMarkers(a.r.stdout).map(([k]) => k), endedNormally(a.r.stdout), readExit().reason,
+    JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8')).codex_patch?.worktree === wt]), j([0, ['AUTOPILOT_PARK'], false, 'patch', true]));
+
+  const b = build('u-2', { ...ran, STUB_TOKENS: [count(1000, 0, 100, 1000)] });
+  t('DS-1912 AC6 the ticket\'s next run records only its own tokens', used(b.line), j([{ input: 1000, output: 100, cache_read: 0, cache_write: 0 }, '0.003000', null]));
+
+  const some = { ...ran, STUB_TOKENS: [count(2000, 0, 200, 2000)] };
+  const spent = j([{ input: 2000, output: 200, cache_read: 0, cache_write: 0 }, '0.006000', null]);
+  const f = build('u-3', { ...some, STUB_FAIL: 'panic' });
+  t('DS-1912 AC2 a build that fails records what it used, and still ends as failed', j([used(f.line), endedNormally(f.r.stdout), errorSubtype(f.r.stdout)]), j([spent, true, 'codex_failed']));
+  t('DS-1912 AC2 and so does one stopped at a usage limit', used(build('u-4', { ...some, STUB_FAIL: 'You\'ve hit your usage limit.' }).line), spent);
+
+  t('DS-1912 AC3 no session log is unknown with the reason, never zero, for a patch and a failure', j([{}, { STUB_FAIL: 'panic' }].map((ctl, i) => used(build(`u-5${i}`, ctl).line))),
+    j(Array(2).fill(j([null, null, 'Codex left no session log for the run']))));
+  t('DS-1912 AC3 and so is one with no totals', used(build('u-6', { ...ran, STUB_TOKENS: [null] }).line), j([null, null, 'the run\'s Codex session log holds no token totals']));
+
+  // Session logs of one worktree, begun at the given minute: read by when each run started.
+  const other = join(dir, 'codex-other');
+  const day = join(other, 'sessions', '2026', '12', '05');
+  mkdirSync(day, { recursive: true });
+  const min = (m) => Date.parse('2026-12-05T10:00:00Z') + m * 60_000;
+  const put = (m, input, model = CODEX_MODEL) => writeFileSync(join(day, `rollout-${m}.jsonl`), [{ type: 'session_meta', payload: { cwd: wt } }, { type: 'turn_context', payload: { model } },
+    { type: 'event_msg', payload: { type: 'token_count', info: count(input, 0, 0, input) } }].map((e) => `${j({ timestamp: new Date(min(m)).toISOString(), ...e })}\n`).join(''));
+  put(0, 10); put(5, 20); put(9, 30);
+  const inputs = await Promise.all([[4], [6], [6, 8], [10]].map(async ([since, until]) => (await runUsage(other, wt, min(since), until && min(until))).tokens?.input ?? null));
+  t('DS-1912 AC6 a run\'s session is the first begun after it started and before a later run did, never an earlier one', j(inputs), j([20, 30, null, null]));
+  put(20, 500, 'gpt-9-nova');
+  const n = await runUsage(other, wt, min(20));
+  t('DS-1912 AC5 a model with no known price keeps its tokens, its cost unknown naming the model', used(lineOf(codexUsageEvent(n), 'u-7')), j([{ input: 500, output: 0, cache_read: 0, cache_write: 0 }, null, 'no API price is known for gpt-9-nova']));
 }
 
 // AC6: the preflight proves its checks in the worktree, and names each that does not hold.

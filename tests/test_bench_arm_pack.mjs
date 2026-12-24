@@ -22,6 +22,40 @@ for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_HOME$|CL
 Object.assign(process.env, { HOME: home, DESK_HOME: join(dir, 'desk-home'), DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage'),
   DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), CODEX_HOME: join(dir, 'codex-home'), PATH: `${bin}:${process.env.PATH}`, STUB_LOG: stubLog });
 
+// DS-1544: every runner the bench registers. Stub claude answers the usage probe with credits off and
+// logs any other call's arguments; stub codex logs its arguments and writes its final message.
+writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
+const say = (o) => console.log(JSON.stringify(o));
+if (val('-p') === 'Reply with: ok') {
+  const reset = Math.floor(Date.now() / 1000) + 3 * 86400;
+  say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,
+    unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: reset }, seven_day: { utilization: 0.1, resetsAt: reset } } } });
+  say({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+  process.exit(0);
+}
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', args: a }) + '\\n');
+say({ type: 'system', subtype: 'init', model: val('--model'), effort: val('--effort') });
+say({ type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.01 });
+`);
+writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + a[a.indexOf('-m') + 1]);
+console.error('provider: openai');
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a }) + '\\n');
+fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], 'done\\n');
+`);
+for (const b of ['claude', 'codex']) chmodSync(join(bin, b), 0o755);
+writeFileSync(join(dir, 'codex-home', 'auth.json'), '{"auth_mode":"chatgpt"}');
+writeFileSync(join(dir, 'codex-home', 'config.toml'), 'model = "gpt-6.1-sol"\n');
+writeFileSync(join(dir, 'codex-home', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }));
+process.env.DESK_TEST_BENCH_BIN = bin;
+await import('./bench-fixture-hook.mjs');
+
 const { buildPack, readPack, parseArgs, PACK_ARM, PACK_HEADING, START_4B_FILES } = await import('../desk/bin/bench-arm-pack.mjs');
 const { runClaude, runKey, promptFor, SYSTEM_FILE, voidStored, VOID } = await import('../desk/bin/bench.mjs');
 const { runCodex, runFable, codexPrompt, CODEX_TASK_HEADING, ARMS: arm3Arms, FABLE_ARM } = await import('../desk/bin/bench-arm3.mjs');
@@ -91,31 +125,6 @@ runClaude(task, plain, dir, join(dir, 'settings.json'), opts, bare, { command: [
 argv = JSON.parse(readFileSync(join(dir, 'argv.json'), 'utf8'));
 t('an arm with no pack has no system prompt file', argv.includes('--append-system-prompt-file') || existsSync(join(bare, SYSTEM_FILE)), false);
 
-// DS-1544: every runner the bench registers. Stub claude answers the usage probe with credits off and
-// logs any other call's arguments; stub codex logs its arguments and writes its final message.
-writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
-const fs = require('fs');
-const a = process.argv.slice(2);
-const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
-const say = (o) => console.log(JSON.stringify(o));
-if (val('-p') === 'Reply with: ok') {
-  const reset = Math.floor(Date.now() / 1000) + 3 * 86400;
-  say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,
-    unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: reset }, seven_day: { utilization: 0.1, resetsAt: reset } } } });
-  say({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
-  process.exit(0);
-}
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', args: a }) + '\\n');
-say({ type: 'system', subtype: 'init', model: val('--model'), effort: val('--effort') });
-say({ type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.01 });
-`);
-writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
-const fs = require('fs');
-const a = process.argv.slice(2);
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a }) + '\\n');
-fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], 'done\\n');
-`);
-for (const b of ['claude', 'codex']) chmodSync(join(bin, b), 0o755);
 const keyFile = join(dir, 'keys', 'ep.key');
 mkdirSync(dirname(keyFile));
 writeFileSync(keyFile, 'sk-test-endpoint\n');
@@ -135,7 +144,7 @@ const BRIEF = 'You are working ticket t1 in a sandbox checkout with no desk conf
 const ARM_FIELDS = { effort: 'high', system: BRIEF };
 const RUNNERS = {
   runClaude: { run: runClaude, tool: 'claude', arm: { name: 'claude-arm', model: 'model-under-test' } },
-  runCodex: { run: runCodex, tool: 'codex', arm: { name: 'codex-arm', model: 'model-under-test' } },
+  runCodex: { run: runCodex, tool: 'codex', arm: { name: 'codex-arm', model: 'gpt-6.1-sol' } },
   runFable: { run: runFable, tool: 'claude', arm: { name: 'fable', model: 'model-under-test' } },
   runEndpoint: { run: runEndpoint, tool: 'claude', arm: { ...epArm, model: 'kimi/model-under-test' } },
 };

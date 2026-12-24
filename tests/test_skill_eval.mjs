@@ -34,6 +34,7 @@ const reply = () => {
 if (prompt.includes('SLOW')) setTimeout(reply, 5000); else reply();
 `);
 chmodSync(join(bin, 'claude'), 0o755);
+writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
 mkdirSync(join(dir, 'skills', 'stub-skill'), { recursive: true });
 writeFileSync(join(dir, 'skills', 'stub-skill', 'SKILL.md'), '# stub-skill\nSay MARKER-FROM-SKILL.\n');
 
@@ -41,7 +42,7 @@ const log = join(dir, 'calls.jsonl');
 const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const run = (args) => {
   rmSync(log, { force: true });
-  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log } });
+  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log } });
 };
 const taskSet = (name, tasks) => { const f = join(dir, `${name}.json`); writeFileSync(f, JSON.stringify({ tasks })); return f; };
 
@@ -225,7 +226,9 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   // The Codex login's catalog lists the row's models (DS-1481): without one, desk-codex runs every role
   // at the login's own default and the codex seat would not run at config §3b Codex review's finder row.
   mkdirSync(join(home, '.codex'), { recursive: true });
-  writeFileSync(join(home, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'm-find', priority: 1 }, { slug: 'm-ref', priority: 2 }] }));
+  writeFileSync(join(home, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol', priority: 1 }, { slug: 'gpt-6.1-terra', priority: 2 }] }));
+  writeFileSync(join(home, '.codex', 'auth.json'), '{"auth_mode":"chatgpt"}');
+  writeFileSync(join(home, '.codex', 'config.toml'), 'model = "gpt-6.1-sol"\n');
 
   const fbin = join(F, 'bin');
   mkdirSync(fbin);
@@ -261,6 +264,9 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   writeFileSync(join(fbin, 'codex'), `#!/usr/bin/env node
 const fs = require('fs');
 const a = process.argv.slice(2);
+if (a[0] === 'mcp' && a[1] === 'list') { console.log('[]'); process.exit(0); }
+console.error('model: ' + a[a.indexOf('-m') + 1]);
+console.error('provider: openai');
 const out = a[a.indexOf('--output-last-message') + 1];
 const prompt = a[a.length - 1];
 const brief = fs.readFileSync(/brief in (\\S+) and/.exec(prompt)[1], 'utf8');
@@ -286,7 +292,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
 | Field | Recommended | Your setting |
 |---|---|---|
 | Phase 0 levers | \`none\` | \`codex\` |
-| Codex review | \`none\` | \`finder=m-find:medium refuter=m-ref:low timeout=20\` |
+| Codex review | \`none\` | \`finder=gpt-6.1-sol:medium refuter=gpt-6.1-terra:low timeout=20\` |
 `);
   const keyFile = join(F, 'go.key');
   writeFileSync(keyFile, 'sk-test-finder-eval\n');
@@ -299,7 +305,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const finders = (args, script = SCRIPT, more = {}) => {
     rmSync(flog, { force: true }); rmSync(clog, { force: true });
     return spawnSync(process.execPath, [script, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
-      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md'), ...more } });
+      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: fbin, DESK_TEST_BENCH_ROOT: dirname(script), NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md'), ...more } });
   };
   const SEATS = ['--seat', 'lena-code-reviewer=opus', '--seat', 'nadia-security-auditor=sonnet', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seat', 'codex'];
 
@@ -354,7 +360,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const nadia = seatCalls.filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'nadia-security-auditor');
   t('DS-1455 AC8 Sonnet with no effort named runs at high', nadia.every((c) => c.args[c.args.indexOf('--model') + 1] === 'sonnet' && c.args[c.args.indexOf('--effort') + 1] === 'high'), true);
   t('DS-1455 AC8 the report states every seat\'s effort', ['| lena-code-reviewer@opus:high | claude | opus | high |', '| nadia-security-auditor@sonnet:high | claude | sonnet | high |',
-    '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | endpoint | opencode-go/kimi-k3.1-pro | none (the endpoint takes none) |', '| codex | desk-codex finder | config §3b Codex review | m-find:medium |'].every((l) => rl.includes(l)), true);
+    '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | endpoint | opencode-go/kimi-k3.1-pro | none (the endpoint takes none) |', '| codex | desk-codex finder | config §3b Codex review | gpt-6.1-sol:medium |'].every((l) => rl.includes(l)), true);
   // AC10
   t('DS-1455 AC10 a run stopped at its per-run cap is reported as not run', rl.some((l) => /^- nadia-security-auditor@sonnet:high on c2: not run: stopped at its \$0\.5 per-run cap/.test(l)), true);
   t('DS-1455 AC10 and its seat gets no result against the rule', /^\| nadia-security-auditor@sonnet:high \| .*\| \*\*no result\*\*: 1 of 4 runs did not finish \|$/.test(rl.find((l) => l.startsWith('| nadia-security-auditor@sonnet:high | 1/')) ?? ''), true);

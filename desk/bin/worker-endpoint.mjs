@@ -32,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
+import { checkGoKey, goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -61,9 +61,12 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
   if (l.why) return { why: `the allowance of ${subTitle(sub)} cannot be read: ${l.why}` };
   return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
 }
-// Why a worker may not start on Go subscription `sub` with `limit` now: a window of its own at its limit.
-export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now() } = {}) {
-  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, now }), now);
+// Why a worker may not start on Go subscription `sub` with `limit` now: its key refused or missing, or a
+// window of its own at its limit. OpenCode's figures decide, from the caller's `check` (go-usage.mjs
+// checkGoKey); the ledger decides only where that check carries no usage, as at the pass's start gate
+// (goStartGate).
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
+  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, now }), now);
   return why ? `${subTitle(sub)} is ${why}` : null;
 }
 
@@ -87,7 +90,7 @@ const goRowWhy =(model, config = null) => (armVendor({ model }) === GO ? goModel
 // Why a worker may not start on the model now, or null: the repo's opencode-go row, its key file, then
 // its bench row and allowance. On a Go subscription's `keyFile`: that key file, then the model's bench
 // result and the subscription's own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null } = {}) {
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null, check = null } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
   const row = goRowWhy(model, config);
   if (row) return row;
@@ -95,11 +98,20 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   if (ep.why) return ep.why;
   if (keyFile) {
     const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
-    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now });
+    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now, check });
   }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
+}
+
+// Resumes read the current subscription meter before the synchronous endpoint guard.
+export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
+  const { keyFile, rows, results, plansOf, subs } = options;
+  const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
+  const checked = a && !a.why ? await check(a.sub) : null;
+  options.onCheck?.(checked);
+  return endpointStartWhy(model, { ...options, check: checked });
 }
 
 // The deny rules that keep the key file and its folder from every tool, under their real paths too.
@@ -132,10 +144,15 @@ export function ledgerLine(entry, values, { ended = null, seen = null, meter = (
   return { ...entry, ...done, ...s.fields, allowance: s.allowance };
 }
 
+// Whether `line` is runWorker's refusal of a start on a repo's OpenCode Go subscription at its limit or
+// with a key Go will not take: both pass, so the start waits (pass/advance.mjs). Any other refusal needs a fix.
+export const waitsForGo = (line) => /^worker-endpoint: refusing to start \S+ on \S+: (usage_limit_reached|key_unusable): /.test(line ?? '');
+
 // One start of a worker on the model.  -> Promise of its exit code
-export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
+export async function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter, check = checkGoKey }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+  if (armVendor({ model }) !== GO || /fable/i.test(model)) return refuse('the worker endpoint requires an approved non-Fable OpenCode Go model');
   const row = goRowWhy(model, config);
   if (row) return refuse(row);
   const ep = workerEndpoint(model, { providers, keyFile });
@@ -144,8 +161,10 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now() }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
-  if (full) return refuse(full);
+  const checked = keyFile ? await check(a.sub) : null;
+  if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now(), check: checked }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
   mkdirSync(dir, { recursive: true });
@@ -163,7 +182,7 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
-  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command);
+  const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command, ep.endpoint.model);
   const child = spawnFn(node, [...proxy, ...args], { stdio: 'inherit', env: e });
   const update = (ended = null) => {
     const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended, meter: () => meter(ep.endpoint.keyFile) });

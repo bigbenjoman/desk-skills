@@ -64,7 +64,7 @@ export function endpointEnv(env, ep, configDir, session = randomUUID()) {
   const headers = { ...ep.headers, ...(ep.sessionHeader ? { [ep.sessionHeader]: session } : {}) };
   const m = ep.model;
   return { ...kept, CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_BASE_URL: ep.baseUrl,
-    ANTHROPIC_DEFAULT_OPUS_MODEL: m, ANTHROPIC_DEFAULT_SONNET_MODEL: m, ANTHROPIC_DEFAULT_HAIKU_MODEL: m, ANTHROPIC_SMALL_FAST_MODEL: m,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: m, ANTHROPIC_DEFAULT_SONNET_MODEL: m, ANTHROPIC_DEFAULT_HAIKU_MODEL: m, ANTHROPIC_DEFAULT_FABLE_MODEL: m, ANTHROPIC_SMALL_FAST_MODEL: m,
     CLAUDE_CODE_SUBAGENT_MODEL: m, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     ...(Object.keys(headers).length ? { ANTHROPIC_CUSTOM_HEADERS: Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join('\n') } : {}) };
 }
@@ -137,7 +137,7 @@ export function readAllowance(file) {
 }
 
 // The command that runs `cmd` behind endpoint-proxy.mjs, which alone reads the key; '-' records no allowance.
-export const proxyCommand = (keyFile, allowanceFile, cmd) => [process.execPath, join(HERE, 'endpoint-proxy.mjs'), keyFile, allowanceFile, cmd];
+export const proxyCommand = (keyFile, allowanceFile, cmd, model) => [process.execPath, join(HERE, 'endpoint-proxy.mjs'), keyFile, allowanceFile, model, cmd];
 
 // One run on the arm's endpoint. -> bench.mjs's runner result.
 export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv() } = {}) {
@@ -156,7 +156,7 @@ export function runEndpoint(task, arm, wt, settings, opts, dir, { env = armEnv()
   if (reach) return refuse(reach);
   const go = ep.provider === GO;
   const allowance = join(home, 'allowance.json');
-  const command = proxyCommand(ep.keyFile, go ? allowance : '-', 'claude');
+  const command = proxyCommand(ep.keyFile, go ? allowance : '-', 'claude', ep.model);
   const run = runClaude(task, { ...arm, model: ep.model }, wt, settings, opts, dir, { env: e, command, killSignal: 'SIGTERM' });
   return { ...run, cost: null, extra: { runner: 'endpoint', provider: ep.provider, claude_priced_usd: run.cost ?? null, ...(go ? { opencode_allowance: readAllowance(allowance) } : {}) } };
 }

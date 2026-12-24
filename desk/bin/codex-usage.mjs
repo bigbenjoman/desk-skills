@@ -38,7 +38,7 @@ import {
 } from 'node:path';
 import * as zlib from 'node:zlib';
 
-const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
+export const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
 const KEYS = Object.keys(CODEX_WINDOWS);
 const SLOTS = ['primary', 'secondary'];
 const ROLLOUT = /(^|\/)rollout-[^/]*\.jsonl(\.zst)?$/;
@@ -131,19 +131,24 @@ export function rolloutLogs(codexDir) {
 const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 
 // The rollouts under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`, the
-// last written first.
-function sessionLogs(codexDir, wt, since) {
+// last written first.  -> [{ p, at, started (ms, NaN where its session_meta names no time) }]
+function sessionHits(codexDir, wt, since) {
   const hits = [];
   // A run's own log is still plain: Codex compresses only older ones.
   for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
     if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
     let first;
     try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
-    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
+    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs, started: Date.parse(first.timestamp ?? first.payload.timestamp) });
   }
-  return hits.sort((a, b) => b.at - a.at).map((h) => h.p);
+  return hits.sort((a, b) => b.at - a.at);
 }
+const sessionLogs = (codexDir, wt, since) => sessionHits(codexDir, wt, since).map((h) => h.p);
 export const sessionLog = (codexDir, wt, since) => sessionLogs(codexDir, wt, since)[0] ?? null;
+// The log of the run that started codex in `wt` at `since` (ms): the first session begun there from then,
+// and before `until`, when a later run of the ticket started. So never its preflight's, nor another run's.
+export const runSessionLog = (codexDir, wt, since, until = Infinity) => sessionHits(codexDir, wt, since)
+  .filter((h) => h.started >= since && h.started < until).sort((a, b) => a.started - b.started)[0]?.p ?? null;
 
 // A log's events, a torn line as null.
 const eventsOf = (text) => String(text).split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } });
@@ -212,7 +217,8 @@ export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir()
 // once, so the call's own log is the one that holds its `prompt`. Where no single log does, the last
 // written stands for the model and `log` is undefined; it is null where there is no log at all.
 //   -> { ran: { model, effort, why }, log: rolloutName | null | undefined, allowance }
-export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() }) {
+export function reviewCallEvidence({ dir, wt, since, prompt, wantModel = null, now = Date.now() }) {
+  let drift = null;
   let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
   let log = null, tokens = null;
   try {
@@ -221,11 +227,23 @@ export function reviewCallEvidence({ dir, wt, since, prompt, now = Date.now() })
     if (logs.length) {
       log = own.length === 1 ? rolloutName(own[0].path) : undefined;
       ran = codexRanAt((own[0] ?? logs[0]).text);
+      // Only attribute a route change to a uniquely matched session.
+      const selected = own.length === 1 ? own[0] : logs.length === 1 ? logs[0] : null;
+      if (wantModel && selected) {
+        for (const e of eventsOf(selected.text)) {
+          const p = e?.payload;
+          const settings = p?.type === 'thread_settings_applied' ? p.thread_settings : null;
+          const model = e?.type === 'turn_context' ? p?.model : settings?.model;
+          const provider = e?.type === 'session_meta' ? p?.model_provider : settings?.model_provider_id;
+          if (model && model !== wantModel) { drift = { field: 'model', actual: model }; break; }
+          if (provider && provider !== 'openai') { drift = { field: 'provider', actual: provider }; break; }
+        }
+      }
       const t = own.length === 1 ? codexTokens(own[0].text) : null;
       if (t) tokens = { input: t.uncached + t.cacheRead, output: t.output };
     }
   } catch { /* no session evidence */ }
-  return { ran, log, tokens, allowance: weeklyAllowance(dir, now) };
+  return { ran, log, tokens, drift, allowance: weeklyAllowance(dir, now) };
 }
 
 // The session's tokens by kind from its last token_count event's running total, in the shape the
@@ -255,8 +273,8 @@ export function logReviewCall(state, rec) {
 // `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
 // model other than `fields.want` is a mismatch.   -> { ran, mismatch }
 export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields }) {
-  const { ran, log, tokens, allowance } = reviewCallEvidence({ dir, wt, since, prompt });
-  const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
+  const { ran, log, tokens, drift, allowance } = reviewCallEvidence({ dir, wt, since, prompt, wantModel: fields.want });
+  const mismatch = !!drift;
   say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
   // Read from the worker's log by seat-usage.mjs, which credits it to the review's codex seat.
   if (tokens) say(`tokens input=${tokens.input} output=${tokens.output}`);
@@ -266,8 +284,8 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
   try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
-    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
-  return { ran, mismatch };
+    cwd: wt, log, worker: process.env.DESK_AUTOPILOT_WORKER === '1', ran: ran.model, ran_effort: ran.effort, answered: answered && !mismatch, mismatch, ...(drift ? { drift } : {}), allowance });
+  return { ran, mismatch, drift };
 }
 
 // Every Codex login with its reading.  -> [{ login, reading }]

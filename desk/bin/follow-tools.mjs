@@ -8,6 +8,7 @@
 // replaced by its Bash equivalent (FOLLOW_TOOLS, run through follow-read.mjs), never dropped.
 //
 //   node follow-tools.mjs probe <claude>                      the tool names, as a JSON array
+import { fixedClaude } from './claude-policy.mjs';
 import {
   spawn,
   spawnSync,
@@ -81,8 +82,9 @@ if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'probe' && rest[0]) {
     // The init line comes before the first request; the session is stopped once it is read.
-    const child = spawn(rest[0], ['-p', 'Reply ok.', '--output-format', 'stream-json', '--verbose', '--max-turns', '1',
-      '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const call = fixedClaude(['-p', 'Reply ok.', '--output-format', 'stream-json', '--verbose', '--max-turns', '1',
+      '--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'dontAsk']);
+    const child = spawn(rest[0], call.args, { env: call.env, stdio: ['ignore', 'pipe', 'ignore'] });
     let buf = '';
     let done = false;
     const stop = setTimeout(() => { child.kill('SIGKILL'); process.exit(1); }, 60_000);

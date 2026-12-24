@@ -114,6 +114,7 @@ say({ type: 'result', subtype: 'success', is_error: false, result: body, total_c
   modelUsage: { m: { inputTokens: 10, outputTokens: 20, cacheCreationInputTokens: 30, cacheReadInputTokens: 40 } } });
 `);
 chmodSync(join(bin, 'claude'), 0o755);
+writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
 
 const log = join(dir, 'calls.jsonl');
 const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -121,7 +122,7 @@ const usageFile = join(dir, 'usage.json');
 const reset = Math.floor(Date.now() / 1000) + 3 * 24 * 3600;
 writeFileSync(usageFile, JSON.stringify({ used: 0.1, reset }));
 mkdirSync(join(dir, 'locks'));
-const env = { ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: log, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_LOCK_DIR: join(dir, 'locks'),
+const env = { ...gitEnv, PATH: `${bin}:${process.env.PATH}`, DESK_TEST_BENCH_BIN: bin, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${new URL('./bench-fixture-hook.mjs', import.meta.url).href}`, STUB_LOG: log, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_LOCK_DIR: join(dir, 'locks'),
   STUB_USAGE: usageFile, DESK_USAGE_DIR: join(dir, 'usage'), DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md') };
 const node = (script, args) => spawnSync(process.execPath, [join(BIN, script), ...args], { cwd: dir, encoding: 'utf8', env });
 const run = (args) => { rmSync(log, { force: true }); return node('bench-pr-text.mjs', args); };

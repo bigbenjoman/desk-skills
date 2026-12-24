@@ -612,11 +612,13 @@ export const scratchEnding = (dir) => basename(dir).match(/\.(lock|tmp|bak)$/i)?
 export function notALogin(tool, dir) {
   const scratch = scratchEnding(dir);
   if (scratch) return `its name ends in ${scratch}`;
-  const signedIn = tool === 'claude'
-    ? existsSync(join(dir, '.credentials.json')) || !!readJson(join(dir, '.claude.json'))?.oauthAccount
-    : existsSync(join(dir, 'auth.json'));
-  return signedIn ? null : 'it holds no sign-in';
+  return holdsSignIn(tool, dir) ? null : 'it holds no sign-in';
 }
+// Whether login folder `dir` holds a sign-in, as notALogin reads it. `claudeJson` is the Claude login's
+// .claude.json where it is not in the folder (~/.claude.json for the default login).
+export const holdsSignIn = (tool, dir, claudeJson = join(dir, '.claude.json')) => (tool === 'claude'
+  ? existsSync(join(dir, '.credentials.json')) || !!readJson(claudeJson)?.oauthAccount
+  : existsSync(join(dir, 'auth.json')));
 
 // The account a login spends, as grouping reads it: two logins signed in to one account share that
 // account's limits, so readings, holds and the logins check group them by it. Its email is the one its
@@ -640,6 +642,9 @@ export function lineAccount(l, accountOfLogin = () => null) {
   const k = l?.login ? accountOfLogin(l.login) : null;
   return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (${ACCOUNT_UNKNOWN})` };
 }
+// Whether a usage ledger line's run spends its Claude login's allowance: a Codex or endpoint run spends
+// another subscription, though its line names the Claude login it was given.
+export const onClaude = (l) => (l?.runner ?? 'claude') === 'claude';
 // Whether logins `a` and `b` spend one account's limits: one folder, or two loginAccount reads as one
 // account (a login whose account cannot be read shares it with no other folder).
 export const sameAccount = (a, b) => !!a && !!b && (a.dir === b.dir || loginAccount(a).key === loginAccount(b).key);
@@ -654,6 +659,12 @@ export function groupByAccount(items, accountOfItem) {
   }
   return [...groups.values()];
 }
+// The provider each kind of subscription is an allowance of, as a Models route names it.
+export const PROVIDER_OF = Object.freeze({ claude: 'anthropic', codex: 'openai', [GO]: GO });
+// The allowances the listed subscriptions draw on: one per kind and account, however many logins are
+// signed in to it.  -> [{ kind, names, account }], `account` its loginAccount key, null where it cannot be read
+export const subscriptionPools = (subs) => KINDS.flatMap((kind) => groupByAccount(numbered(subs).filter((s) => s.tool === kind), (s) => loginAccount(s))
+  .map((g) => ({ kind, names: g.items.map((s) => s.name), account: g.unknown ? null : g.key })));
 
 // Folders under a tool's logins folder that no login in `listed` points at and `removed` does not name.
 function folderCandidates(tool, listed, removed) {

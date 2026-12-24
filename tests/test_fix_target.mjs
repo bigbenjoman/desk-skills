@@ -270,10 +270,9 @@ t('DS-1133 AC5 red after the diagnosis try: the person, saying it ran', `${redAf
 t('DS-1133 checks tries alone, with no review fix try, go to the person as before', draftChecksFix({ key: 'T-1', fix_tries: [{ try: 1, head: HEAD, kind: 'checks' }, { try: 2, head: H1, kind: 'checks' }] }, { pr: 9, head: H2, failing: [{ name: 'tests', runId: 5 }] }, { repo: 'acme/widgets' })?.call, 'stuck');
 // Under the progress-budget lever the budget is the try cap, so its spent answers take the diagnosis try too.
 const ON = { levers: { set: ['progress-budget'] } };
-// A stalled review try under the budget takes its escalation steps first (issue-1924): the diagnosis try
-// is the last step, once no escalation step is left.
+// A stalled review try under the budget goes straight to diagnosis; model escalation is held.
 const bStep = reviewFix({ key: 'T-1', ...ON, fix_tries: spent }, { pr: 9, head: H2, verdict: p1, body: p1Body });
-t('DS-1133 AC5 under the budget an escalation step left goes before the diagnosis try', `${bStep?.call} ${bStep?.fix?.kind} ${bStep?.fix?.escalate}`, 'requeue review fable');
+t('DS-1133 AC5 under the budget the held model escalation goes straight to diagnosis', `${bStep?.call} ${bStep?.fix?.kind} ${bStep?.fix?.escalate}`, 'requeue diagnosis undefined');
 const bd = reviewFix({ key: 'T-1', ...ON, fix_tries: [spent[0], { ...spent[1], escalate: 'clean' }] }, { pr: 9, head: H2, verdict: p1, body: p1Body });
 t('DS-1133 AC5 progress budget spent on a review: a diagnosis try, not the person', `${bd?.call} ${bd?.fix?.kind} ${String(bd?.fix?.stuck_why).includes('progress budget:')}`, 'requeue diagnosis true');
 const six = [1, 2, 3, 4, 5, 6].map((n) => ({ try: n, head: String(n).repeat(40), kind: 'review', findings: item }));
