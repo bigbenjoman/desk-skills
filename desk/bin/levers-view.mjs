@@ -29,7 +29,6 @@
 // 90% interval and n; a point estimate is hidden below 10 per arm; a guardrail may read breached early
 // but never ok early; cost is worded against its non-inferiority margin, and a saving is stated only
 // for an adopted lever whose whole interval is under 1.00; unknown is null, never 0.
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,12 +64,11 @@ import { sizeOf } from './desk-q-eta.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
-import { workerLogs } from './worker-cost.mjs';
-import { logMemo, logsPrint } from './log-fingerprints.mjs';
+import { logMemo } from './log-fingerprints.mjs';
 import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
-import { spawnRecords, ticketHours, ticketRow, ticketSpend, timeMissing } from './phase0-report.mjs';
+import { spawnRecords, ticketHours, ticketRow, ticketSig, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
 
 export const VERSION = 1;
@@ -343,12 +341,6 @@ export function measuredRows(slug, batches, now, memo) {
     }
   }
   return out;
-}
-
-// A ticket's queue entry and the names, sizes and times of its worker logs, hashed: what its spend and
-// row are read from.
-function ticketSig(state, t) {
-  return createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at))).digest('hex').slice(0, 16);
 }
 
 // ---- the four trend metrics -------------------------------------------------------------------------------
