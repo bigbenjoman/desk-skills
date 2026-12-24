@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { deadCheck } from './dead_code.mjs';
 import { datesCheck } from './fixture_dates.mjs';
 import { fileProblems } from './import_shape.mjs';
+import { passSource } from './pass_source.mjs';
 import {
   CORE_CAPS,
   UNSPLIT,
@@ -95,12 +96,7 @@ export async function proseCheck(root, { files, baseline } = {}) {
   return [...fresh.map(P.report), ...stale.map(P.staleReport)];
 }
 
-// ---- causes: the pass's source, as { path under desk/bin: text }.
-export const passSource = (root) => {
-  const bin = join(root, 'desk/bin');
-  const files = ['pass.mjs', ...readdirSync(join(bin, 'pass')).filter((f) => f.endsWith('.mjs')).sort().map((f) => `pass/${f}`)];
-  return Object.fromEntries(files.map((f) => [f, readFileSync(join(bin, f), 'utf8')]));
-};
+// ---- causes: src is the pass's source, as passSource gives it.
 const hitsIn = (src, re) => Object.entries(src).flatMap(([f, s]) => s.split('\n').map((l, i) => [f, i + 1, l]).filter(([, , l]) => re.test(l)));
 // A line put on either list other than by report.say: a push, by name or by a computed list, or the list
 // taken into a name of its own (an alias or a destructure) where a push would not read as report's.
