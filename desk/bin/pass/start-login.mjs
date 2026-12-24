@@ -102,7 +102,8 @@ function goPick(ctx, gate = ctx.repoGo) {
 // subscription's login (spawn-worker.sh AUTOPILOT_CODEX_HOME, codex-worker.mjs), keeping the pass's own
 // login for everything else. Set off or signed out, the person is told; at its limit, new work waits
 // for its reset. None of them moves the work to another subscription.
-function codexPick(ctx, raw = ctx.repoSub.codex) {
+// `moved`: the start is a Token Pass pin's (movedPick).
+function codexPick(ctx, raw = ctx.repoSub.codex, moved = null) {
   const sub = (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === 'codex' && x.dir === raw.dir) : null) ?? raw;
   const label = sub.n ? subTitle(sub) : `Codex ${sub.name}`;
   const slug = repoSlug();
@@ -117,7 +118,7 @@ function codexPick(ctx, raw = ctx.repoSub.codex) {
   }
   const until = (ctx.codexUntil ?? ((s) => codexReading(s).until))(sub);
   if (until && until * 1000 > Date.now()) {
-    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${never}`);
+    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${waitsOn(ctx, { moved })}`);
     return null;
   }
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
@@ -136,13 +137,13 @@ export function chainPick() {
 }
 // New coding work of a repo pinned to Token Pass, its credit used up, on the vendor the order moved it to
 // (`moved`, pass/limit-chain-run.mjs chainAfter): that vendor's own pick, its start line naming what it
-// left and when that resets.
+// left and when that resets, which `moved` on the pick keeps for a wait of its own.
 export function movedPick(ctx, moved) {
-  const pick = moved.vendor === 'codex' ? codexPick(ctx, moved.sub) : goPick(ctx, moved.gate);
-  return pick && { ...pick, moved: true, line: `${pick.line} (moved from ${moved.from})` };
+  const pick = moved.vendor === 'codex' ? codexPick(ctx, moved.sub, moved.from) : goPick(ctx, moved.gate);
+  return pick && { ...pick, moved: moved.from, line: `${pick.line} (moved from ${moved.from})` };
 }
 // What new work waiting on pick `p`'s own limit does next.
-const waitsOn = (ctx, p) => (p.moved ? 'the next pass tries the fallback order again' : ctx.pinStays ?? 'it never moves to another subscription');
+const waitsOn = (ctx, p) => (p.moved ? `it moved there from ${p.moved}, and the next pass tries the fallback order again` : ctx.pinStays ?? 'it never moves to another subscription');
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
 // wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below).
 //   -> the wait's line

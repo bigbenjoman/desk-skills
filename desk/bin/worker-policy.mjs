@@ -84,25 +84,31 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   return moved ? routeHold(env, moved, modelOf) : hold;
 }
 
+// The finder and text models a preflight proves beside the worker's own, on the pass's Claude login: each
+// must be a Claude model desk can fix.
+const sideModelHeld = (env) => ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]));
+// The model a start was drawn on before its subscription's replaced it: only recorded, but never Fable.
+const fableFallback = (env) => /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK ?? '');
+
 function routeHold(env, route, modelOf) {
   if (env.AUTOPILOT_GO_KEY) {
     const go = route?.go;
     if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedEndpointModel(go.model)) return HOLD;
-    if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+    if (fableFallback(env) || sideModelHeld(env) || ['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
     return inheritedHold(env);
   }
   if (!env.AUTOPILOT_CODEX_HOME && route?.login) {
     const home = Object.hasOwn(env, 'AUTOPILOT_LOGIN_DIR') ? env.AUTOPILOT_LOGIN_DIR || join(E.HOME, '.claude') : env.CLAUDE_CONFIG_DIR || join(E.HOME, '.claude');
     if (route.login.dir !== home || !claudeModel(env.AUTOPILOT_MODEL)) return HOLD;
-    if (['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k] && !claudeModel(env['AUTOPILOT_' + k]))) return HOLD;
+    if (sideModelHeld(env)) return HOLD;
     return inheritedHold(env);
   }
   const home = env.AUTOPILOT_CODEX_HOME;
   const model = qualifiedRoute(route, home) && modelOf(home);
   if (!model || env.AUTOPILOT_MODEL !== model) return HOLD;
-  if (env.AUTOPILOT_MODEL_FALLBACK && /fable/i.test(env.AUTOPILOT_MODEL_FALLBACK)) return HOLD;
+  if (fableFallback(env) || sideModelHeld(env)) return HOLD;
   if (env.AUTOPILOT_TASK && !/^[1-9]\d*$/.test(env.AUTOPILOT_CODEX_FIX ?? '')) return HOLD;
-  if (['RESUME', 'START_STAGE', 'GO_KEY', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
+  if (['RESUME', 'START_STAGE', 'GO_KEY'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
   return inheritedHold(env);
 }
 

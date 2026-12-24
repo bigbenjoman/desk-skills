@@ -16,6 +16,7 @@ import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
   nativeModel,
   pinnedToTokenPass,
+  routeGuard,
 } from '../worker-policy.mjs';
 import {
   chainApplies,
@@ -71,8 +72,8 @@ export async function chainBefore({ subs, repoSub, repoGo = null, repoLogin, hol
 // The same for a repo pinned to Token Pass, `repoGo` its start gate as this pass read it: the order is
 // walked only with its credit read as used up and the setting on. The pin's own subscription, where the
 // order names Token Pass, is not asked again. A vendor counts as usable only where its worker could
-// start: an endpoint model the repo's config §3 names and whose allowance reads, a Codex login with a
-// model the worker policy can fix.   -> { gate, fallback, walk } | null for any other repo
+// start: an endpoint model the repo's config §3 names and whose allowance reads, a Codex login the worker
+// policy has not held, with a model it can fix.   -> { gate, fallback, walk } | null for any other repo
 async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
   if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
   const fallback = E.vendorFallback();
@@ -84,7 +85,9 @@ async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
   };
   const codex = (sub) => {
     const s = codexState(sub, checkLogin);
-    return s.unusable || nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
+    if (s.unusable) return s;
+    if (!routeGuard({ CODEX_HOME: sub.dir })) return { ...s, unusable: 'is held, as it ran a model desk did not ask for' };
+    return nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
   };
   const walk = repoGo.spent && fallback.on ? await walkChain({ fallback, subs, endpointGate, codexState: codex }) : null;
   return { gate: repoGo, fallback, walk };

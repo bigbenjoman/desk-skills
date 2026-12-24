@@ -151,6 +151,13 @@ echo ok > "$HOME/last"
     }
     assert.equal(workerHold({ ...tp, AUTOPILOT_MODEL: `${TP}/moonshotai/kimi-k3` }, tpRoute), HOLD, 'AC2 another Token Pass model');
     assert.equal(workerHold({ ...tp, AUTOPILOT_GO_KEY: join(dir, 'other.key') }, tpRoute), HOLD, 'AC2 another key file');
+    // What a preflight carries beside the model: the row's and the levers' Claude models, never Fable.
+    for (const [start, route] of [[tp, tpRoute], [go, goRoute], [good, { codex: { dir } }]]) {
+      for (const k of ['FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL', 'MODEL_FALLBACK']) {
+        assert.equal(workerHold({ ...start, [`AUTOPILOT_${k}`]: 'haiku' }, route, (m) => nativeModel(m, dir)), null, `AC1 ${k} on ${start.AUTOPILOT_MODEL}`);
+        assert.equal(workerHold({ ...start, [`AUTOPILOT_${k}`]: 'fable' }, route, (m) => nativeModel(m, dir)), HOLD, `${k} fable on ${start.AUTOPILOT_MODEL}`);
+      }
+    }
 
     // AC3: the one other route is where the pass recorded the pin's work moved to, checked again here.
     const at = (m) => nativeModel(m, dir);

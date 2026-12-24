@@ -28,12 +28,13 @@ import {
   chainPick,
   freshPick,
   goWaitWhy,
+  limitPreflight,
   reviewPick,
   startPick,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { scratch } from './scratch.mjs';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -229,6 +230,14 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const mine = await before(tpPin, spent);
   t('AC3 a Token Pass pin does, its order walked', j([mine.pin.walk.pick, mine.pin.walk.skipped[0].vendor, mine.walk]), j([null, 'go', null]));
   t('AC5 with credit left no order is walked', (await before(tpPin, open)).pin.walk, null);
+  // A Codex login the worker policy holds: codex-exec.mjs marks its folder, and refuses every call on it.
+  const heldCodex = { ...codexRow, dir: join(dir, 'cx-held') };
+  mkdirSync(heldCodex.dir);
+  writeFileSync(join(heldCodex.dir, '.desk-model-mismatch'), 'x\n');
+  writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `codex` | x |\n');
+  forgetMachineProfile();
+  const heldWalk = (await chainBefore({ subs: { ...subs, logins: [claudeRow, heldCodex] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null })).pin.walk;
+  t('AC3 a Codex login the worker policy holds is passed over, said with why', j([heldWalk.pick, / is held, as it ran a model desk did not ask for$/.test(heldWalk.skipped[0].why)]), j([null, true]));
 
   // The record, which the worker policy reads: a move is made only once it is written.
   const path = join(dir, 'fallback-state.json');
@@ -261,7 +270,16 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a moved start that resumes at a later stage after all waits for the pin', j([freshPick(ctx, pick, { stage: '4' }), freshPick(ctx, pick, { stage: null }) === pick]), j([null, true]));
   t('AC4 what waits names the reset date and why it stays', /: new work waits for #7 Token Pass, which is at its credit limit \(.*until it resets 2027-01-17\); only new coding work moves to #3 Go\./.test(waits[0] ?? ''), true);
   const late = { ...ctx, noLoginWhy: null, goFullWhy: () => '#3 Go is at its 5-hour limit until 14:00' };
-  t('a vendor filled mid-pass holds the start, and the next pass tries the order again', / new work waits, as #3 Go is at its 5-hour limit until 14:00; the next pass tries the fallback order again$/.test(goWaitWhy(late, pick) ?? '') && late.repoGo === spent, true);
+  const again = '; it moved there from #7 Token Pass, out of credit until 2027-01-17, and the next pass tries the fallback order again';
+  const wait = goWaitWhy(late, pick) ?? '';
+  t('AC4 a vendor filled mid-pass holds the start, naming the Token Pass reset date too', j([wait.endsWith(` new work waits, as #3 Go is at its 5-hour limit until 14:00${again}`), late.repoGo === spent]), j([true, true]));
+  const codexStart = movedStart({ ...ctx, noLoginWhy: null }, next.chain, { key: 'A-1', state: 'triaged' }, dir);
+  for (const p of [pick, codexStart]) {
+    const r = limitPreflight({ ...ctx, noLoginWhy: null }, 'A-1', p, () => ({ failure: 'x', limit: true, limitWhy: 'full', cost: {} }));
+    t(`AC4 so does a preflight refused at the limit of ${(p.go ?? p.codex).label}`, r.wait.endsWith(`whose preflight was refused at its usage limit (full)${again}`), true);
+  }
+  const fullNow = { ...ctx, noLoginWhy: null, codexUntil: () => Math.floor(Date.now() / 1000) + 3600 };
+  t('AC4 and a Codex login full since the order was walked', j([movedStart(fullNow, next.chain, { key: 'A-1', state: 'triaged' }, dir), fullNow.noLoginWhy.endsWith(again)]), j([null, true]));
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.

@@ -45,7 +45,7 @@ writeFileSync(CONFIG, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |',
   '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |',
   `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` |`, '',
-  '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', '| Usage pacing headroom (points) | `5` | `off` |', ''].join('\n'));
+  '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', '| Worker models | `default` | `default finder=haiku text=haiku` |','| Usage pacing headroom (points) | `5` | `off` |', ''].join('\n'));
 const key = (name, text) => { const p = join(T, name); writeFileSync(p, `${text}\n`, { mode: 0o600 }); return p; };
 const tpKey = key('tp.key', 'vck-pin'), goKey = key('go.key', 'sk-go');
 writeFileSync(env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |
@@ -84,7 +84,8 @@ const { server, url } = await startGateway({ keys: { pin: 'vck-pin' }, credits }
 env.DESK_TEST_VERCEL_GATEWAY_URL = url;
 const pass = () => new Promise((done) => { execFile('node', [join(BIN, 'pass.mjs')], { env, cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 }, (_e, out, err) => done(`${out}${err}`)); });
 const fallback = (on) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`go\` | x |\n`);
-const NEW = (k) => ({ key: k, state: 'triaged', open_questions: 0, branch: `fix/${k}` });
+// Pinned to the worker-model lever's baseline, as tickets are while it is on trial.
+const NEW = (k) => ({ key: k, state: 'triaged', open_questions: 0, branch: `fix/${k}`, levers: { set: [], values: { 'worker-model': 'config' }, at: '2026-12-20T00:00:00.000Z' } });
 const queue = () => JSON.parse(readFileSync(QF, 'utf8'));
 const add = (k) => { const q = queue(); q.tickets[k] = NEW(k); writeFileSync(QF, JSON.stringify(q)); };
 const world = (on, answer) => {
