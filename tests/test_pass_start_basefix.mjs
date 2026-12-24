@@ -14,6 +14,7 @@ import {
   resumeBaseFix,
   spawnBaseFix,
 } from '../desk/bin/pass/start-basefix.mjs';
+import { recordExit } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 import {
   existsSync,
@@ -202,6 +203,38 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 its stop row is recorded', j(rec.stops), j([[KEY, 'sid-old', { outcome, killed: true }]]));
   t('AC3 and it is reported failed', j(ctx.report.failed), j([`${KEY}: was stopped for the maintenance window, and ${outcome}`]));
   t('AC3 with no queue write of its own and nothing run', `${rec.q.length} ${rec.calls.length}`, '0 0');
+}
+
+// DS-1870 AC1: while the last try's session is not known to have ended, no try starts or resumes on the base.
+{
+  const left = [{ pid: 4180, ppid: 1, pgid: 4100, args: 'node build.mjs' }];
+  const says = 'its last session is not known to have ended: pid 4180 is left in process group 4100, which session sid-old ran in';
+  const held = (over = {}, code = null) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'workers'));
+    writeFileSync(join(state, 'workers', `${KEY}.pid`), '4100 sid-old\n');
+    if (code != null) recordExit(join(state, 'workers', `${KEY}.exit.json`), 'sid-old', code);
+    return { wt, state, ...baseCtx(state, { processRows: () => left, ...over }) };
+  };
+  const s = held();
+  await spawnBaseFix(s.ctx, { wt: s.wt, fix: mergeFix });
+  t('DS-1870 AC1 a held base try runs nothing and records nothing running', j([s.rec.calls, s.ctx.attempts, s.ctx.bf.running, s.ctx.bf.tries]), j([[], 0, null, []]));
+  t('DS-1870 AC1 and spends no failed start', j([s.ctx.bf.start.failed, s.ctx.bf.start.why]), j([0, says]));
+  t('DS-1870 AC1 it says why, and that the base stays held', j(s.rec.waits), j([['step', `${KEY}: the next conflict fix try waits: ${says}. feature/x stays held and nothing is started on it. End what is left of that session; the next pass looks again`]]));
+  const review = held();
+  await spawnBaseFix(review.ctx, { wt: review.wt, fix: { kind: 'review', try: 1, of: 2, head: 'abc123', pr: 12 } });
+  t('DS-1870 AC1 a review try waits too, not counted as made at this head', j([review.rec.calls, review.rec.q, review.rec.waits.length]), j([[], [], 1]));
+  const ended = held({}, 0);
+  await spawnBaseFix(ended.ctx, { wt: ended.wt, fix: mergeFix });
+  t('DS-1870 a last session that exited by itself does not hold the next try', ended.rec.calls.length, 2);
+  const bf = { tries: [{ try: 2, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const res = held({ bf });
+  await resumeBaseFix(res.ctx, { wt: res.wt, why: null, ended: 'stopped for the maintenance window', clear: {} });
+  t('DS-1870 AC1 a held resume runs nothing, writes nothing and keeps its try', j([res.rec.calls, res.rec.q, res.rec.ended, res.ctx.bf]), j([[], [], [], bf]));
+  t('DS-1870 AC1 and says why', res.rec.waits[0]?.[1].startsWith(`${KEY}: stopped for the maintenance window, and waits to resume: ${says}`), true);
+  const unread = held({ bf, processRows: () => { throw new Error('ps could not be read'); } });
+  await resumeBaseFix(unread.ctx, { wt: unread.wt, why: null, ended: 'stopped', clear: {} });
+  t('DS-1870 AC1 a process table that cannot be read holds it', j([unread.rec.calls.length, unread.rec.waits.length]), j([0, 1]));
 }
 
 // AC3: a dry run says what it would resume.

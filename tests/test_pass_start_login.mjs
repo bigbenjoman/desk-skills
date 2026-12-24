@@ -4,6 +4,7 @@ import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
 import { passCtx } from '../desk/bin/pass/ctx.mjs';
 import {
+  checkpointPick,
   freshPick,
   goResumeHitLimit,
   limitPreflight,
@@ -315,6 +316,10 @@ const reviewCtx = (limited) => {
   t('DS-1936 AC2 a Codex preflight that meets a hold after slow starts waits for it to lift', j([/new work waits: #1 Codex is held until 2026-12-24T12:10:00\.000Z/.test(h.wait ?? ''), heldAt.waits.map((w) => w[0]), heldAt.stalls.length]), j([true, ['timer'], 0]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
+  // DS-1870 AC2: on a Codex repo a checkpoint starts on the pass's own login, and only where its approval names it.
+  const to = (name) => checkpointPick(ctx, { approved: { to: name } });
+  t('DS-1870 AC2 a checkpoint approved for the pass\'s own login starts on it on a Codex repo', j([to('own')?.login === own, to('own')?.codex ?? null, to('own')?.vars]), j([true, null, {}]));
+  t('DS-1870 any other approval keeps the configured subscription', j([to('pro')?.codex?.name, to('spare')?.codex?.name, checkpointPick(ctx, {})?.codex?.name]), j(['pro', 'pro', 'pro']));
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
   t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: 'gpt-6.2-sol', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1304 AC7 and waits for that subscription while it is signed out', startPick(fixGone.ctx, { task: true, codexFix: true }), null);

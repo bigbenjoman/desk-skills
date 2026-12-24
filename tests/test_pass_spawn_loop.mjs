@@ -183,6 +183,17 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
     t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
       types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
+    // DS-1870: only a checkpoint takes such a build on, as a new session on a login picked for it, never a resume.
+    const point = (extra, over) => step(snap(ticket('A', { resume: 'pending', worktree: '/wt/A', checkpoint: { session: 's' }, ...extra }), { resume: true }), { fresh: false, ...over });
+    const approved = point(codex);
+    t('DS-1870 AC2 a Codex build with a checkpoint starts from it, on a login picked for its checkpoint',
+      j([approved.verdict.how, !!approved.verdict.pick, approved.actions.filter((a) => a.type === 'login').map((a) => a.checkpoint)]), j(['checkpoint', true, [true]]));
+    t('DS-1870 AC2 with no login to take it, it starts nothing', j([point(codex, { login: null }).verdict.type]), j(['skip']));
+    t('DS-1870 AC1 a worktree in use holds it too', point(codex, { busy: { why: 'pid 9', cause: 'step' } }).verdict.type, 'skip');
+    const owned = (extra) => step(snap(ticket('A', { resume: 'pending', worktree: '/wt/A', checkpoint: { session: 's' }, ...extra }), { resume: true, pool: 'another computer owns it' }), { fresh: false }).verdict;
+    t('DS-1870 a checkpoint leaves the account its old session ran on, so that account\'s owner does not hold it; a resume is held', j([owned(codex).how ?? null, owned({ login: { name: 'a' } }).type]), j(['checkpoint', 'skip']));
+    t('DS-1870 a Claude worker keeps its own session, checkpoint or not',point({ login: { name: 'a' } }).verdict.how, 'resume');
+    t('DS-1870 rollback: its checkpoint taken away, the build is held again', step(snap(ticket('A', { resume: 'pending', ...codex, checkpoint: null }), { resume: true }), { fresh: false }).verdict.type, 'park-ask');
     const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
   }

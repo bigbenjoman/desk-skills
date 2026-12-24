@@ -526,8 +526,8 @@ import {
   resumeCheck,
   resumedStage,
   roundStage,
+  setAsideRound,
   workerHeadRecord,
-  workerResumePath,
 } from './handoff.mjs';
 import {
   FOLLOW_ON_MAX,
@@ -1049,9 +1049,11 @@ import {
   resumeRound,
   setUpWorktree,
   spawnHandoff,
+  startFromCheckpoint,
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  checkpointPick,
   freshPick,
   limitPreflight,
   preflight,
@@ -1066,6 +1068,7 @@ import {
   conversationHold,
   recordUnlessTalk,
   userHold,
+  writerHold,
 } from './pass/talk-holds.mjs';
 import {
   decideTicketless,
@@ -1989,6 +1992,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   recordUnlessTalk: (key, wt, record) => recordUnlessTalk(key, wt, record, holdForTalk), conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
+  get bootMs() { return bootMs; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
   get recordRunning() { return recordRunning; },
@@ -6457,7 +6461,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const bytes = (() => { try { return statSync(log).size; } catch { return 0; } })();
         return { raw, text: raw.toString(), recent, bytes };
       },
-      kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
+      kill: ADVANCE_HANDLERS.kill,
       landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
         const sid = bf?.running;
@@ -7038,6 +7042,8 @@ function holdForTalk(key, talk, cause = 'step') {
 const worktreeHold = (why, cause = 'step') => ({ why, cause });
 const pushCause = (r) => (r.unreached || transientPush(r.out) ? 'rerun' : 'step');
 function busyWorktree(t, { push = false } = {}) {
+  const writer = writerHold(t, { state: STATE, bootMs });
+  if (writer) return worktreeHold(writer);
   if (runsInCloud(t)) return null;
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
@@ -7376,7 +7382,7 @@ const SPAWN_HANDLERS = {
   login: (a, s) => {
     // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
     // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
-    const pick = CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
+    const pick = CHAIN && chainTakesTicket(s.t) ? LC.chainPick(CTX, CHAIN) : a.checkpoint ? checkpointPick(CTX, s.t.checkpoint) : startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7567,15 +7573,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict?.type !== 'start') continue;
   startedNow.add(t.key);
-  if (verdict.how === 'resume') {
+  // The starts that carry on in the ticket's own worktree (pass/start-local.mjs).
+  const carryOn = { resume: resumeKilled, checkpoint: startFromCheckpoint, handoff: spawnHandoff }[verdict.how];
+  if (carryOn) {
     // eslint-disable-next-line no-await-in-loop
-    await resumeKilled(CTX, t);
-    if ((usageStop && !CHAIN) || envStop) break;
-    continue;
-  }
-  if (verdict.how === 'handoff') {
-    // eslint-disable-next-line no-await-in-loop
-    await spawnHandoff(CTX, t, verdict.pick);
+    await carryOn(CTX, t, verdict.pick);
     if ((usageStop && !CHAIN) || envStop) break;
     continue;
   }
@@ -7714,10 +7716,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // late push (lateCloudPush below).
   // Only once the round is recorded: a refused write leaves last_round, and a resume file kept beside
   // it is what still rules out resuming that round on the next pass (resumeCheck).
-  // A worker starting at Stage 0 writes its own handoff briefing; an earlier round's must not stand in for it.
-  if (existsSync(handoffPath(STATE, t.key))) renameSync(handoffPath(STATE, t.key), `${handoffPath(STATE, t.key)}.old`);
-  // So does its resume file: desk-ticket resumes from one it finds, and this round was not resumed.
-  if (!resumed.stage && existsSync(workerResumePath(STATE, t.key))) renameSync(workerResumePath(STATE, t.key), `${workerResumePath(STATE, t.key)}.old`);
+  setAsideRound(STATE, t.key, { resume: !resumed.stage });
   // A ticket first spawned before spawned_at was recorded keeps its earliest round's start: that
   // round's log was moved aside above, and the history measures from it.
   const now = new Date().toISOString();

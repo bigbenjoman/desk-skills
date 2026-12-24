@@ -384,6 +384,13 @@ export const resumeFilePath = (worktree, key) => join(worktree, '.claude', `desk
 // resume file in the state dir, where its settings let it write this one file.
 export const workerResumePath = (stateDir, key) => join(stateDir, 'resume', `${key}.json`);
 
+// Moves an earlier session's handoff briefing and resume file aside to `.old`, so neither stands in for
+// the new session's (desk-ticket resumes from a resume file it finds). `resume: false` keeps the resume
+// file, for a round that is resumed.
+export function setAsideRound(stateDir, key, { resume = true } = {}) {
+  for (const p of [handoffPath(stateDir, key), ...(resume ? [workerResumePath(stateDir, key)] : [])]) if (existsSync(p)) renameSync(p, `${p}.old`);
+}
+
 // Whether the round can be resumed in this worktree: { ok: true, path } or { ok: false, why, path }. The
 // worktree must be on the queue's branch, and desk-ticket's resume file, where there is one, must record
 // it: the worker's in the state dir first, else one in the worktree's `.claude/`. `path` is the file

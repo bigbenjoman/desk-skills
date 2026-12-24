@@ -36,7 +36,7 @@
 //   hold {key, limit, was}         the worker is paused at `limit`, its usage_paused `was`
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
-//   kill {key, pid}                stop the worker's process
+//   kill {key, sid, pid}           stop every process of the worker's session, or `pid` where none is found
 //   session-procs {key, sid}       -> how many processes run session sid (worker-stop.mjs workerProcs), or null unread
 //   step-label {key, question}     -> {kind, was, cmd, row, id} where the park names a step desk runs (step-label.mjs), else null
 //   park {key, question, kind?}    park the ticket, as `kind` where given
@@ -81,7 +81,10 @@ import {
 } from '../batch-state.mjs';
 import {
   codexAttemptOf,
+  heldAgain,
   interruptedQuestion,
+  refusedQuestion,
+  takeoverOf,
 } from '../codex-attempt.mjs';
 import { cutText } from '../cut-text.mjs';
 import { noteLine } from '../decisions.mjs';
@@ -274,6 +277,16 @@ function* holdLines(t, { held, what, why, stopped, now, passAt, stage }) {
   yield ended(stopped ? why : `past its ${hold / 60000}-minute hold, so its progress clock runs again`);
 }
 
+// A session started from a checkpoint that never ran (`why`): the interrupted build it took over is held
+// again and parked (codex-attempt.mjs heldAgain). Back to triaged, its branch would get an ordinary start
+// that asks for no approval.
+function* parkTakeover(t, from, why) {
+  const question = refusedQuestion(t, why);
+  yield { ...set(t.key, ...heldAgain(from), 'running_at=null'), cause: 'outage' };
+  yield { type: 'park', key: t.key, question };
+  yield say(t.key, 'parked', `${t.key}: ${question}`);
+}
+
 export function* decideAdvance(s) {
   const { t, log, registry } = s;
   if (runsInCloud(t) && t.cloud) { yield { type: 'cloud', key: t.key }; return; }
@@ -284,6 +297,7 @@ export function* decideAdvance(s) {
   if (!log || !workerWrote(log.text)) {
     const seen = { wrote: false, live: registry.read && t.session_id ? registry.liveSids.has(t.session_id) : null, locked: !!s.locked, now: s.now };
     if (neverStarted(t, { ...seen, procs: 0 }) && neverStarted(t, { ...seen, procs: yield { type: 'session-procs', key: t.key, sid: t.session_id } })) {
+      if (takeoverOf(t)) { yield* parkTakeover(t, takeoverOf(t), 'the session started from it never came up'); return; }
       const handoff = t.handoff_stage != null ? String(t.handoff_stage) : null;
       yield { ...set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending'] : [])), cause: 'outage' };
       yield say(t.key, 'recovered', `${t.key}: its start never came up (running since ${t.running_at ?? 'a time not recorded'}, with no pid, no worker output in its log, and no process or registry entry for session ${t.session_id}): `
@@ -424,7 +438,7 @@ export function* decideAdvance(s) {
       // Free the slot. The worker's session id survives, so it can be resumed later with
       // its context intact; leaving it wedged blocks the whole batch.
       const pid = pidOf();
-      if (pid) yield { type: 'kill', key: t.key, pid };
+      if (pid) yield { type: 'kill', key: t.key, sid: t.session_id, pid };
       wedged = true;
       endWhy = 'its worker was stopped as wedged';
       yield* wedgedPark(t, overCeiling
@@ -502,7 +516,7 @@ export function* decideAdvance(s) {
   if (live && (done || handoff || reboot)) {
     // Finished (or handed off, or stopped for a reboot) but hung: stop the session (it has nothing left to do) and record it below.
     const pid = pidOf();
-    if (pid) yield { type: 'kill', key: t.key, pid };
+    if (pid) yield { type: 'kill', key: t.key, sid: t.session_id, pid };
     const said = done ? 'DONE' : handoff ? 'HANDOFF' : 'REBOOT';
     stopped = pid ? ` (session still live after ${said} — stopped pid ${pid})` : ` (session still live after ${said}, no pid to stop: session ${t.session_id})`;
   } else if (live) {
@@ -764,6 +778,7 @@ export function* decideAdvance(s) {
       // runWorker): it made no session, so it goes back the same way, and the next start check waits for Go.
       const goWait = waitsForGo(refused);
       if (code != null && code !== 0 && (goWait || (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt }))) {
+        if (!resumedAs && takeoverOf(t)) { yield* parkTakeover(t, takeoverOf(t), `the session started from it was refused (${refused})`); return; }
         if (goWait) yield say(t.key, 'advanced', `${t.key}: its start was refused, so it waits: ${refused}`);
         const back = resumedAs ? [`resume=${resumedAs.resume ?? 'pending'}`, `resumes=${resumedAs.resumes ?? 'null'}`, 'resumed_as=null']
           : ['session_id=null', ...(handoffAt ? ['handoff=pending'] : [])];
