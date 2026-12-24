@@ -52,13 +52,14 @@ const plansOn = (m) => waysOf(m).filter((r) => r.covered);
 export const planNames = (m) => uniq(plansOn(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
 const isRetired = (m) => m.lifecycle === 'retired';
 export const availability = (m) => (m.prohibited ? 'Not allowed' : isRetired(m) ? 'Retired' : m.runnable ? 'You can run it' : covering(m).length ? 'Held' : 'No plan');
-// What limits the routes a plan covers, in the words its row says it with: { id, word, note }. A model that is no
-// longer offered has nothing else worth saying.
+// What limits the routes a plan covers, in the words its row says it with: { id, word, note }. A price that moved is said
+// of any route, since the ones billed by price are the ones no plan covers. A model that is no longer offered has nothing
+// else worth saying.
 export function limitsOf(m) {
   const ways = plansOn(m), every = (test) => ways.length > 0 && ways.every(test);
   if (isRetired(m)) return [{ id: 'retired', word: 'Retired', note: 'Match a replacement' }];
   if (every((r) => r.held.includes('not_listed'))) return [{ id: 'unlisted', word: 'Not listed', note: 'Match a replacement' }];
-  const moved = ways.map((r) => r.price_changed_at).filter(Boolean).sort().at(-1);
+  const moved = (m.routes ?? []).map((r) => r.price_changed_at).filter(Boolean).sort().at(-1);
   return [
     every((r) => r.quota === 'unread') ? { id: 'unread', word: 'Quota unread', note: '' } : every((r) => ['stale', 'unread'].includes(r.quota)) ? { id: 'stale', word: 'Quota expired', note: '' } : null,
     moved ? { id: 'price', word: 'Price changed', note: readText(moved).split(',')[0] } : null,

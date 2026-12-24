@@ -372,22 +372,29 @@ async function policy(now) {
 }
 
 // ---- the sources ---------------------------------------------------------------------------------------
-const aRight = (code) => code.startsWith('rights_');
-// What is wrong with source `f` (models-catalogue.mjs readCatalogue): its last refresh's failure first, then what holds its rows.
+// A right that is missing or over. One recorded differently since (`rights_changed`) is met by reading the source again.
+const aRight = (code) => code.startsWith('rights_') && code !== 'rights_changed';
+// What is wrong with source `f` (models-catalogue.mjs readCatalogue) and the code that says so: a copy that cannot be read, a
+// right no refresh can do without, its last refresh's failure, then what else holds its rows.  -> { status, code }
 function feedStatus({ state, failed, held = [] }) {
-  if (state === 'unreadable') return 'failed';
-  if (failed) {
+  const as = (status, code = null) => ({ status, code });
+  if (state === 'unreadable') return as('failed', 'unreadable');
+  const right = held.find(aRight);
+  if (right) return as('refused', right);
+  // A refresh refused over a damaged copy says nothing once that copy is gone.
+  if (failed && failed.code !== 'current_unreadable') {
     const { code, http } = failed;
-    if (http === 429) return 'limited';
-    if ([401, 403].includes(http) || aRight(code)) return 'refused';
-    if (code === 'list_stale') return 'stale';
-    return ['timeout', 'transport_error', 'list_unreadable'].includes(code) || http >= 500 || [408, 425].includes(http) ? 'offline' : 'failed';
+    if (http === 429) return as('limited', code);
+    if ([401, 403].includes(http) || aRight(code)) return as('refused', code);
+    if (code === 'list_stale') return as('stale', code);
+    return as(['timeout', 'transport_error'].includes(code) || http >= 500 || [408, 425].includes(http) ? 'offline' : 'failed', code);
   }
-  return state === 'absent' ? 'missing' : held.some(aRight) ? 'refused' : held.length ? 'stale' : 'ok';
+  return state === 'absent' ? as('missing') : held.length ? as('stale', held[0]) : as('ok');
 }
 const SOURCE = { code: null, good_at: null, until: null, retry_at: null, attribution: null, licence: null, site: null };
-const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models', status: feedStatus(f), code: f.failed?.code ?? (f.state === 'unreadable' ? 'unreadable' : f.held?.[0] ?? null),
-  good_at: f.checked_at ?? null, until: f.fresh_until ?? null, retry_at: f.failed?.retry_at ?? null, attribution: f.source?.attribution ?? null, licence: f.source?.licence ?? null, site: f.source ? site(f.source.url) : null });
+// A copy put back was read when it says it was: the pointer's `checked_at` is still that of the one it replaced.
+const feedItem = (f) => ({ ...SOURCE, id: f.id, kind: (FEEDS[f.id] ? !FEEDS[f.id].read : f.rows.some((r) => r.currency)) ? 'tariffs' : 'models', ...feedStatus(f),
+  good_at: (f.held?.includes('rolled_back') ? f.as_of : f.checked_at) ?? null, until: f.fresh_until ?? null, retry_at: f.failed?.retry_at ?? null, attribution: f.source?.attribution ?? null, licence: f.source?.licence ?? null, site: f.source ? site(f.source.url) : null });
 
 // Whose figures of `metrics` the snapshot holds, a source each, an estimate's left out; one with nothing usable any more is refused.
 const figureItems = (s, kind, metrics, now) => [...Map.groupBy(s.observations.filter((o) => metrics.includes(o.metric) && o.value != null && o.basis !== 'estimate'), (o) => site(o.source.url))].map(([from, os]) => {
@@ -395,14 +402,15 @@ const figureItems = (s, kind, metrics, now) => [...Map.groupBy(s.observations.fi
   return { ...SOURCE, id: `${kind}:${from}`, kind, status: lapsed ? 'refused' : 'ok', code: lapsed ? 'rights_expired' : null, good_at: newest(os.map((o) => o.captured_at)), attribution, licence, site: from };
 });
 
-// Each kind of plan that covers a route: how its accounts' allowances were last read, the worst of them.
-function quotaItems(s) {
+// Each kind of plan that covers a route: how its accounts' allowances were last read, the worst of them. `until` on one
+// that is stale is when it went so, null where a reading never said how long it stands.
+function quotaItems(s, now) {
   const kinds = new Map(s.routes.flatMap((r) => r.entitlements.filter(covers).map((e) => [e.pool_id, e.subscription.kind])));
   const pools = s.pools.filter((p) => kinds.has(p.id)).map((p) => ({ plan: kinds.get(p.id), windows: p.windows, status: readingOf(p.windows) }));
   return [...Map.groupBy(pools, (p) => p.plan)].map(([plan, ps]) => {
     const worst = ps.map((p) => p.status).sort((a, b) => READINGS.indexOf(b) - READINGS.indexOf(a))[0], at = ps.filter((p) => p.status === worst), windows = at.flatMap((p) => p.windows);
     return { ...SOURCE, id: `quota:${plan}`, kind: 'quota', status: worst === 'read' ? 'ok' : worst, good_at: oldest(windows.filter((w) => w.used != null).map((w) => w.observed_at)),
-      until: worst === 'unread' ? null : oldest(windows.flatMap((w) => [w.expires_at, w.resets_at])), plan, of: ps.length, short: worst === 'read' ? 0 : at.length };
+      until: worst === 'unread' ? null : oldest(windows.flatMap((w) => [w.expires_at, w.resets_at]).filter((t) => worst === 'read' || past(t, now))), plan, of: ps.length, short: worst === 'read' ? 0 : at.length };
   });
 }
 
@@ -414,7 +422,7 @@ function sources(s, cw, owner, now) {
   const tried = owner ? readCatalogue(owner, { now }) : [];
   const feeds = [...tried, ...Object.keys(FEEDS).filter((id) => !tried.some((f) => f.id === id)).map((id) => ({ id, state: 'absent', failed: null, rows: [] }))].sort((a, b) => byText(a.id, b.id));
   const items = [...some(figureItems(s, 'scores', Object.values(FIGURES).map(([metric]) => metric), now), 'scores'), ...figureItems(s, 'speeds', ['local_total_speed'], now), ...feeds.map(feedItem),
-    ...some(quotaItems(s), 'quota'), { ...SOURCE, id: 'outcomes', kind: 'outcomes', status: cw.state === 'applied' ? 'ok' : cw.state === 'unreadable' ? 'failed' : 'missing', good_at: cw.state === 'applied' ? cw.pin.at : null }];
+    ...some(quotaItems(s, now), 'quota'), { ...SOURCE, id: 'outcomes', kind: 'outcomes', status: cw.state === 'applied' ? 'ok' : cw.state === 'unreadable' ? 'failed' : 'missing', good_at: cw.state === 'applied' ? cw.pin.at : null }];
   return { items, from: { rev: hash(items), asOf: newest(items.map((i) => i.good_at)), state: 'current', stale: false } };
 }
 

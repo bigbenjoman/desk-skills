@@ -222,10 +222,10 @@ function useKeptReads(get, outages) {
     } catch (e) {
       const copy = isRead ? kept.current.get(url) : null;
       // Marked as kept, so the store does not save it as a read made now (resources.js KEPT_HEADER).
-      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type, [KEPT_HEADER]: '1' } });
+      if (copy) return new Response(copy.body, { status: 200, headers: { 'Content-Type': copy.type, [KEPT_HEADER]: String(copy.at) } });
       throw e;
     }
-    if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json' });
+    if (isRead && r.status === 200) kept.current.set(url, { body: await r.clone().text(), type: r.headers.get('Content-Type') ?? 'application/json', at: Date.now() });
     return r;
   }, [get, outages]);
 }

@@ -6,7 +6,7 @@ import App from './App.jsx';
 import { Models } from './models.jsx';
 import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
 import { sourceNotice } from './models-sources.js';
-import { readPages } from './resources.js';
+import { client, KEPT_HEADER, readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
 const NOW = Date.now();
@@ -462,6 +462,57 @@ describe('DS-1890 AC1 the last good copy', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(live().textContent).toMatch(/Refresh failed on .* UTC\.$/));
   });
+
+  it('another view or order keeps the last rows and says nothing has recovered until the catalogue is read live', async () => {
+    let state = 'current';
+    const get = serve({ ranked: (o) => (state === 'current' ? rankedBody(o) : rankedBody(o, [], { state, rev: null })), local: () => (state === 'current' ? localBody() : { ...localBody([]), state, rev: null }) });
+    const at = (path, rev) => <Models path={path} go={() => {}} get={get} snapshot={snap(rev)} />;
+    client.clear();
+    const { rerender } = render(at('/models', 1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    state = 'unreadable';
+    rerender(at('/models', null));
+    await waitFor(() => expect(notices().kept).toMatch(/^Refresh failed/));
+    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0].includes('order=speed') && q.state.data?.kept)).toBe(true));
+    expect(names()).toHaveLength(3);
+    // The rows are the balance's, and are said to be.
+    expect(screen.getByRole('button', { name: 'Balanced' }).getAttribute('aria-pressed')).toBe('true');
+    expect(notices().kept).toMatch(/Showing the last good copy, read \d+ \w+ \d{4}/);
+    rerender(at('/models/sources', null));
+    await screen.findByRole('heading', { name: 'Source registry' });
+    expect(notices().kept).toMatch(/^Refresh failed/);
+    expect(live().textContent).not.toContain('read live again');
+    state = 'current';
+    rerender(at('/models/sources', 2));
+    await waitFor(() => expect(live().textContent).toContain('The catalogue is read live again.'));
+    expect(notices().kept).toBeUndefined();
+  });
+
+  it('Effort levels drawn from another order’s copy marks no best balance', async () => {
+    let down = false;
+    const up = serve(), get = vi.fn(async (url) => { if (down) throw new TypeError('fetch failed'); return up(url); });
+    client.clear();
+    const at = (path) => <Models path={path} go={() => {}} get={get} snapshot={snap(1)} />;
+    const { rerender } = render(at('/models'));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
+    await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
+    client.removeQueries({ predicate: (q) => q.queryKey[0].includes('order=balance') });
+    down = true;
+    rerender(at('/models/efforts'));
+    await screen.findByText(/This copy was ranked another way/);
+    expect(document.querySelector('[data-best]')).toBeNull();
+    expect(notices().kept).toMatch(/^Offline\. Showing the last good copy, read /);
+  });
+
+  it('a copy the window kept while the server is away carries when it was read', async () => {
+    client.clear();
+    const up = serve(), readAt = NOW - 3 * HOUR;
+    const get = async (url) => { const r = await up(url); return new Response(await r.text(), { status: 200, headers: { [KEPT_HEADER]: String(readAt) } }); };
+    render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
+    await waitFor(() => expect(notices().kept).toContain(`Offline. Showing the last good copy, read ${when(new Date(readAt).toISOString())}.`));
+  });
 });
 
 describe('DS-1890 AC2 what limits a row', () => {
@@ -526,6 +577,21 @@ describe('DS-1890 AC3 what is announced', () => {
     const s = source('gateway', 'tariffs', { status: 'limited', retry_at: inHours(-0.1), good_at: null });
     expect(sourceNotice(s, NOW).text).toBe('Vercel AI Gateway prices: the provider is limiting requests (429). Desk holds no earlier copy. The wait is over, so refresh it now.');
     expect(sourceNotice({ ...s, status: 'refused', code: 'rights_expired' }, NOW).text).toContain('Desk has no licence in force to use it.');
+  });
+
+  it('what each code means, and the step that mends it, is said as itself', () => {
+    const say = (id, status, code) => sourceNotice(source(id, id === 'gateway' ? 'tariffs' : 'models', { status, code, good_at: null, until: null }), NOW).text;
+    expect(say('codex', 'failed', 'list_unreadable')).toBe('Codex model list: refresh failed, because its own list on this Mac couldn’t be read. Desk holds no copy it can use. Open Codex and sign in, then refresh it.');
+    expect(say('gateway', 'failed', 'unreadable')).toBe('Vercel AI Gateway prices: refresh failed, because the saved copy doesn’t match its own record. Desk holds no copy it can use. Move its damaged record away, then refresh it.');
+    expect(say('gateway', 'stale', 'rights_changed')).toContain('its recorded licence changed after this copy was read.');
+  });
+
+  it('a price that moved on a route no plan covers is still said, on its row and over the view', async () => {
+    const billed = model('Billed', [effort('high', 50, 1, 10, 50)], { runnable: false, routes: [route('claude', { covered: false, runnable: false, plans: [], price_changed_at: '2026-12-22T08:00:00Z' })] });
+    await show('/models', { ranked: () => rankedBody('balance', [PRO(), billed]) });
+    scope('all');
+    expect(rowOf('Billed').querySelector('[data-limit="price"]').textContent).toBe('Price changed22 Dec 2026');
+    expect(notices()['limit:price']).toBe('Price changed: Billed. Confirm the tariff before approving a new budget.');
   });
 
   it('a source put back to an earlier copy is held until it is refreshed, and says so', async () => {

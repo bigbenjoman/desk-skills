@@ -64,8 +64,8 @@ let started = 0;
 export const readsStarted = () => started;
 
 // The header on an answer the window's fetch gave from its own kept copy because the server could not be
-// reached (App.jsx useKeptReads): drawn like any answer, but never saved, so the saved copy keeps the time
-// it was really read.
+// reached (App.jsx useKeptReads), holding when that was read in ms: drawn like any answer, but never saved, so
+// the saved copy keeps the time it was really read.
 export const KEPT_HEADER = 'X-Desk-Kept';
 
 // One read of `url`: the answer, or the server's refusal. With no answer it throws, so the read before it,
@@ -75,7 +75,8 @@ export async function readUrl(get, url) {
   const r = await get(url);
   const body = await r.json();
   if (!r.ok) return { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
-  return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
+  const kept = r.headers?.get?.(KEPT_HEADER);
+  return kept ? { ok: true, body, at, kept: true, readAt: Number(kept) } : { ok: true, body, at };
 }
 
 // readUrl for a list the server gives a page at a time: the first page's answer, holding every page's items. A list
@@ -99,13 +100,21 @@ export async function readPages(get, url, { waitMs = 1000 } = {}) {
   }
 }
 
-// `read` for a snapshot whose answer says whether it can be trusted (`state`), read as `scope`'s. One that cannot
-// throws where the window holds one of the same scope that could, so that one stays, with when it was read.
-export const readTrusted = (read, scope) => async (get, url) => {
-  const d = { ...await read(get, url), scope };
-  const held = client.getQueryData([url]);
-  if (d.body?.state === 'unreadable' && held?.body?.state === 'current' && held.scope === scope) throw Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
-  return d;
+// `read` for a snapshot whose answer says whether it can be trusted (`state`), read as `scope`'s. With one that cannot,
+// or none, the last the window holds that could stays, with when it was read: `url`'s own (this throws), else the newest
+// whose url is `like` it, given as a kept copy (`why` as useRead's `unanswered`). Only one of the same scope does, or of any
+// while `scope` is not known yet (null).
+export const readTrusted = (read, scope, like = null) => async (get, url) => {
+  let d = null, error = null;
+  try { d = { ...await read(get, url), scope }; } catch (e) { error = e; }
+  if (d && d.body?.state !== 'unreadable') return d;
+  error ??= Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
+  const held = client.getQueryCache().getAll().filter((q) => q.state.data?.body?.state === 'current' && (scope === null || q.state.data.scope === scope));
+  if (held.some((q) => q.queryKey[0] === url)) throw error;
+  const other = like && held.filter((q) => like.test(q.queryKey[0]) && !q.state.data.kept).sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+  if (other) return { ...other.state.data, kept: true, why: d ? 'unreadable' : 'offline', readAt: other.state.dataUpdatedAt };
+  if (d) return d;
+  throw error;
 };
 
 // Whether the last read of `url` gave no usable answer, whatever is still held for it.

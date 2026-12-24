@@ -306,11 +306,31 @@ const wrong = [];
 for (const [http, body, headers] of [[503], [401], [200, { nothing: 'like it' }], [429, null, { 'retry-after': '900' }]]) { const g = await pull(answers(http, body, headers)); wrong.push([g.status, g.good_at === good.good_at, g.retry_at && Date.parse(g.retry_at) > now - 60_000]); }
 t('DS-1890 AC1 AC3 one offline, refused, corrupted or limited says which, and its last good reading and date stay', wrong, [['offline', true, true], ['refused', true, null], ['failed', true, null], ['limited', true, true]]);
 t('DS-1890 AC3 and once it answers it is sound again, with a new date', await pull(answers(200, listing('0.000001'))).then((g) => [g.status, g.code, g.retry_at, g.good_at > good.good_at]), ['ok', null, null, true]);
-t('DS-1890 a refused feed with nothing kept from it is not read as sound', (await (async () => { await refresh('acme', 'codex', { clock: () => now, env: { HOME, CODEX_HOME: join(T, 'none') } }); return sourced(); })()).codex.good_at, null);
+await refresh('acme', 'codex', { clock: () => now, env: { HOME, CODEX_HOME: join(T, 'none') } });
+const { codex, bench } = await sourced();
+t('DS-1890 AC3 a tool\'s own list on this Mac that cannot be read is a failed read, never a provider offline', [codex.status, codex.code, codex.good_at], ['failed', 'list_unreadable', null]);
+t('DS-1890 AC1 a copy put back is dated by when it was read, not when the one it replaced was', [bench.status, bench.code, bench.good_at], ['stale', 'rolled_back', AT]);
+importDocument('acme', JSON.stringify({ v: 1, source: { id: 'ended', provider: 'elsewhere', url: 'https://ended.example/list', licence: 'Example terms', attribution: 'Ended', rights_until: new Date(now + 1).toISOString() },
+  as_of: AT, effective_from: AT, effective_to: null, rows: [{ path: 'glint/ended', currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 }] }), { now });
+t('DS-1890 AC3 a licence that has ended is what is said, whatever else holds the copy', await sourced().then(({ ended }) => [ended.status, ended.code]), ['refused', 'rights_expired']);
+const pointer = join(modelsDir('acme'), 'catalogue', 'gateway.json'), whole = readFileSync(pointer, 'utf8');
+await pull(answers(503));
+writeFileSync(pointer, '{}');
+const damaged = [(await sourced()).gateway, await pull(answers(200, listing('0.000001')))];
+t('DS-1890 AC1 a damaged copy is said to be one, before and after a refresh is refused over it', damaged.map((g) => [g.status, g.code]), [['failed', 'unreadable'], ['failed', 'unreadable']]);
+writeFileSync(pointer, whole);
 
 const fifth = JSON.parse(JSON.stringify(fourth));
+// A route billed by price, which no plan can cover, and a reading that never said how long it stands.
+fifth.routes.push(route(47, PRO, 'vercel-ai-gateway', PATH, 'high'));
+fifth.windows.push(rec(72, { pool_id: id(52), window: 'weekly', model_ids: null, used: 40, limit: 100, unit: 'percent', resets_at: '2026-12-30T00:00:00Z', observed_at: AT, expires_at: null, missing: { model_ids: 'not_applicable', expires_at: 'not_published' } }));
+await pull(answers(200, listing('0.000003')));
 Object.assign(fifth.models.find((m) => m.id === id(OPEN)), { lifecycle: 'retired', version: 2 });
 t('a fifth, with that model retired, is sound', publish('acme', fifth, { subs, now }), { rev: 5, problems: [] });
+const priced = (await read(`/api/models/${id(PRO)}`)).items[0].routes.find((r) => r.id === id(47));
+t('DS-1890 AC2 a gateway price that moved is dated on its route, though no plan covers it', [priced.covered, Date.parse(priced.price_changed_at) > now - 60_000], [false, true]);
+const undated = (await sourced())['quota:opencode-go'];
+t('DS-1890 a reading that never said how long it stands is stale since no day, not since its next reset', [undated.status, undated.until], ['stale', null]);
 const gone = (await read(`/api/models/${id(OPEN)}`)).items[0];
 t('DS-1890 AC2 a retired model cannot be run, though its subscription covers it', [gone.lifecycle, gone.runnable, gone.routes[0].covered, gone.routes[0].held.includes('model_retired'), names(await read('/api/models?runnable=true'))], ['retired', false, true, true, []]);
 

@@ -20,6 +20,12 @@ export const STATUS_WORD = { stale: 'Out of date', offline: 'Offline', limited: 
 const HEALTH = { label: 'Open Health', to: '/health' }, USAGE = { label: 'Open Usage & costs', to: '/usage' }, SOURCES = { label: 'See the sources', to: '/models/sources' };
 const lastGood = (s) => (s.good_at ? `Showing the last good copy, read ${readText(s.good_at)}.` : 'Desk holds no earlier copy.');
 const isRight = (s) => s.code?.startsWith('rights_');
+// Why a refresh failed, and what a copy that is held says of itself, where its code tells.
+const FAILED = { unreadable: 'the saved copy doesn’t match its own record', invalid_schema: 'the feed’s format changed', list_unreadable: 'its own list on this Mac couldn’t be read', list_undated: 'its own list on this Mac has no date' };
+const HELD = { rolled_back: 'an earlier copy was put back', expiry_unknown: 'this copy doesn’t say how long it stands', rights_changed: 'its recorded licence changed after this copy was read', list_stale: 'its own list on this Mac is out of date' };
+// The program whose own list feed `s` is, and that has to write it again before a refresh can read it.
+const TOOL = { codex: 'Codex', claude: 'Claude Code' };
+const fromTool = (s) => s.code?.startsWith('list_') && TOOL[s.id];
 
 // The line for source `s` where something is wrong with it: { id, text, action }, else null.
 export function sourceNotice(s, now) {
@@ -34,12 +40,14 @@ export function sourceNotice(s, now) {
   if (status === 'offline') return say(`the provider is offline. ${lastGood(s)} Check Health before using its routes.`, HEALTH);
   if (status === 'limited') return say(`the provider is limiting requests (429). ${lastGood(s)} ${!s.retry_at ? 'Refresh it later.' : past(s.retry_at, now) ? 'The wait is over, so refresh it now.' : `Retry after ${readText(s.retry_at)}.`}`);
   if (status === 'refused') return say(`${isRight(s) ? 'Desk has no licence in force to use it' : 'the provider refused Desk’s sign-in'}. ${lastGood(s)} Confirm the approved harness and terms.`);
-  if (status === 'failed') return say(`refresh failed, because ${s.code === 'unreadable' ? 'the saved copy doesn’t match its own record' : s.code === 'invalid_schema' ? 'the feed’s format changed' : 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no earlier copy.'}`);
-  if (status === 'stale') return say(`${s.code === 'rolled_back' ? 'an earlier copy was put back' : s.code === 'expiry_unknown' ? 'this copy doesn’t say how long it stands' : 'this copy is out of date'}. ${lastGood(s)} Refresh it before using its routes.`);
+  const first = fromTool(s) ? ` Open ${fromTool(s)} and sign in, then refresh it.` : null;
+  if (status === 'failed') return say(`refresh failed, because ${FAILED[s.code] ?? 'what came back can’t be used'}. ${s.good_at ? `The last good copy, read ${readText(s.good_at)}, is still shown.` : 'Desk holds no copy it can use.'}${first ?? (s.code === 'unreadable' ? ' Move its damaged record away, then refresh it.' : '')}`);
+  if (status === 'stale') return say(`${HELD[s.code] ?? 'this copy is out of date'}. ${lastGood(s)}${first ?? ' Refresh it before using its routes.'}`);
   return null;
 }
 
-// The lines for models a plan covers that something limits, one for each reason that no source's line gives.
+// The lines for models a plan covers that something limits, and any whose price moved, one for each reason that no source's
+// line gives.
 const LIMIT_SAYS = [
   ['retired', 'Retired', 'Match a supported replacement before routing.'],
   ['unlisted', 'No longer listed by their source', 'Match a supported replacement before routing.'],
@@ -47,9 +55,9 @@ const LIMIT_SAYS = [
 ];
 const NAMED = 3;
 export function limitNotices(items) {
-  const mine = items.filter((m) => !m.prohibited && covering(m).length).map((m) => ({ name: m.release, limits: limitsOf(m) }));
+  const of = items.filter((m) => !m.prohibited).map((m) => ({ name: m.release, mine: covering(m).length > 0, limits: limitsOf(m) }));
   return LIMIT_SAYS.flatMap(([id, word, next]) => {
-    const names = mine.filter((m) => m.limits.some((l) => l.id === id)).map((m) => m.name);
+    const names = of.filter((m) => (m.mine || id === 'price') && m.limits.some((l) => l.id === id)).map((m) => m.name);
     if (!names.length) return [];
     const said = names.length > NAMED ? [...names.slice(0, NAMED), `${names.length - NAMED} more`] : names;
     return [{ id: `limit:${id}`, text: `${word}: ${listed(said)}. ${next}`, action: null }];
@@ -92,4 +100,10 @@ export function commandOf(s, owner, now) {
   if (FEED[s.id]) return `node ${BIN}/models-catalogue.mjs refresh ${s.id} ${to}`;
   return `node ${BIN}/models-${['scores', 'speeds'].includes(s.kind) ? 'benchmarks' : 'catalogue'}.mjs import <file.json> ${to}`;
 }
-export const needsRights = (s) => s.status === 'refused' && isRight(s) && !!FEED[s.id];
+// What has to be done before that command can work, or null.
+export function beforeCommand(s) {
+  if (['quota', 'outcomes', 'scores', 'speeds'].includes(s.kind)) return null;
+  if (s.code === 'unreadable') return `First move its damaged record, catalogue/${s.id}.json, out of the owner’s models folder.`;
+  if (s.status === 'refused' && isRight(s) && FEED[s.id]) return 'First record its licence and attribution in the owner’s sources.json.';
+  return fromTool(s) ? `First open ${fromTool(s)} and sign in, so it writes its list again.` : null;
+}

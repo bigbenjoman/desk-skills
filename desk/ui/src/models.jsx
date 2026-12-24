@@ -16,7 +16,7 @@ import {
   activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, linkOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
-import { ageText, commandOf, keptNotice, limitNotices, methodOf, needsRights, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
+import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
@@ -28,6 +28,7 @@ const viewOf = (path) => (path === REGISTRY ? 'sources' : VIEWS.find(([, to]) =>
 const ORDERS = [['balance', 'Balanced', 'Best balance'], ['quality', 'Best quality', 'Best quality'], ['cost', 'Lowest cost', 'Best on a budget'], ['speed', 'Fastest', 'Best for speed']];
 // Every harness together: the index scores each model in one of its own, and each row says which.
 const urlOf = (query) => `/api/models?${query}&harness=any&limit=200`;
+const IN_ANY_ORDER = /^\/api\/models\?order=/;
 const MAX_PICKED = 4;
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
@@ -288,8 +289,10 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
 
 // ---- Effort levels -------------------------------------------------------------------------------------
 const WEIGHTS = { open: 'Open weights', closed: 'Closed weights', unknown: 'Weights not known' };
-function EffortLevels({ body, local }) {
+function EffortLevels({ body, local, kept }) {
   const { items, fx, ranking } = body;
+  // A copy kept from another order's read says nothing of the best balance.
+  const balanced = ranking.order === 'balance';
   const mine = items.filter((m) => m.runnable);
   const shown = mine.length ? mine : items.filter((m) => m.efforts.some((e) => e.measured));
   const extra = [...new Map(shown.flatMap((m) => m.efforts).filter((e) => !EFFORTS.includes(e.effort)).map((e) => [e.effort, e])).values()].sort(byEffort).map((e) => e.effort);
@@ -299,7 +302,7 @@ function EffortLevels({ body, local }) {
     <>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-1 text-[13px] text-muted-fg">
         <div className="max-w-[680px]"><h2 className="m-0 mb-1 text-[17px] font-semibold tracking-tight text-foreground">How far to turn each model up</h2>
-          Yellow is each model’s best balance of coding index, cost and time. {effortWhy(shown)}</div>
+          {balanced ? `Yellow is each model’s best balance of coding index, cost and time. ${effortWhy(shown)}` : kept && 'This copy was ranked another way, so no best balance is marked.'}</div>
         <span className="text-xs">Each cell: coding index, cost per task, time per task</span>
       </div>
       {!mine.length && <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">No model is ready to run, so this shows every measured one.</p>}
@@ -310,7 +313,7 @@ function EffortLevels({ body, local }) {
             <th scope="row" className="border-b border-border px-3 py-3.5 text-left align-top font-semibold">{m.release}<Sub>{[m.publisher, listed(planNames(m))].filter(Boolean).join(' · ')}<br />{under(m)}</Sub></th>
             {columns.map((effort) => {
               const e = m.efforts.find((x) => x.effort === effort);
-              const best = e?.score != null && e === m.efforts[0] && m.efforts.filter((x) => x.measured).length > 1;
+              const best = balanced && e?.score != null && e === m.efforts[0] && m.efforts.filter((x) => x.measured).length > 1;
               return (
                 <td key={effort} data-effort={effort ?? ''} data-best={best ? '' : undefined} className="border-b border-border p-1.5 align-top">
                   {e?.measured ? (
@@ -325,7 +328,7 @@ function EffortLevels({ body, local }) {
           </tr>
         ))}</tbody>
       </Table>
-      <Credit body={body}>Coding counts for {ranking.weights.coding_index}% of the balance, cost {ranking.weights.cost}% and time {ranking.weights.time}%.</Credit>
+      <Credit body={body}>{balanced && `Coding counts for ${ranking.weights.coding_index}% of the balance, cost ${ranking.weights.cost}% and time ${ranking.weights.time}%.`}</Credit>
     </>
   );
 }
@@ -404,18 +407,27 @@ function Feed({ path, notices, said, go, retry }) {
   );
 }
 
+// `read` as it last came back, while another is on its way in its place: a view or an order just chosen neither drops
+// what was wrong nor reads as its end.
+function useSettled(read) {
+  const was = useRef(null);
+  if (read && !read.pending) was.current = read;
+  return was.current;
+}
+
 // Says when a source that something was wrong with can be relied on again, and when the catalogue itself is read
-// after a try that failed. `bad` holds the ids now wrong.
-function useRecovered(items, bad, unanswered) {
+// after a try that failed. `bad` holds the ids now wrong, `unanswered` whether any read of the screen's came to nothing
+// and `live` whether every one has an answer to trust.
+function useRecovered(items, bad, unanswered, live) {
   const [text, setText] = useState(null);
-  const was = useRef({ bad: new Set(), unanswered: null });
+  const was = useRef({ bad: new Set(), unanswered: false });
   useEffect(() => {
     const back = (items ?? []).filter((s) => was.current.bad.has(s.id) && s.status === 'ok' && !bad.includes(s.id));
-    const read = was.current.unanswered && !unanswered;
+    const read = was.current.unanswered && live;
     if (back.length || read) setText([read && 'The catalogue is read live again.', back.length && recoveredText(back)].filter(Boolean).join(' '));
     else if (bad.some((id) => !was.current.bad.has(id)) || (unanswered && !was.current.unanswered)) setText(null);
-    was.current = { bad: new Set(items ? bad : was.current.bad), unanswered };
-  }, [items, bad.join('\n'), unanswered]);
+    was.current = { bad: new Set(items ? bad : was.current.bad), unanswered: unanswered || (was.current.unanswered && !live) };
+  }, [items, bad.join('\n'), unanswered, live]);
   return text;
 }
 
@@ -429,7 +441,7 @@ function Registry({ items, owner, now }) {
       <Table label="Where the figures come from" min="min-w-[760px]">
         <thead><tr><Th width="24%">Feed</Th><Th width="24%">Last good</Th><Th width="22%">Next check</Th><Th width="30%">Method</Th></tr></thead>
         <tbody>{items.map((s) => {
-          const status = statusOf(s, now), command = commandOf(s, owner, now), credit = [s.attribution && !sourceName(s).startsWith(s.attribution) && `Credit: ${s.attribution}`, s.licence].filter(Boolean).join(' · ');
+          const status = statusOf(s, now), command = commandOf(s, owner, now), first = beforeCommand(s), credit = [s.attribution && !sourceName(s).startsWith(s.attribution) && `Credit: ${s.attribution}`, s.licence].filter(Boolean).join(' · ');
           return (
             <tr key={s.id} data-source={s.id}>
               <th scope="row" className={`${cell} text-left font-semibold`}><Site name={sourceName(s)} site={s.site} />{credit && <Sub>{credit}</Sub>}</th>
@@ -437,7 +449,7 @@ function Registry({ items, owner, now }) {
                 {!STATED[status] && <div className="mt-1"><Tag word={STATUS_WORD[status]} tone="warn" /></div>}</td>
               <td className={cell}>{nextCheck(s, now)}</td>
               <td className={cell}>{methodOf(s)}
-                {needsRights(s) && <Sub>First record its licence and attribution in the owner’s sources.json.</Sub>}
+                {first && <Sub>{first}</Sub>}
                 {command && <Sub>In Terminal: <code className="font-mono text-[11.5px] break-words text-foreground select-all">{command}</code></Sub>}</td>
             </tr>
           );
@@ -455,7 +467,7 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const owner = snapshot?.models?.scope ?? null;
   const again = `${owner} ${snapshot?.models?.rev} ${snapshot?.models?.sources}`;
   const failed = "desk can't read the model catalogue.";
-  const readList = useMemo(() => readTrusted(readPages, owner), [owner]);
+  const readList = useMemo(() => readTrusted(readPages, owner, IN_ANY_ORDER), [owner]);
   // Only the Ranked view goes by the order chosen: the others are about the balance.
   const rankedUrl = urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = urlOf('view=local');
   const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
@@ -470,8 +482,9 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
 
   const ofSources = (sources?.body?.items ?? []).map((s) => sourceNotice(s, now)).filter(Boolean);
   const ofModels = useMemo(() => limitNotices(ranked?.body?.items ?? []), [ranked?.body]);
-  const kept = keptNotice(read);
-  const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), read?.unanswered ?? null);
+  const reads = [useSettled(ranked), useSettled(local), useSettled(sources)];
+  const kept = keptNotice(reads.find((r) => r?.unanswered));
+  const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), !!kept, reads.every((r) => r?.body && !r.unanswered && r.body.state !== 'unreadable'));
   const [refreshing, setRefreshing] = useState(false);
   const [refreshed, setRefreshed] = useState(null);
   const refresh = async () => {
@@ -509,9 +522,9 @@ export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {!read && <Loading what={view === 'sources' ? 'sources' : undefined} />}
       {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
       {none}
-      {read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body} />
-        : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} />
-          : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={order} setOrder={setOrder} />)}
+      {read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
+        : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
+          : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} />)}
     </main>
   );
 }
