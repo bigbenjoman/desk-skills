@@ -839,6 +839,7 @@ import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import { runStalls } from './pass/merge-stall-run.mjs';
 import {
+  driverList,
   mergeStalls,
   syncWaits,
 } from './pass/merge-stall.mjs';
@@ -10385,9 +10386,7 @@ if (!DRY) {
     try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
   }
   log = log.slice(-20000);
-  // The driver's last open-PR list, with each PR's state (merge-driver.sh LIST_RAW).
-  let prs = [];
-  try { prs = JSON.parse(readFileSync(join(DRIVER_DIR, 'open-prs.loop.json'), 'utf8')); } catch { prs = []; }
+  const { prs, prsAt } = driverList(DRIVER_DIR);
   // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
   // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
   // no driver keeps a record here.
@@ -10412,7 +10411,7 @@ if (!DRY) {
   for (const w of waits) lines.push(w.line);
   try {
     const now = Date.now();
-    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
     const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
     lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
   } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
