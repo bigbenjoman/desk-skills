@@ -116,6 +116,11 @@ printf '{"version":1,"batch":"EP-1","epic":"EP-1","feature":true,"supervised":tr
 out=$(cd "$T/repo" && node "$B/queue.mjs" merged A --pr 5 2>&1); first=$(ls "$HOME/.desk-autopilot/acme__widgets/exits" | cut -d. -f1 | tr '\n' ' ')
 out=$(cd "$T/repo" && node "$B/queue.mjs" set-batch "promotion.merged_at=2026-12-24T01:00:00Z" 2>&1); both=$(ls "$HOME/.desk-autopilot/acme__widgets/exits" | cut -d. -f1 | tr '\n' ' ')
 check "a merge wakes another batch of the repo for the ticket it holds behind it, and an epic PR's merge for one behind the epic" '[ "$first" = "B D E " ] && [ "$both" = "B D E F " ]'
+# The merge driver records the epic PR's merge through the same command: its child lands with it, so what waits on the child is woken again.
+rm -f "$HOME"/.desk-autopilot/acme__widgets/exits/*
+printf '{"version":1,"batch":"EP-1","epic":"EP-1","base":"feat/ep-1","supervised":true,"promotion":{"pr":9},"tickets":{"A":{"key":"A","state":"done","result":{"pr":5},"merged_at":"2026-12-24T00:30:00Z"},"Z":{"key":"Z","state":"done","result":{"pr":6},"merged_at":"2026-12-24T02:00:00Z"}}}\n' > "$DESK_QUEUE"
+out=$(cd "$T/repo" && node "$B/queue.mjs" set-batch --if-promotion-pr 9 "promotion.merged_at=2026-12-24T01:00:00Z" 2>&1); got=$(ls "$HOME/.desk-autopilot/acme__widgets/exits" | cut -d. -f1 | tr '\n' ' ')
+check "an epic PR's merge wakes what waits on the epic and on the child it carried, not on one merged after it" '[ "$got" = "E F " ]'
 # An idle batch runs its pass on that wake, though nothing in its own queue changed.
 : > "$T/events"; rm -f "$CHECK" "$T"/usage/go-hold.* "$T/state/supervisor.wake"; answer free
 queue true '{}' "{\"B\":$(behind B Z)}"

@@ -158,7 +158,6 @@ import {
   ticketKind,
   ticketedKind,
   verdictLogins,
-  wakeBatch,
   wakeMergeDriver,
   workerLocalShare,
   workerLocation,
@@ -323,6 +322,11 @@ import {
   append as ledgerAppend,
   isSha,
 } from './ticket-ledger.mjs';
+import {
+  heldBehind,
+  wakePromoted,
+  wakeUnblocked,
+} from './unblock-wake.mjs';
 import {
   endProcs,
   processRows,
@@ -774,18 +778,6 @@ const unmergedBlockers = (q, t, keys) => {
   const outside = String(t.held_outside ?? '').split('|');
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
-
-// The tickets of queue `q` held behind any of `keys`.
-const heldBehind = (q, keys) => Object.values(q?.tickets ?? {}).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).some((k) => keys.includes(k)));
-// Wakes the supervisor for each ticket the merge of `keys` may unblock, in this queue `q` and the repo's
-// other batches, rather than leaving it to the interval or an idle batch's recheck. With no supervisor here
-// none starts, and a wake that fails leaves it to them.
-function wakeUnblocked(q, keys) {
-  let others = [];
-  try { others = listBatches(repoSlug()).filter((b) => resolve(b.queue) !== resolve(QUEUE) && existsSync(b.queue)); } catch { /* this queue alone */ }
-  const queues = [q, ...others.map((b) => { try { return readQueue(b.queue); } catch { return null; } })];
-  for (const x of queues.flatMap((o) => heldBehind(o, keys))) try { wakeBatch(repoSlug(), x.key, 'unblocked'); } catch { /* as above */ }
-}
 
 // `release <KEY>` on ticket t held behind blockers (a dependency hold, park kind hold): released once every
 // blocker has merged its current work, as merge-driver.sh release_chain releases it, back to triaged at
@@ -2452,10 +2444,10 @@ switch (cmd) {
       if (now !== want) throw new Error(`the batch's promotion is ${now == null ? 'not recorded' : `PR ${now}`} now, not ${want}, so it is not written (--if-promotion-pr ${want}): ${args.filter((_, i) => i !== ifAt && i !== ifAt + 1).join(' ')}`);
       args.splice(ifAt, 2);
     }
+    const was = structuredClone(q.promotion);
     applySetBatch(q, args, setBase);
     save(q);
-    // The epic PR's merge, which lifts what other batches hold behind the epic (batches.mjs epicMerged).
-    if (q.epic && args.some((a) => a.startsWith('promotion.merged_at='))) wakeUnblocked(q, [q.epic]);
+    wakePromoted(QUEUE, was, q.promotion);
     console.log(`batch: ${args.join(' ')}`);
     break;
   }
@@ -2642,7 +2634,7 @@ switch (cmd) {
     for (const o of doneBy) console.log(`${o.key} merged at ${o.merged_at}: done by PR #${pr}`);
     const through = [key, ...doneBy.map((o) => o.key)];
     const freed = heldBehind(q, through);
-    wakeUnblocked(q, through);
+    wakeUnblocked(through, QUEUE);
     if (revived) {
       // What waits on it now: the merge driver releases each on its next loop (woken here), the pass where none runs.
       const ready = freed.filter((x) => !unmergedBlockers(q, x, blockersOf(x)).length && !x.held_outside).map((x) => x.key);

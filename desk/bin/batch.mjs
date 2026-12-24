@@ -42,6 +42,7 @@ import { auditsIn } from './levers-audit.mjs';
 import { readRecords as readPreviewDbs } from './preview-db.mjs';
 import { finishedCloud, handOver, readArchived, readPending } from './cloud-worker.mjs';
 import { readArchive } from './queue-store.mjs';
+import { landedUnrecorded, lastMergedAt, wakeUnblocked } from './unblock-wake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DONE_DIR = '.done';
@@ -189,7 +190,7 @@ function moveDone(dir, at) {
 // The archive check for one named batch {name, queue, state}. -> {archived, lines, log}: `lines` go in
 // the batch's own log, `log` in the standing batch's, since an archived batch's own log moves with it.
 // `stopped` is set when the check told the batch's merge driver to stop, and the batch waits for it to exit.
-export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = new Date(), move = moveToStanding, park = parkIn, mark = markIn, stop = (pid) => process.kill(pid, 'SIGTERM'), ahead = commitsAhead, wake = wakeRepoDriver } = {}) {
+export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = new Date(), move = moveToStanding, park = parkIn, mark = markIn, stop = (pid) => process.kill(pid, 'SIGTERM'), ahead = commitsAhead, wake = wakeRepoDriver, record = recordIn } = {}) {
   const none = { archived: false, lines: [], log: [] };
   if (!b?.name) return none;
   let q;
@@ -214,7 +215,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // batch. A reworked ticket counts by its latest merge (merge.at), which must precede the promotion too.
   const recordedLast = lastPromotionRecorded(q) || (epicBatch(q) && !!q.promotion?.merged_at && !left.length);
   const unmerged = (t) => t.state === 'done' && !t.merged_at && (t.result?.pr == null ? !t.done_by : recordedState(t) === 'CLOSED');
-  const latest = (t) => ({ merged_at: [t.merged_at, t.merge?.at].filter(Boolean).sort((a, z) => Date.parse(a) - Date.parse(z)).at(-1) });
+  const latest = (t) => ({ merged_at: lastMergedAt(t) });
   const last = ps === 'MERGED' && (lastPromotion(q.tickets, pAt())
     || (recordedLast && lastPromotion(kept.filter((t) => !unmerged(t)).map(latest), pAt())));
   const shut = last || ps === 'CLOSED';
@@ -252,6 +253,10 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     }, wake));
     return { ...none, lines };
   }
+  // A last merge no pass recorded (a person merged it while the batch was idle) is recorded here as a pass
+  // or the merge driver records it, which wakes what is held behind the epic and the children it carried
+  // (unblock-wake.mjs): the archive may still wait days on a follow-on step, and an idle batch gets no pass.
+  const recorded = !!rp || (last && !record(b, q, pAt()));
   if (items.length) {
     markReady(b.state, false, now);
     lines.push(...liftStop(b, () => {
@@ -362,8 +367,12 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     handOver(b.state, finishedCloud(q.tickets, readArchive(b.queue).tickets, readArchived(b.state), readPending(b.state)));
   } catch (e) { return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits: its finished cloud sessions could not be handed to the standing batch (${e.message})`] }; }
   const told = readStopped(b.state);
+  // What landed with no merge recorded for it (an empty base, or a merge that could not be recorded above),
+  // read before the queue moves. The wake follows the move: an archived epic's merge is read from GitHub.
+  const landed = ps === 'CLOSED' || (last && recorded) ? [] : landedUnrecorded(q, { epic: ps === 'MERGED' && !recorded });
   const q2 = moveDone(dirname(b.queue), now);
   const s2 = moveDone(b.state, now);
+  wakeUnblocked(landed);
   const stoppedText = told ? `; its merge driver (pid ${told.pid}) was stopped for it at ${told.at}, since it had nothing left to merge` : '';
   const why = shut ? `its ${whose}` : `its ${whose}, it started over ${EMPTY_BASE_DAYS} days ago, nothing waits to run in it,`;
   return { archived: true, lines: [], log: [`batch ${b.name} archived: ${why} and no ticket runs or has a PR open${stoppedText}; ${movedText}moved ${dirname(b.queue)} to ${q2}${s2 ? ` and ${b.state} to ${s2}` : ''}`] };
@@ -436,6 +445,13 @@ function queueIn(b, args) {
 const moveToStanding = (b, key) => queueIn(b, ['transfer', key, 'standing']);
 const parkIn = (b, key, question) => queueIn(b, ['park', key, question]);
 const markIn = (b, key, pair) => queueIn(b, ['set', key, pair]);
+// Records batch `b`'s promotion PR (queue `q`) as its last, merged `at`: a feature batch's as the pass does
+// (pass/promotion-pr.mjs nextPromotion), an epic batch's as the merge driver does. -> null, or why not.
+function recordIn(b, q, at) {
+  const p = q.promotion;
+  const merge = epicBatch(q) ? `promotion.merged_at=${at}` : `promotion.merged=${JSON.stringify([...(p.merged ?? []), { pr: p.pr, slice: p.slice ?? 1, merged_at: at }])}`;
+  return queueIn(b, ['set-batch', '--if-promotion-pr', String(p.pr), merge]);
+}
 
 // Drops this batch's archive items no longer open. -> report lines.
 function dropArchiveItems(state, keep) {

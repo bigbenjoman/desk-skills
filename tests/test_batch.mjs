@@ -7,7 +7,7 @@
 // batches/.done/ and hands open ticket PRs to the digest. An epic planned, handed over and closed out
 // with --batch beside a live standing batch never writes the standing queue. PR states are injected, so
 // no gh runs.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, symlinkSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -416,6 +416,50 @@ writeQ('X-3', { epic: 'X-3', base: 'feat/x-3', promotion: { pr: 9 }, tickets: { 
 a = res(archive('X-3', { 9: 'MERGED', 10: 'MERGED' }));
 t('AC5 a second X-3 archives beside the first', a.archived === true && existsSync(doneQ('X-3')) && (a.log ?? []).join(' ').includes('.done/X-3.'), true);
 t('AC5 a last promotion merged is logged as merged', (a.log ?? []).join(' ').includes('its promotion PR #9 is merged'), true);
+
+// DS-1868: a merge no pass recorded wakes the supervisor for what the standing batch holds behind the epic
+// or behind a child, once the merge can be read: as it is recorded, or as the batch is archived.
+{
+  const exits = join(HOME, '.desk-autopilot', SLUG, 'exits');
+  const woken = () => { const got = existsSync(exits) ? readdirSync(exits).map((f) => f.split('.')[0]).sort().join(' ') : ''; rmSync(exits, { recursive: true, force: true }); return got; };
+  const behind = (key, by) => ({ key, state: 'parked', held_by: by, held_outside: by, park: { kind: 'hold', question: `held by orchestrator: blocked by ${by}` } });
+  mkdirSync(join(HOME, '.desk-autopilot', SLUG), { recursive: true });
+  writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's', tickets: { 'S-1': behind('S-1', 'W-2'), 'S-2': behind('S-2', 'W-1'), 'S-3': behind('S-3', 'S-9') } }));
+  const child = (more = {}) => ({ 'W-2': { key: 'W-2', state: 'done', result: { pr: 10 }, merged_at: '2026-10-30T11:00:00Z', ...more } });
+  const put = (q) => { writeQ('W-1', { epic: 'W-1', base: 'feat/w-1', promotion: { pr: 9 }, ...q }); mkdirSync(namedS('W-1'), { recursive: true }); };
+  const gone = () => { for (const d of [namedQ('W-1'), doneQ('W-1')]) rmSync(dirname(d), { recursive: true, force: true }); for (const d of [namedS('W-1'), doneS('W-1')]) rmSync(d, { recursive: true, force: true }); };
+  woken();
+
+  put({ tickets: child({ follow_on: [{ step: 'check on staging', row: 'staging-write' }] }) });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 an epic PR a person merged is recorded and wakes both, though the batch still waits', `${a.archived} ${readQ('W-1').promotion?.merged_at} ${woken()}`, `false ${MERGED_AT} S-1 S-2`);
+  archive('W-1', { 9: 'MERGED', 10: 'MERGED' });
+  t('DS-1868 and the next tick wakes nothing again', woken(), '');
+  gone();
+
+  put({ feature: true, promotion: { pr: 9, slice: 2, merged: [{ pr: 8, slice: 1, merged_at: '2026-10-29T12:00:00Z' }] }, tickets: child() });
+  a = res(archive('W-1', { 9: 'MERGED', 10: 'MERGED' }));
+  t('DS-1868 a feature batch\'s last promotion is recorded as a pass records it, and wakes both', `${a.archived} ${existsSync(doneQ('W-1')) && JSON.stringify(JSON.parse(readFileSync(doneQ('W-1'), 'utf8')).promotion.merged?.[1])} ${woken()}`,
+    `true ${JSON.stringify({ pr: 9, slice: 2, merged_at: MERGED_AT })} S-1 S-2`);
+  gone();
+
+  const with_ = (o) => res(run(`const b = B.listBatches().find((x) => x.name === 'W-1'); console.log(JSON.stringify(A.archiveCheck(b, { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}', ${o} })))`));
+  put({ tickets: child() });
+  a = with_('record: () => \'the queue is locked\'');
+  t('DS-1868 a merge that could not be recorded wakes both as the batch is archived', `${a.archived} ${woken()}`, 'true S-1 S-2');
+  gone();
+
+  put({ promotion: null, started_at: '2026-10-01T00:00:00Z', tickets: child() });
+  a = with_('ahead: () => 0');
+  t('DS-1868 a base that reached main with no promotion PR wakes what waits on its child', `${a.archived} ${woken()}`, 'true S-1');
+  gone();
+
+  put({ tickets: child() });
+  a = res(archive('W-1', { 9: 'CLOSED', 10: 'MERGED' }));
+  t('DS-1868 a closed promotion landed nothing, and wakes nothing', `${a.archived} ${woken()}`, 'true ');
+  gone();
+  rmSync(standingQ, { force: true });
+}
 
 // DS-784: a child whose follow-on steps needs-you held until the last promotion merged keeps the batch,
 // stamped with that merge so needs-you lists it, and the batch is archived once the steps are done.
