@@ -250,7 +250,6 @@ export const COMMANDS = Object.freeze({
   'ticket-ledger.mjs': { '': R },
   'ticket-lint.mjs': { '': R },
   'token-log.mjs': { record: W },
-  'triage-checker-claude.mjs': { '': R },
   'triage-checker.mjs': { run: W, prompt: R, text: R },
   'triage-inputs.mjs': { hash: R, both: R },
   'triage-log.mjs': { end: W },

@@ -122,7 +122,15 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
     const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject('missing startup route'); }, 10000);
-    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref(); }, timeout * 1000);
+    // Past the grace the call is over even where a process outside the group still holds its pipes open,
+    // which would keep `close` from ever coming.
+    const giveUp = () => {
+      group('SIGKILL');
+      child.stderr.destroy();
+      child.stdout?.destroy();
+      settle(mismatch ? { code: 1, timedOut, stdout: '', tail: '', error: HOLD } : { code: 137, timedOut, stdout, tail, error: null });
+    };
+    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(giveUp, KILL_GRACE_MS).unref(); }, timeout * 1000);
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
     let settled = false;
@@ -303,5 +311,5 @@ else if (isMain) {
     console.error(`codex-exec: ${e.message}`);
     process.exit(2);
   }
-  codexExec({ ...call, review: false, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+  codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
 }

@@ -100,8 +100,12 @@ if [[ "$prompt" == "Read-only semantic check."* ]]; then
   kind=$(printf '%s' "$req" | jq -r .kind)
   printf '%s\0' "$@" > "$T/semantic-argv.$kind"
   printf '%s\n' "$CODEX_HOME" > "$T/semantic-login.$kind"
-  printf '%s' "$req" | CHECKER_LOG="$T/checker" STUB_CHECKER="${STUB_CHECKER:-good}" "$T/stub/semantic-checker" > "$last"
-  exit $?
+  # semantic-overlap is written when another semantic call is still running as this one starts.
+  if ls "$T/semantic-running".* > /dev/null 2>&1; then echo "$kind" > "$T/semantic-overlap"; fi
+  : > "$T/semantic-running.$kind"; sleep 0.3
+  printf '%s' "$req" | CHECKER_LOG="$T/checker" STUB_CHECKER="${STUB_CHECKER:-good}" "$T/stub/semantic-checker" > "$last"; answered=$?
+  rm -f "$T/semantic-running.$kind"
+  exit $answered
 fi
 exec 1>&2
 n=$(ls "$STUB_LOG".* 2>/dev/null | wc -l | tr -d ' ')

@@ -94,7 +94,7 @@ import { askCovered, closeMerged, coveredRefusal as coveredOn, coveredFinding, c
 import { usagePace } from './usage-pace.mjs';
 import { triageUsage } from './triage-route.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
+  coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel, triageUnfinished } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
@@ -608,7 +608,7 @@ function triageOutcome(key, state, t) {
 }
 function triageLeft(key, state, t) {
   const rec = t.status === 0 ? readJson(join(state, 'triage', `${key}.json`), null) : null;
-  if (rec) return existsSync(join(state, 'triage', `${key}.earlier.json`)) ? { why: 'triage left unverified evidence' } : { rec };
+  if (rec) return triageUnfinished(state, key) ? { why: 'triage left unverified evidence' } : { rec };
   if (t.status === RULES_EXIT) {
     const rule = readJson(rulesPath(state, key), null);
     if (['route', 'refuse', 'hold'].includes(rule?.verdict)) return { rule };

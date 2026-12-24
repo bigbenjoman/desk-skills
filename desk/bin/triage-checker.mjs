@@ -12,7 +12,7 @@
 //   reply    {"verdict": "pass" | "fail" | "unsure", "evidence": [strings], "confidence": 0 to 1}
 // A reply that does not match, is over 1 MiB, or fails its timeout (DESK_TRIAGE_CHECKER_TIMEOUT_S,
 // default 300 seconds) leaves triage unfinished. Nothing here settles a ticket: a verdict that disagrees with the code rules'
-// (triage-rules.mjs) is logged, and a rule that settled the ticket wins.
+// (triage-rules.mjs) is logged, and a ticket a rule settled is asked nothing.
 //
 // `run` writes $DESK_STATE/triage/<TICKET>.semantic.json (a pending path during triage).
 // `--kept` is a kept record's run (inputs unchanged): where
@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isNone } from './config-schema.mjs';
-import { rulesPath, statePath } from './batch-state.mjs';
+import { rulesPath, statePath, triageAsidePath } from './batch-state.mjs';
 import { SEMANTIC_OPENING } from './prompt-openings.mjs';
 import { deskJira,JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
 import { startLog } from './triage-log.mjs';
@@ -69,12 +69,11 @@ export const MAX_REPLY = 1 << 20;
 
 // The rules record's verdict against what a checker verdict implies: `pass` would admit a ticket here as
 // written, which a rule that routes, refuses or holds it contradicts. A `fail` stops it too, and
-// `unsure`, or no rule verdict, contradicts nothing. `settles` says whether the rule acted (config §3b
-// "Triage rules first" `on`, at an admission); otherwise the model triages the ticket. -> the
-// disagreement, or null.
+// `unsure`, or no rule verdict, contradicts nothing. The rule only recorded its verdict: a ticket a rule
+// settled is asked nothing. -> the disagreement, or null.
 export function disagreement(kind, reply, rules) {
   if (!reply || reply.verdict !== 'pass' || !rules?.verdict) return null;
-  return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null, settles: rules.settles === true };
+  return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null };
 }
 
 // GitHub issue `n` as text: its title, state, people, labels, body and comments, or '' with neither a
@@ -121,13 +120,17 @@ export const semanticPath = (state, key) => join(state, 'triage', `${key}.semant
 // verdict: null, why}], failures, disagreements }, and one log line per result in `lines`.
 export async function semanticChecks({ key, text, repo, rules, ask }) {
   const lines = [];
-  const results = await Promise.all(KINDS.map(async (kind) => {
+  const answer = async (kind) => {
     const got = await ask(requestFor({ ticket: key, kind, text, repo }));
     if (got.error) return { kind, verdict: null, failed: true, why: `the checker failed: ${got.error}` };
     const p = got.tooBig ? { why: `it is over ${MAX_REPLY} bytes` } : parseReply(got.stdout);
     if (p.why) return { kind, verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})` };
     return { kind, ...p.reply };
-  }));
+  };
+  // One at a time: a call checks its route synchronously before it starts, which would hold up another
+  // call's startup check (codex-exec.mjs groupExec) until it failed and shut the login.
+  const results = [];
+  for (const kind of KINDS) results.push(await answer(kind));
   const disagreements = [];
   for (const r of results) {
     if (r.verdict === null) {
@@ -138,7 +141,7 @@ export async function semanticChecks({ key, text, repo, rules, ask }) {
     const d = disagreement(r.kind, r, rules);
     if (d) {
       disagreements.push(d);
-      lines.push(`[semantic] ${key}  ${r.kind}: the checker says ${d.checker}, which disagrees with rule ${d.rule}${d.why ? ` (${d.why})` : ''}: ${d.settles ? 'the code rule wins' : 'the rule did not settle it, so the model triages it'}`);
+      lines.push(`[semantic] ${key}  ${r.kind}: the checker says ${d.checker}, which disagrees with rule ${d.rule}${d.why ? ` (${d.why})` : ''}: the rule did not settle it, so the model triages it`);
     }
   }
   const failures = results.filter((r) => r.failed).map((r) => ({ kind: r.kind, why: r.why }));
@@ -197,7 +200,7 @@ async function run({ key, base, rest, state, pending, out }) {
   if (!checksOn(raw)) {
     console.log(`[semantic] ${key}  checks skipped: ${ROW} is off, so triage runs on the code rules`);
     result = { checker: 'off', results: [], failures: [], disagreements: [] };
-  } else if (rest.includes('--kept') && (readJson(join(state, 'triage', `${key}.earlier.json`)) ?? readJson(statePath(state, 'triage', key)))?.semantic?.checker === 'on') {
+  } else if (rest.includes('--kept') && (readJson(triageAsidePath(state, key)) ?? readJson(statePath(state, 'triage', key)))?.semantic?.checker === 'on') {
     console.log(`[semantic] ${key}  inputs unchanged: the checker's answers from its triage are kept`);
     process.exit(0);
   } else {

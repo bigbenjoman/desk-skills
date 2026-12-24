@@ -198,8 +198,8 @@ rm -f "$RULES"
 RULES_RC=0
 (cd "$MAIN" && node "$DESK_RUN_BIN/triage-rules.mjs" "$TICKET") || RULES_RC=$?
 # The semantic checks (triage-checker.mjs, config §4 "Triage semantic checker"): whether the scope
-# matches the code and whether it repeats earlier work, asked of the checker command after the rules, so
-# a verdict that disagrees with theirs is logged, and a rule that settles the ticket wins. Off, it logs that they were skipped.
+# matches the code and whether it repeats earlier work, asked after the rules, so a verdict that
+# disagrees with theirs is logged; a ticket a rule settled is asked nothing. Off, it logs that they were skipped.
 # A failed or malformed checker result leaves the ticket untriaged.
 SEMANTIC="$STATE/triage/$TICKET.semantic.pending.json"
 SEMANTIC_CALLS="$STATE/triage/$TICKET.semantic.calls"
@@ -802,38 +802,28 @@ VALIDATE_CHALLENGE
 const fs = require('fs');
 const [out, chal] = process.argv.slice(2);
 const d = JSON.parse(fs.readFileSync(out, 'utf8'));
-if (!fs.existsSync(chal)) {
-  d.lane_challenge = { verdict: 'UNAVAILABLE', reason: 'the challenge pass produced no record; first-pass lane kept' };
+const c = JSON.parse(fs.readFileSync(chal, 'utf8'));
+const reason = c.reason.trim();
+// A person-only step the challenge found joins the record whatever the verdict: it is not a lane
+// signal, and a downgrade on it must not drop it. Malformed entries are ignored.
+const have = new Set((d.ben_steps ?? []).map((s) => s.step.trim()));
+const found = (c.ben_steps ?? [])
+  .filter((s) => s && typeof s.step === 'string' && s.step.trim() && typeof s.blocker === 'string' && s.blocker.trim())
+  .filter((s) => !have.has(s.step.trim()) && have.add(s.step.trim()))
+  .map((s) => ({ step: s.step.trim(), blocker: s.blocker.trim() }));
+if (found.length) d.ben_steps = [...(d.ben_steps ?? []), ...found];
+// A challenge that could not read the code has not checked the lane, whatever verdict it wrote:
+// any failed read makes it INCONCLUSIVE, and the first-pass lane stays, marked unchecked.
+const failedReads = (c.failed_reads ?? []).map((x) => x.trim()).filter(Boolean);
+if (c.verdict === 'INCONCLUSIVE' || failedReads.length) {
+  d.lane_challenge = { verdict: 'INCONCLUSIVE', reason, failed_reads: failedReads };
+} else if (c.verdict === 'DOWNGRADE') {
+  d.lane_original = d.lane;
+  d.lane = c.lane;
+  d.lane_reason = `downgraded from ${d.lane_original} at challenge: ${reason}`;
+  d.lane_challenge = { verdict: 'DOWNGRADE', reason };
 } else {
-  let c = null;
-  try { c = JSON.parse(fs.readFileSync(chal, 'utf8')); }
-  catch (e) { d.lane_challenge = { verdict: 'UNAVAILABLE', reason: `unreadable challenge record (${e.message}); first-pass lane kept` }; }
-  if (c) {
-    const reason = String(c.reason ?? '').trim();
-    // A person-only step the challenge found joins the record whatever the verdict: it is not a lane
-    // signal, and a downgrade on it must not drop it. Malformed entries are ignored.
-    const have = new Set((d.ben_steps ?? []).map((s) => s.step.trim()));
-    const found = (Array.isArray(c.ben_steps) ? c.ben_steps : [])
-      .filter((s) => s && typeof s.step === 'string' && s.step.trim() && typeof s.blocker === 'string' && s.blocker.trim())
-      .filter((s) => !have.has(s.step.trim()) && have.add(s.step.trim()))
-      .map((s) => ({ step: s.step.trim(), blocker: s.blocker.trim() }));
-    if (found.length) d.ben_steps = [...(d.ben_steps ?? []), ...found];
-    // A challenge that could not read the code has not checked the lane, whatever verdict it wrote:
-    // any failed read makes it INCONCLUSIVE, and the first-pass lane stays, marked unchecked.
-    const failedReads = (Array.isArray(c.failed_reads) ? c.failed_reads : []).map((x) => String(x).trim()).filter(Boolean);
-    if (c.verdict === 'INCONCLUSIVE' || failedReads.length) {
-      d.lane_challenge = { verdict: 'INCONCLUSIVE', reason, failed_reads: failedReads };
-    } else if (c.verdict === 'DOWNGRADE' && ['A', 'B', 'E'].includes(c.lane)) {
-      d.lane_original = d.lane;
-      d.lane = c.lane;
-      d.lane_reason = `downgraded from ${d.lane_original} at challenge: ${reason}`;
-      d.lane_challenge = { verdict: 'DOWNGRADE', reason };
-    } else if (c.verdict === 'CONFIRM') {
-      d.lane_challenge = { verdict: 'CONFIRM', reason };
-    } else {
-      d.lane_challenge = { verdict: 'UNAVAILABLE', reason: `challenge returned ${JSON.stringify(c.verdict)}/${JSON.stringify(c.lane)}; first-pass lane kept` };
-    }
-  }
+  d.lane_challenge = { verdict: 'CONFIRM', reason };
 }
 fs.writeFileSync(out, JSON.stringify(d, null, 2));
 const ch = d.lane_challenge ?? {};

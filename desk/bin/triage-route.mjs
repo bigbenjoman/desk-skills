@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { checkLogin, readSubscriptions, repoSubscription } from './logins.mjs';
+import { checkLogin } from './logins.mjs';
 import { catalogPath } from './codex-catalog.mjs';
 import { codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { CODEX_EFFORT, outcome, workerEnv } from './codex-worker.mjs';
@@ -14,12 +14,12 @@ import { codexReading, reviewCallEvidence } from './codex-usage.mjs';
 import { keepFresh, logCall, logLimit } from './triage-log.mjs';
 import { profileFault, triageProfile } from './triage-profile.mjs';
 import { resetText } from './usage-limit.mjs';
-import { nativeConfig } from './worker-policy.mjs';
+import { configuredRoute, nativeConfig } from './worker-policy.mjs';
 
 function codingSubscription() {
-  const subs = readSubscriptions(E.subscriptionsPath());
-  if (subs.errors.length) throw new Error('the coding subscriptions could not be read');
-  const picked = E.thisRepoSubscription({ repoSubscription }, subs);
+  if (process.env.DESK_SUBSCRIPTION?.trim()) throw new Error('DESK_SUBSCRIPTION names another route, and triage runs only on the repo\'s own coding pin: unset it');
+  const picked = configuredRoute();
+  if (!picked) throw new Error('the coding subscriptions could not be read');
   const sub = picked.codex;
   if (!sub || picked.off || sub.source === 'default') throw new Error('the coding subscription has no approved fixed triage model');
   return sub;
@@ -96,7 +96,8 @@ export async function triageCall(route, prompt, timeout) {
       tokens: use && { input: use.uncached, output: use.output, cache_read: use.cacheRead, cache_write: use.cacheWrite } });
     rmSync(dir, { recursive: true, force: true });
   }
-  if (r.tail) console.error(r.tail);
+  // Marked line by line: Codex's stderr holds text a ticket can steer, and the log's readers trust a line by how it starts.
+  if (r.tail) console.error(r.tail.split('\n').map((l) => `[codex] ${l}`).join('\n'));
   const verdict = codexVerdict(r, timeout);
   if (!verdict.ok) {
     let until = null;
