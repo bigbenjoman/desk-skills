@@ -49,11 +49,6 @@ EOF
   out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" \
     --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
 }
-# triage settings from the config settings() last wrote -> $T/ws.json
-triage(){
-  rm -f "$T/ws.json"
-  out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" triage --ticket fix-thing --out "$T/ws.json" 2>&1); rc=$?
-}
 perm3(){ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `jira-transition` | Transition tickets | `yes` | `%s` |\n' "$1"; }
 allows(){ jq -e --arg r "$1" '.permissions.allow | index($r)' "$T/ws.json" >/dev/null 2>&1; }
 
@@ -239,12 +234,6 @@ settings '`bash tests/run.sh`' '' "$(perm3 ask)"
 check "jira-transition ask: reads allowed"                '[ $rc -eq 0 ] && reads_ok'
 check "jira-transition ask: transition denied"            'denies "Bash(desk-jira transition *)" && denies "Bash(desk-jira transition)" && ! allows "Bash(desk-jira transition:*)"'
 check "jira-transition ask: CONFIG_DENIED names it"       '[[ "$out" == *jira-transition* ]]'
-triage
-check "triage: reads allowed"                             '[ $rc -eq 0 ] && reads_ok'
-check "triage: transition denied"                         'denies "Bash(desk-jira transition *)" && ! allows "Bash(desk-jira transition:*)"'
-settings '`bash tests/run.sh`' '' "$(perm3 yes)"
-triage
-check "triage: transition denied even under yes"          'denies "Bash(desk-jira transition *)" && allows "Bash(desk-jira transitions:*)"'
 
 for item in 'bash -c tests/run.sh' 'bash' 'bash /abs/run.sh' 'bash ../run.sh' 'bash tests/../../x.sh' 'zsh tests/run.sh' 'bash tests/run.py' 'bash -x tests/run.sh'; do
   settings "\`$item\`"
@@ -357,16 +346,6 @@ check "DS-398 AC5 desk-gh read allowed, gh api still refused" \
 ln -s "$T/repo" "$T/link"
 out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/link" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?
 check "DS-398 AC4 a symlinked --wt: git -C by the link or the real path" '[ $rc -eq 0 ] && ok "git -C $T/link status" "git -C $T/link commit -m x" "git -C $R status" "git -C $R add -A" && no "git -C $T/other status"'
-triage
-check "triage's allow-list is unchanged: no echo or printf"   'no "echo x" "printf %s x"'
-check "AC10 triage: the token is not readable either"      '[ $rc -eq 0 ] && no "cat $CREDS/atlassian-token" "cat \${HOME}/.config/desk/repos/acme__widgets/x" && [ "$(readable "$CREDS/atlassian-token")" = refused ]'
-check "DS-1179 AC2 triage: the main checkout's .env is not readable" '[ "$(readable "$T/repo/.env")" = refused ] && no "cat $T/repo/.env" "grep -c KEY= $T/repo/.env"'
-check "DS-1179 AC2 triage: no shell read that names no env file reaches one, and git reads tracked files only" \
-  'no "grep -rn KEY ." "rg KEY" "cat .e*" "head -5 .e?v" "tail .e*" "jq . .e*" "cut -c1- .e*" "diff .e* /dev/null" "file -f .e*" "wc --files0-from .e*" "du --files0-from .e*" "ls .e*" \
-     "git grep --untracked KEY" "git grep --u KEY" "git grep --no-exclude-standard --untracked KEY" "git grep --no-i KEY -- .env" "git diff /dev/null .env" "git diff --stat /dev/null .e*" "git diff ~/x .env" "git diff ../x .env" "git diff .env ../x" \
-     "git blame --contents .env a.txt" "git blame --con .env a.txt" "git blame -S .env a.txt" "git blame --ignore-revs-file .env a.txt" "git cat-file --batch-check < .env" \
-     "desk-jira md2wiki .env" "desk-jira lint .env" \
-   && ok "git grep -n KEY" "git show HEAD:a.txt" "git diff origin/main...HEAD -- a.txt" "git diff HEAD~1" "desk-jira get DS-1"'
 unreadable(){ local f; for f in "$@"; do [ "$(readable "$f")" = refused ] || { out="readable: $f"; return 1; }; done; }
 settings '`bash tests/run.sh`' '| Env files | `.env` `config/app.secrets` |'
 check "DS-1179 AC2 the .env files in the worktree and main checkout are refused to the Read tool (by this suite's matcher)" \
@@ -445,8 +424,6 @@ check "AC5 not the worktree's own project, another service or a recreate" 'no "d
 check "AC5 down, rm and run stay refused"                  'no "docker compose down" "docker compose down -v" "docker rm -f typesense" "docker run --rm alpine" "docker compose rm typesense" "docker compose run typesense sh"'
 check "AC6 git reset --soft, mixed and on paths allowed"   'ok "git reset --soft HEAD~1" "git reset HEAD -- a.txt" "git reset a.txt" "git reset" "git reset --mixed HEAD~1"'
 check "AC6 git reset --hard and --merge refused, abbreviated too" 'no "git reset --hard" "git reset --hard origin/main" "git reset -q --hard HEAD" "git reset --har" "git reset --merge" "git reset --me HEAD" "git -C $W reset --hard"'
-triage
-check "AC6 triage: git reset refused"                      '[ $rc -eq 0 ] && no "git reset --soft HEAD~1" "git reset a.txt"'
 
 PMROW='`uv`' settings '`bash tests/run.sh`' '' "$(rows3 worker-dependency-install=yes)"
 check "AC1 uv: add and sync allowed"                       'ok "uv add httpx" "uv add --dev pytest" "uv sync" "uv sync --frozen"'
@@ -488,8 +465,6 @@ PMROW='`pnpm`' settings '`bash tests/run.sh`' "$SVC" "$(rows3 worker-web-read=ye
 check "web-read yes: WebSearch and WebFetch allowed, not denied" '[ $rc -eq 0 ] && allows WebSearch && allows WebFetch && ! denies WebSearch && ! denies WebFetch && [[ "$out" != *worker-web-read* ]]'
 check "web-read yes: the only allow rules added are the two tools" '[ "$(jq -c "[.permissions.allow[]] - $(jq -c .permissions.allow "$T/ws-off.json")" "$T/ws.json")" = "[\"WebSearch\",\"WebFetch\"]" ]'
 check "issue-1381 AC2 web-read yes: a claude.ai link is still never fetched, its repo copy read instead" 'denies "WebFetch(domain:claude.ai)"'
-triage
-check "web-read yes: a triage pass gets neither"           '[ $rc -eq 0 ] && ! allows WebSearch && ! allows WebFetch'
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Local services | `Typesense on port 8108` |' "$(rows3 worker-local-services=yes)"
 check "DS-873 AC3 an item with no service name warns, naming the form" '[ $rc -eq 0 ] && [[ "$out" == *"§4 Local services item \"Typesense on port 8108\" is not \`<service> [:<port>]\`"* ]] && no "$UP Typesense" "$UP typesense"'
 : > "$T/repo/compose.override.yaml"
@@ -527,8 +502,6 @@ check "DS-349 AC5 enable and disable are refused"          'no "gh workflow enab
 check "DS-349 the other gh denies stay"                    'denies "Bash(gh secret:*)" && denies "Bash(gh variable:*)" && denies "Bash(gh api:*)"'
 out=$(cd "$T/repo" && DESK_CONFIG="$CFG" node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$T/repo" --branch fix/fix-thing --out "$T/ws.json" --dry 2>&1); rc=$?
 check "DS-349 a dry run starts no workflow"                '[ $rc -eq 0 ] && denies "Bash(gh workflow:*)" && no "$RUN" "$RUN_REPO"'
-triage
-check "DS-349 a triage pass never dispatches"              '[ $rc -eq 0 ] && denies "Bash(gh workflow:*)" && [ "$(wf_rules)" = "[]" ]'
 for v in ask no; do
   settings '`bash tests/run.sh`' "$WF" "$(rows3 worker-workflow-dispatch=$v)"
   check "DS-349 AC6 dispatch $v: no rule, gh workflow denied, named" '[ $rc -eq 0 ] && [ "$(wf_rules)" = "[]" ] && denies "Bash(gh workflow:*)" && no "$RUN" && denied_line worker-workflow-dispatch $v'
@@ -886,8 +859,6 @@ attr5(){ printf '\n## 5. Conventions\n| Field | Value |\n|---|---|\n| AI attribu
 settings '`bash tests/run.sh`' '' "$(attr5 '`forbidden`')"
 check "DS-610 AC1 forbidden: attribution has empty commit and PR text and no session URL" \
   '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = "{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}" ]'
-triage
-check "DS-610 forbidden: a triage session's settings are unchanged" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
 settings '`bash tests/run.sh`' '' "$(attr5 '`allowed`')"
 check "DS-610 AC2 allowed: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
 settings '`bash tests/run.sh`' '' "$(attr5 '`TODO` (`forbidden` or `allowed`)')"

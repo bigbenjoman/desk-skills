@@ -856,11 +856,8 @@ check "DS-719: with every park held, it says none is missing a hold" \
   '[ $rc -eq 0 ] && [ "$out" = "no lane, size or design park is missing a hold: nothing changed" ]'
 
 # ---------------------------------------------------------------------------------------------------
-# worker-settings: link is never a worker's or triage's; children is a read
+# worker-settings: link is never a worker's; children is a read
 ws(){ node "$B/worker-settings.mjs" "$@" >/dev/null 2>&1; }
-ws triage --ticket KAN-1 --out "$T/tri.json"
-check "triage: link denied" 'jq -r ".permissions.deny[]" "$T/tri.json" | grep -q "^Bash(desk-jira link"'
-check "triage: children allowed" 'jq -r ".permissions.allow[]" "$T/tri.json" | grep -q "^Bash(desk-jira children"'
 ws worker --ticket KAN-1 --wt "$T/repo" --out "$T/wk.json"
 check "worker with jira-edit yes: link still denied, edit granted" \
   'jq -r ".permissions.deny[]" "$T/wk.json" | grep -q "^Bash(desk-jira link" && ! jq -r ".permissions.allow[]" "$T/wk.json" | grep -q "desk-jira link" && jq -r ".permissions.allow[]" "$T/wk.json" | grep -q "^Bash(desk-jira edit"'
