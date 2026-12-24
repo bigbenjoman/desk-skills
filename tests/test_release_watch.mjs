@@ -202,11 +202,11 @@ out = watchRelease({ dir: d9, src: S, home: h8, at: new Date(T0 + 3 * H), rowsFo
 t('DS-1928: a release rolled back by hand while the logs were read is not judged over it', [out.lines, readWatch(d9).pinned.pr, readWatch(d9).judged ?? null], [[], 5, null]);
 
 // AC5 and AC6: one configured repo, with finished tickets on both releases and a park in one's log.
-const kept = join(S, 'kept');
-const keptState = join(kept, '.desk-autopilot', 'o__app');
-mkdirSync(join(kept, '.config/desk/repos/o__app'), { recursive: true });
-writeFileSync(join(kept, '.config/desk/repos/o__app/config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `o/app` |\n| Default branch | `main` |\n');
-mkdirSync(join(kept, 'desk/repos/o__app'), { recursive: true });
+const keptBase = join(S, 'kept');
+const keptState = join(keptBase,'.desk-autopilot', 'o__app');
+mkdirSync(join(keptBase,'.config/desk/repos/o__app'), { recursive: true });
+writeFileSync(join(keptBase,'.config/desk/repos/o__app/config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `o/app` |\n| Default branch | `main` |\n');
+mkdirSync(join(keptBase,'desk/repos/o__app'), { recursive: true });
 for (const x of ['logs', 'workers']) mkdirSync(join(keptState, x), { recursive: true });
 const logOf = (k) => join(keptState, 'logs', `${k}.log`);
 const logText = (k, park) => [
@@ -221,12 +221,12 @@ for (const [i, commit] of [P, P, R, R].entries()) {
   writeFileSync(logOf(k), logText(k, 'the base is red'));
   utimesSync(logOf(k), new Date(T0 + 3 * H), new Date(T0 + 3 * H));
 }
-writeFileSync(join(kept, 'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
+writeFileSync(join(keptBase,'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
 writeFileSync(join(keptState, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'revert', ticket: 'K-3', at: iso(T0 + 4 * H) })}\n${JSON.stringify({ kind: 'scan', complete: true, at: iso(T0 + 5 * H) })}\n`);
-const savedRows = join(kept, 'rows.json');
+const savedRows = join(keptBase,'rows.json');
 const rowsNow = (saved) => {
   const p = spawnSync(process.execPath, ['--input-type=module', '-e', `const { machineRows } = await import(${JSON.stringify(join(ROOT, 'desk/bin/release-watch.mjs'))}); console.log(JSON.stringify(machineRows({ since: ${T0 - H}, now: ${T0 + 6 * H}, saved: ${JSON.stringify(saved)} })));`],
-    { encoding: 'utf8', env: { ...process.env, HOME: kept, DESK_HOME: join(kept, 'desk'), DESK_CONFIG_ROOT: join(kept, '.config/desk') } });
+    { encoding: 'utf8', env: { ...process.env, HOME: keptBase,DESK_HOME: join(keptBase,'desk'), DESK_CONFIG_ROOT: join(keptBase,'.config/desk') } });
   try { return JSON.parse(p.stdout); } catch { return p.stderr; }
 };
 const plain = rowsNow(null);
@@ -247,7 +247,7 @@ const third8 = rowsNow(savedRows);
 t('DS-1928 AC5: a finished ticket\'s logs are not read again until they change', parksIn(third8).slice(0, 2), [{ 'base red': 1 }, { quota: 1 }]);
 t('DS-1928 AC5: a queue entry that changed is read again', (() => {
   tickets8['K-0'].state = 'parked';
-  writeFileSync(join(kept, 'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
+  writeFileSync(join(keptBase,'desk/repos/o__app/queue.json'), JSON.stringify({ version: 1, tickets: tickets8 }));
   const got = rowsNow(savedRows)[0];
   return [got.state, got.parks_by_class];
 })(), ['parked', { quota: 1 }]);
@@ -477,8 +477,15 @@ killed7();
 const other7 = manualRollback([g7.p], { dir: g7.dir, src: g7.src, home: g7.home, state: g7.state, now: T0 + 2 * H, restart: () => [] });
 t('DS-1928: with one killed part way, a rollback of another release is refused and names it, and its record stands',
   [other7.code, other7.text.includes(`the rollback of release ${g7.r.slice(0, 12)} was stopped part way`), readWatch(g7.dir).rolling_back?.tripped === g7.r], [1, true, true]);
-const r7 = hand7();
-t('DS-1928: one killed part way is finished by running it again', [r7.code, readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).rolling_back ?? null], [0, 77, null]);
+let restarts7 = 0;
+const r7 = hand7({ restart: () => { restarts7 += 1; return []; } });
+t('DS-1928: one killed part way is finished by running it again, what runs moved over again', [r7.code, readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).rolling_back ?? null, restarts7], [0, 77, null, 1]);
+// A pin lifted while the rollback runs is not written back, on a first run or a resumed one.
+const unpin7 = () => { manualRollback(['--unpin'], { dir: g7.dir, src: g7.src, home: g7.home }); return []; };
+killed7();
+hand7({ restart: unpin7 });
+t('DS-1928: a pin lifted while a rollback runs stays lifted, and the needs-you text says so',
+  [readWatch(g7.dir).pinned ?? null, /the pin was lifted while the rollback ran/.test(readWatch(g7.dir).notice?.text ?? '')], [null, true]);
 killed7();
 watchRelease({ dir: g7.dir, src: g7.src, at: new Date(T0 + 2 * H + 60_000), rowsFor: () => { throw new Error('read the logs'); }, home: g7.home, state: g7.state, restart: () => [] });
 t('DS-1928: or by the next check', [readWatch(g7.dir).pinned?.pr, readWatch(g7.dir).judged[g7.r].verdict, readWatch(g7.dir).rolling_back ?? null], [77, 'rolled back by hand', null]);

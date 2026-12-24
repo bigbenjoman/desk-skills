@@ -394,7 +394,8 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
         s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: commit }];
       }
       writeWatch(dir, s);
-      if (moving) {
+      // Both again for one begun before: it may have been killed between them.
+      if (moving || resumed) {
         makeLive(rel, home);
         for (const l of restart()) lines.push(`release watch: ${l}`);
       }
@@ -415,18 +416,20 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
   lines.push(!pr.ok ? `release watch: no revert PR opened: ${pr.why}` : pr.already ? `release watch: revert PR #${pr.pr} was opened before` : `release watch: opened revert PR #${pr.pr} (${pr.url})`);
 
   const s = readWatch(dir);
+  // A pin lifted while this ran (desk-q rollback --unpin, an install by hand) stays lifted.
+  const holds = !!pinned && s.pinned?.tripped === tripped;
   // The PR's fetch may have moved main on since the pin was written.
-  if (pinned) s.pinned = { ...s.pinned, pr: pr.ok ? pr.pr : null, ...(resumed ? {} : { covers: coveredHead(src, dir, tripped) }) };
+  if (holds) s.pinned = { ...s.pinned, pr: pr.ok ? pr.pr : null, ...(resumed ? {} : { covers: coveredHead(src, dir, tripped) }) };
   writeWatch(dir, s);
   holdOpen(dir, now, home);
 
   const keys = (l) => (l?.length ? l.join(', ') : 'none');
   const text = `desk release ${short(tripped)} rolled back on ${metric}: ${evidence}. `
     + (samples ? `Weighed on the tickets started on ${short(tripped)}: ${keys(samples.now)}; against those started on ${short(previous)}: ${keys(samples.before)}. ` : '')
-    + `${pinned ? `The previous release ${short(pinned)} is pinned` : `The previous release ${short(previous)} could not be pinned`}; `
+    + `${holds ? `The previous release ${short(pinned)} is pinned` : pinned ? `The previous release ${short(pinned)} was pinned, and the pin was lifted while the rollback ran` : `The previous release ${short(previous)} could not be pinned`}; `
     + `${pr.ok ? `revert PR #${pr.pr} reverts` : `no revert PR was opened (${pr.why}) for`} ${named}. `
-    + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${pinned ? ', then run desk-q rollback --unpin' : ''}.`)
-    + (pinned ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
+    + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${holds ?', then run desk-q rollback --unpin' : ''}.`)
+    + (holds ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
   const w = readWatch(dir);
   // The push goes out from the repo the needs-you item is raised in, once (rollbackPush).
   w.notice = { key: `release-rollback-${short(tripped)}`, text, at: new Date(now).toISOString(), by: noticeRepo(src) };
