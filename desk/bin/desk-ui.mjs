@@ -166,11 +166,11 @@
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
 // Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
-//   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy and
-//   /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
+//   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy,
+//   /api/sources and /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
 //   take is 400, another owner or an unknown id 404, a cursor the list has moved past 409. A session is
 //   answered MODELS_PER_S of them in any second and 429 past it. `models.changed` on the change stream says
-//   a new revision is in force.
+//   a new revision is in force, or a source of it was read or refused.
 //
 // Levers (desk-ui-levers.mjs), read from the slices the Levers build writes, running nothing:
 //   GET /api/levers/<page>          one Levers page (overview, levers, trends, changes, changes-<n>,
@@ -296,7 +296,7 @@ const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const MAX_BODY = 4096;
-const MODELS_READ = /^\/api\/(?:models(?:\/[^/]+)?|compare|performance|policy)$/;
+const MODELS_READ = /^\/api\/(?:models(?:\/[^/]+)?|compare|performance|policy|sources)$/;
 const MODELS_PER_S = 30;
 // The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
 const SNAPSHOT_WAIT_MS = 1500;
