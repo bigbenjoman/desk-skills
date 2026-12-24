@@ -204,7 +204,7 @@ t('issue-1747 a driver that reruns: still waits for its reruns', fixCall(tk(), b
   const lists = { required: ['tests'], advisory: [] };
   t('DS-1934 the same such red on two PRs is no outage, though its line alone reads as one', `${outageChecks(two(true), lists).size} ${outageChecks(two(false), lists).size > 0}`, '0 true');
 }
-t('AC2 not while a check still runs',fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx()), null);
+t('AC2 not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx()), null);
 t('AC2 not when the driver waives it as a known flaky check', fixCall(tk(), both, ctx({ waived: () => true })), null);
 t('AC2 a green PR is nothing to fix', fixCall(tk(), pr([ok('tests')]), ctx()), null);
 t('AC2 a draft is nothing to fix', fixCall(tk(), pr(both.checks, { isDraft: true }), ctx()), null);
