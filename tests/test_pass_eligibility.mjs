@@ -712,18 +712,24 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('DS-1892 the order does not depend on the order read in', line(fairOrder([...mixed].reverse())), line(fairOrder(mixed)));
   t('DS-1892 one not ready has no place', line(fairOrder([...mixed, entry('b', 'B0', { ready: false })])), line(fairOrder(mixed)));
   const four = ['A1', 'A2', 'A3', 'A4'].map((k) => entry('a', k)).concat(['B1', 'B2'].map((k) => entry('b', k)));
-  t('DS-1892 a repo with twice the weight takes two turns to the other\'s one', line(fairOrder(four, { weights: { a: 2 } })), 'A1,B1,A2,A3,B2,A4');
-  t('DS-1892 a weight of zero, or one that does not read, is 1: no repo is left out', j([0, -1, 'x'].map((w) => line(fairOrder(four, { weights: { b: w } })))), j(Array(3).fill(line(fairOrder(four)))));
   // AC1: a ticket held again, or released, moves no other.
   const all = fairOrder(four);
-  const less = fairOrder(four.filter((e) => e.key !== 'A1'), { share: all.share });
+  const less = fairOrder(four.filter((e) => e.key !== 'A1'), all.share);
   t('DS-1892 AC1 with one ticket held again the rest keep their order', line(less), keys(all.order).filter((k) => k !== 'A1').join());
-  const back = fairOrder([entry('a', 'A0', { since: day(-9) }), ...four], { share: all.share });
+  const back = fairOrder([entry('a', 'A0', { since: day(-9) }), ...four], all.share);
   t('DS-1892 AC1 one released since joins behind its repo\'s, and moves none of them', keys(back.order).filter((k) => k !== 'A0').join(), line(all));
   // A repo idle through many starts of another's comes back to the next turn, not to a run of them.
   let idle = null;
   for (let i = 0; i < 50; i += 1) idle = startTurn(idle, entry('a', `X${i}`));
-  t('DS-1892 a repo idle for 50 starts gets the next turn and then alternates', line(fairOrder(four, { share: idle })), 'B1,A1,B2,A2,A3,A4');
+  t('DS-1892 a repo idle for 50 starts gets the next turn and then alternates', line(fairOrder(four, idle)), 'B1,A1,B2,A2,A3,A4');
+  // A ticket admitted and started between two passes is first seen running.
+  {
+    const at = (tickets, kept) => readyOrder(buildGraph([{ repo: 'a', batch: null, stateDir: '/s/a', q: { tickets }, triage: () => null }], { rows: false }), kept);
+    const [A1, A2] = ['A1', 'A2'].map((key) => ({ key, state: 'running', added_at: day(0) }));
+    const none = at({}, null), one = at({ A1 }, none);
+    t('DS-1892 AC3 a ticket first seen running is charged to its repo, once', j([one, at({ A1 }, one), at({ A1, A2 }, one)].map((r) => r.share.used.a / one.share.used.a)), j([1, 1, 2]));
+    t('DS-1892 with nothing kept, what runs already is charged to nobody', j(at({ A1 }, null).share.used), j({}));
+  }
 
   // AC3: a long replay over the real graph. The unequal queues (12 ready tickets and 2) are those P0.md's
   // evidence ledger records for 22 December; both repos stay busy, one ticket added for each started. 5 slots.

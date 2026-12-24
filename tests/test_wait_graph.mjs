@@ -829,7 +829,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
 // ---- DS-1892: edges name the version they were read at and what an approval on them covers; readiness is
 // recomputed only where something changed; cycles and ambiguous keys go to a person with their evidence
 {
-  const { landedIn, readiness } = await import('../desk/bin/wait-graph.mjs');
+  const { landedIn, readiness, tipIn } = await import('../desk/bin/wait-graph.mjs');
   const AT = '2026-12-01T10:00:00Z';
   const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), HEAD = 'c'.repeat(40);
   const merged = (pr, sha = OLD) => ({ state: 'done', result: { pr }, merged_at: AT, pr_status: { pr, state: 'MERGED', merge_commit: sha } });
@@ -886,6 +886,35 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1892 AC1 with no last result, a released ticket is checked against its triage record\'s blockers', ready(readiness(noted, { landed: has({ main: [NEW] }) })), j([]));
     const freed = buildGraph([on(batch('acme__app', '/s/a', { 'A-1': { state: 'running' }, 'A-2': todo() }, { triage: { 'A-2': { blockers: [{ key: 'A-1' }] } } }), 'main')]);
     t('DS-1892 negative control: an unmerged blocker the ticket is not held behind was let go, and holds nothing', ready(readiness(freed, { landed: has({}) })), j(['A-2']));
+    // A blocker in no batch, let go already: the base must keep the commit it was at when that was first read.
+    const out = (b = {}) => buildGraph([on(batch('acme__app', '/s/a', { 'A-2': todo(), ...b }, { triage: { 'A-2': { blockers: [{ key: 'OUT-1' }] } } }), 'main')]);
+    const let1 = readiness(out(), { landed: has({ main: [OLD] }), tip: () => OLD });
+    t('DS-1892 AC1 a ticket released from a blocker in no batch is ready, checked by the base\'s commit then', `${ready(let1)} ${j(let1.entries['/s/a\tA-2'].deps)}`,
+      `${j(['A-2'])} ${j([{ key: 'OUT-1', repo: 'acme__app', base: 'main', commits: [OLD], landed: true }])}`);
+    const later = (sha) => readiness(out(), { prev: JSON.parse(j(let1)), landed: has({ main: [sha] }), tip: () => sha });
+    t('DS-1892 AC1 and is held once the base is rewritten without it, not checked by the new tip', `${ready(later(NEW))} ${why(later(NEW), '/s/a\tA-2')}`, `${j([])} ${j(['blocks not on the base'])}`);
+    t('DS-1892 AC1 with the base unread it is held, and nothing is kept to check it by', j([null, () => { throw new Error('git failed'); }].map((tip) => { const r = readiness(out(), { tip }); return [ready(r), r.entries['/s/a\tA-2'].deps.length]; })), j([[j([]), 0], [j([]), 0]]));
+    // An epic child merged, was promoted, then went round again: its second PR is on the epic base alone.
+    const P1 = 'd'.repeat(40);
+    const epic = (second) => {
+      const child = merged(2, NEW);
+      const e = on(batch('acme__app', '/s/e', { 'E-1': { ...child, pr_status: { ...child.pr_status, merged_at: second } } }), 'feat/epic');
+      return buildGraph([
+        { ...e, q: { ...e.q, epic: 'E-0', promotion: { pr: 5, merged_at: '2026-12-02T10:00:00Z', merge_commit: P1 } } },
+        on(batch('acme__app', '/s/m', { 'M-1': held('E-1', { held_outside: 'E-1' }) }), 'main'),
+      ]);
+    };
+    const promoted = (second) => ready(readiness(epic(second), { landed: has({ main: [P1], 'feat/epic': [NEW] }) }));
+    t('DS-1892 AC1 a promotion from before a reworked blocker\'s own merge does not land it', promoted('2026-12-03T10:00:00Z'), j([]));
+    t('DS-1892 AC1 one after it does', promoted('2026-12-01T12:00:00Z'), j(['M-1']));
+    t('DS-1892 AC1 and with that merge\'s time unread it stays held', promoted(null), j([]));
+    // Another repo's epic child lands on that repo's default branch, not on its epic base.
+    const away = buildGraph([
+      on(batch('acme__api', '/s/api', { 'KAN-1': merged(1) }), 'feat/epic'), on(batch('acme__app', '/s/b', { 'KAN-2': held('KAN-1', { held_outside: 'KAN-1' }) }), 'main'),
+    ]);
+    const asked = [];
+    const awayOn = (bases) => ready(readiness(away, { landed: ({ repo, base, commits }) => { asked.push(`${repo} ${base}`); return commits.some((c) => (bases[base ?? 'default'] ?? []).includes(c)); } }));
+    t('DS-1892 AC1 another repo\'s blocker on its epic base alone holds; on that repo\'s default branch it does not', j([awayOn({ 'feat/epic': [OLD] }), awayOn({ default: [OLD] }), [...new Set(asked)]]), j([j([]), j(['KAN-2']), ['acme__api null']]));
     // Refusal and rollback: whatever cannot be verified stays held.
     const unread = (landed) => readiness(graph(), { prev: first, landed });
     t('DS-1892 rollback: with no ancestry reader a merged blocker still holds', `${ready(unread(null))} ${why(unread(null), '/s/a\tA-2')}`, `${j(['B-1'])} ${j(['blocks base not read'])}`);
@@ -904,8 +933,9 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   {
     const r = readiness(buildGraph([batch('acme__app', '/s/h', {
       'H-1': { state: 'running' }, 'H-2': { state: 'queued' }, 'H-3': todo({ open_questions: 1 }), 'H-4': todo({ cycle_link: 'H-1' }),
-      'H-5': { state: 'parked', park: { question: 'Which copy?' } }, 'H-6': todo(),
+      'H-5': { state: 'parked', park: { question: 'Which copy?' } }, 'H-6': todo(), 'H-7': todo({ deferred: true }),
     })]));
+    t('DS-1892 a deferred child no pass starts here is not ready', why(r, '/s/h\tH-7'), j(['state deferred']));
     t('DS-1892 only a triaged ticket with nothing open is ready', ready(r), j(['H-6']));
     t('DS-1892 an open question and a cycle in Jira\'s links are listed for a person', j(r.reviews.map((x) => `${x.id.split('\t')[1]} ${x.why}`)),
       j(['H-3 open question', 'H-4 linked in Jira as blocked by one held behind it']));
@@ -975,10 +1005,39 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1892 a ticket that started since is charged to its repo, once', j(read().share.used), j({ acme__app: 4 }));
     keepReadyOrder(graph({ 'A-2': todo(), 'A-4': { state: 'running' } }), { file, landed: rewritten });
     t('DS-1892 and not again while it runs', j(read().share.used), j({ acme__app: 4 }));
+    // Another batch's pass, whose queues were read while the last one's were, saw A-4 before it started.
+    const now = readFileSync(file, 'utf8');
+    keepReadyOrder(graph({ 'A-2': todo() }), { file, landed: rewritten, from: read().read_at - 1 });
+    t('DS-1892 a pass whose reading began before what is kept was read leaves it as it was', readFileSync(file, 'utf8') === now, true);
+    writeFileSync(file, j({ ...read(), read_at: Date.now() + 3600e3 }));
+    keepReadyOrder(graph({ 'A-2': todo(), 'A-4': { state: 'running' } }), { file, landed: rewritten });
+    t('DS-1892 a time still to come, from a clock set back, keeps nothing out', read().read_at <= Date.now(), true);
+    mkdirSync(`${file}.lock`);
+    writeFileSync(join(`${file}.lock`, 'pid'), '999999999\n');
+    keepReadyOrder(graph({ 'A-2': todo(), 'A-4': { state: 'running' } }), { file, landed: rewritten });
+    t('DS-1892 the lock of a pass that died is cleared, and let go after', existsSync(`${file}.lock`), false);
     writeFileSync(file, '{not json');
     keepReadyOrder(graph(), { file, landed: null });
     t('DS-1892 rollback: a file that does not read, and no way to read the base, keep the merged blocker\'s ticket held', j(read().order), j(['/s/a\tA-4']));
     t('DS-1892 its own file is beside the cycle markers', readyFile(), join(process.env.HOME, '.desk-autopilot', 'wait-graph', 'ready.json'));
+  }
+
+  // tipIn and landedIn over a real clone whose origin/main is rewritten.
+  {
+    const { spawnSync } = await import('node:child_process');
+    const dir = join(T, 'clone');
+    mkdirSync(dir, { recursive: true });
+    const run = (args) => { const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }); return { ok: r.status === 0, code: r.status, out: String(r.stderr || r.stdout || '') }; };
+    const commit = (msg) => { run(['commit', '-q', '--allow-empty', '-m', msg]); return run(['rev-parse', 'HEAD']).out.trim(); };
+    run(['init', '-q']);
+    const root = commit('root'), work = commit('work');
+    run(['update-ref', 'refs/remotes/origin/main', work]);
+    const landed = landedIn(() => run, () => 'main'), tip = tipIn(() => run, () => 'main');
+    const at = { repo: 'acme__app', base: null };
+    t('DS-1892 over real git: the base\'s tip is read, and a commit on it has landed', j([tip(at), landed({ ...at, commits: [work] })]), j([work, true]));
+    run(['update-ref', 'refs/remotes/origin/main', root]);
+    t('DS-1892 over real git: once the base is reset without it, it has not', j([tip(at), landed({ ...at, commits: [work] }), landed({ ...at, commits: [root] })]), j([root, false, true]));
+    t('DS-1892 a base that is not there has no tip', tip({ ...at, base: 'gone' }), null);
   }
 
   // landedIn over a fake git: main holds OLD, and the clone has never seen NEW.

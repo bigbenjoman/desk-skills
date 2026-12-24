@@ -10275,6 +10275,7 @@ if (!DRY) {
 
 PASS_CLOCK.mark('verdict'); // -------------------------------------------------------------
 // The decisions are pass/report.mjs verdictOf, decideVerdict and decideVerdictLines.
+const qEndFrom = Date.now(); // when the wait graph's first queue was read (keepReadyOrder)
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
@@ -10307,7 +10308,7 @@ try {
   cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
   lines.push(...cycleReport.lines);
   // Which tickets of every repo nothing holds, in fair order: kept in a file, and nothing starts by it.
-  try { keepReadyOrder(graph, { complete: !unread.length, dry: DRY }); } catch (e) { lines.push(`ready order: not kept (${String(e?.message ?? e).split('\n')[0]})`); }
+  try { keepReadyOrder(graph, { from: qEndFrom, complete: !unread.length, dry: DRY }); } catch (e) { lines.push(`ready order: not kept (${String(e?.message ?? e).split('\n')[0]})`); }
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is

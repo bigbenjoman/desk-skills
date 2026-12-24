@@ -50,6 +50,8 @@ import { DESK_STEP_KINDS } from './step-label.mjs';
 import { beatSeen, liveBeat, repoCap } from './borrow.mjs';
 import { NOBODY, groupOf, heldAsks, holdContext, keysOf, liveSessions, prRow, prWhy, shownState, worktreeBusy } from './desk-q-model.mjs';
 import { passLineSeen } from './desk-q-seen.mjs';
+import { readyToStart } from './pass/shared.mjs';
+import { prMergeRead } from './post-merge.mjs';
 import { rowPutOff } from './needs-you.mjs';
 import { ADMIT_FILE, admitCandidatesOn, slotCandidatesOn } from './candidates.mjs';
 import { intakeQuery } from './intake.mjs';
@@ -323,8 +325,10 @@ const WORK_NODES = ['ticket', 'outside', 'epic', 'pr'];
 // The status the last pass read of ticket `t`'s own open round of work, else null.
 const ownStatus = (t) => (ownPr(t) != null && Number(t.pr_status?.pr) === Number(ownPr(t)) ? t.pr_status : null);
 // The commits any one of which on a branch shows ticket node `n`'s merged work is there: its PR's merge
-// commit, and that of the promotion PR that took it on from an epic base.
-const commitsOf = (n) => [...new Set([prStatusOf(n.t)?.merge_commit, promotionPr(n.b?.q, n.t)?.merge_commit].filter(Boolean))];
+// commit, and that of the promotion PR that took it on from an epic base. A ticket's merged_at keeps its
+// first merge through a rework, so with a PR of its own the promotion is dated by that PR's merge alone.
+const mergeOf = (t) => (t.result?.pr == null ? t.merged_at : prMergeRead(t, Number(t.result.pr)));
+const commitsOf = (n) => [...new Set([prStatusOf(n.t)?.merge_commit, promotionPr(n.b?.q, { merged_at: mergeOf(n.t) })?.merge_commit].filter(Boolean))];
 // The version of node `n` an edge to it is read at, or null.
 const revisionOf = (n) => (n?.t ? commitsOf(n)[0] ?? ownStatus(n.t)?.head ?? n.t.updated_at ?? n.t.added_at ?? null : null);
 // What a word on an edge of ticket node `n` covers.
@@ -668,13 +672,16 @@ function ambiguousOf(nodes, named) {
 // queue records merged stays an open wait until `landed` finds its commit on the base as it is now, so a
 // base rewritten or reset since releases nothing. What cannot be read holds too: with no `landed`, every
 // merged blocker does. A ticket already released is still checked against the blockers it had: those its
-// triage record names, and those `prev` remembers.
+// triage record names, and those `prev` remembers. One of those in no batch has no merge commit to look
+// for, so the base must keep the commit it was at when the ticket was first read released (`tip`).
 //
 // Tickets joined by open waits are one component, with a hash (`part`) of everything read about it. One
 // whose hash is as it was in `prev` keeps its entries; only the others are computed.
 //   prev     the last result, or null; it may have been through JSON
 //   landed   ({ repo, base, commits }) -> true, false or null (unread): whether any of the commits is on the
 //            base (null: the repo's default branch) now (landedIn)
+//   tip      ({ repo, base }) -> that base's commit now, or null (unread) (tipIn): what a blocker in no
+//            batch, already let go, is checked by from then on
 // -> { v, entries: { id: entry }, reviews, computed: [ids computed, not kept] }. An entry:
 //   { id, key, repo, batch, ready, since: when it was added, hours: its slot time by size,
 //     path: the hours of the longest chain of tickets waiting on it, its own included,
@@ -682,21 +689,26 @@ function ambiguousOf(nodes, named) {
 // `reviews` lists what a person must settle, each once: { kind: 'cycle', path } with its witness, and
 // { kind: 'review', id, why, key?, to? } (an ambiguous key, a cycle in Jira's links, an open question).
 const READINESS_V = 1;
-export function readiness(graph, { prev = null, landed = null } = {}) {
+export function readiness(graph, { prev = null, landed = null, tip = null } = {}) {
   const was = prev?.v === READINESS_V ? prev.entries ?? {} : {};
   const { nodes } = graph;
   const reads = new Map();
-  const onBase = ({ repo, base, commits }) => {
-    const at = JSON.stringify([repo, base, commits]);
-    if (!reads.has(at)) {
+  // `read(at)`, asked once for each `at`; null where it throws or there is none.
+  const once = (read, at) => {
+    const k = JSON.stringify(at);
+    if (!reads.has(k)) {
       let r = null;
-      try { r = landed && commits.length ? landed({ repo, base, commits }) : null; } catch { /* unread */ }
-      reads.set(at, typeof r === 'boolean' ? r : null);
+      try { r = read?.(at) ?? null; } catch { /* unread */ }
+      reads.set(k, r);
     }
-    return reads.get(at);
+    return reads.get(k);
+  };
+  const git = {
+    onBase: ({ repo, base, commits }) => { const r = commits.length ? once(landed, { repo, base, commits }) : null; return typeof r === 'boolean' ? r : null; },
+    tipOf: ({ repo, base }) => once(tip, { repo, base }),
   };
   const facts = new Map();
-  for (const n of [...nodes.values()]) if (n.kind === 'ticket' && n.t && n.t.state !== 'done') facts.set(n.id, factsOf(n, nodes, graph.named, was[n.id], onBase));
+  for (const n of [...nodes.values()]) if (n.kind === 'ticket' && n.t && n.t.state !== 'done') facts.set(n.id, factsOf(n, nodes, graph.named, was[n.id], git));
   // An epic waits on the children holding it, so a chain of waits, or a cycle, may run through one.
   for (const n of nodes.values()) if (n.kind === 'epic') facts.set(n.id, { links: n.edges.map((e) => e.to).filter((to) => facts.has(to)), hours: 0 });
 
@@ -728,7 +740,7 @@ export function readiness(graph, { prev = null, landed = null } = {}) {
 
 // What readiness reads of unfinished ticket node `n`, `was` its last entry: its open waits, the merged
 // blockers it is checked against (`deps`), and what it waits on that may itself be waiting (`links`).
-function factsOf(n, nodes, named, was, onBase) {
+function factsOf(n, nodes, named, was, { onBase, tipOf }) {
   const { t, b } = n;
   const waits = [], deps = [], links = new Set();
   const held = new Set(holdsKept(t) ? blockersOf(t) : []);
@@ -739,16 +751,25 @@ function factsOf(n, nodes, named, was, onBase) {
     const ids = named(n.stateDir, key), of = ids.map((id) => nodes.get(id));
     const through = of.every((m) => !m.outside && blockerThrough(m.t));
     const kept = before.get(key);
-    // Neither holding it nor merged: triage or a person let it go.
-    if (!held.has(key) && !kept && !through) continue;
+    if (!held.has(key) && !kept && !through) {
+      // Neither holding it nor merged: triage or a person let it go. One in no batch has no merge commit
+      // here, so it was let go on the base as it is now: that tip is what the base must keep.
+      if (of.every((m) => m.outside)) {
+        const at = { repo: n.repo ?? null, base: b?.q?.base ?? null }, sha = tipOf(at);
+        if (sha) deps.push({ key, ...at, commits: [sha], landed: true });
+        else waits.push({ kind: 'blocks', why: 'base not read', key, to: ids });
+      }
+      continue;
+    }
     if (unclear(nodes, ids)) {
       waits.push({ kind: 'review', why: 'ambiguous', key, to: ids });
       ids.forEach((id) => links.add(id));
       if (kept) deps.push({ ...kept, landed: null });
       continue;
     }
-    // A merged one whose batch has gone since is read by what was kept of it.
-    const read = through ? of.map((m) => ({ key, repo: m.repo ?? null, base: (m.repo === n.repo ? b : m.b)?.q?.base ?? null, commits: commitsOf(m) }))
+    // One of another repo lands on that repo's default branch, never on its own batch's base alone. A
+    // merged one whose batch has gone since is read by what was kept of it.
+    const read = through ? of.map((m) => ({ key, repo: m.repo ?? null, base: m.repo === n.repo ? b?.q?.base ?? null : null, commits: commitsOf(m) }))
       : kept && of.every((m) => m.outside) ? [{ key, repo: kept.repo, base: kept.base, commits: kept.commits }] : null;
     const got = read?.map((d) => ({ ...d, landed: onBase(d) }));
     if (got) deps.push(...got);
@@ -765,7 +786,11 @@ function factsOf(n, nodes, named, was, onBase) {
   }
   for (const key of keysOf(t.cycle_link)) waits.push({ kind: 'review', why: 'linked in Jira as blocked by one held behind it', key });
   if ((t.open_questions ?? 0) > 0) waits.push({ kind: 'review', why: 'open question' });
-  if (t.state !== 'triaged' && !(isHeld(t) && held.size)) waits.push({ kind: 'state', why: t.state ?? null });
+  // One held behind blockers alone is triaged once they let it go. What else keeps a triaged one from
+  // starting is readyToStart's to say: with no question and no cycle, a deferred child's move.
+  const next = isHeld(t) && held.size ? { ...t, state: 'triaged' } : t;
+  if (next.state !== 'triaged') waits.push({ kind: 'state', why: t.state ?? null });
+  else if (!readyToStart({ ...next, open_questions: 0, cycle_link: null })) waits.push({ kind: 'state', why: 'deferred' });
   const size = String(rec?.size ?? '').trim().toUpperCase();
   return { waits, deps, links: [...links].sort(), since: t.added_at ?? null, hours: FALLBACK_SLOT_HOURS[size] ?? FALLBACK_SLOT_HOURS.unknown };
 }
@@ -807,14 +832,20 @@ function chainsOf(ids, facts) {
 
 // readiness's `landed`, over git: `gitOf(repo)` runs git in a clone of the repo, as clears-when.mjs
 // isAncestor takes it, or is null where there is none; `defaultOf(repo)` is its default branch. A base is
-// read as that clone last fetched it. A commit the clone lacks is unread rather than absent, and a git that fails throws, which
-// readiness reads as unread.
+// read as that clone last fetched it. A commit the clone lacks is unread rather than absent, and a git that
+// fails throws, which readiness reads as unread.
 export const landedIn = (gitOf, defaultOf = () => null) => ({ repo, base, commits }) => {
   const git = gitOf(repo), branch = base ?? defaultOf(repo);
   if (!git || !branch) return null;
   const known = commits.filter((sha) => hasCommit(git, sha));
   if (known.some((sha) => isAncestor(git, sha, `origin/${branch}`))) return true;
   return known.length === commits.length ? false : null;
+};
+// readiness's `tip`, over the same git.
+export const tipIn = (gitOf, defaultOf = () => null) => ({ repo, base }) => {
+  const git = gitOf(repo), branch = base ?? defaultOf(repo);
+  const r = git && branch ? git(['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]) : null;
+  return r?.ok && /^[0-9a-f]{40}$/.test(r.out.trim()) ? r.out.trim() : null;
 };
 
 // Where reportCycles records each cycle it has reported, for every batch of every repo on this computer:
