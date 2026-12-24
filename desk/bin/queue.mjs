@@ -17,7 +17,7 @@ import {
   badLabelText,
   bareHold,
   bareHoldText,
-  blockedQuestion,
+  behindRelease,
   blockerHold,
   capacityHold,
   capacityText,
@@ -291,7 +291,9 @@ import {
   applySetBatch,
   expediteLabel,
   expeditedFirst,
+  heldPark,
   holdForCapacity,
+  holdUntilRelease,
   layOrder,
   newPark,
   parkArgs,
@@ -395,9 +397,6 @@ const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', '
   if (TICKET_CMDS.includes(c)) useTicketBatch(a.filter((_, i) => at < 0 || (i !== at && i !== at + 1))[0]);
 }
 const QUEUE = queueFile();
-// The park a hold writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
-const heldPark = (blockers) => newPark(blockedQuestion(blockers), undefined, 'hold');
-
 // queue.mjs hold <TICKET> --until "<condition>" --reason "<why>": hold a triaged ticket on purpose
 // until a condition the pass reads is met (hold-until.mjs), when the pass releases it by itself
 // (pass/parks.mjs decideUntilHolds). Nobody is asked: desk-q shows it waiting, `held: <reason>`. A ticket
@@ -802,6 +801,10 @@ const unmergedBlockers = (q, t, keys) => {
   const outside = String(t.held_outside ?? '').split('|');
   return keys.filter((p) => (q.tickets[p] ? !mergedCurrent(q.tickets, p) : outside.includes(p)));
 };
+
+// The blockers a hold until release kept (`by`, `outside` those in no batch) that still hold its ticket in
+// `q` as it is released. One dropped from the batch since still does: the pass asks about its link.
+const stillBehind = (q) => (by, outside) => ({ by: by.filter((p) => !mergedCurrent(q.tickets, p)), outside: outside.filter((p) => !q.tickets[p]) });
 
 // `release <KEY>` on ticket t held behind blockers (a dependency hold, park kind hold): released once every
 // blocker has merged its current work, as merge-driver.sh release_chain releases it, back to triaged at
@@ -1379,7 +1382,9 @@ function stepDone(q, key) {
 // batch, hold nothing until its PR is ready: recorded as merge_after, they hold only its merge.
 // `pin` is its levers pin (lever-pin.mjs), drawn as it is admitted (levers-auto.mjs) unless it carries
 // one already.
-function admitInto(q, key, r, { state, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, pin }) {
+// With `release` ({ holder, why }), it is held until queue.mjs release over all of that, its blockers kept
+// for then (queue-writer.mjs holdUntilRelease). The person's own step takes no such hold: nothing starts it.
+function admitInto(q, key, r, { state, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, pin, release = null }) {
   if (holdSpine) holds.unshift(...spineHolds(q, key).filter((k) => !holds.includes(k)));
   const size = String(r.size ?? '').toUpperCase();
   // A ticket labelled as the person's step is theirs whatever its lane or size: no worker takes it.
@@ -1436,6 +1441,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(placed.share ? { location: 'local', pinned: LOCAL_SHARE } : {}),
     added_at: new Date().toISOString(),
   };
+  const kept = release && !stepPark;
+  if (kept) holdUntilRelease(q.tickets[key], release);
+  const until = kept ? `held until queue.mjs release ${key}, then ` : '';
   // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
   // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
   // A red base's repair goes ahead even of those, label or not.
@@ -1444,7 +1452,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
-  return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
+  return `${until}${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
 }
 
 // What the person set on a `queued` entry that its admit in place keeps: when it was added, its placing,
@@ -1454,7 +1462,7 @@ const KEPT_ON_ADMIT = ['added_at', 'placed', 'expedited', 'location', 'pinned', 
 // Admit `key` into `q` from its triage record and save it -> the admit line. `was`, its `queued` entry
 // (added, never admitted), takes the record in place: same slot in the spawn order, same levers pin, the
 // fields KEPT_ON_ADMIT, and, with no holds given, its record's blockers held as intake holds them (holdsFor).
-async function admitRecorded(q, key, { was = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false } = {}) {
+async function admitRecorded(q, key, { was = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false, release = null } = {}) {
   const r = readTriage(stateDir(), key);
   const elsewhere = belongsElsewhere(key, r, QUEUE);
   if (elsewhere) throw new Error(elsewhere.why);
@@ -1471,7 +1479,7 @@ async function admitRecorded(q, key, { was = null, by = null, holds = [], outsid
     holds.push(...h.held); outside.push(...h.outside); mergeAfter.push(...h.merge);
     asked = 1;
   }
-  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, pin: was ? was.levers ?? null : undefined });
+  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, release, pin: was ? was.levers ?? null : undefined });
   if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
   save(q);
   return `admitted ${key}${by ? ` by ${by}` : ''}${was ? ' in place of its queued entry' : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`;
@@ -1671,8 +1679,11 @@ function carryAnswers(key, to) {
 // its recorded head (retargetPr), as the last step before the queues are written. Its blockers in that
 // batch then hold its merge (merge_order) and those in no batch hold it until Done and landed there
 // (merge_after), as the merge holds of a built ticket do.
+// A ticket held for capacity goes with that hold, so only its release starts it there too.
 function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false, retarget = false } = {}) {
-  const t = ticket(q, key);
+  const held = capacityHold(ticket(q, key)) ? q.tickets[key].park : null;
+  // The blockers a hold until release kept are read as the holds they are.
+  const t = held?.until_release ? { ...q.tickets[key], held_by: held.held_by ?? null, held_outside: held.held_outside ?? null } : ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   const withPr = t.result?.pr != null && t.pr_status?.state !== 'CLOSED';
   if (withPr && !retarget) throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first, or move it with --retarget, which moves the PR onto that batch's base too. Nothing was moved`);
@@ -1680,7 +1691,7 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     const why = retargetRefusal(t, verdictLogins()) ?? worktreeUnsaved(key, t);
     if (why) throw new Error(`${key} not moved with its PR: ${why}. Nothing was moved`);
   }
-  const behind = Object.values(q.tickets).filter((o) => o.key !== key && blockersOf(o).includes(key)).map((o) => o.key);
+  const behind = Object.values(q.tickets).filter((o) => o.key !== key && [...blockersOf(o), ...behindRelease(o)].includes(key)).map((o) => o.key);
   if (behind.length) throw new Error(`${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind ${key} in this batch: release ${behind.length === 1 ? 'it' : 'them'} first. Nothing was moved`);
   const name = /^standing$/i.test(to) ? null : to;
   if (name != null && (!SAFE_ID.test(name) || name.includes('..'))) throw new Error(`"${to}" is not a batch name. Nothing was moved`);
@@ -1760,7 +1771,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     else (local.has(p) ? stays : theirs).push(p);
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
-  let said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null });
+  let said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null,
+    release: held ? { holder: held.holder, why: held.held_for } : null });
   if (withPr) {
     // admitInto added its outside blockers (and that batch's spine and plan holds) to `holds`.
     const inBatch = holds.filter((k) => !outside.includes(k));
@@ -2114,7 +2126,7 @@ switch (cmd) {
     const [key, ...extra] = args;
     if (!key || extra.length) throw new Error('usage: queue.mjs release <TICKET>   (ends a hold --for, or a hold behind blockers that have all merged)');
     const t = ticket(q, key);
-    const said = capacityHold(t) ? releaseCapacity(t) : releaseMergedHold(q, t);
+    const said = capacityHold(t) ? releaseCapacity(t, undefined, stillBehind(q)) : releaseMergedHold(q, t);
     save(q);
     console.log(said);
     break;
@@ -2131,9 +2143,10 @@ switch (cmd) {
     // it behind blockers in no batch, which pass.mjs lifts once each is Done and on the batch's base.
     // --hold-merge records blockers in no batch that are the person's steps as merge_after: it is built
     // as any other ticket, and the merge driver holds its PR until pass.mjs reads each step Done.
+    // --until-release holds it, blockers and all, until `release`: no pass, blocker or merge starts it.
     const [key] = args;
     const by = args.includes('--by') ? args[args.indexOf('--by') + 1] : null;
-    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine] [--queued]   (after triage.sh <TICKET>)');
+    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine] [--queued] [--until-release]   (after triage.sh <TICKET>)');
     const listArg = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '').split(/[,|]/).filter(Boolean) : []);
     const holds = listArg('--hold');
     if (args.includes('--hold') && !holds.length) throw new Error('admit --hold wants the blockers, comma-separated');
@@ -2158,7 +2171,7 @@ switch (cmd) {
     if (!was && args.includes('--queued')) throw new Error(`${key} is no longer queued: nothing admitted`);
     const recPath = join(stateDir(), 'triage', `${key}.json`);
     if (!existsSync(recPath)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first`);
-    console.log(await admitRecorded(q, key, { was, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine') }));
+    console.log(await admitRecorded(q, key, { was, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine'), release: args.includes('--until-release') ? { holder: by } : null }));
     break;
   }
 
@@ -2297,6 +2310,7 @@ switch (cmd) {
     if (session && !transcriptOf(session)) throw new Error(`no transcript for session ${session} under ${projectsDirs().join(' or ')}: --claimed-by wants the session id of a session on this computer`);
     const t = ticket(q, key);
     const now = new Date().toISOString();
+    if (!session && capacityHold(t)) throw new Error(`${key} is ${capacityText(t)}: a park would end that hold. Nothing written`);
     if (session && (isHeld(t) || spinePark(t))) throw new Error(`${key} is parked by the orchestrator (${t.park.question}): only its release or approval settles it, so it cannot be claimed`);
     // A park already there keeps its question, which the requeue guards read (a lane D design, a size,
     // a dependency cycle), so an idle release can never send it to a worker those guards would refuse.
@@ -2749,9 +2763,11 @@ switch (cmd) {
     // outside instead, which pass.mjs lifts once Jira has it Done (a step has no code to land).
     const outside = [];
     if (personStepPark(t)) for (const o of Object.values(q.tickets)) {
-      if (!blockersOf(o).includes(key)) continue;
-      const was = String(o.held_outside ?? '').split('|').filter(Boolean);
-      if (!was.includes(key)) o.held_outside = [...was, key].join('|');
+      // One held until its release keeps its blockers in that hold's park.
+      const at = behindRelease(o).includes(key) ? o.park : blockersOf(o).includes(key) ? o : null;
+      if (!at) continue;
+      const was = String(at.held_outside ?? '').split('|').filter(Boolean);
+      if (!was.includes(key)) at.held_outside = [...was, key].join('|');
       outside.push(o.key);
     }
     save(q);
