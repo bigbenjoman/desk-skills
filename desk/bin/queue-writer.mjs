@@ -13,7 +13,7 @@ import { parkClass } from './failure-class.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, keys as keysIn, LedgerRefusal } from './queue-store.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
-import { parkKindOf, bareHold, capacityHold, capacityText, CAPACITY_PREFIX, HELD_PREFIX } from './batch-state.mjs';
+import { parkKindOf, bareHold, blockedQuestion, capacityHold, capacityText, CAPACITY_PREFIX } from './batch-state.mjs';
 
 export { STATES, FINISHED };
 
@@ -108,7 +108,7 @@ export function holdForCapacity(t, reason, holder = null, now = new Date().toISO
 }
 
 // The park a hold behind blockers writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
-export const heldPark = (blockers) => newPark(`${HELD_PREFIX}: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
+export const heldPark = (blockers) => newPark(blockedQuestion(blockers), undefined, 'hold');
 
 export const UNTIL_RELEASE = 'admitted for later work, with nothing to start before its release';
 // `admit <KEY> --until-release` on ticket `t`, as admit has just laid it: a capacity hold over it, which
