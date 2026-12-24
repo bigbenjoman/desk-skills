@@ -159,6 +159,7 @@ const LIMIT = { class: 'failed', host_action: 'resume-usage' };
   b.q.tickets['UM-7'].merged_at = iso(daysAgo(9));
   t('a ticket whose starts or merge are not fully recorded is left out, saying which', chanceReport(read(b), { settings: small, now: NOW }).left_out,
     { model_unconfirmed: 3, several_models: 1, launch_unrecorded: 1, merge_unrecorded: 1 });
+  t('and the report says each reason in words', renderReport(chanceReport(read(b), { settings: small, now: NOW })).filter((l) => /^ {2}left out, \d+: [a-z].+ .+/.test(l) && !l.includes('undefined')).length, 4);
 }
 
 // ---- the settings, and the command ------------------------------------------------------------------

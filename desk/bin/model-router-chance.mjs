@@ -40,7 +40,7 @@ import { attemptOutcomes, readUsageLog, runnerOf } from './usage-ledger.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const DEFAULTS = Object.freeze({ min_tickets: 20, window_days: 90 });
-export const LEFT_OUT = Object.freeze({
+const LEFT_OUT = Object.freeze({
   merge_unrecorded: 'the queue says it merged and the merge log does not say when',
   launch_unrecorded: 'a start of it left no launch evidence',
   no_first_attempt: 'no first attempt ran to its own end',
@@ -179,7 +179,7 @@ export function renderChance(c) {
 }
 export const renderReport = (r) => [
   `Chance of passing first time, from this repo's tickets finished in the last ${r.settings.window_days} days: ${r.tickets}`,
-  `  tickets left out: ${counts(r.left_out)}`, `  attempts left out as stopped: ${counts(r.stopped)}`,
+  ...Object.entries(r.left_out).map(([k, n]) => `  left out, ${n}: ${LEFT_OUT[k]}`), `  attempts left out as stopped: ${counts(r.stopped)}`,
   ...r.chances.flatMap(renderChance),
 ];
 
