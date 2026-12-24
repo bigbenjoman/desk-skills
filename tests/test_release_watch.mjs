@@ -364,6 +364,20 @@ t('DS-1471 AC1 rollback: one made in the pass that installed a later release is 
 process.env.GH_VIEW = join(f.base, 'view.json');
 writeFileSync(process.env.GH_VIEW, JSON.stringify({ state: 'OPEN', mergeCommit: null }));
 t('AC2 pin holds: while the revert PR is open', /until revert PR #77 merges/.test(pinBlocks({ dir: f.dir, src: f.src, to: f.r }) ?? ''), true);
+// DS-1915 AC1: a pass gives its kept read of the revert PR, and gh is run only where that cannot say it waits.
+const ghViews = () => readFileSync(process.env.GH_LOG, 'utf8').split('\n').filter((l) => l.startsWith('pr view')).length;
+const pinWith = (view) => { const n = ghViews(); const why = pinBlocks({ dir: f.dir, src: f.src, to: f.r, view }) ?? ''; return [/until revert PR #77 merges/.test(why), ghViews() - n]; };
+const viewed = [];
+t('DS-1915 pin holds on the pass\'s kept read of the open revert PR, with no gh pr view',
+  [pinWith((...a) => { viewed.push(a); return { state: 'OPEN', mergeCommit: null }; }), viewed], [[true, 0], [[77, 'state,mergeCommit', 'o/desk-skills']]]);
+t('DS-1915 a kept read that says closed, or one that fails, is read live before the pin could lift',
+  [pinWith(() => ({ state: 'CLOSED', mergeCommit: null })), pinWith(() => { throw new Error('unread'); }), readWatch(f.dir).pinned?.pr], [[true, 1], [true, 1], 77]);
+// And a Stage 7 ticket's PR, whose merge ends the release's wait on it.
+const { stage7Gone } = await import('../desk/bin/maintenance.mjs');
+const waitsOn = (state) => stage7Gone((n, fields, repo) => { viewed.push([n, fields, repo]); if (!state) throw new Error('unread'); return { state }; })({ key: 'A-1', state: 'triaged', draft_pr: 41 }, 'acme__widgets', null);
+const viewsBefore = ghViews();
+t('DS-1915 a Stage 7 ticket\'s PR is read the same way: only a merged one ends the wait',
+  [waitsOn('OPEN'), waitsOn(null), waitsOn('MERGED'), viewed.at(-1), ghViews() - viewsBefore], [null, null, 'PR #41 merged', [41, 'state', 'acme/widgets'], 0]);
 f.g('merge', '-q', '--ff-only', `refs/remotes/origin/${branch}`);
 const fixed = f.g('rev-parse', 'HEAD');
 writeFileSync(process.env.GH_VIEW, JSON.stringify({ state: 'MERGED', mergeCommit: { oid: fixed } }));
@@ -382,6 +396,11 @@ const step = spawnSync(process.execPath, ['--input-type=module', '-e', `const { 
   { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_RELEASE_CHECK_CMD: 'echo success #', DESK_RELEASE_MACOS_CMD: 'echo success #', HOME: m.base } });
 const said = (() => { try { return JSON.parse(step.stdout).lines.join('\n'); } catch { return step.stderr; } })();
 t('AC2 auto-release: a pinned desk installs nothing while the revert PR is open', [/not installed: desk is pinned to/.test(said), m.g('rev-parse', 'HEAD') === m.p], [true, true]);
+// The view a pass gives maintenance() reaches the pin: the revert PR is not read by gh.
+const kept = spawnSync(process.execPath, ['--input-type=module', '-e', `const { maintenance } = await import(${JSON.stringify(join(ROOT, 'desk/bin/maintenance.mjs'))}); const asked = []; const r = await maintenance({ dir: ${JSON.stringify(m.dir)}, view: (n, fields, repo) => { asked.push([n, repo]); return { state: 'OPEN' }; } }); console.log(JSON.stringify({ lines: r.lines, asked }));`],
+  { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_SOURCE_CHECKOUT: m.src, DESK_RELEASE_CHECK_CMD: 'echo success #', DESK_RELEASE_MACOS_CMD: 'echo success #', HOME: m.base, XDG_CONFIG_HOME: join(m.base, 'config'), GH_LOG: join(m.base, 'kept.log') } });
+const keptSaid = (() => { try { return JSON.parse(kept.stdout); } catch { return kept.stderr; } })();
+t('DS-1915 the pass\'s read reaches the pin through maintenance()', [keptSaid.asked, existsSync(join(m.base, 'kept.log')) && /^pr view/m.test(readFileSync(join(m.base, 'kept.log'), 'utf8')), m.g('rev-parse', 'HEAD') === m.p], [[[78, 'o/desk-skills']], false, true]);
 // A rollback that opened no revert PR holds every auto-release until the pin is lifted by hand.
 writeFileSync(join(m.dir, 'release-watch.json'), JSON.stringify({ pinned: { ...pinState.pinned, pr: null } }));
 const noPr = spawnSync(process.execPath, ['--input-type=module', '-e', `const { autoRelease } = await import(${JSON.stringify(join(ROOT, 'desk/bin/maintenance.mjs'))}); console.log(JSON.stringify(await autoRelease({ dir: ${JSON.stringify(m.dir)}, src: ${JSON.stringify(m.src)} })));`],

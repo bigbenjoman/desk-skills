@@ -1,6 +1,6 @@
 // suite: desk-codex (codex review calls: final message only, timed out, no stdin, model and effort per role)
 // layer: L2
-// budget: 40 DS-1838 (about 100 desk-codex runs, each a node start and a fake codex; 33 CPU s at p90 over 16 CI runs, 2026-12-23 to 12-24)
+// budget: 45 DS-1930 (35 CPU s at p90 over 40 CI runs, 2026-12-24)
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs desk/bin/codex-catalog.mjs
 // A fake codex on PATH records its argv and behaves as $T/mode says: answer (progress, then a final
 // message), hang, read stdin, or fail. Scratch config and state only.

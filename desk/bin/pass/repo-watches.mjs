@@ -32,10 +32,10 @@ export function postMergeStep({ state, queue, repo, branch, cwd, soft, now = Dat
 
 // state the batch's state folder, repoState the repo's (desk-env repoStateOf), queue() the queue as read
 // now, others the repo's other batches (batches.mjs listBatches), lists the pass's PR lists (pr-lists.mjs
-// prLists), repo its GitHub repo, branch its default branch, cwd its main checkout, soft the pass's soft
+// prLists), isOpen(n) whether PR n reads open, repo its GitHub repo, branch its default branch, cwd its main checkout, soft the pass's soft
 // gate (pass/soft-deadline.mjs softGate). -> the lines for the pass's output.
-export function repoWatches({ state, repoState, queue, others, lists, repo, branch, cwd, soft }) {
-  const out = imageSweepStep({ dir: join(state, 'images'), tickets: Object.values(queue().tickets ?? {}), others, lists });
+export function repoWatches({ state, repoState, queue, others, lists, isOpen, repo, branch, cwd, soft }) {
+  const out = imageSweepStep({ dir: join(state, 'images'), tickets: Object.values(queue().tickets ?? {}), others, lists, isOpen });
   const pm = postMergeStep({ state, queue: queue(), repo, branch, cwd, soft });
   if (pm) out.push(pm);
   if (!(designRefSweepDue(repoState) && soft.defer('the design ref sweep: it stays due'))) {
