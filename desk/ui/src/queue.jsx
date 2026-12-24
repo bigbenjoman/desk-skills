@@ -219,7 +219,7 @@ function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mo
       </td>
       {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
       <td className={`${TD} whitespace-nowrap [&_a]:text-focus`}><span data-key="" onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
-      <td className={`${TD} w-[28%] min-w-40`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
+      <td className={`${TD} w-[22%] min-w-40 min-[1200px]:w-[28%]`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
       <td className={TD}><State x={x} /></td>
       <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
       <td className={`${TD} max-w-[44ch]`} data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
