@@ -111,7 +111,12 @@ the root of the repo holding the workflows:
 aws-runner-labels: [voicepa-linux-arm64, voicepa-linux-arm64-8cpu]   # arm64 runners
 aws-x64-runner-labels: [voicepa-linux-x64]   # optional: x64 runners
 hosted-workflows: [release.yml]   # workflow files kept on GitHub-hosted runners
+no-rerun-steps: [The baseline does not grow]   # optional: CI steps whose result a rerun cannot change
 ```
+
+- `no-rerun-steps` is for a step that compares the pull request with its base, by its `name:`. Autopilot
+  sends a red one to a fix worker with no rerun (`desk-autopilot`, `references/merging.md`). It needs no
+  AWS runner.
 
 - A label set whose labels are all declared, with or without `self-hosted`, is the repo's cloud
   runner: a job that can pick only those or GitHub-hosted labels may receive a secret, an environment

@@ -140,6 +140,45 @@ export function baseSplit(failing, head, held, read) {
   return { red, latest, unknown, mine, record };
 }
 
+// A PR's red checks where a rerun cannot change any of them: in each run they come from, every red job
+// either failed only at steps in `steps` (a check of the PR against its base, whose rerun replays the
+// same merge commit), or waits on such a job with `needs` and so only reports it. Null where any red
+// check, or any job of those runs, is red another way, was cancelled or has not completed, where a step
+// timed out, and where a check has no run to read.
+// failing: [{ name, runId }]. read: { jobs(runId) -> the run's latest jobs as the REST API gives them, or
+// null unread; needs(names) -> { <job name>: [the job names it waits on, at any depth] } from the workflow
+// holding every one of those names, {} where none does; ended(job) -> whether the runner, not the step,
+// ended it }.
+// -> [{ name, step }] with the step it failed at, or { name, reports } with the job it reports.
+const JOB_FINE = new Set(['success', 'skipped', 'neutral']);
+export function rerunFixed(failing, steps, read) {
+  if (!failing.length || !steps.length || failing.some((f) => !f.runId)) return null;
+  const out = [];
+  for (const run of new Set(failing.map((f) => String(f.runId)))) {
+    const jobs = read.jobs(run);
+    if (!jobs?.length || jobs.some((j) => j.status !== 'completed')) return null;
+    const red = jobs.filter((j) => !JOB_FINE.has(j.conclusion));
+    const at = new Map(red.map((j) => {
+      const bad = (j.steps ?? []).filter((s) => !JOB_FINE.has(s.conclusion));
+      return [j, j.conclusion === 'failure' && bad.length && bad.every((s) => s.conclusion === 'failure' && steps.includes(s.name)) ? bad[0].name : null];
+    }));
+    const fixed = red.filter((j) => at.get(j));
+    if (!fixed.length || fixed.some((j) => read.ended(j))) return null;
+    const rest = red.filter((j) => !at.get(j));
+    const needs = rest.length ? read.needs(red.map((j) => j.name)) : {};
+    const found = new Map(fixed.map((j) => [j.name, { name: j.name, step: at.get(j) }]));
+    for (const j of rest) {
+      const reports = j.conclusion === 'failure' && fixed.find((f) => needs[j.name]?.includes(f.name));
+      if (!reports) return null;
+      found.set(j.name, { name: j.name, reports: reports.name });
+    }
+    const here = failing.filter((f) => String(f.runId) === run);
+    if (here.some((f) => !found.has(f.name))) return null;
+    out.push(...here.map((f) => found.get(f.name)));
+  }
+  return [...new Map(out.map((x) => [x.name, x])).values()];
+}
+
 // A base red hold ({ checks, cleared, latest, held }) read again for `head`, the PR's own: each held
 // check whose job's latest completed run on the base passes moves to `cleared`, and the hold ends with
 // the last. -> the new record, or null where it names no check at this head or none has passed.

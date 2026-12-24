@@ -18,6 +18,9 @@
 //   cuts     no text in desk/bin is shortened with a bare slice, which can end in half an emoji
 //            (tests/text_cuts.mjs)
 //
+// Outside CI it then runs the four checks CI's plan job makes of a pull request against its base
+// (tests/base_checks.mjs), which CI runs as steps of their own; `--only base` runs those alone.
+//
 //   node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]
 //
 // A problem line is `<check>: <file>[:<line>]: <problem>`, and each failing check ends with a line on
@@ -143,30 +146,46 @@ async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
   return out;
 }
 
+// Whether the checks against the base run (base_checks.mjs): asked for by name, or on a whole run of this
+// checkout outside CI. They read git, so another tree (--root) gets them only by name.
+export const wantsBase = (names, root, env = process.env) => (names ? names.includes('base') : !root && env.GITHUB_ACTIONS !== 'true' && env.CI !== 'true');
+
 const isMain = () => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 };
 if (isMain()) {
   const args = process.argv.slice(2);
-  const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}`); process.exit(2); };
-  let names = Object.keys(CHECKS), root = ROOT;
+  const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}, base`); process.exit(2); };
+  let names = null, root = null;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--only' && args[i + 1]) names = args[++i].split(',');
     else if (args[i] === '--root' && args[i + 1]) root = args[++i];
     else usage(`unknown argument ${args[i]}`);
   }
+  const withBase = wantsBase(names, root);
+  names = names?.filter((n) => n !== 'base') ?? Object.keys(CHECKS);
+  root ??= ROOT;
   const unknown = names.filter((n) => !Object.hasOwn(CHECKS, n));
   if (unknown.length) usage(`no check is named ${unknown.join(', ')}`);
   const t0 = Date.now();
+  // Started first: most of its time is spent waiting on git and GitHub. A git failure in it fails the stage.
+  const baseRun = withBase ? import('./base_checks.mjs').then((m) => m.baseChecks(root))
+    .catch((e) => ({ said: 'base checks: could not run', results: [{ name: 'base', problems: [e.message], fix: 'Fix what git reports, then run them alone: node tests/static_checks.mjs --only base' }] })) : null;
   const results = await runChecks(names, root);
+  if (baseRun) {
+    const base = await baseRun;
+    console.log(base.said);
+    results.push(...base.results);
+    names = [...names, ...base.results.map((r) => r.name)];
+  }
   const failed = results.filter((r) => r.problems.length);
-  for (const { name, problems } of failed) {
+  for (const { name, problems, fix } of failed) {
     for (const p of problems) console.log(`${name}: ${p}`);
-    console.log(`${name}: ${CHECKS[name].fix}`);
+    console.log(`${name}: ${fix ?? CHECKS[name].fix}`);
   }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(failed.length
     ? `static checks: ${failed.map((r) => `${r.name} (${r.problems.length})`).join(', ')} failed, in ${secs}s`
-    : `static checks: ${names.join(', ')} passed, in ${secs}s`);
+    : `static checks: ${names.length ? `${names.join(', ')} passed` : 'none run'}, in ${secs}s`);
   process.exit(failed.length ? 1 : 0);
 }
