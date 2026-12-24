@@ -353,8 +353,8 @@ check "DS-568 AC2: a blockers refresh reads them again" '[ "$(jq -c ".blockers[0
 mkcfg "http://127.0.0.1:$PORT" yes
 node "$B/ticket-facts.mjs" KAN-58 >/dev/null 2>&1
 check "DS-568 AC3: with no Person-step labels row, no blocker is read for labels" '[ "$(jq -c "[.blockers[] | has(\"labels\")]" "$T/state/triage/KAN-58.json")" = "[false,false]" ]'
-check "DS-599: facts record an open blocker's assignee, read from the blocker itself, and not a Done one's" \
-  '[ "$(jq -c "[.blockers[] | [.key, has(\"assignee\"), .assignee]]" "$T/state/triage/KAN-58.json")" = "[[\"KAN-59\",true,\"Sam Other\"],[\"KAN-1569\",false,null]]" ]'
+check "DS-599 DS-1861: facts record each blocker's assignee, read from the blocker itself, a Done one's too, null where it has none" \
+  '[ "$(jq -c "[.blockers[] | [.key, has(\"assignee\"), .assignee]]" "$T/state/triage/KAN-58.json")" = "[[\"KAN-59\",true,\"Sam Other\"],[\"KAN-1569\",true,null]]" ]'
 printf '| Person-input labels | `ben-input` |\n' >> "$CD/config.md"
 node "$B/ticket-facts.mjs" KAN-58 >/dev/null 2>&1
 check "DS-682 AC8: with only Person-input labels set, an open blocker's labels are read too" \
