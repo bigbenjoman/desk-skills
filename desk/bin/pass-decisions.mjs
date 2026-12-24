@@ -56,7 +56,7 @@ export const REASONS = [
   'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'soft-deadline',
   // one ticket's own
   'priority', 'collision', 'worktree', 'preview-build', 'test-lock', 'upload', 'fix-try-stale', 'archive', 'database', 'origin',
-  'read-repos', 'no-login', 'preflight', 'spawn-refused', 'setup-failed', 'not-recorded', 'shipped', 'handed-away', 'question',
+  'read-repos', 'no-login', 'login-hold', 'preflight', 'spawn-refused', 'setup-failed', 'not-recorded', 'shipped', 'handed-away', 'question',
   'unknown',
 ];
 export const HOLD_CHARS = 120;
@@ -286,8 +286,10 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
     // tickets it considered, `heldBack` those a collision held back, `spawnable` those the loop was given,
     // `loopStop` the code of what stopped the loop early, `outside` the code of what kept a ticket from the
     // loop (else the pass-wide hold, else `held`, its text), `full` whether the batch's own slots were spent.
-    // `tickets` is the queue as the pass ends, whose rows name the login each start took.
-    write(state, { at, repo, batch, eligible, heldBack, spawnable, loopStop = null, outside = null, held = null, full = false, tickets, usageHold = null, fallback = null, everyMs = null }) {
+    // `tickets` is the queue as the pass ends, whose rows name the login each start took. `slowStart`: new
+    // work waited for a Codex login held after slow starts, which lifts by itself: a start on Codex it
+    // stopped is `login-hold`, neither a usage limit nor a sign-in for the person.
+    write(state, { at, repo, batch, eligible, heldBack, spawnable, loopStop = null, outside = null, held = null, full = false, tickets, usageHold = null, slowStart = false, fallback = null, everyMs = null }) {
       const wrote = appendPassDecisions(state, () => {
         const stopped = loopStop ? { reason: loopStop } : null;
         // One the loop never reached is held by what kept it from the loop, or what stopped the loop before it.
@@ -296,8 +298,9 @@ export function decisionLog({ resume, handoff, started, holds, rooms, spawned, l
         // A resume stays on its session's subscription; any other start is a fresh session on the repo's.
         const next = (t) => ({ stage: nextStage(t, { resume: !!resume(t) }), pool: resume(t) ? startedOn(t, false, loginName) : repoSub && poolOf(repoSub, repoLogin?.name), stage_wait: stageWait(t) });
         const on = (key, r) => (r.verdict === 'started' ? startedOn(tickets.find((t) => t.key === key), !!r.cloud, loginName) : {});
+        const slow = (c) => (slowStart && c.verdict === 'held' && ['usage', 'no-login'].includes(c.reason) && c.pool?.vendor === 'codex' ? { ...c, reason: 'login-hold' } : c);
         const candidates = [
-          ...eligible.map((t) => { const r = rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }; return { key: t.key, ...next(t), ...r, ...on(t.key, r) }; }),
+          ...eligible.map((t) => { const r = rows.get(t.key) ?? { kind: kindOf(t), verdict: 'held', ...unreached(t) }; return slow({ key: t.key, ...next(t), ...r, ...on(t.key, r) }); }),
           ...heldBack.filter((r) => !rows.has(r.key) && !eligible.includes(r)).map((r) => ({ key: r.key, ...next(r), kind: kindOf(r), verdict: 'held', reason: 'collision' })),
         ];
         const r = rooms();

@@ -37,7 +37,7 @@ const EVENTS = {
   'capacity-frees': ['memory', 'load', 'lock', 'slots', 'machine-cap', 'repo-cap', 'cloud-slots', 'test-lock'],
   'files-free': ['collision', 'worktree', 'upload'],
   'higher-priority-starts': ['priority'],
-  'hold-ends': ['maintenance', 'spawn-hold', 'github-budget'],
+  'hold-ends': ['maintenance', 'spawn-hold', 'github-budget', 'login-hold'],
   'pace-slows': ['pacing'],
   'base-green': ['base'],
   'person-acts': ['budget', 'config', 'archive', 'question', 'no-login', 'setup-failed'],

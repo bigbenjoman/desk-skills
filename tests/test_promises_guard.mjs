@@ -106,7 +106,7 @@ t('AC2 every row of the registry has its phrase in its doc here', lostRows(FLOWS
 // ---- the --base form CI runs: the pages at a ref against the working tree's ---------------------------
 const T = scratch('desk-promises-guard-');
 const git = (...a) => execFileSync('git', ['-C', T, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const guard = (args) => spawnSync(process.execPath, [join(R, 'tests/promises_guard.mjs'), ...args], { cwd: T, encoding: 'utf8' });
+const guard = (args) => spawnSync(process.execPath, [join(R, 'tests/promises_guard.mjs'), ...args], { cwd: T, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
 git('init', '-q');
 const flow = FLOWS.find((f) => f.id === 'supervisor-tick');
 const { doc: page, phrase } = sourceParts(flow.source);
