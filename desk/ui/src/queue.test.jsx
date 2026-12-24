@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Queue, WAITING_SHOWN, passAgo } from './queue.jsx';
 import { json } from './test-server.js';
+import { ALPHA, BETA } from './two-queues.fixture.js';
 
 const NOW = Date.now();
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
@@ -37,12 +38,14 @@ async function open(q = queue()) {
   const get = vi.fn(async (url) => (url === '/api/repos/acme__desk-skills' ? json(q) : json({ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404)));
   const go = vi.fn();
   render(<Queue path="/repos/acme__desk-skills" go={go} snapshot={{ at: ago(0), repos: [] }} get={get} />);
-  await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+  await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
   return { get, go };
 }
 const groups = () => [...document.querySelectorAll('[data-group]')].map((g) => g.dataset.group);
 const rowsIn = (g) => [...document.querySelectorAll(`[data-group="${g}"] [data-row]`)].map((r) => r.dataset.row);
 const header = (g) => document.querySelector(`[data-group="${g}"] th`);
+const counts = () => Object.fromEntries([...document.querySelectorAll('[data-counts] [data-figure]')].map((f) => [f.dataset.figure, f.querySelector('dd').textContent]));
+const keys = () => [...document.querySelectorAll('[data-row]')].map((r) => r.dataset.row);
 const press = (key, more = {}) => act(() => { fireEvent.keyDown(window, { key, ...more }); });
 
 afterEach(cleanup);
@@ -57,8 +60,8 @@ describe('the Queue list', () => {
     expect(within(header('done')).getByRole('button').getAttribute('aria-expanded')).toBe('false');
     expect(header('done').textContent).toBe('✓Done· 2');
     expect([...document.querySelector('[data-row="DS-660"]').children].map((td) => td.textContent))
-      .toEqual(['9', 'DS-660', '○ ready', 'waits for a free worker', 'today 12:40', 'today 19:02', 'DS-660 title']);
-    expect([...document.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['#', 'Ticket', 'State', 'What it needs', 'Starts', 'Ships', 'Title']);
+      .toEqual(['9', 'DS-660', 'DS-660 title', 'Ready', 'Queued', 'waits for a free worker', 'today 12:40', 'today 19:02']);
+    expect([...document.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['#', 'Ticket', 'Work', 'Status', 'Stage', 'Last decision', 'Starts', 'Ships']);
     fireEvent.click(within(header('done')).getByRole('button'));
     expect(rowsIn('done')).toEqual(['DS-591', 'DS-590']);
   });
@@ -69,14 +72,14 @@ describe('the Queue list', () => {
     expect(rowsIn('needs')).toEqual(['DS-700']);
     expect(rowsIn('putoff')).toEqual(['DS-701']);
     // It reads as put off, as desk-q labels it, not as needing you.
-    expect(document.querySelector('[data-row="DS-701"] [data-state]').textContent).toBe('◇ put off');
+    expect(document.querySelector('[data-row="DS-701"] [data-state]').textContent).toBe('Put off');
     expect(header('putoff').textContent).toBe('◇Put off· 1');
   });
 
   it("AC10 desk-q's longer hold names the files: the row still reads (collides), the files in its hover", async () => {
     const rows = ROWS.map((x) => (x.key === 'DS-615' ? { ...x, need: 'waits for DS-606 (collides on src/f.ts, 1 of 1 place taken)' } : x));
     await open(queue({ rows }));
-    const need = document.querySelector('[data-row="DS-615"]').children[3];
+    const need = document.querySelector('[data-row="DS-615"] [data-need]');
     expect(need.textContent).toBe('waits for DS-606 (collides)');
     expect(within(need).getByText('(collides)').title).toBe("DS-615 and DS-606 change the same files (src/f.ts, 1 of 1 place taken), so they don't run at the same time.");
   });
@@ -95,12 +98,12 @@ describe('the Queue list', () => {
     expect(rowsIn('needs')).toEqual(['DS-700', 'DS-700', 'sign-in']);
     expect(header('follow').textContent).toBe('▹For a session· 1');
     const follow = document.querySelector('[data-group="follow"] [data-row]');
-    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '▹ check', 'check the prod page', '—', '—', '']);
+    expect([...follow.children].map((td) => td.textContent)).toEqual(['–', 'DS-590', '', 'Check', '–', 'check the prod page', '—', '—']);
     // An item about no ticket is plain text, not a link.
     const signIn = document.querySelector('[data-row="sign-in"]');
     expect(signIn.dataset.kind).toBe('auth');
     expect(within(signIn).queryByRole('link')).toBeNull();
-    expect(signIn.children[2].textContent).toBe('◆ needs you');
+    expect(signIn.querySelector('[data-state]').textContent).toBe('Needs you');
   });
 
   it('AC10 DS-615, ready and held by DS-606, reads "waits for DS-606 (collides)", and DS-606 opens its page', async () => {
@@ -149,9 +152,9 @@ describe('the Queue list', () => {
 
   it('the header names the repo, counts each group and says who runs the passes', async () => {
     const { go } = await open();
-    expect(document.querySelector('[data-counts]').textContent).toBe('◆ 1 needs you● 2 running○ 2 ready▸ 1 merging· 1 waiting✓ 2 done');
+    expect(counts()).toEqual({ running: '2', ready: '2', needs_you: '1', merging: '1', waiting: '1', done: '2' });
     expect(document.querySelector('[data-passes]').textContent).toMatch(/^● supervisor · last pass just now · next pass \d\d:\d\d$/);
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'Repos' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All repos' }));
     expect(go).toHaveBeenCalledWith('/repos');
   });
 });
@@ -195,7 +198,7 @@ describe('reading the queue', () => {
   it('asks for a named batch by its id', async () => {
     const get = vi.fn(async () => json(queue()));
     render(<Queue path="/repos/acme__desk-skills:DS-631" go={vi.fn()} snapshot={{ at: ago(0) }} get={get} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     expect(get).toHaveBeenCalledWith('/api/repos/acme__desk-skills%3ADS-631');
   });
 
@@ -209,7 +212,7 @@ describe('reading the queue', () => {
     let q = queue();
     const get = vi.fn(async () => json(q));
     const view = render(<Queue path={path} go={vi.fn()} snapshot={SNAP} get={get} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     const show = (snapshot) => view.rerender(<Queue path={path} go={vi.fn()} snapshot={snapshot} get={get} />);
     return { get, show, change: (next) => { q = next; } };
   };
@@ -239,7 +242,7 @@ describe('reading the queue', () => {
     const get = vi.fn(async () => json({ ...queue({ rows: [] }), id: idle, slug: idle, name: 'idle', repo: 'idle' }));
     const at = { at: ago(0), repos: [{ slug: A, ready: 2 }], tickets: { [A]: [] }, no_batch: ['idle', 'spare'] };
     const view = render(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={at} get={get} />);
-    await screen.findByRole('heading', { name: 'idle', level: 1 });
+    await screen.findByRole('heading', { name: 'idle · Queue', level: 1 });
     const show = (snapshot) => view.rerender(<Queue path={`/repos/${idle}`} go={vi.fn()} snapshot={snapshot} get={get} />);
     show({ ...at, no_batch: ['idle'] });
     show({ ...at, no_batch: ['idle'], needs_you: { count: 2 } });
@@ -263,12 +266,166 @@ describe('reading the queue', () => {
   });
 });
 
+describe('two repos\' Queues (DS-1880)', () => {
+  const ROUTES = { ticket: () => null, workers: () => null, inbox: () => null };
+  const bodies = (more = {}) => ({ '/api/repos/acme__alpha': [ALPHA], '/api/repos/acme__beta': [BETA], ...more });
+  const mount = (answers = bodies(), path = '/repos/acme__alpha') => {
+    const get = vi.fn(async (url) => { const a = answers[url]; if (!a) throw new Error('down'); return json(...a); });
+    const go = vi.fn();
+    const draw = (p) => <Queue path={p} go={go} snapshot={{ at: ago(0), repos: [] }} routes={ROUTES} get={get} />;
+    const view = render(draw(path));
+    return { go, get, to: (p) => view.rerender(draw(p)), leave: view.unmount };
+  };
+  const title = (name) => screen.findByRole('heading', { name: `${name} · Queue`, level: 1 });
+  const REFUSED = [{ error: { code: 'repo', message: 'That is not a configured repo or batch.' } }, 404];
+
+  it("AC1 the counts, rows and results are the selected repo's own, before and after the selection changes", async () => {
+    const { to } = mount();
+    await title('alpha');
+    await waitFor(() => expect(counts()).toEqual({ running: '3', ready: '12', needs_you: '1', merging: '1', waiting: '0', done: '1' }));
+    // A running row's stage has its own column, so its last decision is when that began.
+    expect([...document.querySelector('[data-row="AL-1"]').children].slice(3, 6).map((td) => td.textContent)).toEqual(['Running', '3/9 Implement', 'At this stage since 07:40']);
+    // Done is folded, so its one row is counted and not listed.
+    expect(keys()).toHaveLength(17);
+    expect(keys().every((k) => k.startsWith('AL-'))).toBe(true);
+    expect(document.querySelector('[data-results]').textContent).toBe('18 results');
+    to('/repos/acme__beta');
+    await title('beta');
+    expect(counts()).toEqual({ running: '2', ready: '2', needs_you: '1', merging: '1', waiting: '0', done: '0' });
+    expect(keys()).toHaveLength(6);
+    expect(keys().every((k) => k.startsWith('BE-'))).toBe(true);
+    expect(document.querySelector('[data-results]').textContent).toBe('6 results');
+    expect(document.body.textContent).not.toMatch(/AL-|alpha/);
+  });
+
+  it("AC1 each repo's Needs you, tickets and workers open under its own name", async () => {
+    const { go } = mount(bodies(), '/repos/acme__beta');
+    await screen.findByText('BE-1 work');
+    fireEvent.click(screen.getByRole('button', { name: 'Needs you, in the Inbox' }));
+    fireEvent.click(document.querySelector('[data-row="BE-3"]'));
+    fireEvent.click(within(document.querySelector('[data-row="BE-1"]')).getByRole('button', { name: '3/9 Implement' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Workers' }));
+    expect(go.mock.calls).toEqual([['/inbox/repo/beta'], ['/t/beta/BE-3'], ['/workers/beta/BE-1'], ['/workers']]);
+  });
+
+  it('AC2 an empty queue says it is empty, with every count at 0 and no row from the repo before', async () => {
+    const empty = { ...BETA, rows: [], figures: { ...BETA.figures, needs_you: 0, running: 0, ready: 0, merging: 0 } };
+    const { to } = mount(bodies({ '/api/repos/acme__beta': [empty] }));
+    await screen.findByText('AL-1 work');
+    to('/repos/acme__beta');
+    await title('beta');
+    expect(document.querySelector('[data-empty]').textContent).toBe('No tickets in beta’s queue. New ones show here once a pass adds them.');
+    expect([...new Set(Object.values(counts()))]).toEqual(['0']);
+    expect(keys()).toEqual([]);
+    expect(document.body.textContent).not.toMatch(/AL-|alpha/);
+  });
+
+  it('AC2 a repo with no batch says how to start one', async () => {
+    mount(bodies({ '/api/repos/acme__beta': [{ ...BETA, rows: [], figures: null, passes: null }] }), '/repos/acme__beta');
+    expect((await screen.findByText(/has no batch yet/)).textContent).toBe('beta has no batch yet. Run /desk-autopilot in it to start one.');
+  });
+
+  it.each([
+    ['the server refuses', REFUSED, 'That is not a configured repo or batch.'],
+    ['the server does not answer for', undefined, "The server didn't answer."],
+    ['cannot be read by desk', [{ ...BETA, error: 'Unexpected end of JSON input', figures: null, passes: null, controls: null, rows: [] }], "desk can't read beta's queue: Unexpected end of JSON input"],
+  ])('AC2 a queue %s shows why, a dash for each count, and nothing of the repo before', async (_, answer, why) => {
+    const { to } = mount(bodies({ '/api/repos/acme__beta': answer }));
+    await screen.findByText('AL-1 work');
+    const ACTS = ['Needs you, in the Inbox', 'Turn off…', 'More workers'];
+    for (const name of ACTS) expect(screen.getByRole('button', { name })).toBeTruthy();
+    to('/repos/acme__beta');
+    await title('beta');
+    expect((await screen.findByRole('alert')).textContent).toContain(why);
+    expect([...new Set(Object.values(counts()))]).toEqual(['—']);
+    expect(keys()).toEqual([]);
+    expect(document.querySelector('[data-results]')).toBeNull();
+    // Nothing of a queue that can't be read may be acted on.
+    for (const name of ACTS) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/AL-|alpha/);
+  });
+
+  it('AC3 the ticket opened is focused when its Queue is opened again, in a row that can be moved and one that cannot', async () => {
+    const { go, leave } = mount();
+    await screen.findByText('AL-1 work');
+    const rowOf = (key) => document.querySelector(`[data-row="${key}"]`);
+    // A ready row takes focus itself, and ↩ opens it.
+    act(() => rowOf('AL-5').focus());
+    fireEvent.keyDown(rowOf('AL-5'), { key: 'Enter' });
+    expect(go).toHaveBeenLastCalledWith('/t/alpha/AL-5');
+    leave();
+    const second = mount();
+    expect(document.activeElement).toBe(rowOf('AL-5'));
+    // A running one keeps its place in the order, so its key's link has the focus.
+    const link = () => within(rowOf('AL-2')).getByRole('link', { name: 'AL-2' });
+    act(() => link().focus());
+    fireEvent.click(link());
+    expect(second.go).toHaveBeenLastCalledWith('/t/alpha/AL-2');
+    second.leave();
+    mount();
+    expect(document.activeElement).toBe(link());
+  });
+
+  it('AC3 the search and the filter are kept with it, so the ticket is still listed', async () => {
+    const { leave } = mount();
+    await screen.findByText('AL-1 work');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a ticket' }), { target: { value: 'al-1' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by status' }), { target: { value: 'ready' } });
+    expect(keys()).toEqual(['AL-10', 'AL-11', 'AL-12', 'AL-13', 'AL-14', 'AL-15']);
+    act(() => document.querySelector('[data-row="AL-12"]').focus());
+    leave();
+    mount();
+    expect(keys()).toEqual(['AL-10', 'AL-11', 'AL-12', 'AL-13', 'AL-14', 'AL-15']);
+    expect(document.activeElement).toBe(document.querySelector('[data-row="AL-12"]'));
+  });
+
+  it('AC3 a ticket opened from the board is focused when its Queue is opened again as a board', async () => {
+    const { go, leave } = mount();
+    await screen.findByText('AL-1 work');
+    press('v');
+    const link = () => within(document.querySelector('[data-card="AL-5"]')).getByRole('link', { name: 'AL-5' });
+    act(() => link().focus());
+    fireEvent.click(link());
+    expect(go).toHaveBeenLastCalledWith('/t/alpha/AL-5');
+    leave();
+    mount();
+    expect(document.activeElement).toBe(link());
+  });
+
+  it('a search that matches again after matching nothing keeps the focus of the person typing it', async () => {
+    mount();
+    await screen.findByText('AL-1 work');
+    act(() => document.querySelector('[data-row="AL-5"]').focus());
+    const search = screen.getByRole('searchbox', { name: 'Find a ticket' });
+    act(() => search.focus());
+    fireEvent.change(search, { target: { value: 'AL-5x' } });
+    expect(document.querySelector('[data-no-matches]')).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'AL-5' } });
+    expect(keys()).toEqual(['AL-5']);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('a filter opens a folded group, and one that matches nothing offers to clear it', async () => {
+    mount();
+    await screen.findByText('AL-1 work');
+    const filter = screen.getByRole('combobox', { name: 'Filter by status' });
+    fireEvent.change(filter, { target: { value: 'done' } });
+    expect(keys()).toEqual(['AL-18']);
+    expect(document.querySelector('[data-results]').textContent).toBe('1 result');
+    fireEvent.change(filter, { target: { value: 'waiting' } });
+    expect(document.querySelector('[data-no-matches]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(filter.value).toBe('');
+    expect(keys()).toHaveLength(17);
+  });
+});
+
 describe('a ticket row opens its ticket page (DS-1044)', () => {
   const mount = async (routes, q = queue()) => {
     const get = vi.fn(async () => json(q));
     const go = vi.fn();
     render(<Queue path="/repos/acme__desk-skills" go={go} snapshot={{ at: ago(0), repos: [] }} routes={routes} get={get} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     return go;
   };
   const rowOf = (key) => document.querySelector(`[data-row="${key}"]`);
