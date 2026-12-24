@@ -272,6 +272,35 @@ echo failure > "$T/release.state"
 DESK_RELEASE_CHECK_CMD="sh $T/release.sh" pj 2026-10-26T09:01:00Z
 check "DS-276 AC3 the pass pushes the failed check, naming the commit" 'grep -q "^PUSH: desk-skills main'"'"'s tests check failed (failure) on ${rel:0:12}" <<< "$out" && [ "$(srchead)" != "$rel" ]'
 
+# ---- DS-1928: the release watch's check runs apart from the pass ---------------------------------
+# Another repo's one worker log is a fifo nobody writes to, so a check that opens it reads until killed.
+other="$T/home/.desk-autopilot/acme__slow"
+mkdir -p "$T/home/.config/desk/repos/acme__slow" "$T/desk/repos/acme__slow" "$other/logs"
+# shellcheck disable=SC2016
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/slow` |\n| Default branch | `main` |\n' > "$T/home/.config/desk/repos/acme__slow/config.md"
+echo '{"version":1,"tickets":{"S-1":{"key":"S-1","state":"parked","added_at":"2026-10-20T00:00:00Z"}}}' > "$T/desk/repos/acme__slow/queue.json"
+mkfifo "$other/logs/S-1.log"
+echo "{\"at\":\"2026-10-26T10:00:00Z\",\"from\":\"$old\",\"to\":\"$new\",\"merges\":1}" > "$T/maint/releases.jsonl"
+checkpid(){ cat "$T/maint/release-check.lock.d/pid" 2>/dev/null || true; }
+checks(){ grep -c "^== .* release check$" "$T/maint/release-check.log" 2>/dev/null; }
+# Waits until a check holds its lock, under a pid other than $1.
+checking(){ local i p; for i in $(seq 200); do p=$(checkpid); [ -n "$p" ] && [ "$p" != "${1:-}" ] && return 0; sleep 0.1; done; return 1; }
+# Waits until $1 checks have been started.
+started(){ local i; for i in $(seq 200); do [ "$(checks)" = "$1" ] && return 0; sleep 0.1; done; return 1; }
+trap 'kill "$(cat "$T/pid" 2>/dev/null)" 2>/dev/null; p=$(checkpid); [ -n "$p" ] && kill -9 "$p" 2>/dev/null; rm -rf "$T"' EXIT
+q add W-1; q set W-1 state=triaged branch=fix/W-1
+pj 2026-10-26T12:00:00Z
+check "DS-1928 AC1 the ticket starts while the check is still reading the logs" '[ "$(field W-1 state)" = running ] && checking && kill -0 "$(checkpid)"'
+check "DS-1928 AC1 the pass report says the check runs in the background" 'grep -q "^release watch: checking the releases not yet judged in the background (pid [0-9]*; $T/maint/release-check.log), started 2026-10-26T12:00:00Z" <<< "$out"'
+q set W-1 state=done
+first=$(checkpid)
+pj 2026-10-26T14:00:00Z
+check "DS-1928 AC2 with the check still running, a pass that finds it due starts no second" '! grep -q "^release watch:" <<< "$out" && [ "$(checkpid)" = "$first" ] && [ "$(checks)" = 1 ]'
+kill -9 "$first"
+pj 2026-10-26T14:01:00Z
+check "DS-1928 AC4 once it is killed, the next pass that finds it due starts another" 'started 2 && checking "$first" && kill -0 "$(checkpid)"'
+kill -9 "$(checkpid)"; rm -r "$T/maint/releases.jsonl" "$T/desk/repos" "$T/home/.config/desk/repos"
+
 # ---- the row ------------------------------------------------------------------------------------
 config "Someday 25:00" ask
 pj 2026-10-26T06:31:00Z
