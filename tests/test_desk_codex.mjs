@@ -1,5 +1,6 @@
 // suite: desk-codex (codex review calls: final message only, timed out, no stdin, model and effort per role)
 // layer: L2
+// budget: 45 DS-1930 (35 CPU s at p90 over 40 CI runs, 2026-12-24)
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs desk/bin/codex-catalog.mjs
 // Runs desk-codex against the fake codex of tests/desk_codex_setup.mjs. A configured model the login
 // refuses or does not list, and codex-catalog's own commands, are test_desk_codex_models.mjs.
