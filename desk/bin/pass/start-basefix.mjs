@@ -287,7 +287,13 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
   const pool = poolWhy(ctx, { login, email: ctx.bf.login?.email, go });
-  if (pool) { sayWait('rerun', `${key}: ${pool}; it waits to resume`); return undefined; }
+  if (pool) {
+    // Its wait holds the base worktree, so it ends where new work starts on an account this computer may use.
+    const next = ctx.repoSub?.go ?? taskLogin(ctx);
+    if (next && !ctx.poolHeld(next)) endUnspent(`${ended}, but ${pool}, which new work has moved off, so it ends`);
+    else sayWait('rerun', `${key}: ${pool}; it waits to resume`);
+    return undefined;
+  }
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
   // Where new work starts on a Claude login instead, a Go try's wait would hold the base worktree, and every
