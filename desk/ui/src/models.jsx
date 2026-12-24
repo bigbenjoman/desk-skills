@@ -150,7 +150,7 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
       </tr>
       {several && open && efforts.filter((e) => e !== best).sort(byEffort).map((e) => (
         <tr key={e.effort} data-effort={e.effort ?? ''} aria-current={shown === rowKey(m.id, e.effort) || undefined} className={shown === rowKey(m.id, e.effort) ? SHOWN : 'bg-subtle'}>
-          <th scope="row" className={`${CELL} pl-9 text-left font-normal`}><button type="button" aria-haspopup="dialog" onClick={() => onShow(m, rowKey(m.id, e.effort), e.effort)} className={NAME}><span className="sr-only">{m.release} at </span>{effortName(e.effort)}<span className="sr-only">, route details</span></button></th>
+          <th scope="row" className={`${CELL} pl-9 text-left font-normal`}><button type="button" aria-haspopup="dialog" aria-label={`${m.release} at ${effortName(e.effort)}, route details`} onClick={() => onShow(m, rowKey(m.id, e.effort), e.effort)} className={NAME}>{effortName(e.effort)}</button></th>
           <td className={CELL}><Score e={e} /></td>
           <Figures e={e} fx={fx} />
           <td className={CELL} /><td className={CELL} />

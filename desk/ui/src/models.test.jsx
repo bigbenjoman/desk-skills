@@ -313,7 +313,7 @@ describe('AC6 every effort', () => {
   it('a row opens to each other effort in order, one with no result reading Not measured', async () => {
     await show();
     const efforts = () => [...document.querySelectorAll('tr[data-effort]')].map(cells);
-    expect(efforts()).toEqual([['Pro 5 at Low, route details', 'No score', 'Not measured', '–', '–', '', ''], ['Pro 5 at Max, route details', '53', '60', '£8.52', '1.1 hours', '', '']]);
+    expect(efforts()).toEqual([['Low', 'No score', 'Not measured', '–', '–', '', ''], ['Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
     fireEvent.click(screen.getByRole('button', { name: 'Hide efforts for Pro 5' }));
     expect(efforts()).toEqual([]);
     expect(screen.getByRole('button', { name: 'Show efforts for Pro 5' }).getAttribute('aria-expanded')).toBe('false');
