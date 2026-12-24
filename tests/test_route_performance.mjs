@@ -143,11 +143,12 @@ t('AC1 and its cohort counts one missing cost, a retry and no plan share', [carr
 t('a ticket whose batch was moved after its lines were written keeps its evidence, and its acceptance', renamed.map((a) => [a.outcome, a.usd, a.before.length]), [['accepted', 1_000_000, 0]]);
 t('a ticket whose line does not name its model is accepted on what its worker log says, not left unverified', moved.filter((a) => a.ticket === 'OLD-1').map((a) => a.outcome), ['accepted']);
 
-// ---- an account marked as shared with another computer while the app is open
-ran('SHR-1', 12, 'EPIC-1', 'EPIC-1', { ...used(0, 30), account: 'p@x.io' });
-writeFileSync(process.env.DESK_BILLING, '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | plan | 2026-11 | 200 | 0 |\n');
+// ---- an account marked as shared with another computer while the app is open, on a login of its own: one run whose use
+// nobody read leaves its whole plan's shares unknown
+ran('SHR-1', 12, 'EPIC-1', 'EPIC-1', { ...used(0, 30), login: 'pooled', account: 'p@x.io' });
+writeFileSync(process.env.DESK_BILLING, '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | pooled | 2026-11 | 200 | 0 |\n');
 mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
-writeFileSync(join(process.env.DESK_USAGE_DIR, 'quota-snapshots.jsonl'), `${[snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('11-15', '00:30', 0, '11-22'), snap('11-21', '00:00', 40, '11-22'), snap('12-01', '00:00', 0, '12-06')].map((s) => JSON.stringify(s)).join('\n')}\n`);
+writeFileSync(join(process.env.DESK_USAGE_DIR, 'quota-snapshots.jsonl'), `${[snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('11-15', '00:30', 0, '11-22'), snap('11-21', '00:00', 40, '11-22'), snap('12-01', '00:00', 0, '12-06')].map((s) => JSON.stringify({ ...s, name: 'pooled' })).join('\n')}\n`);
 const planNow = (shared) => {
   writeFileSync(process.env.DESK_MACHINE, setSizingRows(BENCH_ONLY_PROFILE, [{ key: 'shared-accounts', value: shared, why: 'a test' }]));
   return readPerformance({ repos: [REPO], now: Date.parse('2026-12-20T00:00:00Z') }).attempts.find((a) => a.ticket === 'SHR-1').plan;
