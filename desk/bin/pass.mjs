@@ -5849,13 +5849,9 @@ const alreadyFinished = (r) => {
   return workerSaidDone(STATE, r.key) === true;
 };
 
-// A ticket at the front: one a person placed (`--front`, or queue.mjs move or order --placed), not yet
-// started, and ready but for its files: eligibility would admit it (not finished, its last triage
-// finished, no reboot wait, as a resume is never at the front). Above a pending handoff in the spawn order, it goes first for a file
-// they both need at its budget, and the handoff waits with its briefing kept (#1667); below it, or
-// unplaced, it does not, and the handoff keeps its place as above. That wait is no collision hold: the
-// front ticket fills no place until it starts, and the spawn loop can still skip it (a busy worktree, no
-// login), so the handoff's deadline keeps running and a front ticket that never starts escalates it.
+// A ticket at the front (pass/shared.mjs placedFront, which says how it goes ahead of a handoff) that
+// eligibility would admit but for its files: not finished, its last triage finished, no reboot wait, as
+// a resume is never at the front.
 const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
 const unverified = (t) => unverifiedStart(t, (k) => triageUnfinished(STATE, k));

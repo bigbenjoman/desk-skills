@@ -596,7 +596,13 @@ export const toHandoff = (r) => r.handoff === 'pending';
 // The tickets a `|`-separated queue field names.
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
-// atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
+// atFront adds what only the pass knows (not running, its worker not finished, its last triage finished),
+// and desk-q reads the rest. One a person placed (`--front`, or queue.mjs move or order --placed) above a
+// pending handoff in the spawn order goes first for a file they both need at its budget, and the handoff
+// waits with its briefing kept (#1667); below it, or unplaced, it does not, and the handoff keeps its
+// place. That wait is no collision hold: the front ticket fills no place until it starts, and the spawn
+// loop can still skip it (a busy worktree, no login), so the handoff's deadline keeps running and a front
+// ticket that never starts escalates it.
 export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
 // What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
 // check: triaged, with no open question and no blocker cycle to settle, and not an epic batch's deferred

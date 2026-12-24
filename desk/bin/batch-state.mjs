@@ -1123,8 +1123,8 @@ export function labelPark(r, stepLabels = [], inputLabels = []) {
 export const personStepPark = (t) => t?.state === 'parked' && parkKind(t) === 'person-step';
 // A ticket whose last triage did not finish: triage.sh set its record aside as <KEY>.earlier.json, and
 // only a triage that finishes removes it. What that record says is unverified, so no worker starts on
-// it: plan-batch parks the ticket on this, queue.mjs requeue refuses it, and no pass starts it
-// (pass/shared.mjs unverifiedStart).
+// it: plan-batch parks the ticket on this, queue.mjs requeue refuses it whatever is answered, so
+// needs-you offers no resume, and no pass starts it (pass/shared.mjs unverifiedStart).
 export const triageAsidePath = (stateDir, key) => statePath(stateDir, 'triageAside', key);
 export const triageUnfinished = (stateDir, key) => existsSync(triageAsidePath(stateDir, key));
 const UNFINISHED_PREFIX = 'its last triage did not finish';
