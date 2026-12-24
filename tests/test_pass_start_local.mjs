@@ -5,8 +5,10 @@ import { TP_KIND } from './endpoint-test-row.mjs';
 import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
+  preflightFailed,
   resumeKilled,
   setUpWorktree,
+  spawnFailed,
   spawnHandoff,
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
@@ -523,6 +525,33 @@ for (const [by, HOLD] of [['the start check', 'Worker held: a fixed non-Fable mo
     await resumeKilled(r.ctx, { key: 'DS-31', worktree: d.wt, branch: 'fix/DS-31', session_id: 'sid-31', model: 'opus', resume: 'usage', resumes: 0, stage: '5/9' });
     t(`DS-1932 AC9 so does a resume refused by ${by} at its ${at}`, j([r.rec.failed, said(r.rec)]), j([[], [['set', 'DS-31', 'resume=null', 'port=null', 'spawn_failed=true', ['last_round', '5/9', true]], ['park', 'DS-31', '--kind', 'failure', true]]]));
   }
+  // The spawn loop's own starts: a fix try or a round resumed at a later stage parks, new work fails.
+  const loop = (extra = {}) => { const sets = []; const { ctx, rec } = spawnCtx(dirs().state, { markFailed: (key, why, o) => sets.push([key, why, o.sets]), ...extra }); return { ctx, rec, sets }; };
+  const pre = { failure: `FAIL: ${HOLD}`, cost: { usd: null, turns: null, skipped: false } };
+  const a = loop(never);
+  t(`DS-1932 AC9 a fix try refused by ${by} at its preflight parks and the loop goes on`, j([preflightFailed(a.ctx, 'DS-32', pre, { later: true }), a.sets, said(a.rec), a.rec.logged.length]),
+    j([false, [], [['set', 'DS-32', 'spawn_failed=true'], ['park', 'DS-32', '--kind', 'failure', true]], 1]));
+  const b = loop();
+  t(`DS-1932 AC9 a new start refused by ${by} at its preflight fails`, j([preflightFailed(b.ctx, 'DS-33', { ...pre, haikuFallback: 'x' }, { later: false }), b.sets.map(([key, why, sets]) => [key, why === `preflight failed, not spawned —\n${pre.failure}`, sets]), b.rec.q]),
+    j([false, [['DS-33', true, ['spawn_failed=true', 'preflight_fallback=haiku']]], []]));
+  const refused = `spawn refused — FAIL: ${HOLD}`;
+  const c = loop();
+  spawnFailed(c.ctx, 'DS-34', refused, { later: true, stage: null, tried: true });
+  t(`DS-1932 AC9 a fix try refused by ${by} at its spawn parks, its try unspent`, j([c.sets, said(c.rec)]),
+    j([[], [['set', 'DS-34', 'session_id=null', 'port=null', 'spawn_failed=true', 'fix.started=null'], ['park', 'DS-34', '--kind', 'failure', true]]]));
+  const d = loop();
+  spawnFailed(d.ctx, 'DS-35', refused, { later: true, stage: '5', tried: false });
+  t(`DS-1932 AC9 a resumed round refused by ${by} at its spawn keeps its stage`, j([d.sets, said(d.rec)]),
+    j([[], [['set', 'DS-35', 'session_id=null', 'port=null', 'spawn_failed=true', ['last_round', '5', true]], ['park', 'DS-35', '--kind', 'failure', true]]]));
+  const e = loop();
+  spawnFailed(e.ctx, 'DS-36', refused, { later: false, stage: null, tried: false });
+  t(`DS-1932 AC9 a new start refused by ${by} at its spawn fails`, j([e.sets.map(([key, why, sets]) => [key, why === refused, sets]), e.rec.q]), j([[['DS-36', true, ['session_id=null', 'port=null', 'spawn_failed=true']]], []]));
+}
+// Any other failed preflight of a later session is an outage, which stops the loop, or fails it.
+for (const outage of [true, false]) {
+  const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => outage });
+  t(`DS-1932 a later session's preflight that fails ${outage ? 'on an outage stops the loop' : 'otherwise fails it'}`,
+    j([preflightFailed(ctx, 'DS-37', { failure: 'FAIL (wanted OK)', cost: {} }, { later: true }), rec.failed.length, rec.q.length]), j([outage, outage ? 0 : 1, 0]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

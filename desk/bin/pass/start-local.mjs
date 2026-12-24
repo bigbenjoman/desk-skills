@@ -101,7 +101,7 @@ import { join } from 'node:path';
 // worker ran (startRefusal), by the output `out` of its preflight or spawn, parks with the reason rather
 // than fail. `sets` are the fields its start leaves. `stage` is the stage it was at where the row no longer
 // says, kept as its last round so a requeue resumes there.  -> whether it was refused so
-export function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
+function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {}) {
   const refused = startRefusal(out);
   if (!refused) return false;
   const line = `${what} was not started: ${refused}. Put right this repo's coding subscription, its model, that model's config §3 row or the Worker models row, then queue.mjs requeue ${key}`;
@@ -110,6 +110,25 @@ export function parkRefused(ctx, key, what, out, { sets = [], stage = null } = {
   ctx.q('park', key, '--kind', 'failure', line);
   ctx.report.parked.push(`${key}: ${line}`);
   return true;
+}
+
+// The spawn loop's start of ticket `key` whose preflight `pre` failed. A `later` session refused before any
+// worker ran parks (parkRefused); an environment outage (pass/env-outage.mjs) keeps the ticket for a later
+// pass; anything else fails it.  -> whether it was an outage, which stops the loop
+export function preflightFailed(ctx, key, pre, { later }) {
+  ctx.logPreflight(key, pre.cost);
+  // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
+  if (later && parkRefused(ctx, key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) return false;
+  if (ctx.envOutage(key, { pre })) return true;
+  ctx.markFailed(key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
+  return false;
+}
+// The spawn loop's start of ticket `key` that spawn-worker.sh refused, saying `refused`: a `later` session's
+// refusal parks at `stage` where the start check or its endpoint gave it (parkRefused), and any other fails
+// the ticket. `tried`: it had recorded a fix try as started, which is still unrun, as no worker ran.
+export function spawnFailed(ctx, key, refused, { later, stage, tried }) {
+  const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tried ? ['fix.started=null'] : [])];
+  if (!later || !parkRefused(ctx, key, 'its next session', refused, { sets, stage })) ctx.markFailed(key, refused, { sets });
 }
 
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and

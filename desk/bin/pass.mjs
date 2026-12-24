@@ -1037,13 +1037,14 @@ import {
 } from './pass/start-cloud.mjs';
 import {
   decisionsRestart,
-  parkRefused,
+  preflightFailed,
   refreshDelivered,
   refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
   resumeRound,
   setUpWorktree,
+  spawnFailed,
   spawnHandoff,
   writeBrief,
 } from './pass/start-local.mjs';
@@ -7678,11 +7679,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
-    logPreflight(t.key, pre.cost);
-    if (kind !== 'fresh' && parkRefused(CTX, t.key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) continue;
-    if (envOutage(t.key, { pre })) break;
-    // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
-    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
+    if (preflightFailed(CTX, t.key, pre, { later: kind !== 'fresh' })) break;
     continue;
   }
 
@@ -7767,8 +7764,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
-    const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])];
-    if (kind === 'fresh' || !parkRefused(CTX, t.key, 'its next session', refused, { sets, stage: resumed.stage })) markFailed(t.key, refused, { sets });
+    spawnFailed(CTX, t.key, refused, { later: kind !== 'fresh', stage: resumed.stage, tried: tryStart.length > 0 });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
