@@ -124,6 +124,14 @@ q requeue U-2
 check "DS-1864 AC3: a try on the ticket's open PR still goes"             '[ $rc -eq 0 ] && [ "$(f U-2 state)" = "\"triaged\"" ]'
 done_on U-3 1981 'pr_status={"pr":1981,"state":"OPEN"}'; aside U-3; q requeue U-3 --fresh
 check "DS-1864 AC3: a restart of it does not"                             '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(f U-3 state)" = "\"done\"" ]'
+# Sent back with --fresh, then a later triage fails: a plain requeue would clear the mark that holds it.
+done_on U-6 1983 'pr_status={"pr":1983,"state":"OPEN"}'; q requeue U-6 --fresh; aside U-6
+before=$(sum); q requeue U-6
+check "DS-1864 AC3: nor a plain requeue of a restart not yet started"     '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(sum)" = "$before" ] && [ "$(f U-6 requeued_fresh)" = true ]'
+q set U-6 state=failed spawn_failed=true; q requeue U-6
+check "DS-1864 AC3: nor of one whose start failed"                        '[ $rc -ne 0 ] && [ "$(f U-6 state)" = "\"failed\"" ]'
+q set U-6 state=done spawn_failed=null 'fix={"try":1,"of":2,"pr":1983,"kind":"checks","what":"a red check"}'; q requeue U-6
+check "DS-1864 AC3: a try on the PR it finished on still goes"            '[ $rc -eq 0 ] && [ "$(f U-6 state)" = "\"triaged\"" ]'
 done_on U-4 1982 'pr_status={"pr":1982,"state":"CLOSED"}'; aside U-4; q requeue U-4
 check "DS-1864 AC3: nor a ticket whose PR closed"                         '[ $rc -ne 0 ] && [ "$(f U-4 state)" = "\"done\"" ]'
 # plan-batch's park (batch-state.mjs unfinishedParkText) keeps its place beside a hold, so no release frees it.

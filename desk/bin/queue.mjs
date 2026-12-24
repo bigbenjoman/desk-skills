@@ -929,10 +929,12 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   if (t.state === 'queued') throw new Error(`${key} has not been triaged: triage it and \`queue.mjs admit\` it`);
   // One whose last triage did not finish has no verified record to start on, whoever sends it back: its park
   // goes only with a new admission or plan. A ticket on an open PR of its own started on a triage that
-  // finished, and its tries work from that PR, so a later triage's failure holds only a restart (--fresh).
+  // finished, and its tries work from that PR, so a later triage's failure holds only a restart: --fresh
+  // now, or one sent back so and not yet started, whose mark (requeued_fresh) this requeue would clear.
   // Said before its open questions, which answering would not free it from.
   const unverified = unfinishedPark(t);
-  if (unverified || ((fresh || !onOpenPr(t)) && triageUnfinished(stateDir(), key))) {
+  const restarting = fresh || (!!t.requeued_fresh && (t.state === 'triaged' || !!t.spawn_failed));
+  if (unverified || ((restarting ||!onOpenPr(t)) && triageUnfinished(stateDir(), key))) {
     throw new Error(`${key}'s last triage did not finish, so no worker starts on its unverified record: ${unverified
       ? `\`queue.mjs drop ${key}\`, then /desk-admit ${key}, triages it afresh (before the batch starts: run triage.sh ${key} and re-plan with plan-batch.mjs)`
       : `run triage.sh ${key} until it finishes, then requeue it`}. Nothing was requeued`);
