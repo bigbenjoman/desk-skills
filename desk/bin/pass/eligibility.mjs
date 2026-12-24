@@ -11,6 +11,7 @@
 // Actions, beside the shared `report` ({ type, key, ... }; "->" is what the handler returns):
 //   stall {line}       a stall only the person can clear: a line of the report's stalled list that the
 //                      push names too
+//   unverified {key}   -> whether it would start on a triage that did not finish (pass/shared.mjs unverifiedStart)
 //   collides {key}     -> whether a file the ticket names is at its per-file budget
 //   finished {key}     -> whether the ticket's worker already printed AUTOPILOT_DONE
 //   reboot-wait {key}  -> why a worker stopped for a planned reboot still waits, or null once it may resume
@@ -140,9 +141,13 @@ export function* decideEligibility(s) {
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
   const eligibleBase = [];
+  const unverified = [];
   for (const r of all) {
-    if (readyToStart(r) && !(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
+    if (!readyToStart(r)) continue;
+    if (yield { type: 'unverified', key: r.key }) unverified.push(r.key);
+    else if (!(yield { type: 'collides', key: r.key })) eligibleBase.push(r);
   }
+  if (unverified.length) yield say(null, 'stalled', `not spawning ${unverified.join(', ')}: the last triage of each did not finish, so its record is unverified; run triage.sh <TICKET> until it finishes`);
   const cycleWaits = all.filter((r) => r.state === 'triaged' && inCycle(r));
   if (cycleWaits.length) yield say(null, 'stalled', `not spawning ${cycleWaits.map((r) => `${r.key} (linked in Jira as blocked by ${keysOf(r.cycle_link).join(', ')}, which ${keysOf(r.cycle_link).length === 1 ? 'is' : 'are'} held behind it)`).join(', ')}: which comes first is asked in needs-you`);
   // A ticket whose worker already printed AUTOPILOT_DONE has finished, whatever its state says.

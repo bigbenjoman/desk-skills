@@ -9,9 +9,11 @@ export const MISSES_OPENING = 'Classify each code review finding below into exac
 export const EPIC_DRAFT_OPENING = 'You are drafting the feature plan for epic ';
 export const EPIC_EDIT_OPENING = 'You are applying the person\'s edit to the plan for epic ';
 export const DIAGNOSIS_OPENING = 'Diagnose only: change no file, run nothing that writes, propose no patch.';
+// Triage's semantic checks (triage-checker.mjs), the request, which names the ticket, after it.
+export const SEMANTIC_OPENING = 'Read-only semantic check. ';
 // The whole prompt of a Codex probe.
 export const CODEX_PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 // What goes before the state folder a prompt names, which control-plane-records.mjs reads back to find the
-// session's record. Triage's is triage-openings.json `writes`.
+// session's record. Triage's prompt names its ticket alone (control-plane-records.mjs codexTriageRecord).
 export const DECIDER_STATE = 'files in the batch state directory';
 export const FOLLOW_STATE = 'desk\'s state and logs under ';
