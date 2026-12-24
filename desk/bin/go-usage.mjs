@@ -81,21 +81,22 @@ export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}
 // One subscription's reading at `now` from the ledger's `entries`, its model's `limit` (subscriptionLimit)
 // and its key `check` (checkGoKey), when one was made. With no line in the month it is no data (`at`
 // null); a line whose spend was never recorded makes the windows unreadable (`why`), as it holds the bench.
-// `hold` is the subscription's kept hold (settleGoHold), given where a start is judged: unless `check` names
-// a window at its limit now, it stands over the ledger, its window `held`, which no reset time lifts.
+// `hold` is the subscription's kept hold (readGoHold): unless `check` answers it (answersHold), it stands
+// over the ledger and an older check, its window `held`, which no reset time lifts.
 //   -> { five_hour, seven_day, monthly, at, none: [], why, account, plan, model, key, keyWhy }
 export function goReading({ sub, entries, limit, check = null, hold = null, benchKey = benchGoKeyFile(), now = Date.now() }) {
   // Its plan is its row's, else the plan table's row that serves its model (bench-quota.mjs goLimit).
   const base = { five_hour: null, seven_day: null, monthly: null, at: null, none: [], why: null, account: accountOf(sub), plan: planOf(sub) ?? limit?.plan ?? null,
     model: sub.model ?? null, key: check?.state ?? null, keyWhy: check?.why ?? null };
   // OpenCode's own figures, where its usage response gave them, stand over the ledger's.
-  if (check?.usage && (!hold || atLimit(check.usage).length)) {
+  const stands = hold && !answersHold(hold, check);
+  if (check?.usage && !stands) {
     const at = check.at ?? now;
     // At its limit though its reset is already past as read: this computer's clock is ahead, and OpenCode's word stands.
     const windows = Object.entries(check.usage).map(([k, w]) => [k, w?.limited && w.resetsAt * 1000 <= at ? { ...w, held: true } : w]);
     return { ...base, ...Object.fromEntries(windows), at };
   }
-  if (hold) return { ...base, [hold.window]: { used: 100, resetsAt: hold.resetsAt, limited: true, held: true }, at: Date.parse(hold.seen_at) || now };
+  if (stands) return { ...base, ...check?.usage, [hold.window]: { used: 100, resetsAt: hold.resetsAt, limited: true, held: true }, at: Date.parse(hold.seen_at) || now };
   const mine = sub.model ? subscriptionLines(entries, sub, benchKey).filter((e) => now - endedAt(e) < MONTH_MS) : [];
   if (!mine.length) return base;
   const at = Math.max(...mine.map(endedAt));
@@ -113,11 +114,11 @@ export function goReading({ sub, entries, limit, check = null, hold = null, benc
   return out;
 }
 
-// Every Go subscription with its reading.  -> [{ login: sub, reading }]
+// Every Go subscription with its reading, held where the start gate holds it.  -> [{ login: sub, reading }]
 export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledgerPath(), rows = null, plansOf = loadPlans, checks = {}, now = Date.now() } = {}) {
   const entries = readLedger(ledger);
   const read = rows ?? readResults();
-  return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, now }) }));
+  return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, hold: readGoHold(sub), now }) }));
 }
 
 // OpenCode's usage response, checked field by field as tests/fixtures/opencode-go-usage.json records it:
@@ -188,9 +189,13 @@ export function readGoHold(sub) {
 }
 // The windows OpenCode's `usage` gives as at their limit.
 const atLimit = (usage) => GO_KEYS.filter((k) => usage[k]?.limited);
+// Whether `usage` gives the window `hold` is on: any window, where the hold names none it saw.
+const givesHeld = (hold, usage) => (hold.seen_at ? !!usage?.[hold.window] : GO_KEYS.some((k) => usage?.[k]));
+// Whether `check` is OpenCode's word on `hold`: it gives the held window, and was read no earlier than the
+// hold was last set or tried.
+const answersHold = (hold, check) => givesHeld(hold, check?.usage) && ![hold.seen_at, hold.tried_at].some((at) => Date.parse(at ?? '') > check.at);
 // Subscription `sub`'s hold after its key `check` (checkGoKey), kept: set by OpenCode's figures, ended once
-// they give the held window (any, where the hold names none it saw) with room, and otherwise left standing
-// with its next read put off. A key refused or missing is its own reason to start nothing and leaves the
+// they give the held window with room (givesHeld), and otherwise left standing with its next read put off. A key refused or missing is its own reason to start nothing and leaves the
 // hold as it was.   -> the hold, or null
 export function settleGoHold(sub, check, { now = Date.now(), random = Math.random } = {}) {
   const usage = check?.usage ?? {};
@@ -202,7 +207,7 @@ export function settleGoHold(sub, check, { now = Date.now(), random = Math.rando
     hold = { v: 1, name: sub.name, window, resetsAt: usage[window].resetsAt, seen_at: new Date(check.at ?? now).toISOString(), tries: 0, tried_at: null, retry_at: null };
   } else {
     if (!kept || ['refused', 'missing'].includes(check?.state)) return kept;
-    if (kept.seen_at ? usage[kept.window] : GO_KEYS.some((k) => usage[k])) {
+    if (givesHeld(kept, usage)) {
       try { rmSync(holdPath(sub), { force: true }); } catch { /* the next read ends it again */ }
       return null;
     }

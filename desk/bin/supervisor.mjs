@@ -104,8 +104,9 @@
 //
 // A subscription's limit holding a batch's waiting tickets wakes a tick too, at its reset, with no worker
 // running (capacity-check.mjs): each pass leaves the batch's next check in <batch state>/supervisor.check.json,
-// and the tick that ends with one due before the next interval waits for it. The pass it starts reads the
-// pool again before anything may start; one that cannot be read stays held and is tried again at growing waits.
+// and the tick that ends with one due before the next interval waits for it. The pass it starts reads an
+// OpenCode Go pool again before anything may start; one that cannot be read stays held and is tried again at
+// growing waits. A Claude or Codex limit has no reader but a model call, so that pass goes by its known reset.
 //
 // Before the round's passes, each tick reads every open ticket, epic and promotion PR of the round's batches in batched
 // GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
@@ -163,7 +164,7 @@ import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHe
 import { readyToStart } from './pass/shared.mjs';
 import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { filePid, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers, coveredDrops } from './intake.mjs';
 import { handedBySentry } from './sentry-watch.mjs';
@@ -378,8 +379,6 @@ function install(interval, reload = false) {
 
 function uninstall() {
   const slug = E.repoSlug();
-  // The process waiting on a capacity check starts no tick once this is gone (awaitCheck).
-  rmSync(checkWait(), { force: true });
   if (backend() === 'systemd') {
     const names = [`${label(slug)}.timer`, `${label(slug)}.path`];
     const was = loaded(slug);
@@ -971,10 +970,11 @@ const checksOwed = () => new Map(dueChecks(tickBatches(batchPinned())).map((b) =
 // As a tick ends: a check it owed (`owed`, checksOwed) that is still there had no pass record its answer,
 // so it is put off, never dropped. Then, where a check falls due before the interval's next tick, waits for
 // it and starts a tick for it. One process waits for the repo (supervisor.check.wait), reading the checks
-// again as it does; one killed meanwhile loses nothing, as the next tick finds the check on disk.
+// again as it does; one killed meanwhile loses nothing, as the next tick finds the check on disk. With
+// `installed`, the supervisor was installed as the tick began: once it is not, no tick is waited for or started.
 const CHECK_POLL_MS = 5000;
-const checkWait = () => repoFile('supervisor.check.wait');
-function awaitCheck(owed) {
+const isInstalled = () => installedInterval(E.repoSlug()) != null;
+function awaitCheck(owed, installed) {
   const named = batchPinned();
   const batches = () => tickBatches(named).filter((b) => existsSync(b.queue));
   for (const [state, setAt] of owed) {
@@ -982,16 +982,16 @@ function awaitCheck(owed) {
     if (check?.set_at === setAt) writeCheck(state, deferCheck(check));
   }
   const until = Date.now() + tickEveryMs();
-  const file = checkWait();
+  const file = repoFile('supervisor.check.wait');
   let mine = false;
   try {
     for (;;) {
+      if (installed && !isInstalled()) return;
       const at = Math.min(...batches().map((b) => Date.parse(readCheck(b.state)?.due_at ?? '')).filter(Number.isFinite));
       const due = dueChecks(batches()).length > 0;
       if (!due && !(at < until)) return;
       mine ||= tryLockFile(file) === true;
-      // Another process waits, or an uninstall took the file from this one.
-      if (!mine || filePid(file) !== process.pid) return;
+      if (!mine) return; // another process waits
       if (due) break;
       sleep(Math.min(CHECK_POLL_MS, Math.max(1, at - Date.now())));
     }
@@ -1549,7 +1549,7 @@ function batchInterval(intake) {
     if (!configRefused(state, s, log, intake)) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
       try { keepAwake(roundBatches, true); } catch { /* the round's end tries again */ }
-      if (capacityDue) log([`== ${stamp()} capacity check due (${check.event}): ${check.pool.vendor} ${check.pool.login ?? '?'}${check.resets_at ? `, reset ${check.resets_at}` : ''}; this pass reads it again`]);
+      if (capacityDue) log([`== ${stamp()} capacity check due (${check.event}): ${check.pool.vendor} ${check.pool.login ?? '?'}${check.resets_at ? `, reset ${check.resets_at}` : ''}; this pass judges it again`]);
       runPass(state, q, s, log, stamp, intake, outside);
     } else recordTick(state, { outcome: 'config_refused' });
   } finally { dropLock(state); }
@@ -2374,9 +2374,9 @@ try {
   else if (cmd === 'tick') {
     if (rest.includes('--foreground')) {
       backgroundGh();
-      const owed = checksOwed();
+      const owed = checksOwed(), installed = isInstalled();
       interval(rest.includes('--due'));
-      awaitCheck(owed);
+      awaitCheck(owed, installed);
     } else tick();
   }
   else die('usage: supervisor.mjs install [--interval <s>] [--reload] | uninstall | status | tick [--foreground]', 2);

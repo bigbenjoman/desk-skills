@@ -63,10 +63,10 @@ export function subscriptionAccount(model, keyFile, { rows = null, results, plan
 }
 // How Go subscription `sub` with `limit` stands at a start now (go-usage.mjs goStanding), `why` naming it: its
 // key refused or missing, or a window of its own at its limit. OpenCode's figures decide, from the caller's
-// `check` (go-usage.mjs checkGoKey); where that check carries no usage, a limit OpenCode gave still holds
-// (readGoHold), and only with none does the ledger decide, as at the pass's start gate (goStartGate).
+// `check` (go-usage.mjs checkGoKey); where that check does not answer a limit OpenCode gave, that limit
+// still holds (readGoHold), and only with none does the ledger decide, as at the pass's start gate (goStartGate).
 export function subscriptionStanding(sub, limit, { ledger = ledgerPath(), now = Date.now(), check = null } = {}) {
-  const s = goStanding(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, hold: check?.usage ? null : readGoHold(sub), now }), now);
+  const s = goStanding(goReading({ sub, entries: readLedger(ledger), limit: { limit }, check, hold: readGoHold(sub), now }), now);
   return { ...s, why: s.why ? `${subTitle(sub)} is ${s.why}` : null };
 }
 

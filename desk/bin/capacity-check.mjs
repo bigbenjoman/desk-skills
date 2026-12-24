@@ -1,7 +1,7 @@
 // When a batch whose waiting tickets are held by a subscription's limit is looked at again: the one check
 // kept in <batch state>/supervisor.check.json, so it outlives a restart and comes due with no worker
 // running. The supervisor writes it from each pass's decision line and wakes a pass for it
-// (supervisor.mjs armCheck, awaitCheck). A check coming due only starts a pass, which reads the
+// (supervisor.mjs armCheck, awaitCheck). A check coming due only starts a pass, which judges the
 // subscription again: it lifts no hold and makes no model call.
 //
 //   { v, event, pool: { vendor, login }, resets_at, set_at, due_at, tries }

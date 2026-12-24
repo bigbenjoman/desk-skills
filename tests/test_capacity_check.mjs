@@ -84,6 +84,11 @@ const unread = await gate(reset + 1000, down);
 assert.deepEqual([unread.kind, unread.window, unread.resetsAt], ['limit', 'five_hour', reset / 1000], 'the reset passing with no answer keeps the hold');
 assert.match(unread.why, /^at its 5-hour limit until OpenCode confirms its reset \(due .* UTC\): OpenCode answered HTTP 503$/);
 assert.equal(G.goRetryAt('main', [sub]), reset + 1000 + MIN);
+// What reports the gate's answer gives the same one, whatever older answer of OpenCode's it still shows.
+const shown = (check) => G.goUsageBySubscription({ subs: [sub], ledger: join(T, 'ledger.jsonl'), rows: [], checks: check ? { main: check } : {}, now: reset + 2000 })[0].reading;
+for (const c of [null, down, full, free]) assert.match(G.goStartWhy(shown(c), reset + 2000) ?? 'free', /until OpenCode confirms its reset/);
+assert.match(G.goReadingsText([{ login: sub, reading: shown(down) }], reset + 2000), /5h at its limit, its reset not confirmed.* starts nothing: at its 5-hour limit/);
+assert.equal(G.goStartWhy(shown({ ...free, at: reset + 2000 }), reset + 2000), null, 'an answer read since the hold was tried is OpenCode\'s word');
 
 // Passes meanwhile ask nothing; each failed read after its wait doubles the next.
 reads = 0;
@@ -108,7 +113,7 @@ assert.equal((await gate(now + 2 * HOUR, ahead)).kind, 'limit', 'at its limit by
 
 // The refusal reaches the worker guard and a resume too, whatever the ledger says.
 assert.match(subscriptionStanding(sub, 15, { ledger: join(T, 'ledger.jsonl'), now: now + 2 * HOUR, check: down }).why, /5-hour limit until OpenCode confirms its reset/);
-assert.equal(subscriptionStanding(sub, 15, { ledger: join(T, 'ledger.jsonl'), now, check: free }).why, null);
+assert.equal(subscriptionStanding(sub, 15, { ledger: join(T, 'ledger.jsonl'), now: now + 2 * HOUR, check: { ...free, at: now + 2 * HOUR } }).why, null);
 
 // Rolled back: the wake turned off (no check kept), or the hold's file cut short, and it is still held.
 writeCheck(T, null);

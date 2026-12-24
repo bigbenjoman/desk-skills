@@ -20,6 +20,7 @@ import { goStartGate } from './go-usage.mjs';
 import { appendPassDecisions, passRecord } from './pass-decisions.mjs';
 const say = (w) => appendFileSync('$T/events', \`\${w}\\n\`);
 say('pass');
+while (existsSync('$T/pass.waits')) await new Promise((r) => setTimeout(r, 100));
 if (existsSync('$T/pass.dies')) process.exit(1);
 const sub = { tool: 'opencode-go', name: 'main', dir: '$T/main.key', model: 'opencode-go/kimi-k3' };
 const check = async () => { say('read'); return { at: Date.now(), ...JSON.parse(readFileSync('$T/go.json', 'utf8')) }; };
@@ -41,11 +42,15 @@ field(){ jq -r "$1" "$CHECK" 2>/dev/null; }
 due(){ node -e 'const fs = require("fs"), [f, s] = process.argv.slice(1), c = JSON.parse(fs.readFileSync(f, "utf8")); c.due_at = new Date(Date.now() + s * 1000).toISOString(); fs.writeFileSync(f, JSON.stringify(c))' "$CHECK" "$1"; }
 # past: the hold's reset is an hour ago by this clock, with no answer since.
 past(){ node -e 'const fs = require("fs"), d = process.argv[1], f = d + "/" + fs.readdirSync(d).find((x) => x.startsWith("go-hold.")), h = JSON.parse(fs.readFileSync(f, "utf8")); h.resetsAt = Math.floor(Date.now() / 1000) - 3600; h.tried_at = h.retry_at = null; fs.writeFileSync(f, JSON.stringify(h))' "$T/usage"; }
-until_true(){ local i=0; until eval "$1" || [ $i -ge 200 ]; do sleep 0.1; i=$((i + 1)); done; }
+until_true(){ local i=0; until eval "$1" || [ $i -ge 600 ]; do sleep 0.1; i=$((i + 1)); done; }
 bg(){ (tick >/dev/null 2>&1) & J=$!; }
 # held_tick: a tick that ends waiting for its check, left waiting.
 held_tick(){ rm -f "$WAIT"; bg; until_true '[ -s "$WAIT" ]'; }
 end_wait(){ kill -9 "$(jq -r .pid "$WAIT")" 2>/dev/null; wait "$J" 2>/dev/null; }
+# answered: the waiting tick has ended, and the one it started has run its round and let the tick lock go.
+answered(){ wait "$J"; until_true '[ ! -e "$CHECK" ] && [ ! -e "$T/state/supervisor.tick.lock" ]'; }
+# left: the seconds until the kept check is due.
+left(){ node -e 'console.log(Math.round((Date.parse(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).due_at) - Date.now()) / 1000))' "$CHECK"; }
 : > "$T/events"
 queue true '{}' '{"A":{"key":"A","state":"triaged"}}'
 
@@ -53,8 +58,7 @@ queue true '{}' '{"A":{"key":"A","state":"triaged"}}'
 answer full 60
 held_tick
 check "AC1: a pass the pool's limit holds keeps its reset as the batch's next check" '[ "$(events)" = "pass read held " ] && [ "$(field .event)" = reset ] && [ "$(field .pool.login)" = main ] && [ -n "$(field .due_at)" ]'
-answer free; due 0
-until_true '[ "$(n_of work)" -ge 1 ]'; wait "$J"; sleep 1
+answer free; due 0; answered
 check "AC1: the timer wakes one pass, which reads that pool before it starts anything" '[ "$(events)" = "pass read held pass read work " ]'
 check "AC1: the log names the check, and nothing is left to wake for" 'grep -q "capacity check due (reset): go main, reset " "$LOG" && [ ! -e "$CHECK" ] && [ ! -e "$WAIT" ]'
 
@@ -76,8 +80,7 @@ rm -f "$T/state/supervisor.wake"
 : > "$T/events"; answer full 60; held_tick; end_wait; due -1; touch "$T/pass.dies"
 held_tick
 check "AC2: a due check whose pass died is put off, not lost" '[ "$(n_of pass)" = 2 ] && [ "$(field .event)" = retry ] && [ "$(field .tries)" = 1 ] && [ "$(field .pool.login)" = main ]'
-rm -f "$T/pass.dies"; answer free; due 0
-until_true '[ "$(n_of work)" -ge 1 ]'; wait "$J"
+rm -f "$T/pass.dies"; answer free; due 0; answered
 check "AC2: the next one answers it" '[ "$(events)" = "pass read held pass pass read work " ] && [ ! -e "$CHECK" ]'
 
 # ---- AC3: the clock is past the reset and OpenCode does not answer
@@ -87,10 +90,14 @@ check "AC3: past the reset with no answer, the pool stays held and is retried" '
 held_tick; end_wait
 check "AC3: an interval's pass inside the wait reads nothing and stays held" '[ "$(events)" = "pass read held pass read held pass held " ]'
 # ---- rollback: with the wake's record gone, unverified work is still held
-rm -f "$CHECK"; past; held_tick
+out=$(sup install); rm -f "$CHECK"; past; held_tick
 check "rollback: with no check kept, the hold still stands on a failed read" '[ "$(n_of work)" = 0 ] && [ "$(tail -1 "$T/events")" = held ]'
-calls=$(n_of pass); due 3; out=$(sup uninstall); wait "$J"; sleep 1
-check "rollback: an uninstall ends the wait, and no pass follows" '[ "$(n_of pass)" = "$calls" ] && [ ! -e "$WAIT" ]'
+# A tick that starts another ends only once its check is due, so one ended well before then starts none.
+calls=$(n_of pass); due 60; out=$(sup uninstall); wait "$J"
+check "rollback: an uninstall ends the wait long before its check is due, and no pass follows" '[ "$(left)" -gt 20 ] && [ "$(n_of pass)" = "$calls" ] && [ ! -e "$WAIT" ]'
+out=$(sup install); rm -f "$CHECK" "$T"/usage/go-hold.*; answer full 60; touch "$T/pass.waits"; bg
+until_true '[ "$(n_of pass)" -gt "$calls" ]'; out=$(sup uninstall); rm -f "$T/pass.waits"; wait "$J"
+check "rollback: an uninstall while a pass runs leaves its tick waiting for no check" '[ "$(field .event)" = reset ] && [ "$(left)" -gt 20 ] && [ "$(n_of pass)" = $((calls + 1)) ] && [ ! -e "$WAIT" ]'
 queue false '{}' '{"A":{"key":"A","state":"triaged"}}'; out=$(tick)
 check "a batch taken back from the supervisor leaves no check to wake for" '[ ! -e "$CHECK" ]'
 
@@ -99,6 +106,9 @@ mkdir -p "$HOME/.desk-autopilot/acme__widgets"
 queue true '{}' '{"A":{"key":"A","state":"done","result":{"pr":5}},"B":{"key":"B","state":"parked","held_by":"A","park":{"kind":"hold","question":"held by orchestrator: blocked by A"}}}'
 out=$(cd "$T/repo" && node "$B/queue.mjs" merged A --pr 5 2>&1)
 check "a merge recorded for a blocker wakes the batch of the ticket held behind it" 'ls "$HOME/.desk-autopilot/acme__widgets/exits" | grep -Eq "^B\.[0-9]+w\.json$" && grep -q unblocked "$HOME"/.desk-autopilot/acme__widgets/exits/B.*w.json'
+queue true '{}' '{"A":{"key":"A","state":"done","result":{"pr":5}},"C":{"key":"C","state":"done","done_by":{"pr":5}},"D":{"key":"D","state":"parked","held_by":"C","park":{"kind":"hold","question":"held by orchestrator: blocked by C"}}}'
+out=$(cd "$T/repo" && node "$B/queue.mjs" merged A --pr 5 2>&1)
+check "and so does one for a ticket held behind another that PR finished" 'ls "$HOME/.desk-autopilot/acme__widgets/exits" | grep -Eq "^D\.[0-9]+w\.json$"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
