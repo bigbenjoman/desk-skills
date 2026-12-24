@@ -11,8 +11,8 @@ import { readAgain } from './resources.js';
 import { useRead } from './connection.jsx';
 import { Evidence } from './health.jsx';
 import { clock } from './system.jsx';
-import { stateOf } from './ticket.jsx';
-import { ticketPath } from './routes.js';
+import { stateOf, TAG_TONE } from './ticket.jsx';
+import { ticketPath, workerPath } from './routes.js';
 import { decoded, stageName } from './words.js';
 
 const sinceText = (d) => (d.checkin ? `the ${clock(d.since)} check-in` : clock(d.since));
@@ -28,7 +28,6 @@ function byTicket(items) {
   return [...groups.values()];
 }
 
-const TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
 // The states that ask for the person. A row in one that is put off, or held behind another item, says so
 // only in its group, which the Queue shows in the state's place (desk-q-model needsGroups).
 const ASKS = new Set(['needs', 'stuck', 'failed', 'unadmitted']);
@@ -41,7 +40,7 @@ function whereNow(snapshot, repo, ticket) {
   const moved = ASKS.has(row.state) && (row.group === 'putoff' || row.group === 'waiting');
   const [, word, tone] = stateOf(moved ? { state: row.group } : row);
   const stage = typeof row.stage === 'string' ? row.stage : row.stage?.label;
-  return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TONE[tone] ?? 'neutral', running: row.state === 'running' };
+  return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TAG_TONE[tone] ?? 'neutral', running: row.state === 'running' };
 }
 
 function Decision({ d, now, snapshot, go, routes }) {
@@ -66,7 +65,7 @@ function Decision({ d, now, snapshot, go, routes }) {
         {others.length > 0 && <p className="m-0 mt-1 text-xs leading-[18px] text-muted-fg" data-others="">{others.length === 1 ? 'Other option' : 'Other options'}: {others.join('; ')}</p>}
       </td>
       <td className={`${CELL} align-top`}>
-        {toWorker ? <TextLink data-place={`inspect-${d.id}`} aria-label={`Worker on ${d.ticket}`} onClick={() => go?.(`/workers/${encodeURIComponent(d.repo)}/${encodeURIComponent(d.ticket)}`)}>Worker</TextLink>
+        {toWorker ? <TextLink data-place={`inspect-${d.id}`} aria-label={`Worker on ${d.ticket}`} onClick={() => go?.(workerPath(d.repo, d.ticket))}>Worker</TextLink>
           : toTicket ? <TextLink data-place={`inspect-${d.id}`} aria-label={`Ticket ${d.ticket}`} onClick={() => go?.(page)}>Ticket</TextLink> : <span className="text-muted-fg">None</span>}
       </td>
     </tr>

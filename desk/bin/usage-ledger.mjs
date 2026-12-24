@@ -889,7 +889,7 @@ export function planCosts({ month, now = Date.now(), entries, outcomes, workload
     const why = reasons([...costWhy, ...(workload == null ? ['workload_unknown'] : []), ...(tasks.accepted ? [] : ['no_accepted_task'])]);
     const each = (k) => (low[k] == null ? null : { low: Math.round(low[k] / tasks.accepted), high: Math.round(high[k] / tasks.accepted) });
     return { workload, status: statusOf(why, unread.usd > 0), why, tasks,
-      attempts: { runs: its.length, retries: its.filter((r) => r.l.start !== 'fresh').length, api_equivalent_usd: known(its.map((r) => runUsd(r.l))) },
+      attempts: { runs: its.length, retries: its.filter((r) => r.l.start !== 'fresh').length, api_equivalent_usd: known(its.map((r) => runUsd(r.l))), ms: known(its.map((r) => r.l.ms)) },
       points: points2(quota), plan: parts.length ? { used, unused, unread, gbp_why: low.gbp == null ? parts.map((x) => x.s.gbp_why).find(Boolean) ?? null : null } : null,
       per_task: why.length ? null : { usd: each('usd'), gbp: each('gbp'), points: points2(quota / tasks.accepted) } };
   });
@@ -1012,9 +1012,10 @@ export function logsByRun(stateDir, queue) {
 }
 
 // planCosts for UTC month `month` from this computer's records, across every repo set up on it. Tasks compare
-// within one repo and one triaged size.
-async function readPlanCosts(E, { month, fx }) {
+// within one repo and one triaged size, unless `workloadOf` groups them otherwise.
+export async function readPlanCosts(E, { month, fx = [], now = Date.now(), workloadOf = null }) {
   const { attemptEvidence } = await import('./model-router-evidence.mjs');
+  const { spawnRecords } = await import('./phase0-report.mjs');
   const { readLog } = await import('./merge-log.mjs');
   const { allBatches } = await import('./batches.mjs');
   const { runAllowance } = await import('./allowance-runs.mjs');
@@ -1028,11 +1029,15 @@ async function readPlanCosts(E, { month, fx }) {
   const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, states: allBatches(r.slug).map((b) => b.state) }]));
   const inMonth = merges.filter((m) => m?.event === 'merged' && String(m.at).startsWith(month));
   // Each ticket with every PR its lines recorded, as attemptOutcomes matches a merge to it.
-  const tickets = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, prs: new Set(ls.map((l) => String(l.pr))) }));
+  // Its worker logs are read only where a line of it lacks the model its session's init event named.
+  const tickets = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, prs: new Set(ls.map((l) => String(l.pr))),
+    inits: ls.every((l) => l.actual_model) ? new Map(ls.map((l) => [l.session, l.actual_model])) : undefined }));
+  const spawned = new Map();
+  const spawnsOf = (s) => { if (!spawned.has(s)) spawned.set(s, spawnRecords(s)); return spawned.get(s); };
   const outcomes = tickets.filter((t) => repos.has(t.repo) && inMonth.some((m) => (m.ticket ? m.ticket === t.ticket : t.prs.has(String(m.pr)))))
-    .map(({ repo, ticket }) => attemptOutcomes({ repo, ghRepo: repos.get(repo).ghRepo, ticket, attempts: repos.get(repo).states.flatMap((s) => attemptEvidence(s, ticket)), entries, calls, merges }));
+    .map(({ repo, ticket, inits }) => attemptOutcomes({ repo, ghRepo: repos.get(repo).ghRepo, ticket, attempts: repos.get(repo).states.flatMap((s) => attemptEvidence(s, ticket, spawnsOf(s), inits)), entries, calls, merges }));
   const sizes = new Map();
-  const workloadOf = (repo, ticket) => {
+  const bySize = (repo, ticket) => {
     const k = `${repo}\0${ticket}`;
     if (!sizes.has(k)) sizes.set(k, (repos.get(repo)?.states ?? []).map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null);
     return sizes.get(k) && `${repo} ${sizes.get(k)}`;
@@ -1041,7 +1046,7 @@ async function readPlanCosts(E, { month, fx }) {
     const a = onClaude(l) ? runAllowance(l, { lines, shared }) : {};
     return { five_hour: a.five_hour?.points ?? null, seven_day: a.seven_day?.points ?? null };
   };
-  return planCosts({ month, entries, outcomes, workloadOf, pointsOf, snapshots: readSnapshots(), billing: readBilling(), fx });
+  return planCosts({ month, now, entries, outcomes, workloadOf: workloadOf ?? bySize, pointsOf, snapshots: readSnapshots(), billing: readBilling(), fx });
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------

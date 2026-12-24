@@ -29,8 +29,9 @@ export const SCREENS = [
   { id: 'workers', path: '/workers', label: 'Workers', key: '3', icon: 'cpu', title: (path) => (path.split('/')[3] ? `${decodeURIComponent(path.split('/')[3])} · Live` : 'Workers') },
   { id: 'conversations', path: '/conversations', label: 'Conversations', key: '4', icon: 'message-square' },
   { id: 'usage', path: '/usage', label: 'Usage & costs', key: '5', icon: 'chart-column' },
-  // /models is the ranked catalogue, /models/efforts and /models/local its other views, and /models/performance
-  // what your own attempts came to. Its shortcut is the next one free, so the screens after it keep theirs.
+  // /models is the ranked catalogue, /models/efforts and /models/local its other views, /models/compare sets the
+  // models ticked in it side by side, and /models/performance is what your own attempts came to. Its shortcut is
+  // the next one free, so the screens after it keep theirs.
   { id: 'models', path: '/models', label: 'Models', key: '9', icon: 'layers' },
   // /levers is the Overview; /levers/levers, /levers/trends and /levers/changes[/<n>] its other tabs, and
   // /levers/<lever> one lever's page, titled by its name.
@@ -75,6 +76,9 @@ export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encod
 // Where a ticket's Inbox item opens, for a repo whose slug is `slug`: the Inbox selects its production
 // break first, then its parked item, then any of its items (inbox.jsx).
 export const inboxItemPath = (slug, key) => `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(key)}/parked`;
+
+// Where a running ticket's worker is, for a repo named `repo` (the snapshot's repos[].name).
+export const workerPath = (repo, key) => `/workers/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
 
 // Where the Inbox opens filtered to one repo, named `repo` (the snapshot's repos[].name).
 export const inboxRepoPath = (repo) => `/inbox/repo/${encodeURIComponent(repo)}`;

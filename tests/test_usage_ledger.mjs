@@ -624,7 +624,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
     j(['estimated', { worked: 3, accepted: 2, unverified: 0 }, 1, { usd: { low: 24_171_722, high: 94_167_056 }, gbp: { low: 18_128_792, high: 70_625_292 }, points: 37.5 }]));
   const busy = costs({ entries: ['10', '11', '12', '13'].map((d) => run('DS-41', d, 100)), outcomes: outcomesOf(entries) }).workloads[0];
   t('DS-1876 AC1: with nothing left unread the cost is one measured figure', j([busy.status, busy.per_task.usd.low === busy.per_task.usd.high, busy.plan.unread.usd]), j(['measured', true, 0]));
-  t('DS-1876: marginal cash, quota, attempts and accepted tasks are kept apart', j([pool.fee, pool.overage, pool.quota, w.attempts, got.overall.per_task]), j([200_000_000, 12_500_000, { capacity: 428.6, tasks: 75, other_use: 25, unused: { low: 28.6, high: 328.6 }, readings: 5 }, { runs: 4, retries: 1, api_equivalent_usd: 4 }, w.per_task]));
+  t('DS-1876: marginal cash, quota, attempts and accepted tasks are kept apart', j([pool.fee, pool.overage, pool.quota, w.attempts, got.overall.per_task]), j([200_000_000, 12_500_000, { capacity: 428.6, tasks: 75, other_use: 25, unused: { low: 28.6, high: 328.6 }, readings: 5 }, { runs: 4, retries: 1, api_equivalent_usd: 4, ms: 14_400_000 }, w.per_task]));
   t('DS-1876 AC1: a run read twice, and a merge recorded twice, change nothing', j(costs({ entries: [...entries, ...entries], outcomes: outcomesOf(entries, { ms: [...merges, ...merges] }) })), j(got));
   t('DS-1876: with no rate the pounds are unknown and the dollars stand', j([costs({ fx: [] }).workloads[0]].map((x) => [x.per_task.usd.high, x.per_task.gbp, x.plan.gbp_why])), j([[94_167_056, null, 'no_fx']]));
   const two = costs({ entries: [...entries, run('DS-41', '16', 5, { login: 'spare' })], snapshots: [...snapshots, ...snapshots.map((s) => ({ ...s, name: 'spare' }))], billing: { rows: [...billing.rows, { ...billing.rows[0], name: 'spare', fee: 100 }] } });
@@ -712,8 +712,9 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // and the allowance per run report, which print to the terminal alone, and the fix-try inventory, which prints to the terminal of whoever runs it
   // and which only its replay, as local, imports or runs, and the Models store, which takes the model names of its
   // lines and no figure (test_models_store.mjs checks what it keeps and prints), and the measured chance, which takes
-  // which attempt merged and prints counts of tickets to the terminal, and the route performance, whose figures only the
-  // app's Models reads import, for the signed-in window on this computer, import or run the usage ledger, and only the ticket
+  // which attempt merged and prints counts of tickets to the terminal, and the app's Models reads, which give the signed-in
+  // window on this computer a month's cost per verified task and no run's own (test_desk_ui_models.mjs), and the route
+  // performance, whose figures only those reads import, for the same window, import or run the usage ledger, and only the ticket
   // ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
@@ -722,8 +723,8 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const users = (name) => all.filter(([f, s]) => f !== `desk/bin/${name}.mjs` && new RegExp(`(?:from\\s+|import\\(\\s*)['"][^'"]*${name}\\.mjs|\\bnode\\s+['"]?\\S*${name}\\.mjs`).test(s)).map(([f]) => f);
   const importers = users('usage-ledger');
-  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store, the measured chance and the route performance import or run the usage ledger',j(importers.sort()),
-    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
+  t('AC11: only what writes its lines, the levers evaluation, the local Levers view, the cohort score, the allowance report, the fix-try inventory, the Models store and reads, the measured chance and the route performance import or run the usage ledger',j(importers.sort()),
+    j(['desk/bin/allowance-runs.mjs', 'desk/bin/cohort-score.mjs', 'desk/bin/desk-ui-models.mjs', 'desk/bin/fix-try-inventory.mjs', 'desk/bin/follow-steps.mjs', 'desk/bin/levers-evaluate.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/model-router-chance.mjs', 'desk/bin/models-store.mjs', 'desk/bin/pass.mjs', 'desk/bin/route-performance.mjs', 'desk/bin/supervisor.mjs', 'desk/bin/triage.sh']));
   t('AC11: only the app\'s Models reads import the route performance, whose answer holds ledger figures', j([users('route-performance'), users('desk-ui-models')]), j([['desk/bin/desk-ui-models.mjs'], []]));
   t('AC11: nothing imports or runs the fix-try inventory, whose output holds ledger figures, but its replay, which prints to the same terminal and which nothing imports or runs', j([users('fix-try-inventory'), users('fix-try-replay')]), j([['desk/bin/fix-try-replay.mjs'], []]));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
