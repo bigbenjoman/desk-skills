@@ -256,9 +256,9 @@ const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 const HALF = 1_800_000, NOV = Date.parse('2026-11-10T00:00:00Z');
 const lines = [], merges = [];
-function work(key, hour, path, runner, effort, { repo = 'acme__web', merged = false, evidence = true } = {}) {
+function work(key, hour, path, runner, effort, { repo = 'acme__web', merged = false, evidence = true, told = path } = {}) {
   const started = NOV + hour * 2 * HALF, session = `${key}-${hour}`, { state } = batchPaths(repo), utc = (n) => new Date(n).toISOString();
-  lines.push({ v: 1, id: session, repo, ticket: key, run: session, session, started_at: utc(started), ended_at: utc(started + HALF), start: 'fresh', runner, login: 'default', model: path, actual_model: path, effort, usd: 7391.25, ms: HALF,
+  lines.push({ v: 1, id: session, repo, ticket: key, run: session, session, started_at: utc(started), ended_at: utc(started + HALF), start: 'fresh', runner, login: 'default', model: told, actual_model: told, effort, usd: 7391.25, ms: HALF,
     windows: { readings: 2, start: { seven_day: { utilization: 0.1, resetsAt: 1795500000 } }, end: { seven_day: { utilization: 0.12, resetsAt: 1795500000 } } } });
   if (evidence) {
     const a = launchAttempt(state, { key }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => started });
@@ -270,7 +270,7 @@ function work(key, hour, path, runner, effort, { repo = 'acme__web', merged = fa
 }
 for (const slug of ['acme__web', 'employer__app']) put(join(CONFIG, 'repos', slug, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`${slug.replace('__', '/')}\` |\n| Default branch | \`main\` |\n`);
 for (let i = 0; i < 21; i++) work(`WEB-${10 + i}`, i, 'glint/pro', 'claude', 'medium', { merged: i < 16, evidence: i !== 15 });
-for (let i = 0; i < 3; i++) work(`WEB-${40 + i}`, 30 + i, 'opencode-go/glint/open', 'opencode-go', 'high', { merged: true });
+for (let i = 0; i < 3; i++) work(`WEB-${40 + i}`, 30 + i, 'opencode-go/glint/open', 'opencode-go', 'high', { merged: true, told: 'glint/open' });
 work('WEB-50', 40, 'glint/pro', 'claude', 'medium', { merged: true });
 work('WEB-50', 41, 'glint/pro', 'claude', 'high');
 work('APP-1', 42, 'glint/pro', 'claude', 'medium', { repo: 'employer__app', merged: true });
@@ -287,15 +287,25 @@ t('DS-1887 desk\'s own results are the last whole month\'s, of the tickets one m
 t('DS-1887 and a verified task has a cost, as a range where some plan use went unread', [mine.status, mine.per_task_usd.low > 0, mine.per_task_usd.high > mine.per_task_usd.low, mine.per_task_usd.high <= 200e6 / 15], ['estimated', true, true, true]);
 t('DS-1887 AC3 under twenty attempts gives its counts and no rate', [thin.attempts, thin.accepted, thin.ms, thin.per_task_usd, thin.why], [3, 3, null, null, ['too_few_attempts']]);
 t('DS-1887 AC3 one nothing ran on has none, not a cost of zero', [idle.attempts, idle.per_task_usd, idle.why], [0, null, ['no_attempts']]);
-const states = [];
+const states = [], logged = [], toLog = process.stderr.write;
+process.stderr.write = (text) => { logged.push(String(text)); return true; };
 for (const value of ['a@x.io until soon', 'off']) {
   put(process.env.DESK_MACHINE, setSizingRows(BENCH_ONLY_PROFILE, [{ key: 'shared-accounts', value, why: 'a test' }]));
   states.push((await read(deskUrl)).desk.state);
 }
+process.stderr.write = toLog;
+t('DS-1887 the server\'s log says where to read why, and names no account', [logged.join('').includes('plan-cost 2026-11 says why'), logged.join('').includes('a@x.io')], [true, false]);
 t('DS-1887 the machine profile is read again each time: a row it cannot read stops the figures, and mending it brings them back', states, ['unreadable', 'current']);
 put(join(T, 'merges.jsonl'), '');
 const unproven = (await read(`${deskUrl}&order=cost`)).items[0];
 t('DS-1887 AC3 with nothing merged the attempts stand and no task is verified', [unproven.attempts, unproven.accepted, unproven.per_task_usd, unproven.why], [21, 0, null, ['no_accepted_task']]);
+const unmatchedUrl = `/api/compare?ids=${at(PRO, 'high')},${at(OLD, 'high')},${at(PRO, 'low')}&basis=desk`;
+const alsoRan = (n, path, effort) => writeFileSync(ledger, `${readFileSync(ledger, 'utf8')}${JSON.stringify({ ...lines[0], id: `also-${n}`, run: `also-${n}`, session: `also-${n}`, ticket: `WEB-6${n}`, runner: 'opencode-go', model: path, actual_model: path, effort })}\n`);
+alsoRan(1, 'glint/old', 'default');
+const whyNot = async (url) => (await read(url)).items.map((i) => [i.attempts, i.accepted, i.why]);
+t('DS-1887 AC3 a model that ran only beside another, or at an effort nobody recorded, has unknown counts and says which', await whyNot(unmatchedUrl), [[null, null, ['runs_mixed']], [null, null, ['effort_not_recorded']], [0, 0, ['no_attempts']]]);
+alsoRan(2, 'unheard-of', 'high');
+t('DS-1887 AC3 and once a run matches no model, none is said to have had no attempts', (await whyNot(`${unmatchedUrl}&order=cost`))[2], [null, null, ['runs_unidentified']]);
 t('DS-1887 its answer holds no run\'s own cost, no ticket and no other owner', ['7391', 'WEB-', 'employer', 'default'].filter((x) => JSON.stringify(results).includes(x)), []);
 
 // ---- AC2, AC3: another revision, then one that cannot be trusted

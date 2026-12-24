@@ -190,6 +190,11 @@ describe('AC3 desk’s own results', () => {
   it('too few attempts give the counts and no rate, and a fee nobody entered is named', () => {
     const few = deskOf(row('x', { attempts: 3, accepted: 3, why: ['too_few_attempts'] }), 20, FX);
     expect([few.accepted.text, few.per_hour.why, few.each.why]).toEqual(['3 / 3', 'Under 20 attempts', 'Under 20 attempts']);
+    // Runs desk could not match to it are no zero: each figure is unavailable, and says why.
+    const unknown = { attempts: null, retries: null, accepted: null, unverified: null };
+    for (const [code, said] of [['runs_mixed', 'Every ticket used another model or effort too'], ['effort_not_recorded', 'Its runs’ effort wasn’t recorded'], ['runs_unidentified', 'Some runs match no model here']]) {
+      expect(Object.values(deskOf(row('x', { ...unknown, why: [code] }), 20, FX))).toEqual(Array(4).fill({ why: said }));
+    }
     const unpaid = deskOf(row('x', { ...DONE, per_task_usd: null, why: ['fee_not_entered'] }), 20, FX);
     expect([unpaid.per_hour.text, unpaid.each.why, unpaid.per_100.why]).toEqual(['2.00', 'Plan fee not entered', 'Plan fee not entered']);
   });

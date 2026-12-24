@@ -123,7 +123,7 @@ function DeskTasks({ body, results }) {
       {state !== 'current' && <p role="status" data-no-results="" className="mt-0 mb-3 rounded-lg bg-needs-bg px-4 py-3.5 text-[13px] text-needs">{NO_RESULTS[state] ?? 'Desk hasn’t matched its past runs to these models yet.'}</p>}
       <Side items={items} label="Accepted Desk tasks" rows={[['Accepted / attempts', cell('accepted')], ['Verified / hour', cell('per_hour')], ['£ / acceptance', cell('each')], ['Per £100', cell('per_100')]]} />
       <p data-basis="" className="mt-3 mb-0 text-xs leading-[17px] text-muted-fg">
-        Desk’s own runs on this computer in {monthText(month)}. A ticket counts only where every run of it used that model at that effort, and at least {min} attempts are needed for a rate.
+        Desk’s own runs on this computer in {monthText(month)}. A ticket counts only where desk knows every run of it used that model at that effort, and at least {min} attempts are needed for a rate.
         {' '}Cost is each plan’s fee, its unused part and failed work included, in pounds at the rate Benchmark uses. A range means some plan use went unread. An hour is an hour of running, summed over workers.
         {' '}Attempt estimates stay under Benchmark: they never stand in for a verified task.
       </p>

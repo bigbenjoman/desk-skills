@@ -394,20 +394,30 @@ async function deskResults(s, cw, ids, now) {
   if (cw.state !== 'applied') return answer(cw.state);
   E.forgetReads(); // this thread outlives edits to the machine profile, which names the shared accounts
   const { readPlanCosts, readUsageLog } = await import('./usage-ledger.mjs');
-  const repos = new Set(reposOf(cw)), ran = new Map(), keyOf = (repo, ticket) => `${repo}\0${ticket}`;
+  const repos = new Set(reposOf(cw)), ran = new Map(), seen = [], keyOf = (repo, ticket) => `${repo}\0${ticket}`;
   for (const l of readUsageLog()) {
     if (!repos.has(l.repo)) continue;
-    const { model_id } = legacyIdentity({ model: l.actual_model ?? l.model, runner: l.runner, effort: l.effort, at: l.started_at }, s);
-    const on = model_id && l.effort ? `${model_id}:${l.effort}` : null, k = keyOf(l.repo, l.ticket);
+    const name = l.actual_model ?? l.model, idOf = (model) => legacyIdentity({ model, runner: l.runner, effort: l.effort, at: l.started_at }, s).model_id;
+    // A session on a provider's endpoint is told only the part of its model's path after the provider.
+    const model_id = idOf(name) ?? (name ? idOf(`${l.runner}/${name}`) : null);
+    const on = model_id && l.effort && l.effort !== E.NO_EFFORT ? `${model_id}:${l.effort}` : null, k = keyOf(l.repo, l.ticket);
     ran.set(k, !ran.has(k) || ran.get(k) === on ? on : null);
+    if (String(l.ended_at ?? l.at).startsWith(month)) seen.push({ model_id, on });
   }
+  // Why no ticket is `id`'s alone, though it ran or may have: null where it is known not to have.
+  const unmatched = (id) => {
+    const { model_id } = variantOf(id);
+    return seen.some((r) => r.on === id) ? 'runs_mixed' : seen.some((r) => r.model_id === model_id && !r.on) ? 'effort_not_recorded' : seen.some((r) => !r.model_id) ? 'runs_unidentified' : null;
+  };
   let workloads;
-  try { ({ workloads } = await readPlanCosts(E, { month, now, workloadOf: (repo, ticket) => ran.get(keyOf(repo, ticket)) ?? null })); } catch (e) {
-    console.error(`desk-ui: models: ${e.message}`);
+  try { ({ workloads } = await readPlanCosts(E, { month, now, workloadOf: (repo, ticket) => ran.get(keyOf(repo, ticket)) ?? null })); } catch {
+    // Its message can quote the machine profile, which names accounts, so the log says only where to read it.
+    console.error(`desk-ui: models: desk's own results for ${month} could not be read; usage-ledger.mjs plan-cost ${month} says why`);
     return answer('unreadable');
   }
   return answer('current', (id) => {
-    const w = workloads.find((x) => x.workload === id);
+    const w = workloads.find((x) => x.workload === id), why = w ? null : unmatched(id);
+    if (why) return { ...none, attempts: null, retries: null, accepted: null, unverified: null, why: [why] };
     if (!w) return none;
     const few = w.attempts.runs < MIN_RUNS;
     return { attempts: w.attempts.runs, retries: w.attempts.retries, accepted: w.tasks.accepted, unverified: w.tasks.unverified, ms: few ? null : w.attempts.ms, per_task_usd: few ? null : w.per_task?.usd ?? null,

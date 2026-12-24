@@ -77,14 +77,14 @@ export function chartOf(points) {
 
 // ---- desk's own results ---------------------------------------------------------------------------------
 const REASONS = {
-  no_attempts: 'No attempts', too_few_attempts: (min) => `Under ${min} attempts`, no_accepted_task: 'No verified task', fee_not_entered: 'Plan fee not entered', too_few_readings: 'Too few plan readings',
+  no_attempts: 'No attempts', runs_mixed: 'Every ticket used another model or effort too', effort_not_recorded: 'Its runs’ effort wasn’t recorded', runs_unidentified: 'Some runs match no model here', too_few_attempts: (min) => `Under ${min} attempts`, no_accepted_task: 'No verified task', fee_not_entered: 'Plan fee not entered', too_few_readings: 'Too few plan readings',
   run_use_unread: 'A run’s plan use wasn’t read', no_measured_use: 'No plan use measured', pool_unknown: 'A run’s plan isn’t known', month_not_over: 'The month isn’t over',
 };
 const reasonOf = (why, min) => { const code = Object.keys(REASONS).find((c) => why.includes(c)); const said = REASONS[code] ?? 'Not enough evidence'; return typeof said === 'function' ? said(min) : said; };
 const range = (low, high) => (low === high ? low : `${low} to ${high}`);
 // What one model's row `r` of the server's results says, each figure { text } or, where it cannot be known, { why }.
 export function deskOf(r, min, fx) {
-  const why = { why: reasonOf(r.why, min) }, few = r.why.some((c) => ['no_attempts', 'too_few_attempts'].includes(c));
+  const why = { why: reasonOf(r.why, min) }, few = !r.attempts || r.why.includes('too_few_attempts');
   const usd = r.per_task_usd, rate = fx?.USD?.gbp;
   const priced = (text) => (!usd ? why : rate ? { text: text(...[usd.low, usd.high].map((n) => (n / 1e6) * rate)) } : { why: NO_EXAMPLE.no_fx });
   return {
