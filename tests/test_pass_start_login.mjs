@@ -353,7 +353,7 @@ const reviewCtx = (limited) => {
   const heldAt = codexCtx({ pro: { state: 'signed in' } });
   const h = limitPreflight(heldAt.ctx, 'DS-9', repoLogin(heldAt.ctx), () => heldPre);
   t('DS-1936 AC2 a Codex preflight that meets a hold after slow starts waits for it to lift', j([/new work waits: #1 Codex is held until 2026-12-24T12:10:00\.000Z/.test(h.wait ?? ''), heldAt.waits.map((w) => w[0]), heldAt.stalls.length]), j([true, ['timer'], 0]));
-  t('DS-1829 and it is no usage hold', heldAt.ctx.subscriptionHold ?? null, null);
+  t('DS-1829 and the decision record is told it is a slow-start wait, not a usage hold', j([heldAt.ctx.subscriptionHold ?? null, heldAt.ctx.slowStartWait, full.ctx.slowStartWait ?? false]), j([null, true, false]));
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo holds while its Codex login is signed out', taskPick(fixGone.ctx) === null, true);
   // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.

@@ -143,13 +143,14 @@ export function chainPick() {
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), or for a hold on a Codex
 // login after slow starts to lift (no `hold`), said once a pass as a wait, not a stall. Either is a hold
 // set on purpose (`ctx.loginHeld`, below), and `hold` (goHold's, codexHold's) is the usage limit waited
-// for, for the pass's decision record (`ctx.subscriptionHold`).
+// for. The pass's decision record reads which it was (`ctx.subscriptionHold`, `ctx.slowStartWait`).
 //   -> the wait's line
 function subscriptionWait(ctx, why, hold = null) {
   if (!ctx.noLoginWhy) {
     ctx.noLoginWhy = `${repoSlug()}: ${why}`;
     ctx.loginHeld = ctx.noLoginWhy;
     if (hold) recordHold(ctx, hold);
+    else ctx.slowStartWait = true;
     ctx.sayWait(hold ? 'usage-reset' : 'timer', `${ctx.noLoginWhy}. Resumes carry on where they started`);
   }
   return ctx.noLoginWhy;
