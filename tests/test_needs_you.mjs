@@ -5153,8 +5153,10 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       const x = greenPr(261);
       return [k, { ...x, merge_blocked: note, approval_asked: { pr: 261, head: 'h261', to: ['mousedown'], at: minsAgo(60) }, pr_status: { ...x.pr_status, author: 'acme-dev', head, answers: state ? [{ by: 'mousedown', state, at: minsAgo(at) }] : [] } }];
     })) });
-  const both = () => { const s = split('answered1861'); return `${s.mine} | ${s.fyi} | ${s.shown}`; };
-  const saysAll = (words) => ['V-1', 'V-2'].every((key) => split('answered1861').of(key)?.need.includes(words));
+  let now1861 = null;
+  const both = () => { const s = now1861 = split('answered1861'); return `${s.mine} | ${s.fyi} | ${s.shown}`; };
+  // Of the split `both` last read.
+  const saysAll = (words) => ['V-1', 'V-2'].every((key) => now1861.of(key)?.need.includes(words));
   answered(null);
   t('DS-1861 AC1 a PR whose review request stands is its reviewer\'s', both(), ' | V-1,V-2 | 0');
   answered('CHANGES_REQUESTED', 30);
@@ -5298,7 +5300,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC3 and desk-q counts the same', `${e.shown} ${e.counted} | ${e.theirs === e.fyi}`, '2 E-4,follow:E-1 | true');
   t('DS-1861 AC3 its line says whose it is and why', e.of('E-2')?.need.endsWith("This is Sam Ops's step, not yours: it needs staging credentials, which config §4 says you do not have, and gives to them as Infra and security owner."), true);
   // What a pass says and pushes about one item by its key (a put-off that expired, a check's claim that lapsed).
-  const itemOwners = (name, ...ks) => ks.map((key) => N.itemOwner({ slug: `acme__${name}`, stateDir: world(name).stateDir, q: world(name).q }, key));
+  const itemOwners = (name, ...ks) => { const { stateDir, q } = world(name); return ks.map((key) => N.itemOwner({ slug: `acme__${name}`, stateDir, q }, key)); };
   t('DS-1861 AC3 a pass\'s line about an item names the same owner as the item', JSON.stringify(itemOwners('env1861', 'E-2', 'E-4', access, 'follow:E-1', 'step:OPS-6', 'gone:1')), JSON.stringify(['Sam Ops', null, 'Pat Prod', null, 'Pat Prod', null]));
   t('DS-1861 AC2 a link, an ask and a park by their assignee too', JSON.stringify([...itemOwners('links1861', 'link:L-1:X-1', 'link:L-2:X-2'), ...itemOwners('asks1861', `ask:${theirAsk}`, `ask:${myAsk}`, 'K-5')]), JSON.stringify(['Chris Anthony', null, 'Chris Anthony', null, 'Chris Anthony']));
   t('DS-1861 AC1 and a PR of the person\'s own waiting on an approval, by its reviewers', JSON.stringify(itemOwners('stuck1861', 'U-1', 'U-3')), JSON.stringify(['Chris Anthony', null]));
@@ -5318,7 +5320,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC2 an ask about a named batch\'s ticket, by its assignee', JSON.stringify(itemOwners('named1861', askTheirs, askMine)), JSON.stringify(['Chris Anthony', null]));
   // For every item of these worlds, of whatever kind, that lookup and the item's own handing agree.
   const disagree = ['own1861', 'answered1861', 'assigned1861', 'issues1861', 'stuck1861', 'repostep1861', 'asks1861', 'links1861', 'stale1861', 'env1861', 'named1861']
-    .flatMap((name) => N.collect({ word: name }).items.filter((i) => i.r.batch == null).map((i) => [name, i.t.key, i.theirs ? i.owner ?? 'someone else' : null, itemOwners(name, i.t.key)[0]])).filter(([, , is, said]) => is !== said);
+    .flatMap((name) => { const items = N.collect({ word: name }).items.filter((i) => i.r.batch == null), said = itemOwners(name, ...items.map((i) => i.t.key)); return items.map((i, n) => [name, i.t.key, i.theirs ? i.owner ?? 'someone else' : null, said[n]]); }).filter(([, , is, said]) => is !== said);
   t('DS-1861 the owner a pass\'s line names is the one each listed item is handed to, whatever its kind', JSON.stringify(disagree), '[]');
   env3({ lacks: ['none'] });
   t('DS-1861 AC3 with no environment recorded as out of reach every step is the person\'s, as before', `${split('env1861').mine} | ${split('env1861').fyi}`, 'E-2,E-4,follow:E-1,step:OPS-6 | ');
