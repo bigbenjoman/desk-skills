@@ -90,7 +90,7 @@ const ACTIONS = [
   ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
   ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
   // An instruction to sign in, never a question about a product's own sign-in.
-  ['signin', /(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:sign|log) in(?: again\b| (?:to|on|at)\b)|\bauth login\b/im],
+  ['signin', /(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:sign|log) in(?: again\b| (?:to|on|at)\b)(?![^.\n]*\?)|\bauth login\b/im],
   ['signoff', /\bsign(?:ed)?[ -]?off\b/i],
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
@@ -463,7 +463,9 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
   const at = (n) => {
     const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b ? prTicket(b, n.pr) : null, own = b && promotionReadiness(b.q);
     const ours = !t && !!own && Number(own.pr) === Number(n.pr) && !own.open.length;
-    return { b, t, waits: (label) => (t || ours ? prWaits(b, t, label) : null) ?? stallWaits(b, n.pr, label) };
+    // A recorded merge stall is the person's over any wait of desk's own.
+    const waits = (label) => { const w = t || ours ? prWaits(b, t, label) : null; return w?.by === 'person' ? w : stallWaits(b, n.pr, label) ?? w; };
+    return { b, t, waits };
   };
   // Beside another wait, such as a merge driver that has stopped, what a PR itself asks is a root too.
   for (const n of graph.nodes.values()) {

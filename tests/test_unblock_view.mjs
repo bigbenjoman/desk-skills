@@ -95,7 +95,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const more = view(batch({ 'D-1': done(7), 'D-2': done(8), 'H-1': held('D-1'), 'H-2': held('D-2'), 'F-1': { state: 'failed' }, 'F-2': { state: 'failed' } }), { mergeOf: () => 'no' });
   t('AC3 two PRs the person merges are one step, and so are two failed tickets', more.path.map((s) => s.items).sort(), [['#7', '#8'], ['F-1', 'F-2']]);
   t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['prod', null, null, null]);
-  t('a question about a product\'s sign-in is no sign-in, an instruction to sign in is', ['Which label should the login button have?', 'Should sign-in redirect to the dashboard?', 'Its session lives on login 2: which one?', 'Please sign in to the staging portal', 'The token expired. Log in again, then say done'].map(actionOf), [null, null, null, 'signin', 'signin']);
+  t('a question about a product\'s sign-in is no sign-in, an instruction to sign in is', ['Which label should the login button have?', 'Should users have to sign in again after a password reset?', 'Its session lives on login 2: which one?', 'Please sign in to the staging portal', 'The token expired. Log in again, then say done'].map(actionOf), [null, null, null, 'signin', 'signin']);
 }
 
 // ---- AC4: who acts, whether desk may, what it frees and its age

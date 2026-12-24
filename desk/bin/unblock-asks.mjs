@@ -122,11 +122,12 @@ function ownWaits(b, label) {
     if (theirs) return person(does(theirs.act, label, theirs.why));
     if (!o && !mayUndraft(b.repo)) return person(does('undraft', label, `once ${REVIEW_STEP}`));
   }
+  const base = q.base_push_ask && q.approved?.base_push !== true ? person(allowPush(q.base, label)) : q.base_sync_stuck ? person(onBase('sync', label, q.base)) : null;
+  if (!o && base) return base;
   if (!o || merges) return ownerItems(r).length ? person(find(label, o.next)) : null;
   // Out of draft only where §3 lets desk take it there; a review try still running is desk's.
   if ((o.next === UNDRAFT_STEP || (o.next === REVIEW_STEP && !q.base_fix?.running)) && !mayUndraft(b.repo)) return person(does('undraft', label, o.next === REVIEW_STEP ? `once ${REVIEW_STEP}` : null));
-  if (q.base_push_ask && q.approved?.base_push !== true) return person(allowPush(q.base, label));
-  if (q.base_sync_stuck) return person(onBase('sync', label, q.base));
+  if (base) return base;
   return ownerItems(r).length ? person(find(label, o.next)) : desk(label, o.next);
 }
 // Why the pass keeps batch `b`'s epic PR in draft for the person, whatever its review says
