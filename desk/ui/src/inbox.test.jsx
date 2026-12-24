@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { blockedIn, Writes } from './connection.jsx';
 import { HistoryScreen } from './history.jsx';
-import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
+import { headline, Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
 import { client, INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
 
@@ -60,6 +61,7 @@ const rows = () => [...document.querySelectorAll('[data-item]')];
 const row = (key) => rows().find((r) => r.textContent.includes(key));
 const key = (k) => act(() => { fireEvent.keyDown(window, { key: k }); });
 const detail = () => document.querySelector('[data-detail]');
+const repoTab = (name) => within(screen.getByRole('navigation', { name: 'Repos' })).getByRole('button', { name: new RegExp(`^${name}`) });
 
 let clip;
 beforeEach(() => {
@@ -67,7 +69,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clip } });
   globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
 });
-afterEach(() => { cleanup(); });
+afterEach(() => { cleanup(); localStorage.clear(); });
 
 describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
   it('AC7 /inbox/<item> opens that item, and the route goes back to the Inbox', async () => {
@@ -209,19 +211,67 @@ describe('the Inbox list', () => {
 
   it('AC12 filtered to a repo with no items, it says how many others need Ben, with Clear filters', async () => {
     await open({ list: listOf(ITEMS.slice(0, 20)) });
-    fireEvent.change(screen.getByLabelText('Repo'), { target: { value: 'studia-zendesk' } });
+    fireEvent.click(repoTab('studia-zendesk'));
     expect(screen.getByText('No items in studia-zendesk match these filters.')).toBeTruthy();
     expect(screen.getByText('20 others need you.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(rows().length).toBe(20);
   });
 
-  it('AC13 before its data arrives, the list and the detail show skeletons, never a blank pane', async () => {
+  it('AC13 before its data arrives, the list shows a skeleton, and so does the detail of an item a link names', async () => {
     const s = server();
     s.hold = new Promise(() => {});
     await open({ s });
-    expect(document.querySelector('[data-skeleton="list"]').children.length).toBe(8);
+    expect(document.querySelector('[data-skeleton="list"]').children.length).toBe(4);
+    expect(detail()).toBeNull();
+    cleanup();
+    render(<Inbox get={s.get} snapshot={snapshot()} go={() => {}} path="/inbox/acme__studia-web/SV-4007/parked" />);
     expect(document.querySelector('[data-skeleton="detail"]')).toBeTruthy();
+  });
+
+  it('DS-1882 AC3 a first read that fails says so with Try again, which reads the list again', async () => {
+    const s = server();
+    s.hold = Promise.resolve(json({}, 500));
+    await open({ s });
+    const failed = await waitFor(() => { const n = document.querySelector('[data-read-failed]'); expect(n).toBeTruthy(); return n; });
+    expect([failed.getAttribute('role'), within(failed).getByRole('heading').textContent]).toEqual(['alert', "The Inbox couldn't be read"]);
+    expect([document.querySelector('[data-skeleton]'), detail(), screen.queryByRole('navigation', { name: 'Repos' })]).toEqual([null, null, null]);
+    s.hold = null;
+    fireEvent.click(within(failed).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(rows().length).toBe(25));
+  });
+
+  it('DS-1882 at rest the cards have the whole width, and opening one puts its detail beside them', async () => {
+    await open();
+    expect([detail(), !!screen.getByText(/Choose an item to read its question/)]).toEqual([null, true]);
+    fireEvent.click(screen.getByRole('button', { name: 'Review ticket: SV-4000' }));
+    expect(screen.getByRole('article', { name: 'SV-4000 detail' })).toBeTruthy();
+    expect(row('SV-4000').getAttribute('aria-current')).toBe('true');
+  });
+
+  it('DS-1882 Mark as read changes the mark only: the item stays listed, nothing is sent, and a new question is New again', async () => {
+    const s = await open();
+    const mark = (key) => row(key).querySelector('[data-read]').textContent;
+    expect(mark('SV-3844')).toBe('New');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as read: SV-3844' }));
+    expect([mark('SV-3844'), mark('DS-651'), rows().length, s.posts, detail()]).toEqual(['Read', 'New', 25, [], null]);
+    cleanup();
+    await open({ s });
+    expect(mark('SV-3844')).toBe('Read');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as unread: SV-3844' }));
+    expect(mark('SV-3844')).toBe('New');
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as read: SV-3844' }));
+    cleanup();
+    client.clear();
+    await open({ list: listOf([{ ...ITEMS[0], question: 'SV-3844 asks something else' }]) });
+    expect(mark('SV-3844')).toBe('New');
+  });
+
+  it('DS-1882 a card\'s heading and the text under it are the whole question', () => {
+    expect(headline('PR #3 is green. Merge it on GitHub.')).toEqual({ head: 'PR #3 is green.', rest: 'Merge it on GitHub.' });
+    expect(headline('Which payload?\nThe worker found two.')).toEqual({ head: 'Which payload?', rest: 'The worker found two.' });
+    expect(headline(Q3844)).toEqual({ head: Q3844, rest: '' });
+    expect(headline(null)).toEqual({ head: '', rest: '' });
   });
 
   it('AC14 r twice within a minute settles once, and the stamp reads Checking GitHub and Jira… while it runs', async () => {
@@ -267,12 +317,12 @@ describe('the Inbox list', () => {
     await waitFor(() => expect(detail().textContent).toContain('SV-5200'));
   });
 
-  it('AC16 at 1024 wide the list is 400 px, the filters are one Filter button and the first three tabs stay out of More', async () => {
+  it('AC16 at 1024 wide the list is 400 px beside a detail, Kind and Sort are one Filter button and the first three tabs stay out of More', async () => {
     await open({ width: 1024 });
-    expect(document.querySelector('[data-list]').className).toContain('w-100');
     expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
-    expect(screen.queryByLabelText('Repo')).toBeNull();
+    expect(screen.queryByLabelText('Kind')).toBeNull();
     fireEvent.click(row('SV-3844'));
+    expect(document.querySelector('[data-list]').className).toContain('w-100');
     const tabs = within(detail()).getByRole('tablist');
     expect([...tabs.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['PR & CI', 'Jira', 'Decisions (1)']);
   });
@@ -503,6 +553,7 @@ describe('answering from the Inbox', () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     fireEvent.click(row('SV-4000'));
+    scrolled.mockClear(); // opening it scrolled its card into view
     key('2');
     key('Enter');
     expect(s.posts).toEqual([]);
@@ -710,7 +761,7 @@ describe('a group with one cause', () => {
 
   it('a group of five or fewer is open in the list, its members indented under it', async () => {
     await open({ list: listOf([...GROUP.slice(0, 3), ...ITEMS.slice(0, 2)]) });
-    expect(row('SV-3960').className).toContain('pl-[46px]');
+    expect(row('SV-3960').closest('[data-members]').className).toContain('pl-5');
     fireEvent.click(screen.getByRole('button', { name: 'Collapse the group: Review gate needs an agent-pullbot review' }));
     expect(row('SV-3960')).toBeUndefined();
   });
@@ -1299,12 +1350,12 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     await waitFor(() => expect(document.activeElement).toBe(link));
   });
 
-  it('DS-1879 AC2: back gives focus to the Repo filter and the Decisions tab, whose counts moved while away', async () => {
+  it('DS-1879 AC2: back gives focus to a repo\'s tab and the Decisions tab, whose counts moved while away', async () => {
     const more = structuredClone(ITEMS);
     more[0].actions.push({ action: 'override d-13', recommended: false, why: null, note: 'took "copy" on "Which text?"', needs_text: true });
     more.push(item('SV-4999', 'studia-web', 1));
     const tab = () => within(detail()).getByRole('tab', { name: /^Decisions/ });
-    for (const find of [() => screen.getByLabelText('Repo'), tab]) {
+    for (const find of [() => repoTab('studia-web'), tab]) {
       const entry = { values: {} };
       const at = async (items) => {
         client.clear();
@@ -1348,7 +1399,7 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     const { go } = mount({ path: '/inbox/repo/desk-skills' });
     await waitFor(() => expect(rows().length).toBe(1));
     expect(row('DS-651')).toBeTruthy();
-    expect(screen.getByLabelText('Repo').value).toBe('desk-skills');
+    expect(repoTab('desk-skills').getAttribute('aria-current')).toBe('true');
     expect(go).toHaveBeenCalledWith('/inbox', { replace: true });
   });
 
@@ -1378,6 +1429,35 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
   });
 
+  it('DS-1882 a card\'s own buttons open its conversation and Health, and neither is drawn without its screen', async () => {
+    const { go } = mount({ routes: { ...ROUTES, health: () => null } });
+    await waitFor(() => expect(row('SV-4000')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Health →: SV-4000' }));
+    expect(go).toHaveBeenCalledWith('/health');
+    fireEvent.click(screen.getByRole('button', { name: 'Open conversation: SV-4000' }));
+    expect(await screen.findByRole('heading', { name: 'Start a conversation about SV-4000' })).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'SV-4000 detail' })).toBeTruthy();
+    cleanup();
+    mount({ routes: {} });
+    await waitFor(() => expect(row('SV-4000')).toBeTruthy());
+    expect([screen.queryByRole('button', { name: /^Health/ }), screen.queryByRole('button', { name: /^Open conversation/ })]).toEqual([null, null]);
+  });
+
+  it('DS-1882 AC1 a conversation started from an item opens at a path that keeps the item', async () => {
+    const s = server();
+    const go = vi.fn();
+    const get = (url, o) => (url === '/api/sessions' && o?.method === 'POST' ? Promise.resolve(json({ id: 'c1', state: 'waiting' }, 201)) : withPlan(s)(url, o));
+    window.innerWidth = 1440;
+    render(<Inbox get={get} snapshot={snapshot()} go={go} path="/inbox" routes={ROUTES} />);
+    await waitFor(() => expect(row('SV-4000')).toBeTruthy());
+    fireEvent.click(row('SV-4000'));
+    key('o');
+    const start = await screen.findByRole('button', { name: 'Start conversation' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await act(async () => { fireEvent.click(start); });
+    expect(go).toHaveBeenLastCalledWith(`/conversations/c1/from/${encodeURIComponent('studia-web:SV-4000:parked')}`);
+  });
+
   it('o does nothing, and the detail draws no Open conversation, until Conversations exists', async () => {
     mount({ routes: {} });
     await waitFor(() => expect(row('SV-3844')).toBeTruthy());
@@ -1385,6 +1465,75 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     key('o');
     expect(document.querySelector('[data-start-panel]')).toBeNull();
     expect(within(detail()).queryByRole('button', { name: /^Open conversation/ })).toBeNull();
+  });
+});
+
+describe('DS-1882 AC2 while writes are off, no key sends what its button would not', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at(10, 14)); });
+  afterEach(() => { vi.useRealTimers(); delete window.desk; });
+  const WHY = blockedIn('restarting');
+  const openOff = async (items) => {
+    const s = server(listOf(items));
+    window.innerWidth = 1440;
+    const ui = (why) => <Writes.Provider value={why}><Inbox get={s.get} snapshot={snapshot()} /></Writes.Provider>;
+    const { rerender } = render(ui(WHY));
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    return { s, on: () => rerender(ui(null)) };
+  };
+
+  it('⏎ on a chosen answer sends nothing and says why, and sends it once writes are back', async () => {
+    const { s, on } = await openOff(ITEMS);
+    fireEvent.click(row('SV-4000'));
+    key('2');
+    later();
+    key('Enter');
+    expect([s.posts, detail().querySelector('[data-hint]').textContent, button(/^Put off/).disabled]).toEqual([[], WHY, true]);
+    on();
+    key('Enter');
+    await waitFor(() => expect(s.posts.length).toBe(1));
+  });
+
+  it('⏎ approves no parked write', async () => {
+    const { s } = await openOff([SV3844_GATE]);
+    await waitFor(() => expect(detail()?.querySelector('[data-gate]')).toBeTruthy());
+    later();
+    key('Enter');
+    expect([s.posts, button(/^Approve this Jira comment/).disabled]).toEqual([[], true]);
+  });
+
+  it('e puts nothing off, and says why', async () => {
+    const { s } = await openOff(ITEMS);
+    fireEvent.click(row('SV-4000'));
+    await act(async () => { fireEvent.keyDown(window, { key: 'e' }); });
+    expect([s.posts, detail().querySelector('[data-outcome="failed"] pre').textContent, !!row('SV-4000'), document.querySelector('[data-toast]')]).toEqual([[], WHY, true, null]);
+  });
+
+  it('⏎ in a typed confirmation already open grants nothing', async () => {
+    const s = server(listOf([SV3901, ...ITEMS.slice(1, 2)]));
+    window.innerWidth = 1440;
+    const ui = (why) => <Writes.Provider value={why}><Inbox get={s.get} snapshot={snapshot()} /></Writes.Provider>;
+    const { rerender } = render(ui(null));
+    await waitFor(() => expect(row('base-push')).toBeTruthy());
+    fireEvent.click(row('base-push'));
+    fireEvent.click(radio(/^approve for this batch/));
+    fireEvent.click(button(/^Approve for this batch…/));
+    rerender(ui(WHY));
+    const field = within(dialog()).getByLabelText('Type studia-web to confirm');
+    fireEvent.change(field, { target: { value: 'studia-web' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect([s.posts, !!dialog()]).toEqual([[], true]);
+  });
+
+  it('opening a PR to merge, which writes nothing here, still works', async () => {
+    const hold = item('SV-3954', 'studia-web', 12.8, { kind: 'pr', pr: 3084, question: '#3084 · only a person merges it.',
+      actions: [{ action: 'done', recommended: true, why: null, note: null, needs_text: false }, notNow] });
+    await openOff([hold, ...ITEMS.slice(0, 2)]);
+    window.desk = { openExternal: vi.fn() };
+    fireEvent.click(row('SV-3954'));
+    key('1');
+    later();
+    key('Enter');
+    expect(window.desk.openExternal).toHaveBeenCalledWith('https://github.com/acme/studia-web/pull/3084');
   });
 });
 
