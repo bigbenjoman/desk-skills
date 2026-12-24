@@ -1,13 +1,13 @@
 // What the Models screen says of the catalogue GET /api/models gives (desk-ui-models.mjs): which models a
 // choice, a search and the filters keep, and each figure in words. Every score is the server's, and so is the
 // order, but for a filter that leaves a model another best effort (rowsOf).
-import { listed, plural } from './words.js';
+import { capital, listed, plural } from './words.js';
 
 // desk's own (desk/bin/config-schema.mjs EFFORTS, models-store.mjs effortAt), which the window cannot import;
 // tests/test_desk_ui_models.mjs holds the two to the same answers.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_WORD = { xhigh: 'XHigh' };
-export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? `${e[0].toUpperCase()}${e.slice(1)}`);
+export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? capital(e));
 export const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
 export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || String(a.effort).localeCompare(String(b.effort));
 export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
