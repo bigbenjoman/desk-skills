@@ -182,11 +182,11 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const step = (key) => v.path.find((s) => s.items.includes(key));
   t('a step whose own root also waits comes after the step it waits for', step('H-1')?.after, [step('N-1')?.step]);
   t('tickets waiting on each other in a circle are listed as unexplained', v.unexplained.map((u) => [u.key, u.why]), [['Z-1', 'its waits go round in a circle'], ['Z-2', 'its waits go round in a circle']]);
-  // Parked at triage on its lane, with a hold kept beside it: desk-q asks its question once its blocker
-  // moves by itself no longer.
+  // Parked at triage on its lane, with a hold kept beside it: desk-q asks its question where the hold
+  // itself needs the person (desk-q-model.mjs parkHold), and otherwise once the blocker is through.
   const lane = (blocker) => view(batch({ 'B-1': blocker, 'L-1': { state: 'parked', lane: 'C', held_by: 'B-1', park: { question: 'lane C — plan it first', since: '2026-12-20T10:00:00.000Z' } } })).roots.map((r) => [r.key, r.who]).sort();
-  t('a ticket parked on its own question behind one that needs the person is a root beside it', lane(asks('Which name?')), [['B-1', 'Sam Person'], ['L-1', 'an interactive session']]);
-  t('negative control: behind a running one, only the running one is', lane({ state: 'running' }), [['B-1', 'desk']]);
+  t('a ticket parked on its own question behind one finished with no PR is a root beside it', lane({ state: 'done' }), [['B-1', 'Sam Person'], ['L-1', 'an interactive session']]);
+  t('negative control: behind one that waits on its own answer, or a running one, only the blocker is', [lane(asks('Which name?')), lane({ state: 'running' })], [[['B-1', 'Sam Person']], [['B-1', 'desk']]]);
   t('a repo with nothing blocked says so', view(batch({ 'N-1': { state: 'running' } })).headline, 'Nothing is blocked.');
 }
 
