@@ -50,6 +50,9 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const v = JSON.parse(fs.readFileSync(f, 'utf8'));
   const want = a[a.indexOf('--json') + 1].split(',');
   console.log(a.includes('--jq') ? v[a[a.indexOf('--jq') + 1].slice(1)] : JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
+} else if (a[0] === 'pr' && a[1] === 'list' && a[a.indexOf('--state') + 1] === 'merged' && !a.includes('--head')) {
+  const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => ({ number: Number(f.split('.')[0]), title: 'PR', files: [{ path: 'src/x.mjs' }], ...JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8')) }));
+  console.log(JSON.stringify(all.filter((v) => v.state === 'MERGED')));
 } else if (a[0] === 'api' && String(a[1]).startsWith('repos/acme/widgets/pulls?')) {
   // The newest-updated PRs, as REST gives them, and a 304 to the ETag of the same answer.
   const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => [f.split('.')[0], JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8'))]);
@@ -100,11 +103,11 @@ writeFileSync(q, JSON.stringify({ version: 1, batch: 'batch', tickets: Object.fr
 const log = join(state, 'gh.log');
 const main = { state, q, log };
 // One pass in a fresh tick: the gh calls it made.
-const pass = ({ state, q, log } = main) => {
+const pass = ({ state, q, log, config: cfg = config } = main) => {
   tick();
   writeFileSync(log, '');
   const r = spawnSync(process.execPath, [join(BIN, 'pass.mjs'), '--json'], { encoding: 'utf8', cwd: repo, timeout: 120000,
-    env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
+    env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
       DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
       AUTOPILOT_PORT_FLOOR: '49900', DESK_MIRROR_DIR: join(T, 'no-mirror'), DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: log, [B.TICK_ENV]: tickFile } });
   // Its ready PRs have no merge driver, so it ends showing the person (exit 11), the code a crash exits
@@ -193,6 +196,47 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   const three = pass(waiting);
   t('DS-1915 once the PR they wait on merges, the pass reads it and clears both parks',
     [reads(three).length > 0, ['W-2', 'W-3'].map((k) => JSON.parse(readFileSync(waiting.q, 'utf8')).tickets[k].state === 'parked')], [true, [false, false]]);
+}
+
+// A standing batch with a slot free and both §3b free-slot rows on: the listing, and the admit's own, ask
+// for a running epic's PR, the open PRs and the merged ones. Its interval is up at every pass here.
+{
+  const st = join(W, 'free-slot');
+  mkdirSync(join(st, 'logs'), { recursive: true });
+  mkdirSync(join(st, 'locks'), { recursive: true });
+  writeFileSync(join(st, 'eta-history.jsonl'), '');
+  const cfg = join(W, 'config-free-slot.md');
+  writeFileSync(cfg, `${readFileSync(config, 'utf8')}\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Propose candidates for a free slot | \`off\` | \`on\` |\n| Admit candidates for a free slot | \`off\` | \`on\` |\n
+## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira project | \`J\` |\n| Ticket key pattern | \`J-[0-9]+\` |\n`);
+  const issue = (key, type, more = {}) => ({ key, fields: { summary: `Fix ${key}`, issuetype: { name: type }, status: { statusCategory: { key: 'new' } }, issuelinks: [], description: 'The total in src/x.mjs is wrong.', ...more } });
+  writeFileSync(join(st, 'found.json'), JSON.stringify({ issues: [issue('J-95', 'Bug'), issue('J-96', 'Task', { parent: { key: 'J-20' } })] }));
+  writeFileSync(join(st, 'J-95.json'), JSON.stringify(issue('J-95', 'Bug')));
+  writeFileSync(join(stub, 'desk-jira'), `#!/bin/sh\n[ "$1" = get ] && exec cat '${st}/'"$2.json"\ncase "$*" in *"assignee is EMPTY"*) cat '${st}/found.json' ;; *) echo '{"issues":[]}' ;; esac\n`, { mode: 0o755 });
+  const free = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log'), config: cfg };
+  writeFileSync(free.q, JSON.stringify({ version: 1, batch: 'free-slot', supervised: true, tickets: {} }));
+  const [standing, cache] = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue); console.log(E.cacheDir())`],
+    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: cfg } }).stdout.trim().split('\n');
+  const epic = join(dirname(standing), 'batches', 'J-20', 'queue.json');
+  mkdirSync(dirname(epic), { recursive: true });
+  writeFileSync(epic, JSON.stringify({ version: 1, batch: 'J-20', epic: 'J-20', base: 'feat/e', promotion: { pr: 41 }, tickets: { 'J-21': { key: 'J-21', state: 'done', merged_at: iso(NOW - 3600000) } } }));
+  writeFileSync(join(views, '41.json'), JSON.stringify(view(41)));
+  rmSync(join(cache, 'pr-lists'), { recursive: true, force: true }); // each list is to be read here, not kept from the passes above
+  const kept = ['candidates.json', 'candidate-admit.json'].map((f) => join(st, f));
+  const due = () => kept.forEach((f) => rmSync(f, { force: true }));
+  const prReads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l));
+  const listed = () => kept.every((f) => existsSync(f)) && [/possible overlap with #50/, /J-96 \(a child of epic J-20, whose feature batch is running\)/].map((x) => x.test(readFileSync(kept[0], 'utf8')));
+  const one = pass(free);
+  t('DS-1915 both free-slot listings ran, on the merged PR\'s files and the running epic\'s PR', [one.ended, listed()], [true, [true, true]]);
+  const lists = prReads(one).filter((l) => l.startsWith('pr list'));
+  t('DS-1915 AC2 they read the open PRs from the pass\'s one list, and the files of the merged ones once',
+    [lists.filter((l) => l.includes('--state open')).length, lists.filter((l) => l.includes('--json number,files')).length, new Set(lists).size === lists.length], [1, 1, true]);
+  due();
+  const two = pass(free);
+  t('DS-1915 AC1 AC3 the next listings, no PR changed, make no gh pr view and no gh pr list', [two.ended, listed(), prReads(two)], [true, [true, true], []]);
+  writeFileSync(join(views, '41.json'), JSON.stringify({ ...view(41), state: 'MERGED', mergedAt: iso(NOW), updatedAt: iso(Date.now() + 2000) }));
+  due();
+  const three = pass(free);
+  t('DS-1915 once the epic\'s last promotion merges, its child is no longer left out for it', [three.ended, listed()], [true, [true, false]]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

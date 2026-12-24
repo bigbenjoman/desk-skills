@@ -209,7 +209,9 @@ import {
   admitCandidatesOn,
   admitRun,
   ownWaitLines,
+  passPrs,
   priorityOf,
+  runList,
   slotCandidatesOn,
   slotLines,
   slotOwn,
@@ -8188,14 +8190,16 @@ const admitCandidate = (key) => {
 };
 const FREE_SLOT = onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length && !lowMemory && !MAINT.hold && !TIMED.hold;
 if (FREE_SLOT) {
-  epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // Both listings read PRs through the pass's own lists and kept reads, the admit's open list brought up to date first.
+  const listing = (now) => (o) => runList({ ...o, prs: passPrs({ lists: prListsNow(), view: (n) => keptPr(n, 'state,mergedAt'), now }) });
+  epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn(), list: listing(false) }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.
   epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
   // The person's own listed there a day with nothing admitting them: one needs-you item says so.
   epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
-  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
+  epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate, list: listing(true),
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
 }

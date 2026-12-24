@@ -233,6 +233,33 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   readThrough(null);
 }
 
+// The free-slot listing's merged PRs into a base, and the files of the recent ones: a merged PR's files are
+// listed once, and again only when another has merged.
+{
+  let rows = [], clockNow = clock;
+  const changes = { mark: () => clockNow, since: (m) => rows.filter((r) => r.updated > m), again: () => {}, within: () => {} };
+  const pr = (n, base, mergedAt) => ({ number: n, state: 'MERGED', title: `A-${n} x`, headRefName: `b${n}`, baseRefName: base, mergedAt });
+  const prs = [pr(9, 'feat/x', '2026-12-05T00:00:00Z'), pr(8, 'main', '2026-12-05T00:00:00Z'), pr(2, 'main', '2026-12-04T00:00:00Z'), pr(1, 'main', '2026-11-01T00:00:00Z')];
+  let filed = [{ number: 8, files: [{ path: 'a.mjs' }] }];
+  const calls = [];
+  const run = (what, args) => { const files = args.includes('number,files'); calls.push(files ? 'files' : 'merged'); return JSON.stringify(files ? filed : prs); };
+  const pass = () => { clockNow += 60 * 1000; return prLists({ repo: REPO, path: join(T, 'cache-files', 'l.json'), run, changes, now: () => clockNow }); };
+  const since = new Date('2026-12-01T00:00:00Z');
+  const files = (l) => l.mergedFiles('main', since, 100).map((p) => [p.number, p.files]);
+  const a = pass();
+  t('DS-1915 the merged PRs into a base, and those merged since a date with their files, one past the list\'s end with none',
+    [a.mergedNow('main').map((p) => p.number), files(a), calls], [[8, 2, 1], [[8, ['a.mjs']], [2, []]], ['merged', 'files']]);
+  t('DS-1915 a later pass with no merge since lists neither again', [files(pass()), calls.length], [[[8, ['a.mjs']], [2, []]], 2]);
+  const b = pass();
+  b.mergedNow('main');
+  rows = [{ number: 10, state: 'MERGED', title: 'A-10 x', created_at: 'c', merged_at: '2026-12-06T00:00:00Z', updated: clockNow + 1, user: { login: 'me', type: 'User' }, head: { ref: 'b10' }, base: { ref: 'main' } }];
+  t('DS-1915 one merged since the pass\'s last look is there at the next', b.mergedNow('main').map((p) => p.number), [10, 8, 2, 1]);
+  t('DS-1915 one the files list does not show yet is left out, and asked for again', [files(b), files(b), calls.slice(2)], [[[8, ['a.mjs']], [2, []]], [[8, ['a.mjs']], [2, []]], ['files', 'files']]);
+  filed = [{ number: 10, files: [{ path: 'b.mjs' }] }, ...filed];
+  t('DS-1915 and once it does, its files are kept', [files(b)[0], files(b)[0], calls.length], [[10, ['b.mjs']], [10, ['b.mjs']], 5]);
+  t('DS-1915 with no change reads it holds neither, and the listing reads its own', [prLists({ repo: REPO, path: null, run, now }).mergedNow('main'), prLists({ repo: REPO, path: null, run, now }).mergedFiles('main', since, 100)], [undefined, undefined]);
+}
+
 // The advance step's open PR from a ticket's branch comes from the shared list, not a per-branch read.
 {
   const open = [{ number: 7, headRefName: 'fix/A-1', isCrossRepository: true }, { number: 8, headRefName: 'fix/A-1', isCrossRepository: false }, { number: 9, headRefName: 'fix/B-1' }];
