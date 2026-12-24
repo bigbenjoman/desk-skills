@@ -381,15 +381,6 @@ export function identityIn(cw, l, raw = JSON.stringify(l)) {
   return { legacy, status, model_id, route_id, reason, candidates, held: status !== 'resolved' };
 }
 
-// identityIn for a reader of the ledger as it grows: a line written since the sidecar was is matched against
-// `snapshot` as the sidecar would match it, and only while one is applied.
-export function identityNow(cw, l, snapshot) {
-  const at = identityIn(cw, l);
-  if (at.reason !== 'not_in_crosswalk') return at;
-  const got = legacyIdentity(at.legacy, snapshot);
-  return { ...at, ...got, held: got.status !== 'resolved' };
-}
-
 // The sidecar last written: `state` applied, reversed, absent or unreadable; its entries by line; and
 // `unresolved`, every line it could not fully identify, which a reversed one still gives.
 export function readCrosswalk(owner, { usage } = {}) {

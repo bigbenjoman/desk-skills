@@ -59,7 +59,7 @@ import { FEEDS, readCatalogue } from './models-catalogue.mjs';
 import { isFable, iso, over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
 import { SIZES } from './desk-q-eta.mjs';
-import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, identityNow, readCrosswalk, readModels, unlike } from './models-store.mjs';
+import { ANY_HARNESS, LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
 import { listPrices } from './worker-cost.mjs';
 
@@ -388,6 +388,15 @@ function compared(s, ids, params, feeds, now) {
   return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id), example: EXAMPLE, fx: FX } };
 }
 
+// Which model and route of snapshot `s` the session of ledger line `l` ran on, by the name its session gave: the
+// line's own `model` is the one that used the most tokens, which a run's review seats can be. A session on a
+// provider's endpoint is told only the part of its model's path after the provider.
+function ranOn(l, s) {
+  const name = l.actual_model ?? l.model, of = (model) => legacyIdentity({ model, runner: l.runner, effort: l.effort, at: l.started_at }, s);
+  const got = of(name);
+  return got.model_id || !name ? got : of(`${l.runner}/${name}`);
+}
+
 // What desk's own work on each of `ids` came to in the last whole month, in the owner's repos alone. A rate or a
 // cost is given only from MIN_RUNS runs, and one that cannot be known is null, never zero.
 //   -> { items: [{ id, attempts, retries, accepted, unverified, ms, per_task_usd: { low, high } | null, status, why }], more: { desk: { state, month, min_attempts } } }
@@ -401,9 +410,7 @@ async function deskResults(s, cw, ids, now) {
   const repos = new Set(reposOf(cw)), ran = new Map(), seen = [], keyOf = (repo, ticket) => `${repo}\0${ticket}`;
   for (const l of readLines(readUsageLog())) { // each run's latest reading, the one planCosts counts
     if (!repos.has(l.repo)) continue;
-    const name = l.actual_model ?? l.model, idOf = (model) => legacyIdentity({ model, runner: l.runner, effort: l.effort, at: l.started_at }, s).model_id;
-    // A session on a provider's endpoint is told only the part of its model's path after the provider.
-    const model_id = idOf(name) ?? (name ? idOf(`${l.runner}/${name}`) : null);
+    const { model_id } = ranOn(l, s);
     const on = model_id && l.effort && l.effort !== E.NO_EFFORT ? `${model_id}:${l.effort}` : null, k = keyOf(l.repo, l.ticket);
     ran.set(k, !ran.has(k) || ran.get(k) === on ? on : null);
     if (String(l.ended_at ?? l.at).startsWith(month)) seen.push({ model_id, on });
@@ -458,8 +465,7 @@ async function performance(s, cw, params, now) {
   const activity = params.activity ?? ACTIVITIES[0], asked = Object.keys(HELD_BY).filter((k) => params[k] !== undefined);
   const mine = attempts.filter((a) => a.activity === activity && asked.every((k) => HELD_BY[k](a) === params[k]));
   const models = new Map(s.models.map((m) => [m.id, m]));
-  // A line's own `model` is the one that used the most tokens, which a run's review seats can be.
-  const named = new Map(mine.map((a) => { const got = identityNow(cw, { ...a.run, model: a.model }, s); return [a, { model_id: got.model_id, route_id: got.route_id, release: models.get(got.model_id)?.release ?? a.model }]; }));
+  const named = new Map(mine.map((a) => { const got = ranOn(a.run, s); return [a, { model_id: got.model_id, route_id: got.route_id, release: models.get(got.model_id)?.release ?? a.model }]; }));
   const cohort = cohortOf(mine);
   const items = [...Map.groupBy(mine, (a) => JSON.stringify([a.harness, a.provider, named.get(a).release, a.effort]))].map(([key, its]) => {
     const { harness, provider, effort } = its[0], { result, ...count } = cohortOf(its);

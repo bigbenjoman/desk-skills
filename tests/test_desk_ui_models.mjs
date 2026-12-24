@@ -287,9 +287,6 @@ for (const [what, path, want] of [
 
 // November's work: 21 tickets run on pro at medium, 15 merged and one more with no launch evidence, three on open at
 // high, one run on both, and one of another owner's repo.
-const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
-const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
-const { batchPaths } = await import('../desk/bin/desk-env.mjs');
 const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.mjs');
 const put = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 const HALF = 1_800_000, NOV = Date.parse('2026-11-10T00:00:00Z');
@@ -325,6 +322,8 @@ t('DS-1887 desk\'s own results are the last whole month\'s, of the tickets one m
 t('DS-1887 and a verified task has a cost, as a range where some plan use went unread', [mine.status, mine.per_task_usd.low > 0, mine.per_task_usd.high > mine.per_task_usd.low, mine.per_task_usd.high <= 200e6 / 15], ['estimated', true, true, true]);
 t('DS-1887 AC3 under twenty attempts gives its counts and no rate', [thin.attempts, thin.accepted, thin.ms, thin.per_task_usd, thin.why], [3, 3, null, null, ['too_few_attempts']]);
 t('DS-1887 AC3 one nothing ran on has none, not a cost of zero', [idle.attempts, idle.per_task_usd, idle.why], [0, null, ['no_attempts']]);
+const endpoint = await read('/api/performance?month=2026-11&effort=high');
+t('DS-1888 a run on a provider\'s endpoint, told only part of its model\'s path, is on that model\'s route here as in Compare', endpoint.items.map((i) => [i.release, i.model_id, i.attempts]).slice(0, 1), [['open', id(OPEN), 3]]);
 const states = [], logged = [], toLog = process.stderr.write;
 process.stderr.write = (text) => { logged.push(String(text)); return true; };
 for (const value of ['a@x.io until soon', 'off']) {
@@ -413,6 +412,8 @@ t('and once that list is rolled back it is held and cannot be, though its subscr
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
+const undone = await read('/api/performance');
+t('DS-1888 nor does any attempt count on My performance, and the read says why', [undone.state, undone.stale, undone.items, undone.cohort.attempts, undone.cohort.result, undone.options.repo], ['reversed', true, [], 0, null, []]);
 
 // ---- DS-1890: feeds that go wrong, a price that moves and a model no longer offered
 writeFileSync(join(modelsDir('acme'), 'sources.json'), JSON.stringify({ v: 1, sources: Object.entries(FEEDS).map(([id, f]) => ({ id, url: f.url, licence: 'Example terms', attribution: 'Example Gateway', rights_until: null })) }));
@@ -457,9 +458,6 @@ const sideBySide = (await read(`/api/compare?ids=${at(PRO, 'high')},${at(OPEN, '
 t('DS-1887 a comparison says a retired model cannot be run, and carries each route\'s quota and moved price as the catalogue does',
   [sideBySide.map((i) => i.model.runnable), sideBySide[1].routes[0].held.includes('model_retired'), sideBySide[0].routes.find((r) => r.id === id(47)).price_changed_at], [[false, false], true, priced.price_changed_at]);
 
-reverseLegacy('acme', { now });
-const back = await read('/api/performance');
-t('DS-1888 once the sidecar is rolled back no attempt counts, and the read says why', [back.state, back.stale, back.items, back.cohort.attempts, back.cohort.result, back.options.repo], ['reversed', true, [], 0, null, []]);
 const current = JSON.parse(readFileSync(join(modelsDir('acme'), 'current.json'), 'utf8'));
 writeFileSync(join(modelsDir('acme'), current.file), '{}');
 const broken = await read('/api/models?runnable=true');

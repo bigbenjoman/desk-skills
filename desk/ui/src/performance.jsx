@@ -6,6 +6,7 @@ import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { Hold } from './loading.jsx';
 import { costText, effortName, harnessName, providerName, round } from './models-catalogue.js';
+import { monthText } from './models-compare.js';
 import { BTN, CELL, CONTROL, Notice, Sub, Table, Th } from './models-parts.jsx';
 import { readPages } from './resources.js';
 import { queueName } from './routes.js';
@@ -14,10 +15,9 @@ import { listed, plural } from './words.js';
 export const PERFORMANCE = '/models/performance';
 
 // ---- the filters ---------------------------------------------------------------------------------------
-const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const SIZE = { XS: 'Very small', S: 'Small', M: 'Medium', L: 'Large', XL: 'Very large', unknown: 'Not sized' };
 const FILTERS = [
-  { id: 'month', label: 'Month', name: monthName },
+  { id: 'month', label: 'Month', name: monthText },
   { id: 'activity', label: 'Activity', name: (v) => ({ build: 'Build', review: 'Review' })[v] },
   { id: 'host', label: 'Host', all: 'All hosts', name: (v) => ({ mac: 'This Mac', cloud: 'Cloud' })[v] },
   { id: 'repo', label: 'Repo', all: 'All repos', name: (v) => queueName(v) },
@@ -185,7 +185,7 @@ export function Performance({ page: { read, filters, setFilters }, go }) {
   if (NOTHING[body.state]) return <Notice data-state={body.state} title={NOTHING[body.state][0]}>{NOTHING[body.state][1]}</Notice>;
   if (!body.options.month.length) return <Notice data-state="empty" title="No attempts recorded yet">Results appear here once a worker on one of your repos has finished.</Notice>;
   const { cohort, items } = body, { month, repo, size } = body.filters;
-  const about = [monthName(month), repo ? queueName(repo) : body.options.repo.length === 1 ? queueName(body.options.repo[0]) : 'all repos', size && `${SIZE[size].toLowerCase()} complexity`, items.length === 1 && `${routeName(items[0])} · ${routeVia(items[0])}`];
+  const about = [monthText(month),repo ? queueName(repo) : body.options.repo.length === 1 ? queueName(body.options.repo[0]) : 'all repos', size && `${SIZE[size].toLowerCase()} complexity`, items.length === 1 && `${routeName(items[0])} · ${routeVia(items[0])}`];
   return (
     <>
       <div className="mt-3.5 mb-3.5 flex flex-wrap items-center gap-[9px]">

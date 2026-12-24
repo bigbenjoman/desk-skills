@@ -1014,39 +1014,26 @@ export function logsByRun(stateDir, queue) {
 // planCosts for UTC month `month` from this computer's records, across every repo set up on it. Tasks compare
 // within one repo and one triaged size, unless `workloadOf` groups them otherwise.
 export async function readPlanCosts(E, { month, fx = [], now = Date.now(), workloadOf = null }) {
-  const { attemptEvidence } = await import('./model-router-evidence.mjs');
-  const { spawnRecords } = await import('./phase0-report.mjs');
+  const { planPoints, ticketReader } = await import('./ticket-records.mjs');
   const { readLog } = await import('./merge-log.mjs');
   const { allBatches } = await import('./batches.mjs');
-  const { runAllowance } = await import('./allowance-runs.mjs');
   const { SHARED_ACCOUNTS_KEY, sharedAccountsOf } = await import('./machine.mjs');
-  const { sizeOf } = await import('./desk-q-eta.mjs');
   const { readBilling, readSnapshots } = await import('./quota-snapshot.mjs');
   const { accounts: shared, problem } = sharedAccountsOf(E.machineValue(SHARED_ACCOUNTS_KEY));
   // Read as none, another computer's use would be charged to this one's tasks.
   if (problem) throw new Error(problem);
-  const entries = readUsageLog(), calls = readCallLog(), merges = readLog(), lines = readLines(entries);
-  const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, states: allBatches(r.slug).map((b) => b.state) }]));
+  const entries = readUsageLog(), calls = readCallLog(), merges = readLog();
+  const repos = new Map(E.configuredRepos().map((r) => [r.slug, { ghRepo: r.ghRepo, tickets: ticketReader(allBatches(r.slug).map((b) => b.state)) }]));
   const inMonth = merges.filter((m) => m?.event === 'merged' && String(m.at).startsWith(month));
   // Each ticket with every PR its lines recorded, as attemptOutcomes matches a merge to it.
-  // Its worker logs are read only where a line of it lacks the model its session's init event named.
-  const tickets = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, prs: new Set(ls.map((l) => String(l.pr))),
-    inits: ls.every((l) => l.actual_model) ? new Map(ls.map((l) => [l.session, l.actual_model])) : undefined }));
-  const spawned = new Map();
-  const spawnsOf = (s) => { if (!spawned.has(s)) spawned.set(s, spawnRecords(s)); return spawned.get(s); };
-  const outcomes = tickets.filter((t) => repos.has(t.repo) && inMonth.some((m) => (m.ticket ? m.ticket === t.ticket : t.prs.has(String(m.pr)))))
-    .map(({ repo, ticket, inits }) => attemptOutcomes({ repo, ghRepo: repos.get(repo).ghRepo, ticket, attempts: repos.get(repo).states.flatMap((s) => attemptEvidence(s, ticket, spawnsOf(s), inits)), entries, calls, merges }));
-  const sizes = new Map();
+  const worked = [...Map.groupBy(entries, (l) => `${l.repo}\0${l.ticket}`).values()].map((ls) => ({ repo: ls[0].repo, ticket: ls[0].ticket, entries: ls, prs: new Set(ls.map((l) => String(l.pr))) }));
+  const outcomes = worked.filter((t) => repos.has(t.repo) && inMonth.some((m) => (m.ticket ? m.ticket === t.ticket : t.prs.has(String(m.pr)))))
+    .map(({ repo, ticket, entries: ls }) => { const { ghRepo, tickets } = repos.get(repo); return tickets.outcome({ repo, ghRepo, ticket, entries: ls, calls, merges }); });
   const bySize = (repo, ticket) => {
-    const k = `${repo}\0${ticket}`;
-    if (!sizes.has(k)) sizes.set(k, (repos.get(repo)?.states ?? []).map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null);
-    return sizes.get(k) && `${repo} ${sizes.get(k)}`;
+    const size = repos.get(repo)?.tickets.size(ticket) ?? null;
+    return size && `${repo} ${size}`;
   };
-  const pointsOf = (l) => {
-    const a = onClaude(l) ? runAllowance(l, { lines, shared }) : {};
-    return { five_hour: a.five_hour?.points ?? null, seven_day: a.seven_day?.points ?? null };
-  };
-  return planCosts({ month, now, entries, outcomes, workloadOf: workloadOf ?? bySize, pointsOf, snapshots: readSnapshots(), billing: readBilling(), fx });
+  return planCosts({ month, now, entries, outcomes, workloadOf: workloadOf ?? bySize, pointsOf: planPoints(readLines(entries), shared), snapshots: readSnapshots(), billing: readBilling(), fx });
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------

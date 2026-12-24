@@ -1,6 +1,6 @@
 // suite: route performance (what an attempt is, who an acceptance is credited to, and each plan's share of its cost)
 // layer: L1
-// covers: desk/bin/route-performance.mjs desk/bin/quantile.mjs
+// covers: desk/bin/route-performance.mjs desk/bin/ticket-records.mjs desk/bin/quantile.mjs
 // Made-up attemptOutcomes answers and ledger lines, then, on a throwaway HOME, a large made-up ledger and tickets
 // worked in more than one batch. What the other records on disk say is read in test_desk_ui_models.mjs.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,7 @@ const { cohortOf, planShares, readPerformance, ticketAttempts } = await import('
 const { windowPoints } = await import('../desk/bin/usage-ledger.mjs');
 const { wilson } = await import('../desk/bin/quantile.mjs');
 const { batchPaths } = await import('../desk/bin/desk-env.mjs');
+const { BENCH_ONLY_PROFILE, setSizingRows } = await import('../desk/bin/machine.mjs');
 const { launchAttempt } = await import('../desk/bin/model-router-evidence.mjs');
 const { writeStopRow } = await import('../desk/bin/worker-stop.mjs');
 
@@ -114,26 +115,44 @@ console.log(`     read in ${took} ms`);
 
 // ---- a ticket whose starts are in batches its ledger lines do not name
 const REPO = 'acme__moved';
-// Start `n` of ticket `key` as its batch `name` recorded it, and, unless `batch` is undefined, its line naming `batch`.
-function ran(key, n, name, batch) {
+// Start `n` of ticket `key` as its batch `name` recorded it, and, unless `batch` is undefined, its line naming `batch`
+// with `more` over it.
+function ran(key, n, name, batch, more = {}) {
   const { state, queue } = batchPaths(REPO, name), session = `${key}-${n}`;
   for (const d of [join(state, 'workers'), dirname(queue)]) mkdirSync(d, { recursive: true });
   if (!existsSync(queue)) writeFileSync(queue, JSON.stringify({ batch: name, tickets: {} }));
   launchAttempt(state, { key }, { kind: n > 1 ? 'restarted' : 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse(at(n)) }).end('spawned', { session });
   appendFileSync(join(state, 'workers', `${key}.runs.jsonl`), `${JSON.stringify({ ticket: key, session, at: at(n) })}\n`);
   writeStopRow(join(state, 'workers', `${key}.exit.json`), session, { class: 'done', at: at(n + 1) });
-  if (batch !== undefined) appendFileSync(join(HOME, 'costs', 'usage.jsonl'), `${JSON.stringify(line(n, { v: 1, id: session, repo: REPO, ticket: key, session, run: session, batch, at: at(n + 1), start: 'fresh', start_stage: '0' }))}\n`);
+  if (batch !== undefined) appendFileSync(join(HOME, 'costs', 'usage.jsonl'), `${JSON.stringify(line(n, { v: 1, id: session, repo: REPO, ticket: key, session, run: session, batch, at: at(n + 1), start: 'fresh', start_stage: '0', ...more }))}\n`);
 }
 ran('MOV-1', 1, 'EPIC-1');
 ran('MOV-1', 3, 'EPIC-2', 'EPIC-2');
 ran('MOV-2', 1, 'EPIC-1', null);
-for (const key of ['MOV-1', 'MOV-2']) appendFileSync(process.env.DESK_MERGE_LOG, `${JSON.stringify({ at: at(8), repo: 'acme/moved', pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: key })}\n`);
+// A line written before it recorded the model its session named, which its worker log still does.
+ran('OLD-1', 1, 'EPIC-1', 'EPIC-1', { actual_model: undefined });
+const logs = join(batchPaths(REPO, 'EPIC-1').state, 'logs');
+mkdirSync(logs, { recursive: true });
+writeFileSync(join(logs, 'OLD-1.log'), `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'OLD-1-1', model: 'pro' })}\n`);
+for (const key of ['MOV-1', 'MOV-2', 'OLD-1']) appendFileSync(process.env.DESK_MERGE_LOG, `${JSON.stringify({ at: at(8), repo: 'acme/moved', pr: '7', sha: 'c'.repeat(40), by: 'merger', event: 'merged', ticket: key })}\n`);
 const moved = readPerformance({ repos: [REPO], now: Date.parse('2026-12-20T00:00:00Z') }).attempts;
 const [split, renamed] = ['MOV-1', 'MOV-2'].map((key) => moved.filter((a) => a.ticket === key));
 t('AC1 a start with no line, in a batch none of the ticket\'s lines name, is said to be missing from the acceptance it led to', split.map((a) => [a.outcome, a.retry, a.usd, a.before.map((b) => [b.outcome, b.usd, b.plan])]), [['accepted', true, 1_000_000, [['unverified', null, { why: ['run_use_unread'] }]]]]);
 const { result: carried } = cohortOf([...many(19, 'accepted'), ...split]);
 t('AC1 and its cohort counts one missing cost, a retry and no plan share', [carried.spend, carried.retried], [{ api: { value: 10_500_000, missing: 1 }, plan: null }, 1]);
 t('a ticket whose batch was moved after its lines were written keeps its evidence, and its acceptance', renamed.map((a) => [a.outcome, a.usd, a.before.length]), [['accepted', 1_000_000, 0]]);
+t('a ticket whose line does not name its model is accepted on what its worker log says, not left unverified', moved.filter((a) => a.ticket === 'OLD-1').map((a) => a.outcome), ['accepted']);
+
+// ---- an account marked as shared with another computer while the app is open
+ran('SHR-1', 12, 'EPIC-1', 'EPIC-1', { ...used(0, 30), account: 'p@x.io' });
+writeFileSync(process.env.DESK_BILLING, '| Tool | Name | Month | Fee (USD) | Overage (USD) |\n|---|---|---|---|---|\n| claude | plan | 2026-11 | 200 | 0 |\n');
+mkdirSync(process.env.DESK_USAGE_DIR, { recursive: true });
+writeFileSync(join(process.env.DESK_USAGE_DIR, 'quota-snapshots.jsonl'), `${[snap('11-01', '00:00', 0, '11-08'), snap('11-07', '23:00', 60, '11-08'), snap('11-15', '00:30', 0, '11-22'), snap('11-21', '00:00', 40, '11-22'), snap('12-01', '00:00', 0, '12-06')].map((s) => JSON.stringify(s)).join('\n')}\n`);
+const planNow = (shared) => {
+  writeFileSync(process.env.DESK_MACHINE, setSizingRows(BENCH_ONLY_PROFILE, [{ key: 'shared-accounts', value: shared, why: 'a test' }]));
+  return readPerformance({ repos: [REPO], now: Date.parse('2026-12-20T00:00:00Z') }).attempts.find((a) => a.ticket === 'SHR-1').plan;
+};
+t('AC1 a run\'s share of its plan goes as soon as its account is marked as shared, whose use may be another computer\'s, and comes back with it', ['off', 'p@x.io', 'off', 'p@x.io until soon'].map((v) => planNow(v).low > 0), [true, false, true, false]);
 
 console.log(fails ?`${fails} FAILED` : 'all route performance checks passed');
 process.exit(fails ? 1 : 0);

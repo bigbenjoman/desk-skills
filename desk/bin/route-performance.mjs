@@ -18,20 +18,18 @@
 //   plan        its share of the plan fees of the months its runs ended in (planCosts), by the 7-day points they
 //               used: `low` without the part of the plan no reading shows as used or unused, `high` with it
 import { statSync } from 'node:fs';
-import { runAllowance } from './allowance-runs.mjs';
 import { allBatches, repoTickets } from './batches.mjs';
 import { monthOf } from './day-keys.mjs';
-import { ghRepoOfSlug, machineValue } from './desk-env.mjs';
-import { sizeOf } from './desk-q-eta.mjs';
-import { PROVIDER_OF, onClaude } from './logins.mjs';
+import { ghRepoOfSlug, machineProfilePath, machineValue, rereadChangedMachineProfile } from './desk-env.mjs';
+import { PROVIDER_OF } from './logins.mjs';
 import { SHARED_ACCOUNTS_KEY, sharedAccountsOf } from './machine.mjs';
 import { logPath, readLog } from './merge-log.mjs';
-import { NO_CODE, attemptEvidence } from './model-router-evidence.mjs';
-import { spawnRecords } from './phase0-report.mjs';
+import { NO_CODE } from './model-router-evidence.mjs';
 import { wilson } from './quantile.mjs';
 import { MIN_ATTEMPTS, billingPath, readBilling, readSnapshots, snapshotsPath } from './quota-snapshot.mjs';
 import { KIND_CAUSE } from './rework.mjs';
-import { attemptOutcomes, planCosts, readLines, readUsageLog, runUsd, spendsOf, usageLogPath } from './usage-ledger.mjs';
+import { planPoints, ticketReader } from './ticket-records.mjs';
+import { planCosts, readLines, readUsageLog, runUsd, spendsOf, usageLogPath } from './usage-ledger.mjs';
 
 export const ACTIVITIES = ['build', 'review'];
 const REWORK = { 'review round': 'review', 'CI red': 'checks', conflict: 'conflict', 'base fix': 'base' };
@@ -174,39 +172,25 @@ function attemptsIn(month, { repos, lines, now }) {
   const mine = Map.groupBy(lines.filter((l) => repos.includes(l.repo)), (l) => l.repo);
   const merges = Map.groupBy(readLog().filter((e) => e?.event === 'merged'), (e) => String(e.repo).toLowerCase());
   const { accounts: shared, problem } = sharedAccountsOf(machineValue(SHARED_ACCOUNTS_KEY));
-  // A run is weighed against those live beside it alone, and one line names each login's account.
-  const spans = lines.map((l) => [timeOf(l.started_at), timeOf(endOf(l)), l]);
-  const accounts = [...new Map(lines.filter((l) => l.login && l.account).map((l) => [l.login, l])).values()];
-  const pointsOf = (l) => {
-    if (problem || !onClaude(l)) return { five_hour: null, seven_day: null };
-    const [from, to] = [timeOf(l.started_at), timeOf(endOf(l))];
-    const beside = spans.filter(([a, b]) => a < to && b > from).map(([, , x]) => x);
-    const got = runAllowance(l, { lines: [...accounts, ...beside], shared });
-    return { five_hour: got.five_hour.points ?? null, seven_day: got.seven_day.points ?? null };
-  };
-  const planOf = planShares({ now, lines, pointsOf, snapshots: readSnapshots(), billing: readBilling() });
+  const planOf = planShares({ now, lines, pointsOf: planPoints(lines, problem ? null : shared), snapshots: readSnapshots(), billing: readBilling() });
   return [...mine].flatMap(([repo, all]) => {
     const ghRepo = ghRepoOfSlug(repo), landed = merges.get(ghRepo.toLowerCase()) ?? [];
-    // Every batch's folder, for each ticket: its lines miss a start that left none, and still name the batch a move
-    // (move-batch.mjs) has since taken the evidence from.
-    const batches = allBatches(repo), states = batches.map((b) => b.state);
-    const spawns = new Map(), tries = Map.groupBy(repoTickets(repo, batches), (t) => t.key);
-    const spawnsOf = (state) => { if (!spawns.has(state)) spawns.set(state, spawnRecords(state)); return spawns.get(state); };
+    const batches = allBatches(repo), read = ticketReader(batches.map((b) => b.state)), tries = Map.groupBy(repoTickets(repo, batches), (t) => t.key);
     const tickets = Map.groupBy(all, (l) => l.ticket);
     return [...tickets].filter(([, ls]) => ls.some((l) => monthOfLine(l) === month)).flatMap(([ticket, ls]) => {
-      const inits = new Map(ls.filter((l) => l.session && l.actual_model).map((l) => [l.session, l.actual_model]));
-      const outcome = attemptOutcomes({ repo, ghRepo, ticket, entries: ls, merges: landed, attempts: states.flatMap((s) => attemptEvidence(s, ticket, spawnsOf(s), inits)) });
-      const size = states.map((s) => sizeOf(s, ticket)).find((s) => s !== 'unknown') ?? null;
-      return ticketAttempts({ outcome, lines: ls, size, tries: (tries.get(ticket) ?? []).flatMap((t) => t.fix_tries ?? []).sort((a, b) => timeOf(a?.at) - timeOf(b?.at)) });
+      const outcome = read.outcome({ repo, ghRepo, ticket, entries: ls, merges: landed });
+      return ticketAttempts({ outcome, lines: ls, size: read.size(ticket), tries: (tries.get(ticket) ?? []).flatMap((t) => t.fix_tries ?? []).sort((a, b) => timeOf(a?.at) - timeOf(b?.at)) });
     });
   }).filter((a) => a.month === month).map((a) => ({ ...a, plan: planOf(a), before: a.before.map((b) => ({ ...b, plan: planOf(b) })) }));
 }
 
 // The attempts at `repos`' tickets that count in UTC month `month`, the newest a run ended in where it is null, with
-// every month one did. No other repo's ticket is in them. Read again when a record changes, or after KEEP_MS.
+// every month one did. No other repo's ticket is in them. Read again when a record or the machine profile, which
+// names the shared accounts, changes, or after KEEP_MS.
 //   -> { month, months, rev, attempts }
 export function readPerformance({ repos, month = null, now = Date.now() }) {
-  const key = JSON.stringify([repos, ...[usageLogPath(), logPath(), billingPath(), snapshotsPath()].map(stampOf)]);
+  rereadChangedMachineProfile(); // the thread this runs in outlives edits to it
+  const key = JSON.stringify([repos, ...[usageLogPath(), logPath(), billingPath(), snapshotsPath(), machineProfilePath()].map(stampOf)]);
   if (held.key !== key || Math.abs(now - held.at) > KEEP_MS) held = { key, at: now, lines: readLines(readUsageLog()), months: new Map() };
   const { lines, months: read } = held;
   const months = [...new Set(lines.filter((l) => repos.includes(l.repo)).map(monthOfLine).filter(Boolean))].sort().reverse();
