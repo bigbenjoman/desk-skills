@@ -58,6 +58,7 @@ t('AC3 with none lacked the environment rows are not read, and routing is as it 
 const me = { login: 'acme-dev', names: ['Avery Dev'] };
 t('AC1 each reviewer with a login but the person', peopleIn('Avery Dev (@acme-dev), Chris Anthony (@mousedown) and Joni Park (joni-p); reviews apps/web', me), [{ name: 'Chris Anthony', login: 'mousedown' }, { name: 'Joni Park', login: 'joni-p' }]);
 t('AC1 names with no login, `you`, a login alone and no row', [peopleIn('Chris Anthony', me), peopleIn('you', me), peopleIn('@mousedown', me), peopleIn(null, me)], [[{ name: 'Chris Anthony', login: null }], [], [{ name: 'mousedown', login: 'mousedown' }], []]);
+t('AC1 a login on its own takes the name before it, never the person\'s', [peopleIn('Sam, @sam', me), peopleIn('you, @mousedown', me), peopleIn('Avery Dev, @mousedown', me)], [[{ name: 'Sam', login: 'sam' }], ...Array(2).fill([{ name: 'mousedown', login: 'mousedown' }])]);
 t('AC2 steps by their owner', [stepWords(['A-1', 'A-2']), stepWords(['A-1', 'A-2'], (k) => (k === 'A-1' ? 'Chris' : null))], ['your step A-1, A-2', "Chris's step A-1, your step A-2"]);
 
 // ---- the pass's lines: whose the steps holding a merge are, and whose a stuck PR is

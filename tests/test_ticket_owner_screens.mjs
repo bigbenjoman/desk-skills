@@ -85,7 +85,24 @@ Object.assign(tickets, {
 });
 tickets['A-3'].pr_status.isDraft = true;
 tickets['A-4'].pr_status.author = 'chris-a';
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4'];
+// The same beside a second step, which is Chris's: the approval beside a red lint, stuck and with its fix tries
+// spent, a merge hold wanting it on a red head, and findings beside a gap, on a ready PR and a draft.
+const APPROVE = 'merge hold: a code owner must approve it — `infra/**`';
+const redOn = (pr, more = {}, names = ['gate', 'lint']) => {
+  const x = green(pr, { fix_tries: [1, 2].map((n) => ({ try: n, kind: 'fix', head: HEAD })), ...more });
+  x.pr_status.author = 'chris-a';
+  x.pr_status.checks.push(...names.map((name) => ({ name, status: 'completed', conclusion: 'failure', ...(name === 'gate' ? { error: 'Approval required — 1 protected file(s): `db/schema.sql`.' } : {}) })));
+  return x;
+};
+const FOUND = "review not clean after 2 fix tries (2 review): 1 P1, 1 gap — P1: src/a.ts:4 the total is wrong; PERSON'S CALL · AC3: \"sorted\" — the ticket names no order. Recommended: sort by date";
+const found = (pr) => green(pr, { stuck: { why: FOUND, pr, head: HEAD } });
+Object.assign(tickets, {
+  'B-1': redOn(51, { stuck: { why: 'still red after 2 fix tries: gate, lint', pr: 51, head: HEAD, checks: [{ name: 'gate' }, { name: 'lint' }] } }),
+  'B-2': redOn(52), 'B-3': redOn(53, { merge_blocked: APPROVE }), 'B-4': found(54), 'B-5': found(55),
+});
+tickets['B-5'].pr_status.isDraft = true;
+const BESIDE = { 'B-1': 'clearing "lint"', 'B-2': 'clearing "lint"', 'B-3': 'clearing "lint"', 'B-4': "fixing the review's findings", 'B-5': "fixing the review's findings" };
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4', ...Object.keys(BESIDE)];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -172,7 +189,7 @@ const itemOn = (key) => N.collect({ repos, now: NOW }).items.find((i) => i.t.key
 t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s ticket, its requeue recommended', ['G-1', 'G-2'].map((k) => [itemOn(k).kind, !!itemOn(k).fyi, itemOn(k).actions?.[0][0], /printed AUTOPILOT_DONE/.test(itemOn(k).need)]),
   Array(2).fill(['handoff', false, 'requeue', true]));
 {
-  const { prCause, handed, heldWait } = await import(join(BIN, 'step-owner.mjs'));
+  const { approverOf, prCause, handed, heldWait } = await import(join(BIN, 'step-owner.mjs'));
   const on = (k) => [!!itemOn(k).need, !!itemOn(k).fyi, page(k).owner, N.itemOwner(batch, k), N.handedTo(r, { t: r.q.tickets[k], k: 'needs', pr: true })];
   t('DS-1861 AC2 review gaps, and an approval config gives the person, stay theirs on anyone\'s ticket, in every lookup', ['A-1', 'A-2', 'A-3', 'A-4'].map(on), Array(4).fill([true, false, null, null, null]));
   // The same PRs where the step is not the gaps or the approval: the assignee's again.
@@ -182,7 +199,40 @@ t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s tic
     [of('A-1', gaps, { state: 'MERGED' }), of('A-4', { code: 'conflict' }), of('A-4', approval, { approvals: ['acme-dev'] }), of('A-1', {}), of('A-1', gaps), of('A-4', approval)], [...Array(4).fill('Chris Anthony'), 'the person', 'the person']);
   t('DS-1861 AC2 a pass\'s line on such a PR says so only where it is about the gaps', [prCause(SLUG, r.q.tickets['A-1'], { assignee: 'Chris Anthony' }).who, prCause(SLUG, r.q.tickets['A-1'], { assignee: 'Chris Anthony' }, { why: gaps.stuck.why, checks: [] })], ['Chris Anthony', 'step']);
   t('DS-1861 AC2 a merge hold wanting a code owner\'s approval is the person\'s where config gives them approvals, and any other hold the assignee\'s',
-    ['merge hold: a code owner must approve it — `infra/**`', HOLD].map((hold) => heldWait(SLUG, { hold, t: r.q.tickets['A-4'], rec: { assignee: 'Chris Anthony' } })?.who ?? 'the person'), ['the person', 'Chris Anthony']);
+    [APPROVE, HOLD].map((hold) => heldWait(SLUG, { hold, t: r.q.tickets['A-4'], rec: { assignee: 'Chris Anthony' } })?.who ?? 'the person'), ['the person', 'Chris Anthony']);
+
+  // A second step on such a PR is its assignee's, and the person's item, a pass's line and desk-q's row say so.
+  const { prNeed, segText } = await import(join(BIN, 'desk-q-model.mjs'));
+  const rowText2 = (k) => segText(prNeed(r.q, r.q.tickets[k], r.ctx, NOW).segs);
+  const capital = (s) => s[0].toUpperCase() + s.slice(1), theirsToo = (what) => `${capital(what)} is Chris Anthony's step, not yours: its ticket is assigned to them in Jira`;
+  for (const [k, state] of Object.entries({ 'B-1': 'an approval beside a red check, stuck', 'B-2': 'an approval beside a red check, its tries spent', 'B-3': 'a merge hold wanting an approval on a red head',
+    'B-4': 'review findings beside a gap', 'B-5': 'review findings beside a gap on a draft no pass has recorded' })) {
+    t(`DS-1861 AC2 ${state}: the item stays the person's, and its need names the assignee for the rest`, [...on(k), itemOn(k).need?.endsWith(` ${theirsToo(BESIDE[k])}.`)], [true, false, null, null, null, true]);
+    t(`DS-1861 AC2 ${state}: so does desk-q's row`, rowText2(k).endsWith(`${BESIDE[k]} is Chris Anthony's step`), true);
+  }
+  t('DS-1861 AC2 a red approval beside another check asks the person for the approval alone', rowText2('B-2'), '2 checks failed · approve it; clearing "lint" is Chris Anthony\'s step');
+  const line = (k, stuck) => prCause(SLUG, r.q.tickets[k], { assignee: 'Chris Anthony' }, stuck);
+  const stuckOn = (...names) => ({ why: 'still red', checks: names.map((name) => ({ name })) }), adds = (what) => ({ cause: 'step', adds: theirsToo(what) });
+  t('DS-1861 AC2 a STUCK line names the assignee for the other checks, or the findings, and no one where nothing else holds it',
+    [line('B-1', stuckOn('gate', 'lint')), line('B-4', { why: FOUND }), line('B-1', stuckOn('gate')), line('A-1', { why: gaps.stuck.why })], [adds(BESIDE['B-1']), adds(BESIDE['B-4']), 'step', 'step']);
+  t('DS-1861 AC2 on the person\'s own ticket nothing beside it is said to be another\'s', prCause(SLUG, r.q.tickets['B-1'], { assignee: 'Avery Dev' }, stuckOn('gate', 'lint')), 'step');
+  t('DS-1861 AC2 a draft\'s STUCK line on tagged gaps is the person\'s before the draft records them', prCause(SLUG, { ...r.q.tickets['A-1'], pr_status: { ...r.q.tickets['A-1'].pr_status, isDraft: true } }, { assignee: 'Chris Anthony' }, { why: gaps.stuck.why }), 'step');
+
+  // Config §4 Code reviewer, or Product owner where there is none, naming the person beside someone else: the
+  // approval is still the person's to give on a PR another person opened, and the words name everyone who can.
+  const rowRepo = (name, rows) => {
+    const slug = `acme__${name}`;
+    write(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), `## 1. Who you are\n\n${table({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}## 4. Repo\n\n${table(rows)}`);
+    return slug;
+  };
+  const forms = { alone: ['Avery Dev (@acme-dev)', 'your approval'], named: ['Avery Dev (@acme-dev), Chris Anthony (@mousedown)', "your or Chris Anthony's approval"], you: ['you, Chris Anthony (@mousedown)', "your or Chris Anthony's approval"],
+    last: ['Chris Anthony (@mousedown) and @acme-dev', "your or Chris Anthony's approval"], others: ['Chris Anthony (@mousedown), Sam Ops (@sam-o)', "Chris Anthony's or Sam Ops's approval"] };
+  const joni = { ...r.q.tickets['A-4'], pr_status: { ...r.q.tickets['A-4'].pr_status, author: 'joni-p' } };
+  for (const [field, tag] of [['Code reviewer', 'cr'], ['Product owner', 'po']]) for (const [form, [value, words]] of Object.entries(forms)) {
+    const slug = rowRepo(`${tag}-${form}`, { [field]: value });
+    t(`DS-1861 AC2 ${field} "${value}": whose approval it is on Joni's PR, and how it is worded`, [handed({ slug }, joni, { need: 'x', actions: [] }, { w: approval, assignee: 'Joni Park' }).owner ?? 'the person', approverOf(slug, joni)], [form === 'others' ? 'Joni Park' : 'the person', words]);
+  }
+  t('DS-1861 AC2 a reviewer who opened the PR is not named as one who can approve it', approverOf('acme__cr-named', { pr_status: { author: 'mousedown' } }), 'your approval');
 }
 t('DS-1861 AC2 so is one its blocker cycle holds, with nothing to requeue', [itemOn('Y-1').kind, !!itemOn('Y-1').fyi, itemOn('Y-1').actions?.[0][0]], ['handoff', false, 'done']);
 t('DS-1861 AC2 every lookup agrees, a pass\'s with no screen read among them', ['G-1', 'Y-1'].map((k) => [page(k).owner, page(k).in_inbox, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k])]), Array(2).fill([null, true, null, false]));

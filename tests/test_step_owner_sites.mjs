@@ -171,7 +171,7 @@ const WORDS = {
     ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
   ],
   'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
-  'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE]],
+  'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE], ['`Its approval is not yours to give: ${i.askNext}`', HERE], ["is ${o.name}'s step, not yours: ${o.why}`;", HERE]],
   'plan-batch.mjs': [['your input step: the build reads', PLAN], ['NOT YOURS', PLAN], ['  ! your step: ', PLAN], ['YOUR STEPS (', PLAN]],
   'queue.mjs': [["closing someone else's PR is yours", 'closing another author\'s PR, which the person approves'], ['it is yours to approve', 'closing another author\'s PR, which the person approves'], ['with no ticket, no worker takes it', 'a PR no ticket owns, under the person\'s account']],
   'recorded-answers.mjs': [['never takes for you', 'why desk takes no default, on an answer the person gave']],

@@ -320,7 +320,7 @@ export function* decideUndraft(snap) {
     const act = (type) => ({ type, key: t.key, t, pr: n, head, c, rec });
     if (hold) yield waiting('step', `${t.key}: HELD — PR #${n} stays draft: ${hold.why}. ${cap(hold.action)} (gh pr ready ${n} --repo ${snap.repo})`);
     else if (rf) {
-      yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf };
+      yield { type: 'apply-fix', key: t.key, t, pr: n, head, fix: rf, undraft: rec };
       if (rf.call === 'rerun' || rf.call === 'wait') rec = { ...rec, call: rf.call, why: rf.why, action: null };
       // A branch updated from the base waits for the run at its new head.
       else if (rf.call === 'refresh') rec = { ...rec, call: 'wait', why: rf.why, action: null };

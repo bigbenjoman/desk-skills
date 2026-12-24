@@ -262,6 +262,7 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   // The gaps this pass reads are not on the ticket yet when its line is said.
   const said = (body) => drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }], { causeOf: () => ({ cause: 'others-step', who: 'Chris Anthony' }) }), { 'pr-view': view([review(body)]) }).actions.find((a) => /DRAFT —/.test(a.line ?? ''));
   t('DS-1861 AC2 a draft\'s review gaps are the person\'s on anyone\'s ticket, from the pass that first reads them', said(`${marker(ALL_ZERO.replace('gaps=0', 'gaps=1'))}\n\n### Requirement gaps\n- PERSON'S CALL · AC2: "x" — a call. Recommended: y\n`)?.cause, 'step');
+  t('DS-1861 AC2 a fix call carries this pass\'s record of the draft, which says whose step its STUCK line is', drive(decideUndraft, wide(['src/card.tsx']), { 'pr-view': view([gapReview]) }).actions.find((a) => a.type === 'apply-fix')?.undraft?.why?.includes('gaps=1'), true);
   const inside = run([]);
   t('a change inside triage\'s files is not asked the scope question: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
 }

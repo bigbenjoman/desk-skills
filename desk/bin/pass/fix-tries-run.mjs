@@ -286,8 +286,10 @@ export function heldRound(ctx, t, n, s) {
 // Stage 7 resume (pass/fix-tries.mjs decideResumeConflicts): `requeue` false writes the try on a ticket
 // that spawns as it is, without requeueing it; `fields` ({ field: value }) are written with the try and
 // put back if its requeue is refused; `instead` names what the try replaces, for the report; `status` is
-// the PR as this pass read it, which a review try's round is compared with (heldRound), else pr_status.
-export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null, status = null } = {}) {
+// the PR as this pass read it, which a review try's round is compared with (heldRound), else pr_status;
+// `undraft` is a draft's record as this pass decided it, not on the ticket yet, which says whose step its
+// STUCK line is.
+export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, instead = null, status = null, undraft = null } = {}) {
   const { E, q, PASS_AT } = ctx;
   // A fix try queued since this pass read the ticket, or one the person sent that has not started, is
   // that try's: no stuck record or other try goes over it, and the spawn starts it.
@@ -357,7 +359,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
       const now = ctx.queue().tickets[t.key];
       if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && ctx.settleAcceptance(now)) return;
     }
-    ctx.sayWait(stepCause(ctx, t, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
+    const now = undraft ? { ...t, pr_status: status ?? t.pr_status, undraft } : t;
+    ctx.sayWait(stepCause(ctx, now, c), `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   if (c.call === 'requeue' && c.fix?.kind === 'rereview' && heldRound(ctx, t, n, status ?? t.pr_status)) return;

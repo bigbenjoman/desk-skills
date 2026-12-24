@@ -224,6 +224,19 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
     t('DS-1861 AC1 red beside it on an approval its reviewer answered, the line gives the answer and does not say it is the person\'s to clear', j(log.waits),
       j([[{ cause: 'step', adds: 'Its approval is not yours to give: @mousedown answered with a comment and no approval, so settle what it says, then ask @mousedown to review it again' }, 'K-2: BASE RED — PR #702: base red: it. Red beside it: gate']]));
   }
+  // A draft stuck on its review: whose step that is comes from the record this pass made, not on the ticket yet.
+  {
+    writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ key: 'K-2', assignee: 'Chris Anthony' }));
+    const stuck = (gaps, why) => {
+      const { ctx, log } = fakeCtx();
+      ctx.E.repoSlug = () => 'acme__beside';
+      applyFix(ctx, ticket(), 702, HEAD, { call: 'stuck', why }, { status: { pr: 702, state: 'OPEN', isDraft: true, head: HEAD, author: 'chris-a', approvals: [], checks: [] }, undraft: { call: 'findings', pr: 702, why: `its review verdict at ${HEAD.slice(0, 7)} is not clean (p1=1${gaps})` } });
+      return log.waits[0][0];
+    };
+    const FOUND = 'review not clean after 2 fix tries (2 review): 1 P1 — P1: src/a.ts:4 the total is wrong';
+    t('DS-1861 AC2 a draft stuck on findings beside a gap is the person\'s, its findings the assignee\'s; with no gap it is the assignee\'s', j([stuck(' gaps=1', FOUND), stuck('', FOUND)]),
+      j([{ cause: 'step', adds: "Fixing the review's findings is Chris Anthony's step, not yours: its ticket is assigned to them in Jira" }, { cause: 'others-step', who: 'Chris Anthony' }]));
+  }
   t('DS-1861 AC3 red beside it on a command needing credentials the person lacks, it is that environment\'s owner\'s', beside('Avery Dev', 'run the migrations against staging'), j([['#702 (K-2)'], [apart('Sam Ops', 'run the migrations against staging')]]));
 }
 

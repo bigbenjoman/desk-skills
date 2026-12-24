@@ -24,7 +24,11 @@ import {
   approvalOnly,
   peopleLogin,
 } from './feedback-options.mjs';
-import { gapsOnOpenPr } from './fix-tries.mjs';
+import {
+  draftHasGaps,
+  personGapsIn,
+  stuckFindings,
+} from './fix-tries.mjs';
 import { approvalFiles } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
@@ -81,17 +85,27 @@ export const ownPr = (slug, t) => same(t?.pr_status?.author, myLogin(slug));
 
 // The people config row `value` names, each { name, login } (login null where none is given), less the
 // person (`login`, `names`). In a row that gives logins, words with none are notes, not people.
-export function peopleIn(value, { login = null, names = [] } = {}) {
-  const all = String(value ?? '').split(/\s*[,;&]\s*|\s+and\s+/i).map((x) => ({ text: x.trim(), login: peopleLogin(x), name: nameOf(x).replace(/^@/, '') })).filter((p) => p.text);
-  const people = all.some((p) => p.login) ? all.filter((p) => p.login) : all.filter((p) => /^\p{Lu}[\p{L}'’.-]*(?: \p{L}[\p{L}'’.-]*){0,3}$/u.test(p.name));
-  return people.filter((p) => !isPerson(p.text) && !same(p.login, login) && !names.some((n) => same(n, p.name)))
-    .map((p) => ({ name: p.name || p.login, login: p.login }));
+// A login alone takes the name just before it ("Sam, @sam").
+export function peopleIn(value, me = {}) {
+  const all = entriesOf(value), named = (p) => !!p && /^\p{Lu}[\p{L}'’.-]*(?: \p{L}[\p{L}'’.-]*){0,3}$/u.test(p.name);
+  const people = all.some((p) => p.login) ? all.filter((p) => p.login) : all.filter(named);
+  const nameFor = (p, before) => (same(p.name, p.login) && named(before) && !before.login && !isMe(before, me) ? before.name : p.name || p.login);
+  return people.filter((p) => !isMe(p, me)).map((p) => ({ name: nameFor(p, all[all.indexOf(p) - 1]), login: p.login }));
+}
+const entriesOf = (value) => String(value ?? '').split(/\s*[,;&]\s*|\s+and\s+/i).map((x) => ({ text: x.trim(), login: peopleLogin(x), name: nameOf(x).replace(/^@/, '') })).filter((p) => p.text);
+// Whether a row's entry `p` is the person: "you", a §1 name or their login.
+const isMe = (p, { login = null, names = [] }) => isPerson(p.text) || same(p.login, login) || names.some((n) => same(n, p.name));
+// Whom people row `v` of the repo's config names: { me, others }, whether any entry of it is the person, and
+// everyone else.
+function rowPeople(slug, v) {
+  const me = { login: myLogin(slug), names: myNames(slug) };
+  return { me: entriesOf(v).some((p) => isMe(p, me)), others: peopleIn(v, me) };
 }
 // Who can approve a PR the person opened: §4 Code reviewer's people but the person.
 export const reviewersOf = (slug) => peopleIn(row(slug, 'code-reviewer'), { login: myLogin(slug), names: myNames(slug) });
 
 // Whose approval an item asks for: on the person's own PR its reviewers', else the role §4 People gives it
-// to, the code reviewer, else the product owner, by name.
+// to, the code reviewer, else the product owner: everyone that row names but the PR's author, the person first.
 export function approverOf(slug, t) {
   if (ownPr(slug, t)) {
     const who = reviewersOf(slug).map((p) => `${p.name}'s`);
@@ -99,14 +113,11 @@ export function approverOf(slug, t) {
   }
   const v = approverRow(slug);
   if (!v) return 'approval from a person with approval rights';
-  return onlyMe(slug, v) ? 'your approval' : `${nameOf(v) || v}'s approval`;
+  const { me, others } = rowPeople(slug, v);
+  const who = [...(me ? ['your'] : []), ...others.filter((p) => !same(p.login, t?.pr_status?.author)).map((p) => `${p.name}'s`)];
+  return `${who.length ? who.join(' or ') : `${nameOf(v) || v}'s`} approval`;
 }
 const approverRow = (slug) => row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
-// Whether people row value `v` names the person, as "you", by a §1 name or by their login, and no one else.
-function onlyMe(slug, v) {
-  const login = myLogin(slug), names = myNames(slug);
-  return !!v && (isPerson(v) || names.some((n) => isPerson(v, n)) || same(peopleLogin(v), login)) && !peopleIn(v, { login, names }).length;
-}
 
 // A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere.
 const HOLD_APPROVAL = /\b(?:code ?owners?|reviewers?)\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
@@ -303,14 +314,34 @@ function answeredItem(item, end) {
 
 // Whether what holds ticket t's open PR (`w`, prWhy's) only the person settles, whoever has the ticket: review
 // gaps, which desk settles on their own comment or needs-you answer alone (fix-tries.mjs acceptancesAtHead), and
-// an approval config gives them on a PR their account did not open. A line that gives no reason (`w` with no
-// code) is about another step.
+// an approval config gives them, alone or with others, on a PR their account did not open. A line that gives no
+// reason (`w` with no code) is about another step. A stuck reason naming gaps counts on a draft too, whose own
+// record of them the pass writes only after its STUCK line.
 function onlyMine(slug, t, w) {
   const ps = t.pr_status;
   if (!w.code || !ps || ps.state === 'MERGED' || Number(ps.pr) !== Number(t.result?.pr)) return false;
-  if (['stuck', 'draft'].includes(w.code) && gapsOnOpenPr(w.stuck ? { ...t, stuck: { why: w.stuck.why } } : t)) return true;
-  if (ownPr(slug, t) || !onlyMe(slug, approverRow(slug)) || (ps.approvals ?? []).some((a) => same(a, myLogin(slug)))) return false;
+  if (t.state === 'done' && ['stuck', 'draft'].includes(w.code) && (draftHasGaps(t) || personGapsIn(w.stuck?.why).length)) return true;
+  if (ownPr(slug, t) || !rowPeople(slug, approverRow(slug)).me || (ps.approvals ?? []).some((a) => same(a, myLogin(slug)))) return false;
   return w.code === 'approval' || (w.code === 'hold' ? !!holdApproval(t.merge_blocked) : !!approvalAsk(t, w));
+}
+// What else holds ticket t's PR beside what only the person settles (onlyMine), as the step that clears it: the
+// checks that ask for no approval, and the findings its review left beside the gaps. null for neither.
+function besideMine(t, w) {
+  const asks = new Set((t.pr_status.checks ?? []).filter((c) => approvalCause(c.error)).map((c) => c.name));
+  const red = w.code === 'red' ? w.names : w.stuck ? w.stuck.checks.map((c) => c.name) : w.checks?.state === 'failing' ? w.checks.names : [];
+  const left = red.filter((n) => !asks.has(n)).map((n) => `"${n}"`);
+  const found = w.stuck ? stuckFindings(w.stuck.why).length : w.code === 'draft' && /\bp[0-2]=[1-9]/i.test(String(t.undraft?.why ?? ''));
+  const steps = [...(left.length ? [`clearing ${andList(left)}`] : w.checks?.state === 'missing' ? ['getting its checks green'] : []), ...(found ? ["fixing the review's findings"] : [])];
+  return steps.length ? andList(steps) : null;
+}
+// Item `item` of such a PR: the person's, its need naming the ticket's assignee for what else holds it.
+// `beside` is { said, short }, that sentence for a pass's line and for desk-q's row.
+function mineBeside(slug, t, item, w, assignee) {
+  const what = besideMine(t, w), o = what && ownerOfStep(slug, { key: t.key, assignee });
+  if (!o) return item;
+  const said = `${capital(what)} is ${o.name}'s step, not yours: ${o.why}`;
+  const approve = ['red', 'stuck'].includes(w.code) && approvalAsk(t, w) ? 'approve it; ' : '';
+  return { ...item, beside: { said, short: `${approve}${what} is ${o.name}'s step` }, rawNeed: item.rawNeed ?? item.need, need: `${ended(item.need)} ${said}.` };
 }
 // The kinds of ticket item whose step an assignee takes, and those whose words can name credentials. The
 // rest (a stopped worker, a busy worktree, a held start) are what the person does to their own queue.
@@ -324,7 +355,8 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
     if (!end || due) return handItem(item, { name: who.length ? andList(who) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
     item = answeredItem(item, end); // no longer the reviewers', so whose step it is, is read as any other's
   }
-  if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED' || (w && onlyMine(r.slug, t, w))) return item;
+  if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
+  if (w && onlyMine(r.slug, t, w)) return mineBeside(r.slug, t, item, w, assignee);
   // A draft whose evidence run needs one fix for the whole repo (pass/evidence-failures.mjs) asks for that fix, not for a step on t.
   if (t.pr_status?.isDraft === true && t.undraft?.repo_step) return item;
   const step = w ? [w.code === 'hold' ? w.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;
@@ -335,12 +367,15 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
 const handedPr = (slug, t, rec, w) => handed({ slug }, t, { need: '', actions: [] }, { w, assignee: rec?.assignee });
 // The cause (pass/causes.mjs) of a pass line putting ticket t's PR to the person: another's step, as { cause,
 // who }, where its item would be handed to them, or { cause: 'step', adds } where their reviewer's answer left it
-// the person's, `adds` what the line then says. `stuck` is a stuck fix call's { why, checks }.
+// the person's, or where another's step holds it beside theirs, `adds` what the line then says. `stuck` is a
+// stuck fix call's { why, checks }.
 export function prCause(slug, t, rec, stuck = null) {
   if (!slug) return 'step';
   const checks = stuck?.checks ?? [], w = stuck ? { code: 'stuck', stuck: { why: stuck.why, checks, outside: checks.filter((c) => c.command) } } : {};
   const i = handedPr(slug, t, rec, w);
-  return i.theirs ? { cause: 'others-step', who: i.owner ?? 'someone else' } : i.askNext ? { cause: 'step', adds: `Its approval is not yours to give: ${i.askNext}` } : 'step';
+  if (i.theirs) return { cause: 'others-step', who: i.owner ?? 'someone else' };
+  const adds = i.askNext ? `Its approval is not yours to give: ${i.askNext}` : i.beside?.said;
+  return adds ? { cause: 'step', adds } : 'step';
 }
 // Who but the person merges ticket t's PR where a hold leaves the merge to a person, by name, or null, for a PR
 // that needs nobody yet. Who a ticket waits on now is its needs-you item's to say (desk-q-owner.mjs needsOwner).
@@ -355,6 +390,8 @@ export function answeredStep(slug, t, rec, w) {
   const i = handedPr(slug, t, rec, w);
   return i.theirs ? null : i.askNext ?? null;
 }
+// Whose step what holds ticket t's PR beside the person's own is, for desk-q's row, or null.
+export const besideStep = (slug, t, rec, w) => (slug && t.pr_status && besideMine(t, w) ? handedPr(slug, t, rec, w).beside?.short ?? null : null);
 // The pass's two lookups of whose step a line is, over the queue's tickets now (`tickets()`) and their triage
 // records (`recOf(key)`). Each gives the cause of a line that is the person's as `mine` ('step', or the answer
 // or grant it asks for), and another person's step as prCause does:
