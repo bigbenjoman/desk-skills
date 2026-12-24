@@ -250,12 +250,24 @@ export function postStatus(repo, sha, { context, state, description }, token, { 
 export const APP = { token: (repo) => statusToken(repo), post: (repo, sha, status, token) => postStatus(repo, sha, status, token) };
 
 // ---- posting ---------------------------------------------------------------------------------
-// The base a PR from `branch` merges into: its open PR's, else the batch base, else the default branch.
-function baseOf({ E, repo, branch, gh }) {
-  const r = gh(['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'baseRefName', '-q', '.[0].baseRefName']);
-  const pr = r.status === 0 ? r.stdout.trim() : '';
-  if (pr) return pr;
-  try { return E?.batchBase() ?? E?.defaultBranch() ?? 'main'; } catch { return 'main'; }
+// The base recorded for a PR from `branch`: its open PR's, else the one its worker inherited
+// (DESK_DEFAULT_BRANCH), else that of the live batch whose queue holds a ticket on it. `gh` runs gh with
+// its arguments: { status, stdout }, or a promise of it. With no `repo`, gh reads the checkout's own.
+// -> { base, why, note }: `base` null where none is recorded, `note` set where gh could not say.
+export async function recordedBase({ E, repo = null, branch, gh }) {
+  const r = await gh(['pr', 'list', ...(repo ? ['--repo', repo] : []), '--head', branch, '--state', 'open', '--limit', '1', '--json', 'number,baseRefName', '-q', '.[] | "\\(.baseRefName) \\(.number)"']);
+  const [pr, number] = r.status === 0 ? r.stdout.trim().split(' ') : [];
+  if (pr) return { base: pr, why: `the base of PR #${number}`, note: null };
+  const note = r.status === 0 ? null : 'gh could not say whether the branch has an open pull request';
+  const queueBase = (file) => {
+    try { const q = JSON.parse(readFileSync(file, 'utf8')); return Object.values(q.tickets ?? {}).some((t) => t?.branch === branch) ? String(q.base ?? '').trim() : ''; } catch { return ''; }
+  };
+  const base = process.env.DESK_DEFAULT_BRANCH || (E?.repoQueueFiles({ archived: false }) ?? []).map(queueBase).find(Boolean) || null;
+  return { base, why: base && 'the base desk recorded for its batch', note };
+}
+// The base a PR from `branch` merges into: the one recorded for it, else the default branch.
+async function baseOf(o) {
+  try { return (await recordedBase(o)).base ?? o.E?.defaultBranch() ?? 'main'; } catch { return 'main'; }
 }
 // Before a push of `branch`: post the status where the row is set and the head's tree passed something.
 // -> { ref } the gate ref pushed (for after()), or {}. Says each step with say(); never throws. `app`
@@ -267,7 +279,7 @@ export async function attest({ branch, repo, cwd = process.cwd(), say = (l) => c
     const head = out(git(['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`]));
     const tree = head && out(git(['rev-parse', `${head}^{tree}`]));
     const passed = passedOn(readLedger(ledgerPath(cwd)), tree);
-    const base = baseOf({ E, repo, branch, gh });
+    const base = await baseOf({ E, repo, branch, gh });
     const tip = /^([0-9a-f]{40})\s/.exec(out(git(['ls-remote', 'origin', `refs/heads/${base}`])) ?? '')?.[1] ?? null;
     const contained = !!(tip && head && git(['merge-base', '--is-ancestor', tip, head]).status === 0);
     const d = decide({ items, passed, tree, base, baseTip: tip, contained });
