@@ -328,10 +328,8 @@ import {
   repoPermissionUnset,
   repoPortClaims,
   repoStateOf,
-  subscriptionsPath,
   ticketlessTitle,
   ticketlessWaiver,
-  untrustedByLogin,
   userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
@@ -405,7 +403,6 @@ import {
   feedbackAnswer,
   feedbackItem,
 } from './feedback-options.mjs';
-import { sessionFile } from './find-playwright.mjs';
 import {
   ANSWERED_ITEM,
   DIAGNOSED,
@@ -460,10 +457,7 @@ import {
   postMergeOwed,
   staleUpload,
 } from './harvest.mjs';
-import {
-  browserSignins,
-  reviewerRecord,
-} from './health.mjs';
+import { reviewerRecord } from './health.mjs';
 import {
   TRIAL_DAYS,
   heldLog,
@@ -476,12 +470,7 @@ import {
   NAMED_MAX_BYTES,
   saveNamedFixtures,
 } from './live-read.mjs';
-import {
-  claudeAccount,
-  readSubscriptions,
-  repoSubscription,
-  untrustedRepos,
-} from './logins.mjs';
+import { claudeAccount } from './logins.mjs';
 import {
   lostAt,
   readRearm,
@@ -521,6 +510,12 @@ import {
   parkHolder,
   pushClaim,
 } from './needs-you-holds.mjs';
+import {
+  SIGNIN,
+  TRUST,
+  signinItems,
+  trustItems,
+} from './needs-you-logins.mjs';
 import * as NM from './needs-you-mirror.mjs';
 import * as NO from './needs-you-only.mjs';
 import * as NYOff from './needs-you-put-off.mjs';
@@ -533,6 +528,7 @@ import {
   finite,
   itemTicket,
   one,
+  readable,
   standingDir,
 } from './needs-you-shared.mjs';
 import {
@@ -620,11 +616,6 @@ import {
   reviewStep,
 } from './undraft.mjs';
 import {
-  SIGNIN_CMD,
-  readUploadQueue,
-  waitingPrs,
-} from './upload-queue.mjs';
-import {
   DEAD_ROOTS_ROW,
   breakOf,
   buildGraph,
@@ -634,7 +625,6 @@ import {
   onDisk,
 } from './wait-graph.mjs';
 import { localWorkflows } from './workflow-yaml.mjs';
-import { findDisplay } from './x-display.mjs';
 import {
   execFileSync,
   spawnSync,
@@ -769,6 +759,7 @@ const prShows = (v) => (v.state === 'CLOSED' ? 'closed without merging' : `unmer
 // it again here. A read that fails is null, and the item stays as it was.
 // What it reads, from GitHub and the checkout: needs-you-reads.mjs READS, re-exported for the suites.
 export { READS };
+export { trustItem, trustItems } from './needs-you-logins.mjs';
 export const OTHERS_PRS_MAX = 200;
 export const mergedRead = new Map();
 // The ticket's own PR merged in a configured repo other than r's, where it was built: that repo's
@@ -2327,54 +2318,6 @@ function reviewerItems(batches) {
     since: finite(Math.min(...held.map((t) => timeOf(t.gate_hold.at) ?? Infinity))) } }];
 }
 
-// ---- the machine's browser sign-ins (health.mjs browserSignins): one item a login, whatever waits ---
-// While a browser profile's GitHub login fails, no repo's screenshot upload with it runs, so it is one
-// item for the machine, not one per repo or PR, naming the sign-in command and the uploads that wait.
-// It is shown in the batch whose pass tells it, else a batch of its repo, else where `home` says
-// (loginHome); desk-q counts it in its repo's row. It is put off for the machine, in desk's home,
-// whichever batch lists it. done records nothing: the next pass that finds the login passing drops it.
-const SIGNIN = 'browser-signin';
-function signinItems(batches, home = () => null) {
-  const live = batches.filter(readable);
-  let jobs = null;
-  return browserSignins().flatMap((s) => {
-    const mine = (b) => b.slug === s.slug;
-    const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? home(mine);
-    if (!r) return [];
-    if (!jobs) { try { jobs = readUploadQueue().jobs; } catch { jobs = []; /* named as none waiting */ } }
-    const display = findDisplay({ background: true });
-    const prs = waitingPrs(jobs.filter((j) => !s.file || !j.profile || sessionFile(j.profile) === s.file));
-    return [{ r, dir: deskHome(), t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
-      need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
-      note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
-      actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
-      since: timeOf(s.at) } }];
-  });
-}
-
-// ---- a Claude login yet to trust repos' checkouts (desk-env untrustedByLogin): one item a login -------
-// A cloud start on a login that has not answered a checkout's first-run prompts waits on them, so the
-// pass runs those repos' cloud-eligible tickets on this computer instead. One item for the login names
-// every repo it has still to trust, with the command for each. It is listed in a batch of one of those
-// repos, else where `home` says (loginHome), and put off for the machine, in desk's home, whichever batch
-// lists it. done records nothing: the first read that finds them all answered drops it.
-const TRUST = 'login-trust';
-export function trustItems(batches, home = () => null) {
-  const live = batches.filter(readable);
-  let untrusted;
-  try { untrusted = untrustedByLogin({ repoSubscription, untrustedRepos }, readSubscriptions(subscriptionsPath())); } catch { return []; }
-  return untrusted.flatMap(({ login, repos }) => {
-    const mine = (b) => repos.some((x) => x.slug === b.slug);
-    const r = live.find(mine) ?? home(mine);
-    return r ? [trustItem(r, login, repos)] : [];
-  });
-}
-// One login's item, in batch `r`, for the repos untrustedByLogin names (each { slug, fix }).
-export const trustItem = (r, login, repos) => ({ r, dir: deskHome(), t: { key: `${TRUST}:${login.name}` }, item: { kind: TRUST, repoLevel: true,
-  need: `claude ${login.name} has not trusted ${andList(repos.map((x) => x.slug))}, so a cloud start there would wait on a first-run prompt; until then their cloud-eligible tickets run on this computer. Run this once in a terminal for each: ${repos.map((x) => `${x.slug}: ${x.fix}`).join('; ')}`,
-  actions: [['done', 'once each is answered, the next read finds the checkouts trusted and drops this item; while any is not, it stays'], ['not-now']],
-  since: null } });
-
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
 // newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
@@ -2417,7 +2360,6 @@ export function leaseTrialAsk(now = Date.now()) {
 // The repo the trial's item is listed and counted under: the first readable batch the home screen
 // shows, in its order, else the first readable batch of any repo, so a quiet machine is still asked.
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
-const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
 // Every repo's batches: `repos`, or a full load where that is a list for one repo, which loads only that
 // repo (loadRepos' `others`).
@@ -2428,7 +2370,7 @@ function machineHome(repos, now) {
   const slug = leaseTrialHome(everyRepo(repos, now));
   return (slug && machineRow(repos, slug)) ?? null;
 }
-// Where a login's item (signinItems, trustItems) is listed when no batch in scope is of a repo it is about
+// Where a login's item (needs-you-logins.mjs) is listed when no batch in scope is of a repo it is about
 // (`mine`): such a repo's batch, though the home screen leaves it out, else, where none has one, the
 // machine's home. A list for one repo (`named`) lists it only where that is its repo, so the repo a list
 // of every repo names it by lists it too. -> the row, or null.
