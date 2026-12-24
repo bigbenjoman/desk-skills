@@ -331,6 +331,41 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   again.server.close();
 }
 
+// ---- DS-1808: the Unblock line on Home and a repo's Queue, and w and a click opening a repo's map
+{
+  const UB = join(I.env.HOME, '.desk-autopilot', 'unblock'), page = join(UB, 'pages', 'acme__voicepa.html');
+  const built = (age) => {
+    mkdirSync(join(UB, 'pages'), { recursive: true });
+    writeFileSync(page, '<!doctype html><title>Map</title>');
+    writeFileSync(join(UB, 'pages.json'), JSON.stringify({ v: 1, at: minsAgo(age), attempted_at: minsAgo(age), failed: null, repos: { acme__voicepa: { name: 'voicepa', built_at: minsAgo(age), failed: null, lost: [],
+      line: { roots: 5, held: 52, needs_you: 3, unexplained: 0, top: { label: 'epic #40', frees: 30, holds_worker: true, who: 'desk' } } } } }));
+  };
+  const LINE = 'Unblock: 5 roots hold 52 · top: epic #40 frees 30 (desk) · 3 need you │ Open the map ↗';
+  const at = (start, opts) => screen(start, 200, () => NOW, Q, opts), url = pathToFileURL(page).href, repo = { kind: 'repo', slug: 'acme__voicepa' };
+  built(5);
+  const home = at({ kind: 'overview', all: false }), row = home.frame().findIndex((l) => l.startsWith('Unblock: '));
+  t('DS-1808 AC4 Home has the line, under the Levers line', `${home.frame()[row]} | ${/ Levers /.test(home.frame()[row - 1])}`, `${LINE} | true`);
+  await home.click(3, row + 1);
+  t('DS-1808 AC4 a click on it opens the map in the browser', home.opened.join(), url);
+  home.ui.finish(0);
+  const calls = [], q = at(repo, { unblockWith: (done) => { calls.push(1); built(0); done(); } });
+  t('DS-1808 AC4 a repo\'s Queue has it, and AC6 the keys name w', `${q.frame().includes(LINE)} ${q.frame().join(' ').includes('w why nothing is running')}`, 'true true');
+  await q.press('w');
+  t('DS-1808 AC6 w opens that repo\'s map, and the Queue stays', `${q.opened.join()} | ${q.tabOn()} | ${calls.length}`, `${url} | 1 Queue | 0`);
+  built(20);
+  await q.press('w');
+  t('DS-1808 AC6 an old map is rebuilt first', `${q.opened.length} ${calls.length} ${q.frame().some((l) => l.startsWith('Opened the unblock map of voicepa in your browser. Built just now.'))}`, '2 1 true');
+  await q.press('?');
+  t('DS-1808 AC6 the key list names w', q.frame().some((l) => /^ *w +on a repo's own screen, see why nothing is running/.test(l)), true);
+  q.ui.finish(0);
+  const { serveLevers } = await import(pathToFileURL(join(dirname(BIN), 'levers-refresh.mjs')).href);
+  const { server, origin } = await serveLevers(LV, join(UB, 'pages'));
+  const status = (path) => new Promise((ok, fail) => { httpGet(`${origin}${path}`, (r) => { r.resume(); ok(r.statusCode); }).on('error', fail); });
+  t('DS-1808 AC4 in VS Code the map is served, and nothing beside the maps is', (await Promise.all(['unblock/acme__voicepa.html', 'unblock/..%2Fpages.json', 'unblock/x.json'].map(status))).join(' '), '200 404 404');
+  await new Promise((ok) => server.close(ok));
+  rmSync(UB, { recursive: true, force: true });
+}
+
 // ---- DS-701: desk-q --json, the same views as data
 // Home's JSON and its plain screen for this process's fixture world, read at one clock and one
 // free-memory figure, so the two differ only if the JSON counts differently.

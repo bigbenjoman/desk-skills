@@ -360,12 +360,8 @@ import {
   trialOf,
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import {
-  leversUrl,
-  pageState,
-  refresh as refreshLevers,
-  whereOf,
-} from './levers-refresh.mjs';
+import { leversUrl, pageState, refresh as refreshLevers, whereOf } from './levers-refresh.mjs';
+import { unblockLine } from './desk-q-unblock.mjs';
 import {
   CODES_ON,
   GO,
@@ -4746,10 +4742,10 @@ export function homeNeeds(repos, now) {
 
 // Every repo's header: a band for each batch no pass can run, each health check holding new workers,
 // what needs the user in each repo, the machine, then usage.
-function overviewHead(repos, list, { now = Date.now(), width = null, solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
+function overviewHead(repos, list, { now = Date.now(), width = null, solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, unblock = null, count = needsCount } = {}) {
   const running = machineRunning(repos), load = heldLoad(now);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), ...Health.healthHead(list, now, { width }), needsLine(each, now, count), machineLine(running, cap, headroom({ running, paused: machinePaused(repos), cap, avail, gate, perWorker, load }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos), load), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), ...Health.healthHead(list, now, { width }), needsLine(each, now, count), machineLine(running, cap, headroom({ running, paused: machinePaused(repos), cap, avail, gate, perWorker, load }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos), load), ...(levers ? [levers] : []), ...(unblock ? [unblock] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -4854,7 +4850,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // RUNS ON's cell, empty while the column is not shown.
   const runs = (r) => (!lay.runsW ? ['', null] : ((t) => [pad(t, lay.runsW), t === '—' ? GREY : null])(runsOn(r.slug)));
   const head = [
-    ...overviewHead(repos, shown, { now, width, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld), origin: leversAt }), count: needOf }),
+    ...overviewHead(repos, shown, { now, width, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld), origin: leversAt }), unblock: unblockLine(repos.map((r) => r.slug), now, width, { origin: leversAt }), count: needOf }),
     '',
     bold(cutLine([`  ${pad('REPO', w)}`, lay.runsW ? pad('RUNS ON', lay.runsW) : '', pad('LAST PASS', lay.lastW), ...lay.cols.map(([h, , cw]) => rpad(h, cw)), `  ${pad('ALL DONE BY', lay.qdW)}`, '  WORKERS'], width)),
   ];
@@ -5749,7 +5745,7 @@ export function tookHead(r, now) {
     ...calls.map((d) => `  ${d.ticket}${d.pr ? ` · ${String(d.pr).replace(/^.*\/pull\//, 'PR #')}` : ''} · took "${one(d.chose)}" · ${one(d.question)}`)];
 }
 // The header and every section draw from one needsCount, `needs` where the caller has read it (repoJson).
-function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null } = {}) {
+function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = null, title = false, usage = null, pinUsage = false, needs = null, mapAt } = {}) {
   const none = { rows: [], foot: [] };
   if (r.error) return { head: [`${r.name} · queue unreadable: ${r.error}`], ...none };
   const nc = needs ?? needsCount(r);
@@ -5774,7 +5770,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const head = [
     ...(title ? [`desk-q › ${r.name} · ${clock(now)}`] : []),
     ...(ep ? [`${ep.key} · ${ep.summary} · ${ep.done} of ${ep.total} children done`] : []),
-    countsLine(r, now, nc), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }),
+    countsLine(r, now, nc), unblockLine([r.slug], now, width, { origin: mapAt }), ...Health.healthHead(r.batches ?? [r], now, { width, named: false }),
     ...personHead(r),
     ...capHead(), ...cloudCapHead(r),
     ...passHead(r, now),
@@ -5793,7 +5789,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // stays whole at any width it fits; drawn with no width, each is whole. A line of runs
   // (the counts, who runs the batch, the merge time by stage, the time parked) has its longest parts
   // shortened with … (shortLine).
-  const fit = head.flatMap((s) => (width == null ? [s] : typeof s === 'string' ? [cut(s, width)] : [shortLine(s, width)]));
+  const fit = head.flatMap((s) => (width == null || s?.link ? [s] : typeof s === 'string' ? [cut(s, width)] : [shortLine(s, width)]));
   const rows0 = [...r.rows, ...r.prs];
   const list = epic ? rows0.filter((x) => F.of[x.t.key] === epic) : rows0;
   const summary = (x) => summaryOf({ r: of(x), x });
@@ -6789,7 +6785,7 @@ export { JSON_VERSION, chain as fallbackChainJson, costsJson, ghRepoOf, homeJson
   subscriptionEmail, subscriptionsJson, ticketJson, ticketPageJson, usageViewJson } from './desk-q-json.mjs';
 export { AUDIT_WIDTH, auditCommand, auditInput } from './desk-q-audit-input.mjs';
 export { OpenFailed, copierBroken, copyPlan, keysBroken, openPlan, openerBroken, systemCopier } from './desk-q-open.mjs';
-export { couldNotOpen, systemOpener };
+export { BAR, couldNotOpen, fitRuns, systemOpener };
 
 // The views every place but a ticket has, in the order Tab and the number keys take them. An epic
 // has every one but Epics, Costs and Usage, and a name whose repo isn't set up here has only Costs.

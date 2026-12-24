@@ -478,6 +478,26 @@ b0=$(built); out=$(tick)
 check "DS-1067 AC3: a lock whose owner is gone is cleared, and the next build runs" '[ "$(built)" = $((b0 + 1)) ] && [ ! -e "$LV/build.lock" ] && [ -z "$(field failed)" ] && grep -q "id=\"levers-build\">null<" "$LV/index.html"'
 rm -f "$T/bin/levers-refresh.mjs"
 
+# ---- DS-1808: each tick ends by refreshing the unblock map's pages -------------------------------
+ln -sf "$B/unblock-refresh.mjs" "$T/bin/unblock-refresh.mjs"
+UB="$HOME/.desk-autopilot/unblock"; rm -rf "$UB"; MAP="$UB/pages/acme__widgets.html"
+mapped(){ grep -c "unblock map: built" "$LOG"; }
+b0=$(mapped); out=$(tick)
+check "DS-1808 AC2: a tick builds the map that is not there yet" '[ "$(mapped)" = $((b0 + 1)) ] && [ -s "$MAP" ] && [ -s "$UB/pages.json" ]'
+mkdir -p "$LS/triage"; echo '{}' > "$LS/triage/WID-1808.json"
+b0=$(mapped); out=$(tick)
+check "DS-1808 AC2: once an input has changed, the next tick rebuilds it" '[ "$(mapped)" = $((b0 + 1)) ]'
+rm -f "$T/bin/unblock-refresh.mjs"
+cat > "$T/bin/unblock-refresh.mjs" <<EOF
+import { spawnSync } from 'node:child_process';
+const args = process.argv.slice(2);
+if (args[0] === '--stopped') spawnSync(process.execPath, ['$B/unblock-refresh.mjs', ...args], { stdio: 'inherit' });
+else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
+EOF
+out=$(DESK_MAP_TIMEOUT_MS=1000 tick); rc=$?
+check "DS-1808 AC3: a build stopped at its limit leaves the last good map with a note, and the tick succeeds" '[ $rc -eq 0 ] && grep -q "update failed because it ran out of time" "$MAP" && grep -q "unblock map: couldn.t update every page: it ran out of time" "$LOG"'
+rm -f "$T/bin/unblock-refresh.mjs" "$LS/triage/WID-1808.json"
+
 # ---- DS-1199: the Mac is kept awake while work runs, and let go once none does --------------------
 KA="$T/state/keep-awake.json"
 ka(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? "") } catch { console.log("") }' "$KA" "$1"; }

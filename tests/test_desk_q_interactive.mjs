@@ -558,14 +558,14 @@ t('DS-164 AC7 t on the Timeline moves nothing either', readFileSync(tidyFile, 'u
 N7.ui.finish(0);
 
 const ws = [];
-for (const start of [tidyQ, { kind: 'days', slug: 'acme__tidy' }, { kind: 'overview', all: false }]) {
-  const s = nav(start);
+for (const tabKey of ['1', '3']) {
+  const s = nav({ kind: 'overview', all: false });
   await sleep(20);
-  await s.press('w');
+  await s.press(tabKey); await s.press('w');
   ws.push(`${s.tabOn()} ${shows(s)}`);
   s.ui.finish(0);
 }
-t('DS-164 AC8 w shows the Timeline from a Queue, a By day and every repo\'s Queue', ws.join(', '), '2 Timeline timeline, 2 Timeline timeline, 2 Timeline timeline');
+t('DS-164 AC8 w shows the Timeline from every repo\'s Queue and By day', ws.join(', '), '2 Timeline timeline, 2 Timeline timeline');
 
 const N9 = nav({ kind: 'ticket', slug: 'acme__tidy', key: 'T-3' });
 await sleep(20);

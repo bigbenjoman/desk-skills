@@ -110,8 +110,8 @@
 // gets a line in the standing batch's log too.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
-// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs), and the first
-// of a UTC day records each subscription's quota use (quota-snapshot.mjs).
+// After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs) and each repo's
+// unblock map (unblock-refresh.mjs), and the first of a UTC day records each subscription's quota use (quota-snapshot.mjs).
 // After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
 // item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
@@ -1067,6 +1067,7 @@ function intervalRound(named, keys = null, exited = null, offered = []) {
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
+  mapRefresh(batches[0].state);
   roadmapSync(batches[0].state);
   // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
@@ -1240,6 +1241,25 @@ function leversRefresh(standing) {
     : res?.ok ? `levers: built the page (line: ${res.line})`
       : `levers: couldn't update the page: ${res?.where ?? why}`;
   if (!line) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
+}
+
+// The unblock map's pages, refreshed after the round's passes the same way (unblock-refresh.mjs), so each map
+// shows what they did.
+const MAP_TIMEOUT_MS = Number(process.env.DESK_MAP_TIMEOUT_MS) || 60 * 1000;
+function mapRefresh(standing) {
+  const script = join(HERE, 'unblock-refresh.mjs');
+  if (!existsSync(script)) return;
+  const run = (args, timeout) => {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: process.env, timeout, killSignal: 'SIGKILL' });
+    try { return { r, res: JSON.parse(String(r.stdout).trim().split('\n').at(-1)) }; } catch { return { r, res: null }; }
+  };
+  const started = new Date().toISOString();
+  let { r, res } = run([], MAP_TIMEOUT_MS);
+  const why = String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0];
+  if (!res) ({ res } = run(['--stopped', ...(r.error?.code === 'ETIMEDOUT' ? ['timeout', `${MAP_TIMEOUT_MS / 1000} seconds`] : ['error', why]), started], LEVERS_RECORD_MS));
+  if (res?.ran === false) return;
+  const line = `unblock map: ${res?.ok ? `built ${res.pages} page(s)` : `couldn't update every page: ${res?.where ?? why}`}${res?.lost ? `; no root holds ${res.lost}` : ''}`;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
 }
 
