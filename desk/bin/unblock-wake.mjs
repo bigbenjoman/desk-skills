@@ -12,9 +12,14 @@ import { everyTicket } from './queue-store.mjs';
 // When ticket `t` last merged: a reworked one keeps its first merge as merged_at. Null for none.
 export const lastMergedAt = (t) => [t?.merged_at, t?.merge?.at].filter(Boolean).sort((a, z) => Date.parse(a) - Date.parse(z)).at(-1) ?? null;
 
-// The merges a queue's `promotion` records, each named by its PR and time.
+// The merges a queue's `promotion` records, each named by its PR and time. `promotion.landed` ({ pr,
+// merged_at }) is one the archive check read that was not the batch's last: it is no slice's record, which
+// a pass still writes, but it counts as one here, so the merge wakes once whichever is written first.
 const mergeId = (m) => `${m.pr}@${m.merged_at}`;
-const mergesOf = (p) => new Set([...(Array.isArray(p?.merged) ? p.merged : []), ...(p?.merged_at ? [p] : [])].map(mergeId));
+const slicesOf = (p) => [...(Array.isArray(p?.merged) ? p.merged : []), ...(p?.landed ? [p.landed] : [])];
+const mergesOf = (p) => new Set([...slicesOf(p), ...(p?.merged_at ? [p] : [])].map(mergeId));
+// The promotion merge that carried ticket `t`'s last merge, or null.
+const carrierOf = (q, t) => promotionPr({ ...q, promotion: { ...q?.promotion, merged: slicesOf(q?.promotion) } }, { merged_at: lastMergedAt(t) });
 
 // The keys that landed with the promotion or epic merges queue `q` records and `was`, its `promotion`
 // before, did not: its epic, and each child, archived ones included, whose last merge one of them carried.
@@ -22,13 +27,13 @@ function landedSince(was, q) {
   const before = mergesOf(was);
   const fresh = new Set([...mergesOf(q?.promotion)].filter((id) => !before.has(id)));
   if (!fresh.size) return [];
-  const carried = Object.values(everyTicket(q)).filter((t) => { const m = promotionPr(q, { merged_at: lastMergedAt(t) }); return m && fresh.has(mergeId(m)); });
+  const carried = Object.values(everyTicket(q)).filter((t) => { const m = carrierOf(q, t); return m && fresh.has(mergeId(m)); });
   return [...(q.epic ? [q.epic] : []), ...carried.map((t) => t.key)];
 }
 // The keys that landed on the default branch with no merge recorded for them, in a batch `q` whose base
 // is all there: every merged child no recorded promotion carried, and the epic where its PR merged (`epic`).
 export const landedUnrecorded = (q, { epic = false } = {}) => [...(epic && q?.epic ? [q.epic] : []),
-  ...Object.values(everyTicket(q)).filter((t) => lastMergedAt(t) && !promotionPr(q, { merged_at: lastMergedAt(t) })).map((t) => t.key)];
+  ...Object.values(everyTicket(q)).filter((t) => lastMergedAt(t) && !carrierOf(q, t)).map((t) => t.key)];
 
 // The tickets of queue `q` held behind any of `keys`.
 export const heldBehind = (q, keys) => Object.values(q?.tickets ?? {}).filter((x) => isHeld(x) && parkKind(x) === 'hold' && blockersOf(x).some((k) => keys.includes(k)));
