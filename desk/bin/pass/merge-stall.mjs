@@ -3,7 +3,7 @@
 // of its checks). Each pass reads two lists of them: every done ticket's PR status (prStatusOf), and the
 // driver's own last open-PR list (`prs`, merge-driver.sh LIST_RAW, with each PR's state), each PR there
 // matched to a ticket here, never by the driver's matching, so a PR the driver leaves out is still seen.
-// The first pass that sees one ready at a head keeps the time in `seen` ({ <pr>: { head, since, left } }, kept
+// The first pass that sees one ready at a head keeps the time in `seen` ({ <pr>: { head, since, left: [head] } }, kept
 // in <state>/merge-driver/ready-seen.json). Once it has stayed ready for STALL_MS, it is a stall unless the
 // driver accounts for it: a merge or a hold, of no head or of this one, among what the driver said of it
 // (below), a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
@@ -21,11 +21,11 @@
 //
 // The driver acts while the pass runs, so a PR's status can be older than what the driver has since done.
 // Where its list or record, either under STALL_MS old, shows a newer head, the PR is judged at that one, its
-// time started again. `seen` keeps the head a PR moved off too (`left`), so of two heads the older is known
-// without their times: a status's is when the pass took it, which can be after the read it came from
-// (pr-read.mjs). An update of its branch the record says was asked for in the driver's last loop on it
-// accounts for it too; the next loop's line, that it still waits for one, does not, nor does an ask made
-// again because the first gave no new head.
+// time started again. `seen` keeps the heads a PR moved off too (`left`), with no `since` while its new head
+// is not ready, so of two heads the older is known without their times: a status's is when the pass took it,
+// which can be after the read it came from (pr-read.mjs). An update of its branch the record says was asked
+// for in the driver's last loop on it accounts for it too; the next loop's line, that it still waits for one,
+// does not, nor does an ask made again because the first gave no new head.
 //
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
@@ -67,12 +67,16 @@ const justUpdated = (lines, head) => !lines.some((l) => UPDATE_LOST.test(l)) && 
 // The head a driver line says its PR is at, as opposed to a commit it only mentions.
 const HEAD_SAID = /^#[0-9]+ (?:(?:green|red|gate GREEN|verdict reused) )?at ([0-9a-f]{9})\b|\bholds at ([0-9a-f]{9}): /;
 const headSaid = (lines) => lines.map((l) => HEAD_SAID.exec(l)).filter(Boolean).map((m) => m[1] ?? m[2]).at(-1) ?? null;
-// The entry `seen` keeps of a PR at `head`, after its entry `was`: its time goes on at the same head (one
+// The entry `seen` keeps of a PR at status `s`, after its entry `was`: its time goes on at the same head (one
 // known only from a driver line is its first nine characters, and a front's may be unknown), else starts now.
-const keep = (was, head, now) => {
+// `left` gains the heads `s` was judged newer than, and the one `was` kept, unless `s` is at a head it had
+// left: which of those two is newer is then unknown.
+const keep = (was, s, now) => {
+  const head = s?.head ?? null, before = was?.left ?? [];
   const same = !!was && (was.head === head || sameHead(was.head, head));
-  const left = same ? was.left : was?.head;
-  return { head, since: same && Number.isFinite(was.since) ? was.since : now, ...(left ? { left } : {}) };
+  const moved = was?.head && !before.some((h) => sameHead(h, head)) ? [was.head] : [];
+  const left = [...new Set([...before, ...moved, ...(s?.passed ?? [])])].filter((h) => !sameHead(h, head)).slice(-10);
+  return { head, since: same && Number.isFinite(was.since) ? was.since : now, ...(left.length ? { left } : {}) };
 };
 // A sync try of the PR at this head that was asked within STALL_MS, or whose worker is running.
 const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.parse(t.base_sync.at) < STALL_MS
@@ -106,12 +110,14 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   const listView = (p, pr) => statusOfView({ ...p, state: 'OPEN' }, pr, { now: new Date(prsAt ?? 0) });
   const isFresh = (at) => Number.isFinite(at) && now - at < STALL_MS;
   const freshLines = (pr) => (isFresh(said?.[pr]?.at) ? said[pr].lines ?? [] : []);
-  // Status `s` of PR `pr`, or the driver's fresh read of it at a newer head. The head `was` left is older than
-  // the one it keeps, and that older than any other; of two others the later read is the newer.
+  // Status `s` of PR `pr`, or the driver's fresh read of it at a newer head, with the older heads in `passed`.
+  // A head `was` left is older than the one it keeps, and that older than any other; of two others the later
+  // read is the newer.
   const latest = (pr, s, was = seen[pr]) => {
     if (!s?.head || (s.state && s.state !== 'OPEN')) return s;
-    const age = (x) => (sameHead(x.head, was?.left) ? 0 : sameHead(x.head, was?.head) ? 1 : 2);
-    const newer = (cur, x) => (!sameHead(x.head, cur.head) && (age(x) - age(cur) || Date.parse(x.at) - Date.parse(cur.at)) > 0 ? x : cur);
+    const age = (x) => (was?.left?.some((h) => sameHead(h, x.head)) ? 0 : sameHead(x.head, was?.head) ? 1 : 2);
+    const newer = (cur, x) => (!sameHead(x.head, cur.head) && (age(x) - age(cur) || Date.parse(x.at) - Date.parse(cur.at)) > 0
+      ? { ...x, passed: [...(cur.passed ?? []), cur.head] } : cur);
     const p = isFresh(prsAt) ? list.find((x) => Number(x?.number) === pr) : null;
     const cur = p?.headRefOid ? newer(s, listView(p, pr)) : s;
     const head = headSaid(freshLines(pr));
@@ -119,10 +125,16 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     return head && !sameHead(head, p?.headRefOid) ? newer(cur, { ...cur, head, at: new Date(said[pr].at).toISOString() }) : cur;
   };
   const found = new Map();
+  // Of a PR not ready at `s`, only the heads it left are kept.
+  const keepLeft = (pr, s) => {
+    if (s?.state !== 'OPEN' || !s.head) return;
+    const { head, left } = keep(seen[pr], s, now);
+    if (left) next[pr] = { head, left };
+  };
+  const judge = (pr, t, s) => { if (ready(s)) found.set(pr, { t, s }); else keepLeft(pr, s); };
   for (const t of tickets) {
     const s = t.merged_at ? null : prStatusOf(t);
-    const cur = s && latest(Number(s.pr), s);
-    if (ready(cur)) found.set(Number(s.pr), { t, s: cur });
+    if (s) judge(Number(s.pr), t, latest(Number(s.pr), s));
   }
   for (const p of list) {
     const n = Number(p?.number);
@@ -133,12 +145,13 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
     if (!t || (kept && kept.state !== 'OPEN')) continue;
     const s = latest(n, listView(p, n));
     // Nor is the list's head judged where the ticket's status is at a newer one.
-    if (kept?.head && !sameHead(latest(n, kept).head, s.head)) continue;
-    if (ready(s)) found.set(n, { t, s });
+    const k = kept?.head ? latest(n, kept) : s;
+    if (!sameHead(k.head, s.head)) keepLeft(n, k);
+    else judge(n, t, { ...s, passed: [...(s.passed ?? []), ...(k.passed ?? [])] });
   }
   const fronts = new Map();
   for (const [pr, { t, s }] of found) {
-    const { since } = next[pr] = keep(seen[pr], s.head, now);
+    const { since } = next[pr] = keep(seen[pr], s, now);
     const named = new RegExp(`#${pr}(?![0-9])`);
     const logged = lines.findLast((l) => named.test(l) && !REUSED.test(l)) ?? lines.findLast((l) => named.test(l)) ?? null;
     const rec = said?.[pr];
@@ -153,8 +166,7 @@ export function mergeStalls({ tickets, prs = [], prsAt = null, base = null, said
   for (const [pr, behind] of fronts) {
     const was = seen[`front:${pr}`];
     const { t, s: read } = found.get(pr) ?? frontOf(pr, tickets, list, listed);
-    const head = latest(pr, read, was)?.head ?? null;
-    const { since } = next[`front:${pr}`] = keep(was, head, now);
+    const { head, since } = next[`front:${pr}`] = keep(was, latest(pr, read, was), now);
     if (now - since < TURN_MS || holdingAll || stalls.some((x) => x.pr === pr)) continue;
     if (justUpdated(freshLines(pr), head ?? '')) continue;
     stalls.push({ key: t?.key ?? null, pr, head: head ?? '', since, last: behind[0].line, blocking: behind.map((b) => b.pr) });

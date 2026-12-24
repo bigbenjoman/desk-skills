@@ -208,7 +208,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     j(late.stalls.map((x) => [x.key, x.pr, x.head, x.since, x.blocking])), j([['DS-1556', 2529, FRONT, NOW, WAIT.map(([pr]) => pr)]]));
   t('DS-1822 AC3 its last line is a waiting PR\'s, which names it', late.stalls[0]?.last, line(2539, '838a527c0'));
   const moved = read(NOW + TURN_MS, { seen: first.seen, tickets: [...waiting, { ...front, pr_status: { ...front.pr_status, head: 'c'.repeat(40) } }] });
-  t('DS-1822 AC3 a new head on the front starts its time again', j([moved.stalls.length, moved.seen['front:2529']]), j([0, { head: 'c'.repeat(40), since: NOW + TURN_MS, left: FRONT }]));
+  t('DS-1822 AC3 a new head on the front starts its time again', j([moved.stalls.length, moved.seen['front:2529']]), j([0, { head: 'c'.repeat(40), since: NOW + TURN_MS, left: [FRONT] }]));
   const next = read(NOW + TURN_MS, { seen: first.seen, f: 2540 });
   t('DS-1822 AC3 a front the driver moved past is no stall, and the one they now wait behind starts afresh', j([next.stalls.length, Object.keys(next.seen).filter((k) => k.startsWith('front:'))]), j([0, ['front:2540']]));
   const listed = read(NOW + TURN_MS, { seen: { 'front:2529': { head: FRONT, since: NOW } }, tickets: [...waiting, { key: 'DS-1556', state: 'running', branch: 'fix/DS-1556' }],
@@ -318,7 +318,7 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const at2962 = (lines, more = {}) => ({ tickets: [ready('DS-1883', 2962, { head: H2962, at: iso(day('05:28:00')) })], seen: { 2962: { head: H2962, since: day('04:52:25.734') } }, said: { 2962: { at: day('05:29:13'), lines } }, now, ...more });
   t('DS-1929 AC1 AC4 #2962, its update just asked for at the head the pass read, is no stall', count(at2962([ask])), 0);
   t('DS-1929 AC1 nor is one updated for being BEHIND, or for a fresh merge ref', j(['#2962 BEHIND -> gh pr update-branch (new head and fresh checks follow)', '#2962 at 88b6ef535 has had no mergeability answer from GitHub for 31 minutes — its merge ref looks wedged; gh pr update-branch once for a fresh merge ref'].map((l) => count(at2962([l])))), j([0, 0]));
-  t('DS-1929 AC1 an update asked for at the head it moved off accounts for nothing', count(at2962([ask.replace('88b6ef535', 'e93af9775')], { seen: { 2962: { head: H2962, since: day('04:52:25.734'), left: 'e93af9775'.padEnd(40, '0') } } })), 1);
+  t('DS-1929 AC1 an update asked for at the head it moved off accounts for nothing', count(at2962([ask.replace('88b6ef535', 'e93af9775')], { seen: { 2962: { head: H2962, since: day('04:52:25.734'), left: ['e93af9775'.padEnd(40, '0')] } } })), 1);
   t('DS-1929 AC3 once the driver only waits for an update that gave no new head, it is a stall', count(at2962([`${moved}; update already requested at 88b6ef535 — waiting for it`])), 1);
   t('DS-1929 AC3 so it is where the driver asks again after the first gave none', count(at2962([`${moved}; the update requested at 88b6ef535 is stale (no new head 45 minutes after it) — dropped, and updating again`, ask])), 1);
   t('DS-1929 AC3 and where the driver has not looked at it for 15 minutes since asking, or only its log says it asked', j([count(at2962([ask], { said: { 2962: { at: now - STALL_MS, lines: [ask] } } })), count(at2962([ask], { said: null, log: [`05:29:13Z ${ask}`] }))]), j([1, 1]));
@@ -331,21 +331,31 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const said = { 2965: { at: day('06:46:44'), lines } };
   const list = { prs: [view()], prsAt: day('06:46:31') };
   const run = (more) => { const r = mergeStalls({ ...args, ...more }); return [r.stalls.length, r.seen[2965] ?? null]; };
-  t('DS-1929 AC2 AC4 #2965, at a newer head in the driver\'s record, is no stall and its time starts again there', j(run({ said })), j([0, { head: '522130552', since: at, left: OLD }]));
-  t('DS-1929 AC2 so it is where only the driver\'s list shows the newer head', j(run({ said: {}, ...list })), j([0, { head: NEW, since: at, left: OLD }]));
-  t('DS-1929 AC2 or both do', j(run({ said, ...list })), j([0, { head: NEW, since: at, left: OLD }]));
-  t('DS-1929 AC2 one whose checks still run at the newer head is not kept until it is ready', j(run({ said: {}, ...list, prs: [view({ mergeStateStatus: 'BLOCKED' })] })), j([0, null]));
+  t('DS-1929 AC2 AC4 #2965, at a newer head in the driver\'s record, is no stall and its time starts again there', j(run({ said })), j([0, { head: '522130552', since: at, left: [OLD] }]));
+  t('DS-1929 AC2 so it is where only the driver\'s list shows the newer head', j(run({ said: {}, ...list })), j([0, { head: NEW, since: at, left: [OLD] }]));
+  t('DS-1929 AC2 or both do', j(run({ said, ...list })), j([0, { head: NEW, since: at, left: [OLD] }]));
+  t('DS-1929 AC2 one whose checks still run at the newer head has no time until it is ready, only the head it left', j(run({ said: {}, ...list, prs: [view({ mergeStateStatus: 'BLOCKED' })] })), j([0, { head: NEW, left: [OLD] }]));
   const later = mergeStalls({ tickets: [ready('DS-1881', 2965, { head: NEW, at: iso(at + STALL_MS) })], seen: { 2965: { head: '522130552', since: at } }, said: {}, now: at + STALL_MS, green });
   t('DS-1929 AC2 the time from a head known by nine characters goes on at the full one', j(later.stalls.map((x) => [x.head, x.since])), j([[NEW, at]]));
-  t('DS-1929 AC2 a status taken after the list was written, from an older read, does not hide the list\'s newer head', j(run({ said: {}, ...list, tickets: [ready('DS-1881', 2965, { head: OLD, at: iso(list.prsAt + 60_000) })] })), j([0, { head: NEW, since: at, left: OLD }]));
+  t('DS-1929 AC2 a status taken after the list was written, from an older read, does not hide the list\'s newer head', j(run({ said: {}, ...list, tickets: [ready('DS-1881', 2965, { head: OLD, at: iso(list.prsAt + 60_000) })] })), j([0, { head: NEW, since: at, left: [OLD] }]));
   t('DS-1929 AC2 a list the driver has not written for 15 minutes moves nothing', run({ said: {}, ...list, prsAt: at - STALL_MS })[0], 1);
   const late = (fields) => { const r = mergeStalls({ tickets: [ready('DS-1881', 2965, { head: NEW, at: iso(read), ...fields })], prs: [view({ headRefOid: OLD })], prsAt: at, seen: args.seen, said: { 2965: { at: at - 60_000, lines: ['#2965 BEHIND; update already requested at c21c78891 — waiting for it'] } }, now: at, green }); return [r.stalls.length, r.seen[2965] ?? null]; };
-  t('DS-1929 AC2 nor does a late copy of the list still at the head the PR has left', j(late({})), j([0, { head: NEW, since: at, left: OLD }]));
-  t('DS-1929 AC2 and that head is not judged from the list while checks run at the newer one', j(late({ mergeState: 'BLOCKED', checks: [{ name: 'test', conclusion: null }] })), j([0, null]));
-  // The status cannot be read again, so it stays at the old head while the driver's list is at the new one.
-  let kept = args.seen;
-  const passes = [0, 1, 2, 3].map((n) => { const r = mergeStalls({ ...args, ...list, prsAt: at + n * 5 * 60_000 - 1000, said: {}, seen: kept, now: at + n * 5 * 60_000 }); kept = r.seen; return r.stalls.map((x) => [x.head, x.since]); });
-  t('DS-1929 AC2 a status that stays at the old head does not restart the newer one\'s time, so a stall there is reported', j(passes), j([[], [], [], [[NEW, at]]]));
+  t('DS-1929 AC2 nor does a late copy of the list still at the head the PR has left', j(late({})), j([0, { head: NEW, since: at, left: [OLD] }]));
+  t('DS-1929 AC2 and that head is not judged from the list while checks run at the newer one', j(late({ mergeState: 'BLOCKED', checks: [{ name: 'test', conclusion: null }] })), j([0, { head: NEW, left: [OLD] }]));
+  // The status cannot be read again, so it stays at the old head. One pass every five minutes, each with the
+  // PR's list view (null: the driver is writing the list), from what `seen` held before the first:
+  // -> each pass's stalls, by head and the pass their time began at.
+  const passes = (seen, views) => { let kept = seen; return views.map((v, n) => {
+    const time = at + n * 5 * 60_000;
+    const r = mergeStalls({ ...args, prs: v ? [v] : [], prsAt: time - 1000, said: {}, seen: kept, now: time });
+    kept = r.seen;
+    return r.stalls.map((x) => [x.head, (x.since - at) / (5 * 60_000)]);
+  }); };
+  const pending = view({ mergeStateStatus: 'BLOCKED' });
+  t('DS-1929 AC2 a status that stays at the old head does not restart the newer one\'s time, so a stall there is reported', j(passes(args.seen, [view(), view(), view(), view()])), j([[], [], [], [[NEW, 0]]]));
+  t('DS-1929 AC2 nor does it bring the old head back once the newer one\'s checks have run', j(passes(args.seen, [pending, view(), view(), view(), view(), view()])), j([[], [], [], [], [[NEW, 1]], [[NEW, 1]]]));
+  t('DS-1929 AC2 nor where the PR was first seen ready at the newer head', j(passes({}, [view(), view(), view(), view()])), j([[], [], [], [[NEW, 0]]]));
+  t('DS-1929 AC2 nor after a pass that found no list', j(passes(args.seen, [view(), null, view(), view(), view(), view()])), j([[], [], [], [], [], [[NEW, 2]]]));
 
   // The PR first in order, with a ready PR waiting behind it.
   const wait = '#2964 green at 29ad4da4b, but main changed a.mjs since its checks ran at a57fdadf1, and it is not next in order (#2965 is first) — HELD, not updated this loop';
