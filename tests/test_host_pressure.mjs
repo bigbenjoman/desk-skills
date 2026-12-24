@@ -17,7 +17,7 @@ import { sampleFile } from '../desk/bin/machine-load.mjs';
 import { benchSettingError, profileProblems, sharedAccountsOf } from '../desk/bin/machine.mjs';
 import { computerName, poolHold } from '../desk/bin/pool-owner.mjs';
 import { scratch } from './scratch.mjs';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 let fails = 0;
@@ -115,7 +115,11 @@ const steady = [s(7), s(2)];
   t('a record that cannot be read holds, rather than giving the slots back', now().line, 'host pressure: unknown, its record cannot be kept (host-pressure.json holds no budget): no new local worker starts until it is read; the 4 running carry on');
   const blind = scratch('host-pressure-');
   mkdirSync(sampleFile(blind));
-  t('samples that cannot be read hold', now({ dir: blind }).room, 0);
+  t('samples that cannot be read hold, naming the error', now({ dir: blind }).line, 'host pressure: unknown, the load samples cannot be read (EISDIR): no new local worker starts until it is read; the 4 running carry on');
+  rmSync(sampleFile(blind), { recursive: true });
+  writeFileSync(sampleFile(blind), [s(7), s(2)].map((x) => `${JSON.stringify(x)}\n`).join(''));
+  t('AC3 they lower the budget too, so the first clear reading does not give the whole cap back', (({ room, state }) => [room, state])(now({ dir: blind })), [0, 'clear']);
+  t('AC3 a slot freed under that budget may be used', now({ dir: blind, running: 3 }).room, 1);
   t('a wrong value is refused by machine set and named by the profile check', [benchSettingError('host-reserve-gb', '0'), profileProblems({ sizing: { 'host-reserve-gb': { value: 'lots' } } })],
     ['`host-reserve-gb` is "0": want a number of GB over 0', ['`host-reserve-gb` is "lots": want a number of GB over 0; it reads as unset, so measured memory, swap and disk hold no start']]);
 }

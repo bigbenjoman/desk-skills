@@ -4,8 +4,9 @@
 // It holds only new local starts: running workers, every other process, and cloud sessions are left alone.
 //
 // A reading is one of:
-//   unknown  no sample in the last LOAD_FRESH_MS, one with a figure missing, or none before it to read swap
-//            growth from: no start until it is read, and the budget drops to the workers running
+//   unknown  samples that cannot be read, none in the last LOAD_FRESH_MS, one with a figure missing, or none
+//            before it to read swap growth from: no start until it is read, and the budget drops to the
+//            workers running
 //   swap     swap in use grew over SWAP_GROWTH_GB within LOAD_FRESH_MS: no start, and the budget drops to
 //            one under the workers running, once per sample
 //   short    available memory is under the reserve, or free disk under its floor: no start, and the budget
@@ -117,9 +118,8 @@ export function pressureNow({ get, running, cap, diskFloorGb = 0, dir = leaseDir
   const { gb } = hostReserve(get, env);
   if (gb == null) return null;
   const blind = (why) => { const r = { state: 'unknown', why }; return { ...pressureRoom(r, null, running), state: r.state, swapGb: null }; };
-  let samples;
-  try { samples = readSamples(dir); } catch (e) { return blind(`the load samples cannot be read (${e?.code ?? 'error'})`); }
-  const r = readPressure(samples, { reserveGb: gb, diskFloorGb, running, now });
+  let r;
+  try { r = readPressure(readSamples(dir), { reserveGb: gb, diskFloorGb, running, now }); } catch (e) { r = { state: 'unknown', why: `the load samples cannot be read (${e?.code ?? 'error'})`, at: null, swapGb: null }; }
   const step = () => {
     const next = nextBudget(readState(dir), r, { cap, running, now });
     if (!dry) writeTextAtomic(stateFile(dir), `${JSON.stringify(next)}\n`);
