@@ -75,6 +75,24 @@ function holdLease(dir, mode, label) {
   acquire({ kind: 'merge', key: `${R}@main`, units: 1, ttl: 60, label, pid: c.pid, wait: 0 }, { env: envOf(mode), dir });
 }
 
+// A run's claim on the PR's branch keeps the hold from merging it, whatever commit the run was claimed at.
+{
+  const claims = (state, o = {}) => (dir) => {
+    mkdirSync(join(dir, 'claims'));
+    writeFileSync(join(dir, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 4, claims: [{ id: 'C-1', epoch: 4, repo: R, repo_dir: S, branch: 'feat/T-1', ticket: 'T-1', activity: 'fix', head: '2'.repeat(40), pr: null,
+      pool: 'p', debit: { week: 1 }, slots: { process: 1, test: 0 }, state, owner: { pid: 1, start: 'x' }, expires_at: MERGED_AT, ended_at: MERGED_AT, outcome: 'done', spend: {}, ...o }] }));
+  };
+  const held = run({ pre: claims('held') });
+  t('DS-1893 AC3 a branch a run still holds is not merged, and the lease is let go', [held.code, held.calls.length, events(held.dir), held.lines.some((l) => l.includes('NOT merged: claim C-1:4 (T-1 fix, held) still holds feat/T-1'))], [3, 0, 'grant release', true]);
+  t('DS-1893 one that names the PR is refused with no branch known', run({ ticket: null, pre: claims('running', { branch: 'other', pr: 501 }) }).code, 3);
+  t('DS-1893 an ended claim, another branch\'s and another repo\'s let the merge go', [run({ pre: claims('ended') }).code, run({ pre: claims('running', { branch: 'other' }) }).code, run({ pre: claims('running', { repo: 'acme/other' }) }).code], [0, 0, 0]);
+  const shadow = run({ mode: 'shadow', pre: claims('running') });
+  t('DS-1893 in shadow it is said, and the merge goes', [shadow.code, shadow.lines.some((l) => l.includes('shadow: claim C-1:4'))], [0, true]);
+  const torn = (dir) => { mkdirSync(join(dir, 'claims')); writeFileSync(join(dir, 'claims', 'claims.json'), '{'); };
+  const on = run({ pre: torn });
+  t('DS-1893 claims that cannot be read refuse the merge with the kind on, and not in shadow', [on.code, on.calls.length, events(on.dir), run({ mode: 'shadow', pre: torn }).code], [4, 0, 'grant release', 0]);
+}
+
 // AC5: the stacked merge holds the lease until GitHub reports the PR merged.
 {
   const r = run({ merges: 3 });

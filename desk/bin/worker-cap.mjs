@@ -188,6 +188,10 @@ export function nextCap(prev, r, rows, cap, now, def = cap) {
   return { state: state({ low, last: c }), change: c, why: c.why };
 }
 
+// The `kind` slots (process or test) left of `cap` once each of `claims` has its own: those that still hold
+// (run-claims.mjs), one whose run is in doubt included, as it may still be filling them.
+export const claimRoom = (cap, claims, kind) => Math.max(0, cap - claims.reduce((n, c) => n + c.slots[kind], 0));
+
 // The autopilot-concurrency value for a new cap: the default kept (nextCap's state.def), at most the cap.
 export const capValue = (def, to) => `${Math.min(def, to)} / ${to}`;
 // The line the pass and desk-q show for a change.

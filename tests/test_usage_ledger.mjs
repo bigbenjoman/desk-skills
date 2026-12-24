@@ -699,6 +699,25 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1876: and refuses what is no month', j([cli().status, cli('2026-13').status, cli('2026-11', '--rates').status]), j([2, 2, 2]));
 }
 
+// ---- the line of each ended claim -------------------------------------------------------------------
+{
+  const dir = join(T, 'claims-lease'), path = join(T, 'claims-costs', 'usage.jsonl');
+  const claim = (id, o) => ({ id, epoch: 1, repo: 'acme/widgets', repo_dir: join(T, 'acme__widgets'), branch: id, ticket: 'DS-30', activity: 'build', head: 'a'.repeat(40), session: `s-${id}`, pool: 'p-1', debit: { week: 5 },
+    slots: { process: 1, test: 0 }, state: 'ended', owner: { pid: 1, start: 'x' }, expires_at: at('19', '08:00'), ended_at: at('19', '08:00'), outcome: 'done', spend: { week: 3 }, ...o });
+  const put = (claims) => write(join(dir, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 1, claims }));
+  const debits = () => readFileSync(path, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((l) => [l.debit, l.repo, l.reserved.week, l.spent?.week ?? null]);
+  t('DS-1893 with no claims nothing is written', j([U.recordDebits({ dir, path }), existsSync(path)]), j([[], false]));
+  put([claim('A'), claim('B', { spend: null }), claim('C', { state: 'held' })]);
+  U.recordDebits({ dir, path });
+  t('DS-1893 AC1 each ended claim is written once, however often it is read', j([U.recordDebits({ dir, path }), debits()]), j([[], [['A:1', 'acme__widgets', 5, 3], ['B:1', 'acme__widgets', 5, null]]]));
+  put([claim('A'), claim('B', { spend: { week: 4 } })]);
+  U.recordDebits({ dir, path });
+  t('DS-1893 a spend given later is written once more', j(debits().at(-1)), j(['B:1', 'acme__widgets', 5, 4]));
+  t('DS-1893 no reader of sessions or calls sees one', j([U.readUsageLog(path).length, U.readCallLog(path).length]), j([0, 0]));
+  write(join(dir, 'claims', 'claims.json'), '{');
+  t('DS-1893 claims that cannot be read are said, and nothing is written', j([U.recordDebits({ dir, path }).length, debits().length]), j([1, 3]));
+}
+
 // ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
 {
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the

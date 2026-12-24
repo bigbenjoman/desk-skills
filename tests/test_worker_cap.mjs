@@ -13,6 +13,7 @@ import {
 import {
   capValue,
   changeLine,
+  claimRoom,
   heldLine,
   lockShareOf,
   logChange,
@@ -75,6 +76,13 @@ const at = (min) => new Date(Date.UTC(2026, 10, 28, 8, 0) + min * 60_000).toISOS
   const now = Date.UTC(2026, 10, 28);
   t('issue-1593 AC2 usage against the pace for the time left (half the week gone)', usageOf({ utilization: 0.4, resetsAt: (now + 3.5 * 86_400_000) / 1000 }, now), { used: 40, pace: 50 });
   t('issue-1593 AC2 a reading whose window reset is no reading', usageOf({ utilization: 0.4, resetsAt: (now - 1000) / 1000 }, now), null);
+}
+
+// The slots claims leave of the cap.
+{
+  const claim = (process, test) => ({ slots: { process, test } });
+  t('DS-1893 AC1 each claim takes its own slots of each kind', [claimRoom(3, [claim(1, 1), claim(1, 0)], 'process'), claimRoom(3, [claim(1, 1), claim(1, 0)], 'test')], [1, 2]);
+  t('DS-1893 AC1 a cap lowered under what claims hold leaves none, never fewer', claimRoom(1, [claim(1, 0), claim(1, 0)], 'process'), 0);
 }
 
 const rows = workerCapRows(get({ 'worker-cap-adjust': 'on', 'memory-gb': '32', 'worker-cap-floor': '2', 'worker-cap-ceiling': '6' }), { cap: 4, def: 2 });

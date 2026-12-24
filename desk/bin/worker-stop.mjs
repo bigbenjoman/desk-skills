@@ -128,8 +128,10 @@ function attemptOf(exitFile, sid) {
 }
 
 // Adds `fields` (a stop row, a Codex attempt's exit evidence) to session `sid`'s record in exit file
-// `file`, keeping what is there for that session; a record left by an earlier session is replaced.
+// `file`, keeping what is there for that session; a record left by an earlier session is replaced. A
+// session a later start superseded (supersededBy) writes nothing here: the file is that start's.
 export function mergeExit(file, sid, fields) {
+  if (supersededBy(runsFile(file), sid)) return;
   const e = readExit(file);
   mkdirSync(dirname(file), { recursive: true });
   writeExit(file, { ...(e?.session === sid ? e : { session: sid }), ...fields });
@@ -137,8 +139,9 @@ export function mergeExit(file, sid, fields) {
 
 // The record spawn-worker.sh's wrapper writes once its session's process exits: { session, code, at },
 // keeping what the pass or the worker already wrote for that session (a kill's stop row, a Codex
-// attempt's exit evidence), which a plain overwrite would drop.
+// attempt's exit evidence), which a plain overwrite would drop. Nothing for a superseded session, as mergeExit.
 export function recordExit(file, sid, code, at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')) {
+  if (supersededBy(runsFile(file), sid)) return;
   const e = readExit(file);
   const { session: _s, code: _c, at: _a, ...kept } = e?.session === sid ? e : {};
   writeExit(file, { session: sid, code, at, ...kept });

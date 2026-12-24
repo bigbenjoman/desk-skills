@@ -13,16 +13,17 @@
 //       a session's lease outlives the command that took it), `unreadable` whether the lease store could
 //       not be read, `lines` what to log. While it waits, says on stderr who holds the lease. The ledger
 //       is that of the queue $DESK_QUEUE names, else desk-env's queue for this repo.
-//       Exit 0 merge, 3 the ledger already records a merge or an armed auto-merge at this head, 4 the
-//       lease store or the ledger is unreadable with the kind on, 75 gave up waiting, 2 usage.
+//       Exit 0 merge, 3 the ledger already records a merge or an armed auto-merge at this head, or a run's
+//       claim (run-claims.mjs) still holds the PR or its head, 4 the lease store, the claims or the ledger
+//       are unreadable with the kind on, 75 gave up waiting, 2 usage.
 //
 // By the kind's mode (desk-env lease mode merge):
-//   off     nothing is taken and the ledger is not read: the merge goes as before.
+//   off     nothing is taken and neither the claims nor the ledger is read: the merge goes as before.
 //   shadow  the lease is taken as shadow takes any; a ledger record that on would refuse is logged to
-//           the lease log as a would-refuse naming the earlier path, and the merge goes. A store that
-//           cannot be read lets the merge go without the lease.
-//   on      a ledger record at this head refuses the merge; a store or ledger that cannot be read
-//           refuses it too, because a double merge cannot be undone.
+//           the lease log as a would-refuse naming the earlier path, a claim that on would refuse is said,
+//           and the merge goes. A store that cannot be read lets the merge go without the lease.
+//   on      a claim or a ledger record refuses the merge; a store, claims or ledger that cannot be read
+//           refuse it too, because a double merge cannot be undone.
 // The ledger is read only with the ledger lever on (desk-env levers ledger).
 //
 //   merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]
@@ -41,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
 import { sameHead } from './merge-log.mjs';
+import { ClaimStoreError, claimOn, tokenOf } from './run-claims.mjs';
 import { PROD_CLASSES } from './standing.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
@@ -62,10 +64,11 @@ function ledgerRecord(state, pr, sha) {
 }
 const recordText = (r) => `the ticket ledger records it ${r.event === 'merged' ? 'merged' : 'armed for auto-merge'} by ${r.by} at ${String(r.head_sha).slice(0, 9)}${r.key ? ` (${r.key})` : ''}`;
 
-// One hold's start: the lease, then the ledger check inside it. `env` is desk-env's exports; `ledger`
-// whether the ledger lever is on; `readLedger()` the folded ledger. -> { code, lease, mode, unreadable,
-// lines }; a refused or failed take has released any lease it took.
-export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = leaseDir(), ledger, readLedger, onWait }) {
+// One hold's start: the lease, then inside it the check that no run's claim still holds the PR's branch
+// (run-claims.mjs claimOn), and the ledger check. `env` is desk-env's exports; `ledger` whether the ledger
+// lever is on; `readLedger()` the folded ledger; `branch` the PR's, where the caller knows it. -> { code,
+// lease, mode, unreadable, lines }; a refused or failed take has released any lease it took.
+export function take({ pr, sha, repo, base, branch = null, by, pid, ttl, wait, env, dir = leaseDir(), ledger, readLedger, onWait }) {
   const key = mergeKey(repo, base);
   const { mode } = kindMode('merge', env);
   let unreadable = false;
@@ -86,6 +89,17 @@ export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = lease
     lines.push(`leases were unreadable (${e.message}): merging without the merge lease`);
   }
   const free = () => { try { if (lease) release(lease, pid, { env, dir }); } catch { /* it lapses at its TTL */ } };
+  let writer = null;
+  try { writer = claimOn({ repo, pr, sha, branch }, { dir }); } catch (e) {
+    if (!(e instanceof ClaimStoreError)) throw e;
+    if (mode === 'on') { free(); return out(EXIT_UNREADABLE, null, [...lines, `${e.message}: not merging`]); }
+    lines.push(`${e.message}: merging as before`);
+  }
+  if (writer) {
+    const why = `claim ${tokenOf(writer)} (${writer.ticket} ${writer.activity}, ${writer.state}) still holds ${writer.branch}`;
+    if (mode === 'on') { free(); return out(EXIT_REFUSED, null, [...lines, `NOT merged: ${why}`]); }
+    lines.push(`shadow: ${why}, which on would refuse; merging as before`);
+  }
   if (!ledger) return out(EXIT_OK, lease, [...lines, 'the ledger lever is off: no ledger check']);
   let rec;
   try { rec = ledgerRecord(readLedger(), pr, sha); } catch (e) {
