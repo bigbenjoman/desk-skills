@@ -12,6 +12,7 @@ import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
 import { listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
+import { workerPath } from './routes.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -393,7 +394,6 @@ function headerLine(m, workers) {
   return [runningSplit(running, paused, `${running} running`), m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
 
-const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
 const idOf = (w) => `${w.slug}/${w.key}`;
 
 // The stop `o` that held a worker, while it is still the run the stop ended: { ...o } or null. `listedW` is
@@ -442,7 +442,7 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
         {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
         {workers.length > 0 && (
           <div className="grid content-start gap-4 grid-cols-2 min-[1400px]:grid-cols-3">
-            {workers.map((w) => <Tile key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
+            {workers.map((w) => <Tile key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w.repo, w.key))} get={get}
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
           </div>
         )}

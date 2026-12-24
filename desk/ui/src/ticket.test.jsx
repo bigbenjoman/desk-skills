@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
 import { VisitState } from './kept.js';
-import { NO_FILES, NO_PR, PrTab, TicketPage, stateLine } from './ticket.jsx';
+import { NO_FILES, NO_PR, PrTab, TicketPage, stageOf, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
 const SNAP = { at: at(10, 8), repos: [{ id: 'bigbenjoman__desk-skills', slug: 'bigbenjoman__desk-skills', name: 'desk-skills', jira_browse: 'https://jira.example.net/browse/' }] };
@@ -94,6 +94,44 @@ describe('the state line', () => {
   it('a ticket waiting to start with the worker count at 0 says to raise it, not that a worker frees up', () => {
     const l = stateLine({ ...base, state: 'ready', wait: 'workers set to 0', passes: { live: true, workers: 0 }, stopped: false });
     expect(`${l.lead}${l.rest ? ` ${l.rest}` : ''}`).toBe('Will not start until the worker count is raised: workers are set to 0.');
+  });
+});
+
+describe('the board\'s rows (DS-1880)', () => {
+  const ROUTES = { repos: () => null, workers: () => null, decisions: () => null };
+  const cells = () => [...document.querySelector('[data-state-line]').closest('tr').children].map((td) => td.textContent);
+
+  it("the header names the ticket, then its Queue, title and status, and the Overview's first row says where it stands", async () => {
+    const { go } = open(DS676, { routes: ROUTES });
+    await screen.findByText(DS676.title);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('DS-676');
+    expect(screen.getByRole('heading', { level: 2, name: DS676.title })).toBeTruthy();
+    expect(document.querySelector('[data-key-row] [data-state]').textContent).toBe('Running');
+    expect(cells()).toEqual(['desk-skills', '4/9 Verify', 'Running', 'Moves without you: a worker is on it, stage 4/9 Verify since 09:53.']);
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', { name: 'desk-skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review routing decisions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect worker' }));
+    expect(go.mock.calls).toEqual([['/repos/bigbenjoman__desk-skills'], ['/decisions'], ['/workers/desk-skills/DS-676']]);
+  });
+
+  it('a ticket with no worker running offers none to inspect, and says its step', async () => {
+    open({ ...DS676, state: 'ready', stage: null }, { routes: ROUTES });
+    await screen.findByText(DS676.title);
+    expect(cells().slice(1, 3)).toEqual(['Queued', 'Ready']);
+    expect(screen.queryByRole('button', { name: 'Inspect worker' })).toBeNull();
+  });
+
+  it("a ticket that can't be read says why and gives none of its places a value", async () => {
+    open(DS676, { path: '/t/desk-skills/DS-999', routes: ROUTES });
+    expect((await screen.findByRole('alert')).textContent).toContain('No such route.');
+    expect(document.querySelector('[data-state]')).toBeNull();
+    expect(document.querySelector('[data-state-line]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Inspect worker' })).toBeNull();
+  });
+
+  it('a stage is its marker, a bare number or the step the state means', () => {
+    expect([{ state: 'running', stage: '4/9 verify' }, { state: 'running', stage: 4 }, { state: 'needs', stage: null }, { state: 'merging', stage: 7 }, { state: 'done' }].map(stageOf))
+      .toEqual(['4/9 Verify', 'Stage 4', null, 'Merge', 'Complete']);
   });
 });
 

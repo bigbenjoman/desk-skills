@@ -1,5 +1,6 @@
-// One repo's or named batch's Queue (screen-spec §5), at /repos/<id>: the header with its counts and who
-// runs the passes, then every row grouped as Needs you, For a session, Running, Merging, Ready,
+// One repo's or named batch's Queue (screen-spec §5, drawn as the approved Dispatch boards), at
+// /repos/<id>: the header with its counts and who runs the passes, a search and a status filter, then every
+// row grouped as Needs you, For a session, Running, Merging, Ready,
 // Waiting, Put off and Done, as a list or (v) a board. The rows come from the server's queue
 // read (desk-ui.mjs GET /api/repos/<id>, desk-q-model.mjs queuePageJson), so what each needs, starts and
 // ships is desk-q's, and a row that is not a ticket (a step, an ask, a check after merge) has a `kind`.
@@ -7,15 +8,15 @@
 // ⌥↑ ⌥↓ ⌥⇧↑ ⌥⇧↓, the workers set with the header's stepper, and the supervisor turned off or on
 // (queue-writes.jsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Field, Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { BTN, FIELD, LINK, matches, NoMatches, PAGE, Results, Search, Summary, TABLE, TABLE_BOX, Tag, TD, TH, TITLE } from './board.jsx';
+import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import { Icon } from './icons.jsx';
 import { fullName, TicketLink, typing } from './frame.jsx';
-import { focusMatch } from './history.jsx';
 import { useMoved, useRead } from './connection.jsx';
 import { place, queueUrl, readAgain, savedBody, useResource } from './resources.js';
 import { useHoverPreload } from './preload.js';
-import { queueName, ticketPath } from './routes.js';
-import { STATE, stateOf, TEXT } from './ticket.jsx';
+import { inboxRepoPath, queueName, ticketPath, workerPath } from './routes.js';
+import { capital, stageOf, STATE, stateOf, TEXT } from './ticket.jsx';
 import { clock, WriteButton } from './system.jsx';
 import { GripCell, KEEP_PLACE, placed, useMove, useSupervisor, Workers } from './queue-writes.jsx';
 
@@ -46,12 +47,14 @@ export function passLine({ supervisor_off: off, live, run_by: by, last, next }, 
 const KEY = /(\b[A-Z][A-Z0-9]*-\d+\b|\(collides\))/;
 // desk-q's words for a hold on shared files: "(shared files)", or "(collides on <file>, <n> of <k> places taken; …)".
 const COLLIDES = /\((shared files|collides on [^)]*)\)/;
+// And for a running ticket, "stage 4/9 verify since 09:53": its stage has a column of its own.
+const SINCE = /^stage .+? since (?=\d)/;
 
 // desk-q's WHAT IT NEEDS for a row, every key the queue knows a link to its page. A ready ticket held on
 // a shared file says "(collides)", as the canvas does, with the files desk-q names in its hover.
 function Need({ x, known, open, browse }) {
   const m = x.holders?.length ? x.need.match(COLLIDES) : null;
-  const text = m ? x.need.replace(COLLIDES, '(collides)') : x.need;
+  const text = m ? x.need.replace(COLLIDES, '(collides)') : x.stage != null ? x.need.replace(SINCE, 'At this stage since ') : x.need;
   const files = m && m[1] !== 'shared files' ? ` (${m[1].slice('collides on '.length)})` : '';
   return text.split(KEY).map((part, i) => {
     if (part === '(collides)') {
@@ -67,8 +70,16 @@ const stopping = (e) => e.stopPropagation();
 const TICKET_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 function State({ x }) {
-  const [glyph, word, tone] = stateOf(x);
-  return <span className={`whitespace-nowrap font-medium ${TEXT[tone]}`} data-state={x.state}><span aria-hidden="true">{glyph}</span> {word}</span>;
+  const [, word, tone] = stateOf(x);
+  return <Tag word={capital(word)} tone={tone} data-state={x.state} />;
+}
+
+// Where a row is in its work: a running ticket's stage opens its worker, where that screen exists.
+function Stage({ x, worker }) {
+  const stage = x.kind ? null : stageOf(x);
+  if (!stage) return <span className="text-muted-fg">–</span>;
+  if (x.state !== 'running' || !worker) return stage;
+  return <button type="button" data-place="stage" title={`Open ${x.key}'s worker`} className={`${LINK} text-left`} onClick={(e) => { e.stopPropagation(); worker(x.key); }}>{stage}</button>;
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
@@ -97,17 +108,21 @@ const GROUPS = (name) => [
 // batch and key alone, so a move keeps the row it moved, and its focus, for the next ⌥ arrow.
 const rowKey = (x, i) => (x.kind ? `${x.kind} ${x.key} ${i}` : `ticket ${x.batch ?? ''} ${x.key}`);
 const BOARD = ['needs', 'running', 'ready', 'merging', 'waiting'];
-const COLS = ['#', 'Ticket', 'State', 'What it needs', 'Starts', 'Ships', 'Title'];
+const COLS = ['#', 'Ticket', 'Work', 'Status', 'Stage', 'Last decision', 'Starts', 'Ships'];
+// The status filter's choices: All, then the groups the header counts.
+const ONLY = [['', 'All'], ['running', 'Running'], ['ready', 'Ready'], ['needs', 'Needs you'], ['merging', 'Merging'], ['waiting', 'Waiting'], ['done', 'Done']];
+// The rows the search and the status filter leave.
+const narrowed = (rows, { find, only }) => rows.filter((x) => (!only || x.group === only) && matches(find, [x.key, x.title, x.need, x.kind ? null : stageOf(x)]));
 
-function Group({ id, label, state, empty, rows, extra, shut, toggle, row }) {
+function Group({ id, label, state, empty, rows, extra, shut, fixed, toggle, row }) {
   const [glyph, , tone] = STATE[state];
   const many = id === 'waiting' && rows.length > WAITING_SHOWN;
   return (
     <tbody data-group={id}>
-      <tr className="border-b border-border bg-subtle">
-        <th colSpan={COLS.length} scope="rowgroup" className="px-5 py-1.5 text-left text-[13px] font-medium">
+      <tr>
+        <th colSpan={COLS.length} scope="rowgroup" className="border-b border-border px-2 py-1.5 text-left text-[13px] font-medium min-[1080px]:px-2.5">
           <span className="flex items-center gap-2">
-            <button type="button" onClick={toggle} aria-expanded={!shut} disabled={!rows.length} className="flex items-center gap-1.5 rounded-sm disabled:cursor-default">
+            <button type="button" onClick={toggle} aria-expanded={!shut} disabled={!rows.length || fixed} className="flex items-center gap-1.5 rounded-sm disabled:cursor-default">
               <span className="text-muted-fg"><Icon name={shut ? 'chevron-right' : 'chevron-down'} size={14} /></span>
               <span className={TEXT[tone]} aria-hidden="true">{glyph}</span>{label}
             </button>
@@ -135,19 +150,23 @@ const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting')
 // one included, so a drop on the row at 1 puts the ticket first.
 const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
-function List({ id, q, name, open, known, page, mover, hover }) {
+// Focus on a ticket's row: the row itself where it can be moved, else its key's link.
+const focusRow = (tr) => (tr?.tabIndex >= 0 ? tr : tr?.querySelector('[data-key] a'))?.focus({ preventScroll: true });
+
+// `rows` are q's that the search and filter leave; `narrow` is whether either is set, which opens every group.
+function List({ id, q, rows: listed, narrow, name, open, known, page, worker, mover, hover }) {
   const [toggled, setToggled] = useState(() => LEFT.get(id)?.toggled ?? {});
   useEffect(() => { leave(id, { toggled }); }, [id, toggled]);
-  // The row focused when this Queue was left is focused again as it opens, where it is still listed.
+  // The ticket focused when this Queue was left is focused again as it opens, where it is still listed.
   const table = useRef(null);
   useLayoutEffect(() => {
     const k = LEFT.get(id)?.focus;
-    if (k) focusMatch(table.current, 'data-row', k);
+    if (k) focusRow([...table.current.querySelectorAll('[data-row]')].find((el) => el.dataset.row === k && !el.dataset.kind));
   }, [id]);
   const focused = (e) => { const k = e.target.closest?.('[data-row]')?.dataset.row; if (k) leave(id, { focus: k }); };
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
-  const by = (g) => q.rows.filter((x) => x.group === g);
+  const by = (g) => listed.filter((x) => x.group === g);
   const shutAt = (g, n) => toggled[g] ?? (g === 'done' || (g === 'waiting' && n > WAITING_SHOWN));
   const noSlot = q.figures?.workers?.ready_no_place ?? 0;
   const { pending, busy, move } = mover;
@@ -161,8 +180,10 @@ function List({ id, q, name, open, known, page, mover, hover }) {
     if (a && a !== document.body) { if (a.dataset?.row !== k) focusOn.current = null; return; }
     [...document.querySelectorAll('[data-row]')].find((el) => el.dataset.row === k && !el.dataset.kind)?.focus();
   });
-  // ⌥↑ ⌥↓ one place, ⌥⇧↑ to the top and ⌥⇧↓ to the bottom, as a drag there would.
-  const keys = (x) => (e) => {
+  // ↩ on the row opens its page, as a click does. ⌥↑ ⌥↓ one place, ⌥⇧↑ to the top and ⌥⇧↓ to the
+  // bottom, as a drag there would.
+  const keys = (x, click) => (e) => {
+    if (e.key === 'Enter' && e.target === e.currentTarget && click) { e.preventDefault(); click(); return; }
     if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
     e.preventDefault();
     if (busy) return;
@@ -187,53 +208,54 @@ function List({ id, q, name, open, known, page, mover, hover }) {
     return (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
       data-preload={click && !x.kind ? ticketPath(q.repo, x.key) : undefined}
-      onKeyDown={can ? keys(x) : undefined} onDragOver={(e) => { if (dropsOn(x, dragging.current)) e.preventDefault(); }}
-      onDrop={drop(x)} onClick={click ?? undefined}
-      className={`group border-b border-faint align-top hover:bg-muted ${click ? 'cursor-pointer' : ''} ${moving ? 'border-l-2 border-l-run' : ''}`}>
-      <td className="w-10 px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
+      onKeyDown={can ? keys(x, click) : undefined} onDragOver={(e) => { if (dropsOn(x, dragging.current)) e.preventDefault(); }}
+      onDrop={drop(x)} onClick={click ? (e) => { focusRow(e.currentTarget); click(); } : undefined}
+      className={`group align-top hover:bg-subtle ${click ? 'cursor-pointer' : ''} ${moving ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--run)]' : ''}`}>
+      <td className="w-10 px-2 py-3 text-right font-mono text-xs leading-5 whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
         {/* A click on the grip is the start of a move, not the row's click. */}
         <span onClick={stopping}><GripCell movable={can} moving={moving} busy={busy}
           onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = { key: x.key, batch: x.batch ?? null }; }} onDragEnd={() => { dragging.current = null; }} /></span>
         {moving ? null : x.pos ?? '–'}
       </td>
       {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
-      <td className="px-3 py-2 whitespace-nowrap"><span onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
-      <td className="px-3 py-2"><State x={x} /></td>
-      <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
-      <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.starts}</td>
-      <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.ships}</td>
-      <td className="max-w-0 truncate px-3 py-2 text-muted-fg" title={x.title ?? ''}>{x.title ?? ''}</td>
+      <td className={`${TD} whitespace-nowrap [&_a]:text-focus`}><span data-key="" onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
+      <td className={`${TD} w-[28%] min-w-40`}><span className="line-clamp-2" title={x.title ?? ''}>{x.title ?? ''}</span></td>
+      <td className={TD}><State x={x} /></td>
+      <td className={`${TD} whitespace-nowrap`}><Stage x={x} worker={worker} /></td>
+      <td className={`${TD} max-w-[44ch]`} data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
+      <td className={`${TD} whitespace-nowrap tabular-nums`}>{x.starts}</td>
+      <td className={`${TD} whitespace-nowrap tabular-nums`}>{x.ships}</td>
     </tr>
     );
   };
   return (
-    <table ref={table} {...hover} onFocus={(e) => { focused(e); hover?.onFocus(e); }} className="w-full border-collapse text-[13px]">
-      <thead className="sticky top-0 z-10 bg-background">
-        <tr className="border-b border-border text-left text-xs text-muted-fg">
-          {COLS.map((c) => <th key={c} scope="col" className={`px-3 py-2 font-medium ${c === '#' ? 'w-10 px-2 text-right' : ''} ${c === 'Title' ? 'w-[34%]' : ''}`}>{c}</th>)}
-        </tr>
-      </thead>
-      {GROUPS(name).map(([id, label, state, empty, onlyWithRows]) => {
-        const rows = by(id);
-        if (onlyWithRows && !rows.length) return null;
-        const shut = shutAt(id, rows.length) && rows.length > 0;
-        return <Group key={id} id={id} label={label} state={state} empty={empty} rows={rows} shut={shut} row={row}
-          extra={id === 'ready' && noSlot > 0 ? `${noSlot} with no free slot` : null}
-          toggle={() => setToggled((t) => ({ ...t, [id]: !shut }))} />;
-      })}
-    </table>
+    <div className={TABLE_BOX}>
+      <table ref={table} {...hover} onFocus={(e) => { focused(e); hover?.onFocus(e); }} className={TABLE}>
+        <thead className="sticky top-0 z-10">
+          <tr>{COLS.map((c) => <th key={c} scope="col" className={`${TH} ${c === '#' ? 'text-right! px-2!' : ''}`}>{c}</th>)}</tr>
+        </thead>
+        {GROUPS(name).map(([id, label, state, empty, onlyWithRows]) => {
+          const rows = by(id);
+          if ((onlyWithRows || narrow) && !rows.length) return null;
+          const shut = !narrow && shutAt(id, rows.length) && rows.length > 0;
+          return <Group key={id} id={id} label={label} state={state} empty={empty} rows={rows} shut={shut} fixed={narrow} row={row}
+            extra={!narrow && id === 'ready' && noSlot > 0 ? `${noSlot} with no free slot` : null}
+            toggle={() => setToggled((t) => ({ ...t, [id]: !shut }))} />;
+        })}
+      </table>
+    </div>
   );
 }
 
-function Board({ q, open, known, page }) {
-  const done = q.rows.filter((x) => x.group === 'done').length;
+function Board({ q, rows: listed, open, known, page }) {
+  const done = listed.filter((x) => x.group === 'done').length;
   return (
-    <div className="flex min-w-0 flex-col gap-3 p-5">
+    <div className="flex min-w-0 flex-col gap-3">
       <div className="grid grid-cols-5 gap-3" data-board="">
         {BOARD.map((g) => {
           const [, label, state] = GROUPS(q.name).find(([id]) => id === g);
           const [glyph, , tone] = STATE[state];
-          const rows = q.rows.filter((x) => x.group === g);
+          const rows = listed.filter((x) => x.group === g);
           return (
             <section key={g} data-column={g} className="flex min-w-0 flex-col gap-2 rounded-lg bg-subtle p-2">
               <h2 className="flex items-center gap-1.5 px-1 py-1 text-[13px] font-semibold">
@@ -258,13 +280,11 @@ function Board({ q, open, known, page }) {
   );
 }
 
-function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) {
+const FIGURES = [['running', 'Running'], ['ready', 'Ready'], ['needs_you', 'Needs you'], ['merging', 'Merging'], ['waiting', 'Waiting'], ['done', 'Done']];
+
+function Header({ q, readAt, name, view, setView, narrowing, setNarrowing, results = null, go, routes, now, get, id, sup, off }) {
   const f = q.figures ?? {};
   const line = passLine({ ...(q.passes ?? {}), supervisor_off: off }, f.last_pass, now);
-  const counts = [
-    ['needs', f.needs_you ? `${f.needs_you} needs you` : 'nothing needs you'], ['running', `${f.running ?? 0} running`], ['ready', `${f.ready ?? 0} ready`],
-    ['merging', `${f.merging ?? 0} merging`], ['waiting', `${f.waiting ?? 0} waiting`], ['done', `${f.done ?? 0} done`],
-  ];
   const seg = (v, icon, label) => (
     <button type="button" aria-pressed={view === v} onClick={() => setView(v)} title={`${label} (v)`}
       className={`inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2.5 text-[12.5px] font-medium ${view === v ? 'bg-background shadow-sm ring-1 ring-border' : 'text-muted-fg hover:text-foreground'}`}>
@@ -272,46 +292,52 @@ function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) 
     </button>
   );
   return (
-    <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4 pb-3">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-muted-fg">
-        <button type="button" onClick={() => go('/repos')} className="rounded-sm hover:text-foreground hover:underline">Repos</button>
-        <Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{name}</b>
-      </nav>
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="m-0 text-xl font-semibold tracking-tight">{name}</h1>
-            <span className="text-[13px] text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
-          </div>
-          <p className="m-0 flex flex-wrap gap-x-3.5 gap-y-1 text-[13px] tabular-nums" data-counts="">
-            {counts.map(([s, text]) => <span key={s} className={TEXT[STATE[s][2]]}><span aria-hidden="true">{STATE[s][0]}</span> <span className="text-foreground"><Field value={q.unread ? null : text} pending={q.pending} width={s === 'needs' ? '18ch' : '12ch'} /></span></span>)}
-          </p>
-        </div>
-        <div className="ml-auto flex items-start gap-4">
-          {/* Unread, the stepper's place is held, so it fills in without moving the View switch. */}
-          {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
-          <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
-        </div>
+    <header className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <h1 className={TITLE}>{name} · Queue</h1>
+        <p className="m-0 ml-auto flex items-center gap-2 text-xs text-muted-fg">
+          <ResourceStamp className="w-auto! max-w-none!" url={queueUrl(id)} /><span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
+          {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
+            <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
+          )}
+        </p>
       </div>
-      <p className="m-0 flex items-center gap-2 text-[12.5px] text-muted-fg">
-        <ResourceStamp url={queueUrl(id)} /><span data-passes="" title={line.title ?? undefined}><span className={TEXT[line.tone]}>{q.unread ? '' : line.text.slice(0, 1)}</span>{q.unread ? <Hold pending={q.pending} className="w-48 h-4">—</Hold> : line.text.slice(1)}</span>
-        {q.passes?.run_by === 'supervisor' && !off && sup.phase?.kind !== 'running' && (
-          <button type="button" onClick={sup.ask} className="rounded-sm text-muted-fg underline-offset-3 hover:text-foreground hover:underline">Turn off…</button>
-        )}
-      </p>
       {sup.phase?.text && (
         <p role={sup.phase.kind === 'failed' ? 'alert' : 'status'} data-supervisor-note=""
           className={`m-0 text-[12.5px] ${sup.phase.kind === 'failed' ? 'text-fail' : 'text-muted-fg'}`}>{sup.phase.text}</p>
       )}
+      <div className="flex min-h-8 items-center gap-2.5">
+        <button type="button" onClick={() => go('/repos')} className={`${LINK} text-[13px]`}><span aria-hidden="true">← </span>All repos</button>
+        <span className="text-xs text-muted-fg">{q.slug ? fullName(q.slug) : null}</span>
+        <span className="ml-auto flex gap-2">
+          {routes.workers && <button type="button" className={BTN} onClick={() => go('/workers')}>Workers</button>}
+          {routes.inbox && q.repo && <button type="button" aria-label="Needs you, in the Inbox" className={BTN} onClick={() => go(inboxRepoPath(q.repo))}>Needs you</button>}
+        </span>
+      </div>
+      <Summary data-counts="" unread={q.unread} pending={q.pending} items={FIGURES.map(([k, label]) => ({ id: k, label, value: f[k] ?? 0 }))} />
+      <div className="flex min-h-8 flex-wrap items-start gap-2.5">
+        <Search label="Find a ticket" value={narrowing.find} onChange={(find) => setNarrowing((n) => ({ ...n, find }))} />
+        <select aria-label="Filter by status" value={narrowing.only} onChange={(e) => setNarrowing((n) => ({ ...n, only: e.target.value }))} className={`${FIELD} font-medium`}>
+          {ONLY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </select>
+        <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
+        <span className="ml-auto flex items-start gap-4">
+          {/* Unread, the stepper's place is held, so it fills in without moving what is beside it. */}
+          {q.unread ? <Hold pending={q.pending} className="h-8 w-40" /> : q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
+          {results != null && <span className="flex h-8 items-center"><Results n={results} /></span>}
+        </span>
+      </div>
     </header>
   );
 }
 
 const MOVED_FRESH_MS = 2000;
-// How each Queue was left in this window, by id: { view, toggled, focus }, so one opened again is drawn
-// as it was left.
+// How each Queue was left in this window, by id: { view, narrowing, toggled, focus }, so one opened again
+// is drawn as it was left.
 const LEFT = place('queue');
 const leave = (id, part) => LEFT.set(id, { ...LEFT.get(id), ...part });
+// No search typed and every status shown.
+const WIDE = { find: '', only: '' };
 
 // /repos/<id>: <id> is the snapshot's repos[].id, or a named batch's <slug>:<batch>. Each Queue is drawn
 // afresh, so a write still running on the one left can't change the next one's state. Moving to a Queue
@@ -350,6 +376,8 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   named.current = read?.body?.name ?? named.current;
   const [view, setView] = useState(() => LEFT.get(id)?.view ?? 'list');
   useEffect(() => { leave(id, { view }); }, [id, view]);
+  const [narrowing, setNarrowing] = useState(() => LEFT.get(id)?.narrowing ?? WIDE);
+  useEffect(() => { leave(id, { narrowing }); }, [id, narrowing]);
   useEffect(() => {
     const key = (e) => {
       if (e.key !== 'v' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || typing(e)) return;
@@ -371,29 +399,34 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
   // With no rows to draw (none read yet, or the read refused), the header stands and only the rows'
   // place says why: a placeholder while pending, else a dash and the inline error with Try again.
   const error = read?.error ?? (q?.error ? `desk can't read ${name}'s queue: ${q.error}` : null);
-  if (!q || q.error) return <div className="flex min-h-full flex-col">
-    <Header q={{ figures: {}, passes: {}, unread: true, pending: !read }} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} />
-    <div className="p-5">{error ? <Unanswered error={error} retry={() => readAgain(queueUrl(id))} /> : <Hold className="h-9 w-full" />}</div>
+  const head = { name, view, setView, narrowing, setNarrowing, go, routes, now, get, id, sup };
+  if (!q || q.error) return <div className={`${PAGE} gap-3.5`}>
+    <Header {...head} q={{ figures: {}, passes: {}, unread: true, pending: !read }} />
+    {error ? <Unanswered error={error} retry={() => readAgain(queueUrl(id))} /> : <Hold className="h-9 w-full" />}
   </div>;
   const open = (key) => go(ticketPath(q.repo, key));
   // A row's own ticket page, drawn only once the ticket route exists (§1.9).
   const page = routes.ticket ? open : null;
+  const worker = routes.workers ? (key) => go(workerPath(q.repo, key)) : null;
   const known = new Set(q.rows.flatMap((x) => [x.key, ...(x.behind ?? []), ...(x.holders ?? [])]));
   const off = turned ? turned.off : !!readOff;
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
+  const narrow = !!(narrowing.find.trim() || narrowing.only);
+  const rows = narrowed(shown.rows, narrowing);
+  const body = { id, q: shown, rows, narrow, name, open, known, page, worker, mover, hover };
   return (
-    <div className="flex min-h-full flex-col">
-      <Header q={q} readAt={read.at} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} off={off} />
+    <div className={`${PAGE} gap-3.5`}>
+      <Header {...head} q={q} readAt={read.at} results={rows.length} off={off} />
       {sup.confirm}
-      {mover.note && <p role="status" data-moved="" className="m-0 border-b border-border px-5 py-2 text-[13px]">{mover.note}</p>}
+      {mover.note && <p role="status" data-moved="" className="m-0 text-[13px]">{mover.note}</p>}
       {mover.alert && (
-        <div role="alert" data-move-alert="" className="flex min-h-10 items-center gap-2.5 border-b border-b-fail-bd bg-fail-bg px-5 py-1.5 text-[13px]">
+        <div role="alert" data-move-alert="" className="flex min-h-10 items-center gap-2.5 rounded-lg border border-fail-bd bg-fail-bg px-4 py-1.5 text-[13px]">
           <span className="text-fail" aria-hidden="true">▲</span><span>{mover.alert.text}</span>
           {mover.alert.again && <span className="ml-auto"><WriteButton variant="outline" onClick={mover.alert.again}>Try again</WriteButton></span>}
         </div>
       )}
       {off && (
-        <div role="status" data-banner="supervisor-off" className="flex min-h-12 items-center gap-2.5 border-b border-b-needs-bd bg-needs-bg px-5 text-[13px]">
+        <div role="status" data-banner="supervisor-off" className="flex min-h-12 items-center gap-2.5 rounded-lg border border-needs-bd bg-needs-bg px-4 text-[13px]">
           <span className="text-needs"><Icon name="pause" size={14} /></span>
           <span className="font-medium">The supervisor is off for {name}, so nothing moves.</span>
           <WriteButton variant="outline" disabled={sup.phase?.kind === 'running'} onClick={sup.on}>Turn on</WriteButton>
@@ -401,11 +434,16 @@ function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o
         </div>
       )}
       {(q.unreadable ?? []).map((text) => (
-        <p key={text} role="alert" data-banner="unreadable" className="m-0 border-b border-b-fail-bd bg-fail-bg px-5 py-2.5 text-[13px]">
+        <p key={text} role="alert" data-banner="unreadable" className="m-0 rounded-lg border border-fail-bd bg-fail-bg px-4 py-2.5 text-[13px]">
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List id={id} q={shown} name={name} open={open} known={known} page={page} mover={mover} hover={hover} />}
+      {!q.rows.length ? (
+        <p data-empty="" className="m-0 rounded-lg border border-border bg-card px-5 py-10 text-center text-[13px] text-muted-fg">
+          {q.passes ? `No tickets in ${name}’s queue. New ones show here once a pass adds them.` : `${name} has no batch yet. Run /desk-autopilot in it to start one.`}
+        </p>
+      ) : !rows.length ? <NoMatches clear={() => setNarrowing(WIDE)} />
+        : view === 'board' ? <Board {...body} /> : <List {...body} />}
     </div>
   );
 }

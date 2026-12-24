@@ -67,6 +67,9 @@ export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encod
 // break first, then its parked item, then any of its items (inbox.jsx).
 export const inboxItemPath = (slug, key) => `/inbox/${encodeURIComponent(slug)}/${encodeURIComponent(key)}/parked`;
 
+// Where a running ticket's worker is, for a repo named `repo` (the snapshot's repos[].name).
+export const workerPath = (repo, key) => `/workers/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
+
 // Where the Inbox opens filtered to one repo, named `repo` (the snapshot's repos[].name).
 export const inboxRepoPath = (repo) => `/inbox/repo/${encodeURIComponent(repo)}`;
 

@@ -127,7 +127,7 @@ describe('shared loading states', () => {
   it('cold Queue, Ticket and Cost show their headings and tabs with no full-pane Reading', () => {
     const get = () => new Promise(() => {});
     const { unmount } = render(<Queue path="/repos/acme__desk" go={() => {}} get={get} />);
-    expect(screen.getByRole('heading', { name: 'desk' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'desk · Queue' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Board' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Reading|nothing needs you|0 running/);
     unmount();
