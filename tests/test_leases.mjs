@@ -648,7 +648,11 @@ try {
     const was = { ...process.env };
     Object.assign(process.env, { HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), DESK_LEASE_DIR: d });
     try {
-      const { reclaimClosedUnits } = await import('../desk/bin/preview-slot.mjs');
+      const { keptStateLookup, reclaimClosedUnits } = await import('../desk/bin/preview-slot.mjs');
+      const live = [];
+      const look = keptStateLookup((repo, n) => { if (n === '4') throw new Error('unread'); return { 1: 'OPEN', 2: 'MERGED', 3: 'CLOSED' }[n]; }, (repo, n) => { live.push(`${repo}#${n}`); return 'OPEN'; });
+      t('DS-1915: a pass takes a unit\'s PR as an earlier pass read it, and reads live only one that closed, before its unit is released',
+        [['1', '2', '3', '4'].map((n) => look('globex/site', n)), live], [['OPEN', 'MERGED', 'OPEN', null], ['globex/site#3']]);
       const states = { 1: 'MERGED', 2: 'CLOSED', 3: 'OPEN', 4: null };
       const asked = [];
       const freed = reclaimClosedUnits({ units: json(d), prState: (repo, n) => { asked.push(`${repo}#${n}`); return states[n]; } });

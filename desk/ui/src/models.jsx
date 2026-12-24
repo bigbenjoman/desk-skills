@@ -1,12 +1,13 @@
 // The Models screen (approved boards catalogue-v4 and compare): one catalogue in three views, Ranked (/models), Effort
 // levels (/models/efforts) and 8 local agents (/models/local), the models ticked in it side by side (/models/compare,
-// models-compare.jsx), and where its figures come from, the source registry (/models/sources, board v3 `sources`).
-// Read from GET /api/models and GET /api/sources, again whenever the change stream says another revision is in force or
-// a source was read. The server ranks and judges; the window only chooses among its rows (models-catalogue.js), so a
-// model with no rank never gets one here. A row's name opens its routes (models-route.jsx). A tab of a screen Desk does
-// not have yet (Routing & capacity, My performance) is not drawn.
+// models-compare.jsx), where its figures come from, the source registry (/models/sources, board v3 `sources`), and My
+// performance (/models/performance, performance.jsx), which reads none of the catalogue. That is read from GET
+// /api/models and GET /api/sources, again whenever the change stream says another revision is in force or a source was
+// read. The server ranks and judges; the window only chooses among its rows (models-catalogue.js), so a model with no
+// rank never gets one here. A row's name opens its routes (models-route.jsx). A tab of a screen Desk does not have yet
+// (Routing & capacity) is not drawn.
 //
-// What is wrong with a source, a plan's quota or a route is said over every view (Feed), with what to do next. Refresh
+// What is wrong with a source, a plan's quota or a route is said over every view of the catalogue (Feed), with what to do next. Refresh
 // reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
@@ -22,6 +23,7 @@ import { MAX_PICKED, pickOf as tickOf, pickedModel } from './models-compare.js';
 import { BTN, CELL, chosen, CONTROL, GROUP, Notice, Site, Sites, Sub, Table, Tag, Th } from './models-parts.jsx';
 import { RouteDrawer } from './models-route.jsx';
 import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
+import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
 import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
@@ -447,13 +449,13 @@ export function Models({ sized = false, retry, ...props }) {
   if (props.snapshot) return <Screen key={props.snapshot.models?.scope ?? ''} {...props} />;
   return (
     <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}
-      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading />}</main>
+      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading what={props.path === PERFORMANCE ? 'your results' : undefined} />}</main>
   );
 }
 const TITLE = <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>;
 
 function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
-  const view = viewOf(path);
+  const own = path === PERFORMANCE, view = own ? null : viewOf(path);
   const now = useNow();
   const [order, setOrder] = useKept('models-order', 'balance');
   const owner = snapshot.models?.scope ?? null;
@@ -461,55 +463,61 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const failed = "desk can't read the model catalogue.";
   const [picked, setPicked] = useKept('models-picked', []);
   // The Ranked view, and Compare after it, go by the order chosen: the others are about the balance.
-  const rankedUrl = urlOf(`order=${['ranked', 'compare'].includes(view) ? order : 'balance'}`, owner), localUrl = urlOf('view=local', owner), sourcesUrl = sourcesOf(owner);
+  const rankedUrl = own ? null : urlOf(`order=${['ranked', 'compare'].includes(view) ? order : 'balance'}`, owner), localUrl = own ? null : urlOf('view=local', owner), sourcesUrl = own ? null : sourcesOf(owner);
+  const results = usePerformance(get, own, again, snapshot.models?.scope);
   const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
   const local = useRead(get, localUrl, again, failed, { read: readList });
   const sources = useRead(get, sourcesUrl, again, "desk can't read where its figures come from.");
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
-  const [read, url] = { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
+  const [read, url] = own ? [results.read, results.url] : { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
   const items = ranked?.body?.items;
   const held = useMemo(() => { const ids = new Set(items?.map((m) => m.id)); return picked.filter((p) => ids.has(pickedModel(p))); }, [items, picked]);
   const compared = useCompared({ on: view === 'compare', picks: held, items, order, owner, again, get });
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
-  const none = read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
+  const none = !own && read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
+  const ended = own ? read?.body?.asOf : null;
   const link = (to) => (e) => { e.preventDefault(); if (to !== path) go(to); };
+  // `current` is aria-current's word for the tab this page is under, or undefined.
+  const tab = (to, current, label) => (
+    <a href={to} aria-current={current} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${current ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
+  );
 
   const ofSources = (sources?.body?.items ?? []).map((s) => sourceNotice(s, now)).filter(Boolean);
   const ofModels = useMemo(() => limitNotices(ranked?.body?.items ?? []), [ranked?.body]);
-  const [side, own] = [useSettled(compared.read), useSettled(compared.own)];
-  const reads = [useSettled(ranked), useSettled(local), useSettled(sources), ...(compared.url ? [side] : []), ...(compared.ownUrl ? [own] : [])];
+  const [side, tasks] = [useSettled(compared.read), useSettled(compared.own)];
+  const reads = [useSettled(ranked), useSettled(local), useSettled(sources), ...(compared.url ? [side] : []), ...(compared.ownUrl ? [tasks] : [])];
   const kept = keptNotice(reads.find((r) => r?.unanswered));
   const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), !!kept, reads.every((r) => r?.body && !r.unanswered && r.body.state !== 'unreadable'));
   const [refreshing, setRefreshing] = useState(false);
+  // What the last refresh came to, said on the page it was of: { own, text }.
   const [refreshed, setRefreshed] = useState(null);
+  const said = own ? [['refresh', refreshed?.own && refreshed.text]] : [['refresh', refreshed && !refreshed.own && refreshed.text], ['recovered', recovered]];
   const refresh = async () => {
     if (refreshing) return;
-    const urls = [rankedUrl, localUrl, sourcesUrl, compared.url, compared.ownUrl].filter(Boolean);
+    const urls = [rankedUrl, localUrl, sourcesUrl, compared.url, compared.ownUrl, results.url].filter(Boolean);
     setRefreshing(true);
     setRefreshed(null);
     await Promise.all(urls.map(readAgain));
     setRefreshing(false);
     const when = readText(new Date().toISOString());
-    setRefreshed(urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. Desk’s saved catalogue was read on ${when}.`);
+    setRefreshed({ own, text: urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. ${own ? 'Your results were' : 'Desk’s saved catalogue was'} read on ${when}.` });
   };
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
       <header className="flex flex-wrap items-center gap-2.5">
         {TITLE}
-        <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
-          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>
-        {/* A read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
-        {!kept && <span className="text-xs text-muted-fg"><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!" /></span>}
+        {!own && <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
+          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>}
+        {/* A catalogue read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
+        {(own || !kept) && <span className={`text-xs text-muted-fg tabular-nums ${own ? 'ml-auto' : ''}`}><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>}
         <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        {[['/models', 'Catalogue', view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page'], [COMPARE, 'Compare', view === 'compare' ? 'page' : undefined]].map(([to, label, on]) => (
-          <a key={to} href={to} aria-current={on} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${on ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
-        ))}
+        {tab('/models', own || view === 'compare' ? undefined : view === 'sources' ? 'true' : 'page', 'Catalogue')}{tab(COMPARE, view === 'compare' ? 'page' : undefined, 'Compare')}{tab(PERFORMANCE, own ? 'page' : undefined, 'My performance')}
       </nav>
-      <Feed path={path} notices={[kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={[['refresh', refreshed], ['recovered', recovered]].filter(([, text]) => text)} go={go} retry={refresh} />
-      {!['compare', 'sources'].includes(view) && (
+      <Feed path={path} notices={own ? [] : [kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={said.filter(([, text]) => text)} go={go} retry={refresh} />
+      {!own && !['compare', 'sources'].includes(view) && (
         <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
           {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}
         </nav>
@@ -517,10 +525,11 @@ function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {!none && view !== 'sources' && age >= OLD_DAYS && (
         <div role="status" data-old="" className="mb-[15px] flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-needs-bg px-4 py-3.5 text-[13px] text-needs"><b className="font-semibold">These scores are {age} days old.</b><span>Rankings may have changed.</span></div>
       )}
-      {!read && <Loading what={view === 'sources' ? 'sources' : undefined} />}
+      {!own && !read && <Loading what={view === 'sources' ? 'sources' : undefined} />}
       {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
       {none}
-      {read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
+      {own && <Performance page={results} go={go} />}
+      {!own && read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
         : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
           : view === 'compare' ? <Compare picks={held} {...compared} go={go} />
             : <Ranked body={read.body} held={held} setPicked={setPicked} go={go} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} drawer={{ owner, again, get }} />)}

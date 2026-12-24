@@ -13,7 +13,7 @@ export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || Str
 export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
 
 // ---- figures -----------------------------------------------------------------------------------------
-const round = (n) => String(Number(n.toFixed(1)));
+export const round = (n) => String(Number(n.toFixed(1)));
 export const indexText = (e) => (e?.coding_index == null ? 'No index' : round(e.coding_index));
 // A cost in pounds, or null where nothing gives a rate for its currency.
 export const poundsOf = (e, fx) => {
@@ -84,7 +84,10 @@ export function verdictOf(l, agents = 8) {
   if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
   if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
   if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
-  return { word: l.total_tokens_per_second == null ? 'Not tested' : l.tested_agents === agents ? 'Memory not known' : `Not tested at ${agents}`, tone: 'plain' };
+  if (l.total_tokens_per_second == null) return { word: 'Not tested', tone: 'plain' };
+  if (l.tested_agents !== agents) return { word: `Not tested at ${agents}`, tone: 'plain' };
+  // With its memory known, what a run lacks is its build, its context per agent or its source.
+  return { word: l.weights_gb == null || l.context_gb == null ? 'Memory not known' : 'Details not given', tone: 'plain' };
 }
 // The Ranked view's short form: its verdict, and the figure behind it.
 export function localBrief(m, l) {
