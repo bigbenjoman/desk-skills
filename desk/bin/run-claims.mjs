@@ -233,12 +233,16 @@ export function renew(token, { pid = process.pid, group = null, dir, now = Date.
 }
 
 // ---- ending a claim ----------------------------------------------------------------------------------
+// Why claim `c` cannot end while `run` (runningOf) is what still runs of it, or null.
+const leftRunning = (c, run) => ({ unknown: `whether ${nameOf(c)} still runs could not be read`, orphan: `${nameOf(c)} still has a process running` })[run] ?? null;
+
 // Records the result of claim `token`'s run, once, and frees what it held: `from` the commit it was built
 // from, `head` the one it left. `read()` gives the branch's head now, inside both locks. A run that ended
 // and was held (recover) may still give its result, as nothing else has had the branch since; one whose
-// claim has ended, or passed to a later one, may not. `spend` null is not known, and stays counted.
+// claim has ended, or passed to a later one, may not, nor one whose command still runs with nobody renewing
+// it, which may yet write. `spend` null is not known, and stays counted.
 //   -> { ok: true, claim } | { ok: false, why }
-export function finish(token, { from, head, spend = null, read, dir, now = Date.now() }) {
+export function finish(token, { from, head, spend = null, read, dir, now = Date.now(), running = runningOf }) {
   if (!isSha(from) || !isSha(head)) return no('a result names the full commit it was built from and the one it left');
   if (spend !== null && !isSpend(spend)) return no('its spend is not a number of units for each window');
   return change(token, { dir, now }, (c, log) => {
@@ -249,6 +253,8 @@ export function finish(token, { from, head, spend = null, read, dir, now = Date.
     let at = null;
     try { at = read(c); } catch { /* unread: refused below */ }
     if (at !== head && at !== c.head) return no(`${c.branch} is at ${at?.slice(0, 9) ?? 'no commit that could be read'}, neither where ${nameOf(c)} took it nor where it left it`);
+    const left = leftRunning(c, running(c));
+    if (left) return no(left);
     end(c, now, 'done', spend, { result: { from, head } });
     log('finish', c, { from, head, spend });
     return { ok: true, claim: c };
@@ -267,7 +273,7 @@ export function release(token, { reason = null, spend = null, pid = process.pid,
     else {
       if (!text(reason)) return no(`${nameOf(c)} is held (${c.why}): say why it can go`);
       const run = running(c);
-      if (run !== 'gone') return no(run === 'unknown' ? `whether ${nameOf(c)} still runs could not be read` : `${nameOf(c)} still has a process running`);
+      if (run !== 'gone') return no(leftRunning(c, run) ?? `${nameOf(c)} still has a process running`);
       end(c, now, 'released', spend);
     }
     log('release', c, { outcome: c.outcome, spend: c.spend, ...(reason ? { reason } : {}) });

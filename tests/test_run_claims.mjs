@@ -229,6 +229,7 @@ for (const [name, ack, evidence, why] of [
   const done = (o = {}, now = at) => finish(token, { from: SHA, head: NEXT, spend: { week: 4 }, read: () => NEXT, dir, now, ...o });
   t('AC3 a result built from another commit is refused', said(done({ from: NEXT }), 'was built from bbbbbbbbb'), true);
   t('AC3 a branch that went somewhere else is refused', [said(done({ read: () => 'c'.repeat(40) }), 'neither where'), said(done({ read: () => { throw new Error('git'); } }), 'no commit that could be read')], [true, true]);
+  t('AC3 a result whose run nobody can see is refused', said(done({ running: () => 'unknown' }), 'still runs could not be read'), true);
   t('AC3 a result past the minute waits for its claim to be reconciled', said(done({}, NOW + 2 * MIN), 'is reconciled before'), true);
   t('AC3 a result is taken once', [done().ok, states(dir), said(done(), 'has ended (done)'), log(dir).filter((l) => l.event === 'finish').length], [true, ['T-1:ended'], true, 1]);
   t('AC1 the same work at the same head is not claimed again', said(take(dir, {}, {}, NOW + MIN), 'already did this at aaaaaaaaa'), true);
@@ -297,11 +298,14 @@ for (const [name, ack, evidence, why] of [
   const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await new Promise((r) => { setTimeout(r, 50); }); return ok(); };
   await until(() => seen().group);
   const group = seen().group;
+  // Reaped before anything below blocks: until then it counts as alive, and so does a lock it died holding.
+  const reaped = new Promise((r) => { child.on('exit', r); });
   child.kill('SIGKILL');
+  await reaped;
   await until(() => runningOf(seen()) === 'orphan');
   recover({ dir: root, now: () => Date.now() + 2 * MIN, evidence: (c) => evidenceOf(c) });
   t('AC2 a runner killed with its command still going: held, naming it', [seen().state, seen().why], ['held', 'its command still runs with nobody renewing it']);
-  t('AC3 and a person cannot free it while it runs', said(release(two.token, { reason: 'x', dir: root }), 'still has a process running'), true);
+  t('AC3 and neither a person nor its result can free it while it runs', [said(release(two.token, { reason: 'x', dir: root }), 'still has a process running'), said(finish(two.token, { from: SHA, head: NEXT, read: () => NEXT, dir: root }), 'still has a process running')], [true, true]);
   process.kill(-group, 'SIGKILL');
   await until(() => runningOf(seen()) === 'gone');
   t('once it is gone they can', release(two.token, { reason: 'killed by hand', dir: root }).ok, true);
