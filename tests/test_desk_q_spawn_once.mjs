@@ -219,6 +219,7 @@ const output = { buf: '', columns: 150, rows: 40, write(s) { this.buf += s; }, o
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const shown = () => output.buf.split('\x1b[H').at(-1).replace(ANSI, '');
 const until = async (ok, ms = 3000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); return ok(); };
+rmSync(startFile(), { force: true });
 rmSync(CALLS, { force: true });
 forgetWorkers();
 syncStarts.length = 0;
@@ -227,7 +228,9 @@ const ui = Q.interactive({ input, output, start: { kind: 'overview', all: true }
   probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), holdsReads: true, frameKey: 'home --all' });
 t('AC1 the screen drew at once, from nothing read yet', /desk-q/.test(shown()), true);
 const firstFrames = output.buf.split('\x1b[H').length;
-t('AC1 once the held reads land it draws again with them', await until(() => !readsOut() && registryReads(calls()).length === 2 && output.buf.split('\x1b[H').length > firstFrames), true);
+// No read being out is not enough: the last landing's reread and draw run LANDED_MS later (landedSoon), and that
+// reread's stamp stats every config.md. The opening reads are kept by the draw that finds none out, so by that one.
+t('AC1 once the held reads land it draws again with them', await until(() => savedReads('home --all').length > 0 && !readsOut() && registryReads(calls()).length === 2 && output.buf.split('\x1b[H').length > firstFrames), true);
 t('AC1 and shows what landed: beta\'s supervisor loaded, alpha\'s not', [offFor(shown(), 'beta'), offFor(shown(), 'alpha')], [false, true]);
 // Each key that moves between tabs, rows or views, and how long its frame took: the best of three
 // rounds of the same moves, so a box busy with other suites does not stand in for a slow draw.
