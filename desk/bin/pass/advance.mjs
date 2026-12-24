@@ -644,7 +644,7 @@ export function* decideAdvance(s) {
     if (foreign && !marked) pr = null;
     else if (foreign) {
       yield { type: 'decisions', key: t.key, pr: null };
-      yield { type: 'park', key: t.key, question: foreignQuestion(pr, foreign) };
+      yield { type: 'park', key: t.key, act: 'drop', question: foreignQuestion(pr, foreign) };
       yield say(t.key, 'parked', `${t.key}: its worker reported PR #${pr}, which is not its own (${foreign}): parked, not recorded done`);
       return;
     }

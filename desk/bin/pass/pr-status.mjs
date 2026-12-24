@@ -228,7 +228,7 @@ const foreignWhy = (t, n, st, logins) => (st?.state === 'MERGED' && t.shipped_pr
 // Ticket `t` parks on PR #n, which is not its own (`why`, notOwnPr's), and is said to: nothing is done to #n.
 function* parkForeign(t, n, why, state, s, prStates) {
   prStates[n] = state;
-  if (!s.dry) yield { type: 'park', key: t.key, question: foreignQuestion(n, why) };
+  if (!s.dry) yield { type: 'park', key: t.key, act: 'drop', question: foreignQuestion(n, why) };
   yield { type: 'out', line: `PR status: ${t.key}'s PR #${n} is not its own (${why}): ${s.dry ? 'would park it' : 'parked'}, and nothing is done to #${n}` };
 }
 

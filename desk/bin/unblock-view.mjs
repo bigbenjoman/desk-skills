@@ -51,7 +51,7 @@ import { MERGE_ROW, MODE_ROW, PROD_ROW, mergeCovered, mergeOn, ownerMode, prodOf
 import { archivePath } from './queue-store.mjs';
 import { approvalCovers } from './standing.mjs';
 import { stepAct } from './step-acts.mjs';
-import { mergeAsk, prAsk, prWaits } from './unblock-asks.mjs';
+import { mergeAsk, prAsk, prWaits, stallWaits } from './unblock-asks.mjs';
 import { blockerEntries, buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 1;
@@ -89,7 +89,8 @@ const ACTIONS = [
   ['phone', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
   ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
   ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],
-  ['signin', /\b(?:sign|log)(?:ged|ed)?[ -]?in\b/i],
+  // An instruction to sign in, never a question about a product's own sign-in.
+  ['signin', /(?:^|[.;:,(]\s*|\b(?:please|then|and|must|needs? to|ha(?:s|ve) to)\s+)(?:sign|log) in(?: again\b| (?:to|on|at)\b)|\bauth login\b/im],
   ['signoff', /\bsign(?:ed)?[ -]?off\b/i],
 ];
 export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(question ?? '')))?.[0] ?? null;
@@ -118,7 +119,7 @@ const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority ===
 
 // The step on ticket `key` whose park desk wrote with a code (`park.act`).
 const PARK_VERBS = {
-  requeue: 'requeue', spine: 'approve the specs of', links: 'make the Jira links of',
+  requeue: 'requeue', drop: 'requeue or drop', signin: 'sign in for', setup: 'set the config row that holds', spine: 'approve the specs of', links: 'make the Jira links of',
   undraft: 'undraft and merge the PR of', merge: 'merge the PR of', conflict: 'resolve the conflict on the PR of',
 };
 
@@ -462,7 +463,7 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
   const at = (n) => {
     const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b ? prTicket(b, n.pr) : null, own = b && promotionReadiness(b.q);
     const ours = !t && !!own && Number(own.pr) === Number(n.pr) && !own.open.length;
-    return { b, t, waits: (label) => (t || ours ? prWaits(b, t, label) : null) };
+    return { b, t, waits: (label) => (t || ours ? prWaits(b, t, label) : null) ?? stallWaits(b, n.pr, label) };
   };
   // Beside another wait, such as a merge driver that has stopped, what a PR itself asks is a root too.
   for (const n of graph.nodes.values()) {

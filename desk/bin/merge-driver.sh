@@ -878,12 +878,17 @@ feedback_stall(){ # feedback_stall <n> <key> <gate state> <count> <thread>
   [ "$4" -eq 1 ] && s=""
   [ "$c" -ge 2 ] && queue_note "$2" "review feedback: $4 unresolved thread$s on $on, first $5"
 }
-# Clears the ticket's merge_blocked note when it is the one this reason wrote.
-blocked_clear(){ # blocked_clear <key> <reason prefix>
+# The merge_blocked note recorded for the ticket, or the epic, `key` names.
+blocked_note(){ # blocked_note <key>
   [ -n "$1" ] || return 0
   local at='.tickets[$k].merge_blocked'
   [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ] && at='.promotion.merge_blocked'
-  case "$(jq -r --arg k "$1" "$at // \"\"" "$DESK_QUEUE" 2>/dev/null)" in
+  jq -r --arg k "$1" "$at // \"\"" "$DESK_QUEUE" 2>/dev/null
+}
+# Clears that note when it is the one this reason wrote.
+blocked_clear(){ # blocked_clear <key> <reason prefix>
+  [ -n "$1" ] || return 0
+  case "$(blocked_note "$1")" in
     "$2"*) queue_note "$1" null ;;
   esac
 }
@@ -894,10 +899,8 @@ approval_clear(){ blocked_clear "$1" "approval:"; }
 
 # Clears the `red on required check` note (waivable) once none of the checks it names is red at the head.
 red_clear(){ # red_clear <key> <gate json>
-  local name note at='.tickets[$k].merge_blocked'
-  [ -n "$1" ] || return 0
-  [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ] && at='.promotion.merge_blocked'
-  note=$(jq -r --arg k "$1" "$at // \"\"" "$DESK_QUEUE" 2>/dev/null)
+  local name note
+  note=$(blocked_note "$1")
   case "$note" in "red on required check "*) ;; *) return 0 ;; esac
   while IFS= read -r name; do
     [ -n "$name" ] || continue

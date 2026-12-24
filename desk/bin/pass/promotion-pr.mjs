@@ -27,6 +27,7 @@ import { epicCarry, epicHolders, epicDue, promotionHolds } from '../batch-state.
 import { epicAcceptCall, epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
+import { epicKept } from '../promotion-owner.mjs';
 import { mergeOid, waitOn } from './shared.mjs';
 
 const prLink = (repo, n) => `https://github.com/${repo}/pull/${n}`;
@@ -280,9 +281,9 @@ function* spentReviews(s, p, fb, c, link) {
 // `merger` is the answer to the `merger` read. A merge the driver holds is not one: the driver gates
 // only a PR out of draft, so a note it wrote would never clear on a draft.
 function personStep(s, p, merger) {
-  if (!merger?.driver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours` };
-  if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) return { why: 'its children carried holds into it', quiet: true };
-  return null;
+  const kept = epicKept(s.tickets, p.since, !!merger?.driver);
+  if (kept?.noDriver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours` };
+  return kept ? { why: 'its children carried holds into it', quiet: true } : null;
 }
 
 // ---- promotion ledger ------------------------------------------------------

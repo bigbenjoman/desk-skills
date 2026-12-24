@@ -7471,7 +7471,7 @@ const SPAWN_HANDLERS = {
     const refreshed = a.design && !DRY ? refreshDesignPark(CTX, s.t) : null;
     if (refreshed) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
     // A question for the person before any worker runs: no slot is taken.
-    if (!DRY) q('park', a.key, '--kind', 'question', a.line);
+    if (!DRY) q('park', a.key, ...kindArgs({ ...a, kind: 'question' }), a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
   'hand-away': (a, s) => handAway(s.t, a.placement),
@@ -8624,7 +8624,7 @@ runSteps({
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
     // A ticket whose PR is not its own parks, and the steps after this one in the pass see it parked.
-    park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
+    park: (a) => { q('park', a.key, ...kindArgs(a), a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
     adopt: (a) => { q('set', a.key, ...a.fields); Object.assign(qNow.tickets[a.key], a.record); if (a.ask) try { addAsk(E.repoStateOf(STATE), a.ask); } catch (e) { report.failed.push(`${a.key}: its park could not be put on needs-you (${lastLine(String(e?.message ?? e))}): ${a.ask}`); } },
     'stuck-pr': (a) => { q('set', a.key, `stuck_pr=${JSON.stringify(a.status)}`); qNow.tickets[a.key].stuck_pr = a.status; },
     'read-pr': (a) => {

@@ -116,7 +116,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
   const { E, state: STATE, DEFAULT_BRANCH, q, report, queue, sh, sayWait, logDecisions, handoffRefusal, handoffPr, prAtHandoff, applyFix } = ctx;
   logDecisions(t, log, null);
   const stage = handoffStage(said);
-  const parkIt = (why) => { q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
+  const parkIt = (why, act = ['--act', 'requeue']) => { q('park', t.key, ...act, why); report.parked.push(`${t.key}: ${why}`); };
   if (!stage) return parkIt(`handed off to "${said}", which no session starts at (only Stage ${HANDOFF_ORDER.join(', ')}), so no session was spawned. ${FROM_ZERO(t)}`);
   const refused = handoffRefusal(t, stage);
   // A rebuild try whose landing waits (fix-tries.mjs landAtHandoff) is queued as handed off: its spawn
@@ -177,7 +177,7 @@ export function handedOff(ctx, t, said, { log, h, imgs, stopped }) {
     const next = cur ? raisedThreshold(cur) : null;
     const options = RESUME_OR_ZERO(t, stage, next != null && next <= cur ? { cap: cur } : { next });
     if (repeats < MID_STAGE_REPEATS) return parkIt(`handed off partway through Stage ${stage} ${runs} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions add commits but do not finish Stage ${stage}. ${options}`);
-    return parkIt(`handed off partway through Stage ${stage} ${repeats + 1} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions leave Stage ${stage} no further. ${options}`);
+    return parkIt(`handed off partway through Stage ${stage} ${repeats + 1} times in a row on context (${mid.context}% used; handoff-threshold ${mid.threshold}), so no session was spawned: its sessions leave Stage ${stage} no further. ${options}`, []);
   }
   // The session's cost so far, added to the ticket's when its last session finishes.
   const cost = /notional=\$([\d.]+)/.exec(h)?.[1];

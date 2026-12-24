@@ -2,7 +2,7 @@
   "epic": "ABC-1",
   "base": "epic/ABC-1",
   "supervised": true,
-  "promotion": { "pr": 901, "at": "2026-12-18T09:00:00.000Z" },
+  "promotion": { "pr": 901, "at": "2026-12-18T09:00:00.000Z", "ready_by_pass": true },
   "tickets": {
     "ABC-2": { "key": "ABC-2", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-16T10:00:00.000Z", "result": { "pr": 902 }, "pr_status": { "pr": 902, "state": "MERGED", "at": "2026-12-16T10:05:00.000Z" } },
     "ABC-3": { "key": "ABC-3", "state": "done", "added_at": "2026-12-14T08:00:00.000Z", "merged_at": "2026-12-16T14:00:00.000Z", "result": { "pr": 903 }, "pr_status": { "pr": 903, "state": "MERGED", "at": "2026-12-16T14:05:00.000Z" } },

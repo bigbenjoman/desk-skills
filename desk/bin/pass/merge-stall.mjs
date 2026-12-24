@@ -246,10 +246,14 @@ export const stallSent = (r, queued, now = Date.now()) => ({ ...r.rec, ...(queue
 // when the PR merges, closes or gets a new head. A front no ticket has is kept on the first ticket waiting
 // behind it (`ticketless`). done records nothing.
 export const MERGE_STALL = 'merge-stall';
+// Ticket `t`'s merge_stall while it stands, else null.
+export function stallOf(t) {
+  const m = t?.merge_stall, s = Number(t?.pr_status?.pr) === Number(m?.pr) ? t.pr_status : null;
+  return !m?.pr || t.merged_at || (!m.ticketless && finishingTry(t)) || (s && (s.state !== 'OPEN' || (s.head && m.head && s.head !== m.head))) ? null : m;
+}
 export const mergeStallItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap((r) => Object.values(r.q.tickets ?? {}).flatMap((t) => {
-  const m = t.merge_stall;
-  const s = Number(t.pr_status?.pr) === Number(m?.pr) ? t.pr_status : null;
-  if (!m?.pr || t.merged_at || (!m.ticketless && finishingTry(t)) || (s && (s.state !== 'OPEN' || (s.head && m.head && s.head !== m.head)))) return [];
+  const m = stallOf(t);
+  if (!m) return [];
   const said = m.said ? `the driver's own last word on it: ${m.said}` : 'the driver has logged nothing about it';
   const whose = m.ticketless ? `PR #${m.pr}, which no ticket of this batch has,` : `${t.key}'s PR #${m.pr}`;
   const stands = m.blocking?.length ? `has been first in the merge order since ${minute(m.since)} with ${m.blocking.map((n) => `#${n}`).join(', ')} waiting behind it` : `has been ready to merge since ${minute(m.since)}`;

@@ -42,8 +42,8 @@ export function noteOf(note) {
 const NOTE_STEPS = { update: 'update its branch from its base', designs: 'take those files out of it' };
 // Ticket PR note `note`, once desk-q-model.mjs prNeed has read those it words itself, as { text, act, step },
 // or null where it no longer stands: prNeed asks only of a PR with nothing red, which ends a red check's
-// note, and a note can outlast what it says until the driver next looks. `behind` ends once GitHub no
-// longer reads the PR behind, `stale checks` while new checks run.
+// note, and a note can outlast what it says until the driver next looks. `behind` ends once GitHub
+// reads the PR as something else (no answer yet ends nothing), `stale checks` while new checks run.
 export function blockedNote(note, { behind = false, pending = false } = {}) {
   const n = noteOf(note);
   if (!n || n.act === 'confirm' || RED_NOTE.test(n.text) ||(n.text.startsWith('behind ') && !behind) || (n.text.startsWith('stale checks:') && pending)) return null;

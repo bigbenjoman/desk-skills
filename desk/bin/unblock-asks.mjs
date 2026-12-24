@@ -5,13 +5,14 @@
 // Everything here is read from what the merge driver, the pass and desk-q already recorded or worded. What
 // the driver holds a PR for in its log alone, or has not looked at yet, no reader of the queue can see.
 import * as E from './desk-env.mjs';
-import { prStatusOf, promotionHolds } from './batch-state.mjs';
+import { prStatusOf } from './batch-state.mjs';
 import { NOBODY, prNeed } from './desk-q-model.mjs';
 import { RED_NOTE, noteOf } from './desk-q-merge-holds.mjs';
 import { approvalOnly } from './feedback-options.mjs';
 import { epicReviewItems, ownerItems, promotionItems } from './needs-you-promotion.mjs';
 import { approvalAsk } from './needs-you.mjs';
-import { REVIEW_STEP, UNDRAFT_STEP, draftStep, mergeIsNext } from './promotion-owner.mjs';
+import { stallOf } from './pass/merge-stall.mjs';
+import { REVIEW_STEP, UNDRAFT_STEP, draftStep, epicKept, mergeIsNext } from './promotion-owner.mjs';
 import { stepAct } from './step-acts.mjs';
 
 // The words before the PR, by what the person does to it (step-acts.mjs).
@@ -41,6 +42,7 @@ const byAct = (act, label, words, why = null) => (Object.hasOwn(VERBS, act ?? ''
   : { action: `settle ${label}${words ? `: ${words}` : ''}`, ...stepAct('look', label) });
 const find = (label, next) => ({ action: `find what holds ${label}: ${next}`, ...stepAct('look', label) });
 const onBase = (act, label, base) => ({ action: `${act === 'sync' ? 'sync' : 'add'} ${base ?? 'its base'} ${act === 'sync' ? 'for' : 'to the CI trigger of'} ${label}`, ...stepAct(act, base ?? 'one base') });
+const allowPush = (base, label) => ({ action: `allow the push of ${base} that ${label} waits on`, ...stepAct('base-push', base) });
 const byNote = (label, note) => { const n = noteOf(note); return byAct(n.act, label, n.text, n.text); };
 
 // What open PR `label` of ticket `t` asks of the person, by desk-q's reason for it (desk-q-model.mjs prWhy):
@@ -89,7 +91,7 @@ function ticketWaits(b, t, label) {
   switch (m.on) {
     case 'reviewer': return person({ action: `fix the reviewer check that holds ${label}`, ...stepAct('reviewer') });
     case 'outage': return person({ action: `settle the outage of ${m.login}, whose review ${label} waits on`, ...stepAct('outage', m.login) });
-    case 'base-push': return person({ action: `allow the push of ${m.base} that ${label} waits on`, ...stepAct('base-push', m.base) });
+    case 'base-push': return person(allowPush(m.base, label));
     case 'feedback': return desk(label, 'review feedback');
     case 'shadow': return desk(label, 'shadow review');
     default:
@@ -113,23 +115,31 @@ function ownWaits(b, label) {
   if (note) return unconfirmed(note) ? desk(label, UNCONFIRMED) : person(byNote(label, note));
   // Its gaps accepted, one more review try is desk's (epicAcceptCall).
   if (p.review_stuck?.pr != null && p.review_stuck.pr === p.pr) return desk(label, 'one more review try');
-  if (draft && q.feature !== true && !q.base_fix?.running) {
+  // With no owner recorded (the row off, or no look yet) it is still the draft it was opened as, unless the
+  // pass took it out.
+  if ((draft || (!o && !p.ready_by_pass)) && q.feature !== true && !q.base_fix?.running) {
     const theirs = keptInDraft(b);
     if (theirs) return person(does(theirs.act, label, theirs.why));
+    if (!o && !mayUndraft(b.repo)) return person(does('undraft', label, `once ${REVIEW_STEP}`));
   }
   if (!o || merges) return ownerItems(r).length ? person(find(label, o.next)) : null;
   // Out of draft only where §3 lets desk take it there; a review try still running is desk's.
   if ((o.next === UNDRAFT_STEP || (o.next === REVIEW_STEP && !q.base_fix?.running)) && !mayUndraft(b.repo)) return person(does('undraft', label, o.next === REVIEW_STEP ? `once ${REVIEW_STEP}` : null));
-  if (q.base_sync_stuck || (q.base_push_ask && q.approved?.base_push !== true)) return person(onBase('sync', label, q.base));
+  if (q.base_push_ask && q.approved?.base_push !== true) return person(allowPush(q.base, label));
+  if (q.base_sync_stuck) return person(onBase('sync', label, q.base));
   return ownerItems(r).length ? person(find(label, o.next)) : desk(label, o.next);
 }
 // Why the pass keeps batch `b`'s epic PR in draft for the person, whatever its review says
-// (pass/promotion-pr.mjs personStep), as { act, why }, or null.
+// (promotion-owner.mjs epicKept), as { act, why }, or null.
 function keptInDraft({ q, repo }) {
-  const carried = promotionHolds(Object.values(q.tickets ?? {}), q.promotion?.since ?? null);
-  if (carried.length) return { act: 'hold', why: carried.join('; ') };
   let by = null;
   try { by = E.mergeGrant(q, (id) => E.repoPermissionOrUnset(repo, id)).by; } catch { /* unread, no driver is known to merge it */ }
-  return by ? null : { act: 'merge', why: 'no merge driver merges it' };
+  const kept = epicKept(q.tickets, q.promotion?.since, by != null);
+  return kept && (kept.holds.length ? { act: 'hold', why: kept.holds.join('; ') } : { act: 'merge', why: 'no merge driver merges it' });
+}
+// PR `pr` of batch `b` recorded as a merge stall: clean and green, and desk gave up on the driver merging it.
+export function stallWaits(b, pr, label) {
+  const m = Object.values(b?.q?.tickets ?? {}).map(stallOf).find((x) => x && Number(x.pr) === Number(pr));
+  return m ? person(does('merge', label, m.why)) : null;
 }
 const mayUndraft = (repo) => { try { return E.repoClassPerm(repo, 'undraft') === 'yes'; } catch { return false; } };

@@ -1054,7 +1054,7 @@ export function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   }
   // Any other note the merge driver left (stale checks, design files, or one written since): it holds the
   // merge until a person acts, so the row never promises one. A red PR's repair comes first (above).
-  const blocked = blockedNote(t.merge_blocked, { behind: ps.mergeState === 'BEHIND', pending: gate.state === 'pending' });
+  const blocked = blockedNote(t.merge_blocked, { behind: ['BEHIND', 'UNKNOWN'].includes(ps.mergeState ?? 'UNKNOWN'), pending: gate.state === 'pending' });
   if (blocked) return needs({ code: 'blocked', ...blocked }, [blocked.text, WARN], [` · ${blocked.step}`, null]);
   // Not red and nothing running, yet not green: a required check that never reported or was skipped.
   // Nothing reruns or repairs that, so the merge driver never merges it. One the base's own workflow

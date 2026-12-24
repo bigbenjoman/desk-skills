@@ -188,6 +188,13 @@ export const draftStep = (next) => [REVIEW_STEP, UNDRAFT_STEP, GATE_STEP].includ
 // Whether owner record `o`'s next step is the merge itself, whoever makes it (mergeStep, epicStep).
 export const mergeIsNext = (o) => !!o.merge || o.gate === 'prod' || /\bmerges it\b/.test(String(o.next ?? ''));
 
+// What keeps an epic PR in draft for the person, whatever its review says, or null: { noDriver: no merge
+// driver merges it (`driver` false), holds: those its children of `tickets` carried into the base }.
+export function epicKept(tickets, since, driver) {
+  const holds = promotionHolds(Object.values(tickets ?? {}), since ?? null);
+  return driver && !holds.length ? null : { noDriver: !driver, holds };
+}
+
 // A feature batch's promotion PR, which the driver owns. A sync the driver saw conflict stays the
 // conflict-fix worker's step while the base still lags, before the pass records the fix, so the step
 // does not flip back to a sync each loop and its since stands until it goes stale.

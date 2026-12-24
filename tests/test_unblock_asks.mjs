@@ -1,8 +1,8 @@
 // suite: unblock map asks (what an open PR waits on, so the map offers a merge only where nothing recorded holds it)
 // layer: L1
-// covers: desk/bin/unblock-asks.mjs desk/bin/step-acts.mjsdesk/bin/unblock-view.mjs desk/bin/desk-q-merge-holds.mjs desk/bin/desk-q-model.mjs
+// covers: desk/bin/unblock-asks.mjs desk/bin/step-acts.mjs desk/bin/unblock-view.mjs desk/bin/desk-q-merge-holds.mjs desk/bin/desk-q-model.mjs
 // buildView over in-memory batches with the merge grant's real answer, read from a throwaway config root.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -36,12 +36,13 @@ const batch = (tickets, { repo = 'acme__yes', name = null, q = {}, ctx = DRIVEN,
   repo, batch: name, stateDir: `/s/${name ?? 'std'}`, queue: `/q/${name ?? 'std'}.json`, me: 'Sam Person', triage: () => null, register: new Map(), ctx,
   q: { ...q, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }, ...more,
 });
-// Every root of a person's any view here gives without a code: what the last check reads.
+// Every root of a person's any view here gives without a code, or worded from a record that had none but
+// for the two cases that mean to: what the last check reads.
 const uncoded = [];
 let coded = 0;
 const view = (batches) => {
   const v = buildView([].concat(batches), { now: NOW, prWhy }).repos[0];
-  for (const r of v.roots) if (r.authority.startsWith('person:')) { if (r.act && isAct(r.act.split(':')[0])) coded++; else uncoded.push([r.key, r.action, r.act]); }
+  for (const r of v.roots) if (r.authority.startsWith('person:')) { if (r.act && isAct(r.act.split(':')[0]) && !/^settle #\d+: (?!a new hold|its build)/.test(r.action)) coded++; else uncoded.push([r.key, r.action, r.act]); }
   return v;
 };
 const held = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge`, since: '2026-12-19T14:00:00.000Z' } });
@@ -66,7 +67,9 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC4 so is one held for design files', one({ merge_blocked: design }), mine(`take the design files out of #7: ${design}`));
   t('AC4 so is one under a note no reader knows', one({ merge_blocked: 'a new hold: nobody has named this one' }), mine('settle #7: a new hold: nobody has named this one'));
   const behind = 'behind main; §3 pr-update-branch is no';
-  t('AC4 one behind its base that only a person updates is theirs, until GitHub no longer reads it behind', [one({ merge_blocked: behind }, { mergeState: 'BEHIND' }), one({ merge_blocked: behind })], [mine(`update the branch of #7: ${behind}`), desks('merge #7')]);
+  t('AC4 one behind its base that only a person updates is theirs, until GitHub no longer reads it behind', ['BEHIND', 'UNKNOWN', null, 'CLEAN'].map((mergeState) => one({ merge_blocked: behind }, { mergeState })), [...Array(3).fill(mine(`update the branch of #7: ${behind}`)), desks('merge #7')]);
+  const stalled = { pr: 7, head: HEAD, why: 'read live it is clean and green, and the driver still does not merge it', since: '2026-12-20T09:00:00.000Z' };
+  t('AC4 a PR recorded as a merge stall is the person\'s to merge, until its head moves', [one({ merge_stall: stalled }), one({ merge_stall: { ...stalled, head: 'b'.repeat(40) } })], [mine(`merge #7: ${stalled.why}`), desks('merge #7')]);
   t('a stale checks note left while its new checks run asks nothing', one({ merge_blocked: stale }, { checks: [{ name: 'tests', status: 'in_progress' }] }), desks('merge #7'));
   t('a red PR a worker still repairs is desk\'s first, whatever the note', one({ merge_blocked: design }, { checks: [check('tests', 'failure')] }), desks('clear #7 (red)'));
   const row = prNeed({ tickets: {} }, { key: 'D-1', ...pr(7, { merge_blocked: stale }) }, DRIVEN, null);
@@ -115,6 +118,9 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   const infra = { child: { promotion_hold: 'infra — terraform/**' } }, trying = { q: { base_fix: { running: 's-1' } } };
   t('AC4 a draft whose children carried merge holds is the person\'s, naming them, though desk may undraft', epic(draft, infra), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'));
   t('AC4 so is one no merge driver merges', epic(draft, { repo: 'acme__nomerge' }), mine('merge epic #9: no merge driver merges it'));
+  t('AC4 with no owner recorded it is still a draft: the person\'s where they undraft it, or it is kept for them, and not once the pass took it out',
+    [epic({}, { repo: 'acme__asks' }), epic({}, infra), epic({ ready_by_pass: true }, { repo: 'acme__asks' })], [mine('undraft epic #9: once a clean review stands at its head'), mine('settle the merge hold of epic #9: C-1 (#3): infra — terraform/**'), desks('merge epic #9')]);
+  t('AC4 a push of its base the person is asked for is that approval, as on a ticket\'s PR', epicView(owner('its checks go green at its head'), { q: { base_push_ask: { since: '2026-12-20T09:00:00.000Z' } } }).roots.map((r) => [r.act, r.action]), [['base-push:epic/E-1', 'allow the push of epic/E-1 that epic #9 waits on']]);
   t('a review try running on either is still desk\'s', [epic(draft, { ...infra, ...trying }), epic(draft, { repo: 'acme__nomerge', ...trying })], Array(2).fill(desks('clear epic #9 (a clean review stands at its head)')));
   const noted = 'red on required check "tests", listed as flaky: never waived; a person merges it once it passes';
   t('AC4 a red required check the driver noted is failing checks, and nothing once the driver reads the PR green', [epic({ merge_blocked: noted }), epic({ merge_blocked: noted, ...owner('the merge driver merges it') })], [mine(`fix or re-run the checks on epic #9: ${noted}`), desks('merge epic #9')]);
@@ -220,6 +226,12 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   const makers = ['undraft.mjs', 'fix-tries.mjs', 'dispute-judge.mjs', 'pass/undraft.mjs', 'pass/undraft-run.mjs', 'pass/evidence-failures.mjs'];
   const made = makers.flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/[{,] ?call: '(?:person|stuck)'(.{0,12})|^\s*call: 'person'(.{0,12})/g)].map((m) => [f, m[1] ?? m[2]])));
   t('AC3 every call that puts a PR to the person carries its code', [made.length > 40, made.filter(([, after]) => !after.startsWith(', act'))], [true, []]);
+  const [, body] = read('undraft.mjs').split('export function undraftCall(');
+  t('and undraftCall gives each of its own first', body.split('\n').filter((l) => !/^\s*\/\//.test(l)).flatMap((l) => [...l.matchAll(/\bperson\((.{0,10})/g)].map((m) => m[1])).filter((a) => !/^'[a-z]+',/.test(a)), []);
+  // Each park desk itself writes in the pass, but those whose step is the ticket's own, by file.
+  const passes = readdirSync(join(HERE, '..', 'desk', 'bin', 'pass')).filter((f) => f.endsWith('.mjs')).map((f) => `pass/${f}`);
+  const parks = [...passes, 'pass.mjs'].flatMap((f) => read(f).split('\n').filter((l) => !/^\s*\/\//.test(l) && /\bq\('park', |yield \{ type: 'park(?:-ask)?',|push\(\{ type: 'park',/.test(l) && !/\bact\b|'--act'|kindArgs\(/.test(l)).map(() => f));
+  t('AC3 every other park of desk\'s carries its code', Object.fromEntries([...new Set(parks)].sort().map((f) => [f, parks.filter((x) => x === f).length])), {});
   t('and every code written there is one there is', [...new Set(makers.flatMap((f) => [...read(f).matchAll(/\bact: '([a-z-]+)'|\bperson\('([a-z-]+)',/g)].map((m) => m[1] ?? m[2])))].filter((a) => !isAct(a)), []);
   // Each reason desk-q gives for a PR needing the person, but the three whose record says the code, and a closed one.
   const codes = [...new Set([...read('desk-q-model.mjs').matchAll(/needs\(\{ code: '([a-z-]+)'/g)].map((m) => m[1]))].filter((c) => !['blocked', 'draft', 'stuck', 'closed'].includes(c));
