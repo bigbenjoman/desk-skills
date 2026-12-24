@@ -40,7 +40,7 @@ rather than assuming it, because a logged-out or out-of-usage CLI fails the same
 does:
 
 ```bash
-codex exec --sandbox read-only --skip-git-repo-check "Reply with exactly: CODEX_OK"
+codex exec --sandbox read-only --skip-git-repo-check --disable hooks "Reply with exactly: CODEX_OK"
 ```
 
 With the `codex` lever on (`desk-env levers codex`), the check is `desk-codex probe`, which reuses
