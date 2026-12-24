@@ -236,6 +236,11 @@ t('DS-1451 AC3 and the probe record does not stand for it', JSON.parse(readFileS
 t('DS-1856 a mismatch suppresses the answer and quarantines the native login', [r.out, existsSync(join(T, 'codex', '.desk-model-mismatch'))], ['', true]);
 t('DS-1856 a quarantined review login starts nothing', [codex(['finder', 'x']).status, existsSync(join(T, 'calls'))], [76, false]);
 rmSync(join(T, 'codex', '.desk-model-mismatch'));
+const slowUntil = Date.now() + 600_000;
+writeFileSync(join(T, 'codex', '.desk-slow-starts'), JSON.stringify({ count: 3, at: Date.now(), until: slowUntil, slug: null }));
+r = codex(['finder', 'x']);
+t('DS-1936 AC2 a login held after slow starts starts nothing, exit 76, saying when it lifts', [r.status, r.calls, r.err.includes(`waits until ${new Date(slowUntil).toISOString()}`)], [76, 0, true]);
+rmSync(join(T, 'codex', '.desk-slow-starts'));
 rmSync(join(T, 'ranmodel'), { force: true });
 // The session logs alone: the login's catalog in the same folder stays.
 rmSync(join(T, 'codex', 'sessions'), { recursive: true, force: true });

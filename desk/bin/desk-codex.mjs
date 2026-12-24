@@ -38,8 +38,9 @@
 // the default changes; the next review's probe resolves it afresh. Each call says
 // `desk-codex: on Codex login <name>` and `desk-codex: on subscription #<n> Codex <plan>` on stderr for
 // the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
-// subscription at its limit or signed out is never swapped for another: no call runs, it says why and,
-// at a limit, `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// subscription at its limit, signed out, blocked, or held after slow starts (codex-holds.mjs) is never
+// swapped for another: no call runs, it says why and, at a limit or in a slow-start hold,
+// `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
 // subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
 // records the seat as died.
 //
@@ -81,6 +82,7 @@ import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, routeGuard } from './worker-policy.mjs';
+import { slowHold, slowWhy } from './codex-holds.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -154,6 +156,8 @@ const choose = (role) => {
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
   if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);
+  const until = slowHold(codexHome(pick.env));
+  if (until) waitExit(`this Codex login ${slowWhy(until)}`, until / 1000);
 };
 // A Claude or Go reviewer's login is named with its kind, so a probe passed on one never stands for a
 // Codex login of the same name.
