@@ -30,6 +30,8 @@ export const FULL_MS = 12 * 60 * 60 * 1000;
 export const REVIEWS_UNREAD_MS = 6 * 60 * 60 * 1000;
 export const OPEN_FIELDS = 'number,title,url,headRefName,headRefOid,baseRefName,body,createdAt,author,isCrossRepository';
 export const MERGED_FIELDS = 'number,title,headRefName,mergedAt,url,createdAt';
+// What intake.mjs reads of a blocker's merged and closed PRs (its PR_FIELDS), kept beside the two lists above.
+export const BLOCKER_FIELDS = 'number,title,headRefName,state,author,baseRefName,headRefOid,mergeCommit,mergedAt,createdAt';
 // The gh PR writes that change which PRs are open or merged.
 const LIST_WRITES = ['create', 'close', 'reopen', 'merge'];
 // What gh says when the token may not read a field (a team reviewer's request), as against a failed call.
@@ -48,12 +50,15 @@ export function branchPrOf(lists, branch) {
 }
 
 // A changed PR (pr-changes.mjs `since`) as each list's `gh pr list` prints it.
+const authorOf = (r) => (r.user?.type === 'Bot' ? { is_bot: true, login: `app/${r.user.login.replace(/\[bot\]$/, '')}` } : { is_bot: false, login: r.user?.login ?? '' });
 const openRow = (r) => ({ number: r.number, title: r.title, url: r.html_url, headRefName: r.head?.ref, headRefOid: r.head?.sha, baseRefName: r.base?.ref, body: r.body ?? '',
-  createdAt: r.created_at, author: r.user?.type === 'Bot' ? { is_bot: true, login: `app/${r.user.login.replace(/\[bot\]$/, '')}` } : { is_bot: false, login: r.user?.login ?? '' },
+  createdAt: r.created_at, author: authorOf(r),
   isCrossRepository: r.head?.repo?.full_name == null || r.head.repo.full_name !== r.base?.repo?.full_name });
 const requestsOf = (r) => [...(r.requested_reviewers ?? []).map((u) => ({ __typename: u.type === 'Bot' ? 'Bot' : 'User', login: u.login })),
   ...(r.requested_teams ?? []).map((x) => ({ __typename: 'Team', name: x.name, slug: x.slug }))];
 const mergedRow = (r) => ({ number: r.number, title: r.title, headRefName: r.head?.ref, mergedAt: r.merged_at, url: r.html_url, createdAt: r.created_at });
+const blockerRow = (r) => ({ number: r.number, title: r.title, headRefName: r.head?.ref, state: r.state, author: authorOf(r), baseRefName: r.base?.ref, headRefOid: r.head?.sha,
+  mergeCommit: r.merged_at && r.merge_commit_sha ? { oid: r.merge_commit_sha } : null, mergedAt: r.merged_at ?? null, createdAt: r.created_at });
 // `list` with each changed PR taken out, and put back as it is now where it belongs, newest first as gh lists them.
 const patchRows = (list, rows, state, row) => {
   if (!rows.length) return list;
@@ -63,6 +68,8 @@ const patchRows = (list, rows, state, row) => {
 const PATCH = {
   open: (v, rows) => ({ ...v, prs: patchRows(v.prs, rows, 'OPEN', (r) => ({ ...openRow(r), ...(v.reviewsUnread ? {} : { reviewRequests: requestsOf(r) }) })) }),
   merged: (v, rows) => patchRows(v, rows, 'MERGED', mergedRow).slice(0, MERGED_WINDOW), // cut-ok: a list of PRs
+  'blocker-merged': (v, rows) => patchRows(v, rows, 'MERGED', blockerRow).slice(0, MERGED_WINDOW), // cut-ok: a list of PRs
+  'blocker-closed': (v, rows) => patchRows(v, rows, 'CLOSED', blockerRow).slice(0, MERGED_WINDOW), // cut-ok: a list of PRs
 };
 // The entry beside a kept list saying when it was read: { at, full, mark, stale }: `full` its last read in
 // full, `mark` what the change reads tell it by, and `stale` once the pass's own write may have changed it.
@@ -73,8 +80,10 @@ const readKey = (name) => `${name}-read`;
 // read throws again on a later call with no second read. `confirmed(pick)` is `pick` of the list, and
 // where that is empty and the list came from the file, `pick` of one live read of it, kept for the pass.
 // `openNow()` is the open list read live whatever the pass holds, for a step that acts on what is in it.
+// `inState(state)` is the PRs that are open, merged or closed as intake.mjs reads a blocker's (BLOCKER_FIELDS,
+// an open one's body too), as GitHub has them now, since a hold is lifted on them; undefined with no `changes`.
 //   -> { open() -> { prs, reviewsUnread }, merged() -> [pr], openNow(), openConfirmed(pick),
-//        mergedConfirmed(pick), wrote(cmd, args), drop() }
+//        mergedConfirmed(pick), inState(state), wrote(cmd, args), drop() }
 export function prLists({ repo, path, run, changes = null, now = () => Date.now() }) {
   const cache = new Map();
   const once = memo(cache);
@@ -157,7 +166,14 @@ export function prLists({ repo, path, run, changes = null, now = () => Date.now(
     }
     return { prs: openRead(OPEN_FIELDS), reviewsUnread: true };
   };
-  const merged = () => list(['--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', MERGED_FIELDS], 'gh pr list --state merged', { maxBuffer: 64 << 20 }, false);
+  const newest = (state, fields, strict) => list(['--state', state, '--limit', String(MERGED_WINDOW), '--json', fields], `gh pr list --state ${state}`, { maxBuffer: 64 << 20 }, strict);
+  const merged = () => newest('merged', MERGED_FIELDS, false);
+  const openNow = () => { cache.delete('open:live'); return live('open', open); };
+  const inState = (state) => {
+    if (!changes) return undefined;
+    if (state === 'open') return openNow().prs.map((p) => ({ ...p, state: 'OPEN', mergeCommit: null, mergedAt: null }));
+    return live(`blocker-${state}`, () => newest(state, BLOCKER_FIELDS, true).filter((p) => p?.state === state.toUpperCase()));
+  };
   const drop = () => {
     cache.clear();
     fromFile.clear();
@@ -173,7 +189,8 @@ export function prLists({ repo, path, run, changes = null, now = () => Date.now(
   return {
     open: () => once('open', () => kept('open', open)),
     merged: () => once('merged', () => kept('merged', merged)),
-    openNow: () => { cache.delete('open:live'); return live('open', open); },
+    openNow,
+    inState,
     openConfirmed: confirmed('open', open),
     mergedConfirmed: confirmed('merged', merged),
     wrote: (cmd, args = []) => { if (cmd === 'gh' && args[0] === 'pr' && LIST_WRITES.includes(args[1])) drop(); },

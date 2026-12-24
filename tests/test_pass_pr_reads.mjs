@@ -49,7 +49,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
   if (!fs.existsSync(f)) process.exit(1);
   const v = JSON.parse(fs.readFileSync(f, 'utf8'));
   const want = a[a.indexOf('--json') + 1].split(',');
-  console.log(JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
+  console.log(a.includes('--jq') ? v[a[a.indexOf('--jq') + 1].slice(1)] : JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
 } else if (a[0] === 'api' && String(a[1]).startsWith('repos/acme/widgets/pulls?')) {
   // The newest-updated PRs, as REST gives them, and a 304 to the ETag of the same answer.
   const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => [f.split('.')[0], JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8'))]);
@@ -145,6 +145,12 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
     'W-3': parked('W-3', 'b61', { kind: 'pr-merged', pr: 50 }),
     'W-4': { key: 'W-4', state: 'running', location: 'cloud', branch: 'b70', spawned_at: now, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', started: now } },
   } }));
+  // A preview database made for PR 13, and screenshots of W-1, whose open PR 11 does not name it: each asks
+  // whether its PR is still open every pass.
+  mkdirSync(join(st, 'preview-db'), { recursive: true });
+  writeFileSync(join(st, 'preview-db', '13.json'), JSON.stringify({ pr: 13, branch: 'b13', db: 'db13', repo: 'acme/widgets', at: now, steps: [] }));
+  mkdirSync(join(st, 'images', 'W-1'), { recursive: true });
+  writeFileSync(join(st, 'images', 'W-1', 'a.png'), 'x');
   const reads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l) || (l.startsWith('api graphql') && l.includes('pullRequest(number: ')));
   const one = pass(waiting);
   t('DS-1915 AC2 a first pass reads the open PR list once, for every step that needs it', [one.ended, one.calls.filter((l) => /^pr list .*--state open --limit/.test(l)).length], [true, 1]);
@@ -156,6 +162,8 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   const batched = (l) => l.startsWith('api graphql');
   t('DS-1915 AC1 the next pass, no PR changed, makes no gh pr view and no gh pr list, and asks for the mergeability of the PR they wait on in one query',
     [two.ended, reads(two).filter((l) => !batched(l)), reads(two).filter(batched).length], [true, [], 1]);
+  t('DS-1915 the first pass read the PR of the preview database and that of the screenshots, and both are still kept',
+    [[11, 13].map((n) => reads(one).filter((l) => l.startsWith(`pr view ${n} `) && l.includes('--jq .state')).length), existsSync(join(st, 'images', 'W-1', 'a.png')), existsSync(join(st, 'preview-db', '13.json'))], [[1, 1], true, true]);
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
   writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
   const three = pass(waiting);

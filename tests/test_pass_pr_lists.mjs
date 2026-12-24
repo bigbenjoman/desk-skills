@@ -191,6 +191,48 @@ t('no cache directory or no repo keeps nothing', [listsPath(null, REPO), listsPa
   t('and past that read in full again', gh.calls.length, 5);
 }
 
+// Whether a blocker's code landed (intake.mjs blockerTruth) is read through the pass's lists: the open one
+// it already has, and the merged and closed ones kept and patched as it is.
+{
+  const { blockerTruth, readThrough, unpromotedBase } = await import('../desk/bin/intake.mjs');
+  let rows = [];
+  const changes = { mark: () => clock, since: (m) => rows.filter((r) => r.updated > m), again: () => {}, within: () => {} };
+  const at = (n, state, more = {}) => ({ number: n, state, title: `A-${n} x`, headRefName: `b${n}`, headRefOid: '', baseRefName: 'main', author: { login: 'me' }, mergeCommit: null, mergedAt: null, createdAt: 'c', ...more });
+  const prs = { open: [at(1, 'OPEN')], merged: [at(2, 'MERGED', { mergedAt: '2026-12-01T00:00:00Z' })], closed: [at(3, 'CLOSED'), at(2, 'MERGED')] };
+  const calls = [];
+  const run = (what, args) => { const s = args[args.indexOf('--state') + 1]; calls.push(s); return JSON.stringify(prs[s]); };
+  const cp = join(T, 'cache-blockers', 'l.json');
+  const pass = () => { clock += 60 * 1000; const l = prLists({ repo: REPO, path: cp, run, changes, now }); l.open(); return l; };
+  const p = pass();
+  t('AC2 the blocker read\'s open PRs are the pass\'s own list, and its merged and closed ones are read once', [p.inState('open').map((x) => [x.number, x.state]), p.inState('merged').map((x) => x.number), p.inState('closed').map((x) => x.number), calls],
+    [[[1, 'OPEN']], [2], [3], ['open', 'merged', 'closed']]);
+  clock += LIST_MS;
+  clock += 1000;
+  rows = [{ number: 1, state: 'MERGED', title: 'A-1 x', html_url: 'u1', created_at: 'c', merged_at: '2026-12-02T00:00:00Z', merge_commit_sha: 'm1', updated: clock + 1, user: { login: 'me', type: 'User' }, head: { ref: 'b1', sha: 'h1' }, base: { ref: 'feat/x' } }];
+  const later = pass();
+  t('a later pass reads none again, and one merged since moves from the open list to the merged one with its merge commit',
+    [later.inState('open'), later.inState('merged').map((x) => [x.number, x.state, x.baseRefName, x.mergeCommit?.oid ?? null]), later.inState('closed').map((x) => x.number), calls.length], [[], [[2, 'MERGED', 'main', null], [1, 'MERGED', 'feat/x', 'm1']], [3], 3]);
+  t('with no change reads it holds none, and intake reads its own', prLists({ repo: REPO, path: null, run, now }).inState('open'), undefined);
+
+  const where = { repo: REPO, root: T }, asked = [];
+  readThrough({ inState: (repo, s) => (repo === REPO ? later.inState(s) : undefined), gh: (args) => { asked.push(args.join(' ')); return '[]'; } });
+  t('a blocker merged into main has landed there, with no gh call', [blockerTruth('A-2', 'main', 'main', where), asked], [{ landed: true, onBase: true, open: [] }, []]);
+  t('one merged into a feature branch has not, asked through the pass\'s kept reads', [blockerTruth('A-1', 'main', 'main', where).landed, asked],
+    [false, [`pr list --repo ${REPO} --state merged --head feat/x --base main --json number,mergedAt --limit 50`]]);
+  readThrough({ inState: () => { throw new Error('HTTP 502'); }, gh: () => null });
+  t('a list the pass could not read leaves a blocker unread, never landed', blockerTruth('B-1', 'main', 'main', { repo: 'acme/other', root: T }), { landed: null, onBase: null, open: [] });
+
+  // The feature branch's own open promotion PR, found in the pass's list and read as any PR of it.
+  readThrough({
+    inState: (_r, s) => ({ open: [at(8, 'OPEN', { headRefName: 'feat/y' })], merged: [at(9, 'MERGED', { baseRefName: 'feat/y', mergedAt: '2026-12-03T00:00:00Z' })], closed: [] })[s],
+    gh: (args) => { asked.push(args.slice(0, 3).join(' ')); return '[]'; },
+    view: (n) => { asked.push(`view ${n}`); return { isDraft: true, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [] }; },
+  });
+  asked.length = 0;
+  t('the promotion PR a blocker waits on is found in that list too, and only it is viewed', [unpromotedBase('A-9', 'main')?.pr ?? null, asked], [8, ['pr list --repo', 'view 8']]);
+  readThrough(null);
+}
+
 // The advance step's open PR from a ticket's branch comes from the shared list, not a per-branch read.
 {
   const open = [{ number: 7, headRefName: 'fix/A-1', isCrossRepository: true }, { number: 8, headRefName: 'fix/A-1', isCrossRepository: false }, { number: 9, headRefName: 'fix/B-1' }];

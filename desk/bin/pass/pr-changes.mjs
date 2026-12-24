@@ -25,7 +25,7 @@ export const PROVEN_MS = 30 * 1000;
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const TIMEOUT_MS = 60 * 1000;
 
-const ROWS_JQ = `[.[] | {number, state, title, html_url, body, created_at, updated_at, merged_at, user: {login: .user.login, type: .user.type},
+const ROWS_JQ = `[.[] | {number, state, title, html_url, body, created_at, updated_at, merged_at, merge_commit_sha, user: {login: .user.login, type: .user.type},
   head: {ref: .head.ref, sha: .head.sha, repo: {full_name: .head.repo.full_name}}, base: {ref: .base.ref, repo: {full_name: .base.repo.full_name}},
   requested_reviewers: [.requested_reviewers[]? | {login, type}], requested_teams: [.requested_teams[]? | {name, slug}]}]`;
 const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: TIMEOUT_MS, killSignal: 'SIGKILL' });

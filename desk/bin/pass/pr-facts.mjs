@@ -50,6 +50,7 @@ export function prFacts({ repo, run }) {
   const gh = (args, opts) => { const r = run(args, opts); return r.ok ? r.out : ''; };
   // `run` as gh-confirm.mjs's reads call it: a fresh read, never a kept or mirrored answer.
   const viaPass = (cmd, args, { env }) => { const r = run(args, { env, fresh: true }); return { status: r.ok ? 0 : 1, stdout: r.out }; };
+  const viewed = (n, fields, opts) => parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], opts));
   // PR n's mirror view, or live `gh pr view --json fields`. Throws where neither gives it, so a
   // condition read from it is unread rather than false.
   const view = (n, fields, { checks = false } = {}) => {
@@ -57,7 +58,7 @@ export function prFacts({ repo, run }) {
     const m = prCopy(repo(), n, { checks });
     if (m.source === 'mirror') return m.view;
     if (m.source !== 'live') throw new Error(`PR #${n} is unread this pass: ${m.why}`);
-    const v = parse(gh(['pr', 'view', String(n), '--repo', repo(), '--json', fields], degradedRun(m.mode)));
+    const v = viewed(n, fields, degradedRun(m.mode));
     if (!v) throw new Error(`gh pr view ${n} failed`);
     return v;
   };
@@ -93,8 +94,14 @@ export function prFacts({ repo, run }) {
       return text ? { ...m.view, ...text, mirrored: true } : null;
     },
     // Open PR n's head and reviews, from one confirming read (never the mirror's or the tick's copy),
-    // or null where it is unread, merged or closed.
+    // or null where it is unread, merged or closed. With mirror reads off an earlier pass's read stands
+    // while GitHub has just said the PR is unchanged since (`proven`): a draft whose review tries are
+    // spent is asked for them every pass.
     liveReviews(n) {
+      if (!readsOn()) {
+        const v = viewed(n, 'state,headRefOid,reviews', { proven: true });
+        return v?.state === 'OPEN' && v.headRefOid ? { headRefOid: v.headRefOid, reviews: v.reviews ?? [] } : null;
+      }
       const g = confirmPr(repo(), n, { run: viaPass, reviews: true });
       return g && g.state === 'OPEN' && g.head ? { headRefOid: g.head, reviews: g.reviews ?? [] } : null;
     },
@@ -108,10 +115,12 @@ export function prFacts({ repo, run }) {
         reviews: (n) => (mirrored() ? view(n, 'headRefOid,reviews') : live.reviews(n)),
       };
     },
-    // PR n's state, or null unread.
-    state(n) {
+    // `view` for a caller outside this file (intake.mjs readThrough).
+    view,
+    // PR n's state, or null unread. `opts` go with a live read: `proven` for a step that asks it every pass.
+    state(n, opts) {
       if (readMode().mode !== 'off') { try { return view(n, 'state').state ?? null; } catch { return null; } }
-      return gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'state', '--jq', '.state']) || null;
+      return gh(['pr', 'view', String(n), '--repo', repo(), '--json', 'state', '--jq', '.state'], opts) || null;
     },
     // `decide(read)` of ticket `t`'s open PR from its branch, as `before` (pass.mjs onBranchPr) reads
     // it, but for a park clear with mirror reads on. A worker's exit classifies its park once, and its
