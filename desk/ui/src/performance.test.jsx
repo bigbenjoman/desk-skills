@@ -59,6 +59,20 @@ describe('My performance', () => {
     expect(go.mock.calls).toEqual([['/models'], ['/models']]);
   });
 
+  it('Refresh reads your results again and none of the catalogue, and what it came to is said here alone', async () => {
+    const get = serve(), at = (path) => <Models path={path} go={vi.fn()} get={get} snapshot={{ models: { v: 1, rev: 1, scope: 'acme' } }} />;
+    const { rerender } = render(at('/models/performance'));
+    await waitFor(() => expect(cards()).toHaveLength(4));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const said = () => document.querySelector('[data-feed]').textContent;
+    await waitFor(() => expect(said()).toMatch(/^Refresh complete\. Your results were read on .* UTC\.$/));
+    expect(get.mock.calls.map(([url]) => url)).toEqual(['/api/performance?owner=acme', '/api/performance?owner=acme']);
+    expect(document.querySelector('[data-scores-read]')).toBeNull();
+    get.mockImplementation(() => new Promise(() => {}));
+    rerender(at('/models'));
+    expect(said()).toBe('');
+  });
+
   it('AC2 a filter that leaves too few shows the sample and why, in place of every figure and rank', async () => {
     const { get } = await show((asked) => (asked.effort ? SMALL : {}));
     pick('Effort', 'medium');

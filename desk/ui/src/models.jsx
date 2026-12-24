@@ -1,29 +1,40 @@
 // The Models screen (approved boards catalogue-v4): one catalogue in three views, Ranked (/models), Effort levels
-// (/models/efforts) and 8 local agents (/models/local), and My performance (/models/performance, performance.jsx).
-// The catalogue is read from GET /api/models, again whenever the change
-// stream says another revision is in force. The server ranks and judges; the window only chooses among its rows
-// (models-catalogue.js), so a model with no rank never gets one here. A view, tab or button of a screen Desk
-// does not have yet (Compare, Routing & capacity, the sources) is not drawn.
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+// (/models/efforts) and 8 local agents (/models/local), where its figures come from, the source registry
+// (/models/sources, board v3 `sources`), and My performance (/models/performance, performance.jsx), which reads none of
+// the catalogue. That is read from GET /api/models and GET /api/sources, again whenever the change
+// stream says another revision is in force or a source was read. The server ranks and judges; the window only chooses among its rows
+// (models-catalogue.js), so a model with no rank never gets one here. A tab or button of a screen Desk
+// does not have yet (Compare, Routing & capacity) is not drawn.
+//
+// What is wrong with a source, a plan's quota or a route is said over every view of the catalogue (Feed), with what to do next. Refresh
+// reads again what Desk has saved and nothing else: no read here asks a provider, runs a model or changes a subscription.
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
+import { Icon } from './icons.jsx';
 import { useKept } from './kept.js';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, linkOf, localBrief, localSaid, memoryText, nameAt,
+  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, limitsOf, linkOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { BTN, CELL, CONTROL, Notice, Sub, Table, Th } from './models-parts.jsx';
+import { ageText, beforeCommand, commandOf, keptNotice, limitNotices, methodOf, nextCheck, recoveredText, sourceName, sourceNotice, statusOf, STATUS_WORD } from './models-sources.js';
 import { PERFORMANCE, Performance, usePerformance } from './performance.jsx';
-import { readAgain, readPages } from './resources.js';
+import { readAgain, readFailed, readPages, readTrusted } from './resources.js';
 import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
 const VIEWS = [['ranked', '/models', 'Ranked'], ['efforts', '/models/efforts', 'Effort levels'], ['local', '/models/local', '8 local agents']];
-const viewOf = (path) => VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked';
+const REGISTRY = '/models/sources';
+const viewOf = (path) => (path === REGISTRY ? 'sources' : VIEWS.find(([, to]) => to === path)?.[0] ?? 'ranked');
 const ORDERS = [['balance', 'Balanced', 'Best balance'], ['quality', 'Best quality', 'Best quality'], ['cost', 'Lowest cost', 'Best on a budget'], ['speed', 'Fastest', 'Best for speed']];
-// Every harness together: the index scores each model in one of its own, and each row says which.
-const urlOf = (query) => `/api/models?${query}&harness=any&limit=200`;
+// Every harness together: the index scores each model in one of its own, and each row says which. Each url names its owner,
+// so nothing kept of one owner's is ever drawn as another's.
+const urlOf = (query, owner) => `/api/models?${query}&harness=any&limit=200${owner ? `&owner=${encodeURIComponent(owner)}` : ''}`;
+const sourcesOf = (owner) => `/api/sources${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`;
+// The catalogue in whichever order it is asked for: another order's copy stands in for one that cannot be read.
+const readList = readTrusted(readPages, (url) => url.replace(/([?&]order=)[^&]*/, '$1'));
 const MAX_PICKED = 4;
 // The rows drawn at first, and added by Show more: a search over thousands never draws them all.
 const ROWS = 40;
@@ -67,10 +78,10 @@ const Credit = memo(function Credit({ body, children }) {
 });
 
 const BARS = [92, 78, 86, 70, 88, 74, 82];
-function Loading() {
+function Loading({ what = 'model scores' }) {
   return (
     <div aria-busy="true">
-      <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">Loading model scores…</p>
+      <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">Loading {what}…</p>
       <div aria-hidden="true" className="mb-[18px] h-[109px] rounded-lg border border-border bg-subtle" />
       <div aria-hidden="true" className="flex flex-col gap-6 rounded-lg border border-border px-4 py-[22px]">{BARS.map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div>
     </div>
@@ -106,8 +117,10 @@ const Pick = memo(function Pick({ m, order, scope, items, fx }) {
   );
 });
 
+// One with no score has no bar either: an empty one would read as a score of nothing.
 function Score({ e }) {
-  return <div className="flex items-center gap-[9px]"><span className="w-6 font-semibold">{scoreText(e)}</span><Bar className="h-1.5 flex-1" parts={[['bg-bar', e?.score == null ? 0 : Math.max(2, e.score)]]} /></div>;
+  if (e?.score == null) return <span className="text-xs text-muted-fg">{scoreText(e)}</span>;
+  return <div className="flex items-center gap-[9px]"><span className="w-6 font-semibold">{scoreText(e)}</span><Bar className="h-1.5 flex-1" parts={[['bg-bar', Math.max(2, e.score)]]} /></div>;
 }
 function Figures({ e, fx, strong = false }) {
   if (!e?.measured) return <><td className={`${CELL} text-right text-xs text-muted-fg`}>Not measured</td><td className={FIGURE}>–</td><td className={FIGURE}>–</td></>;
@@ -136,7 +149,8 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
         </th>
         <td className={CELL}><Score e={best} /></td>
         <Figures e={best} fx={fx} strong />
-        <td className={CELL} data-runs-on="">{on}{note && <Sub>{note}</Sub>}</td>
+        <td className={CELL} data-runs-on="">{on}{note && <Sub>{note}</Sub>}
+          {limitsOf(m).map((l) => <div key={l.id} data-limit={l.id} className="mt-1"><Tag word={l.word} tone="warn" />{l.note && <Sub>{l.note}</Sub>}</div>)}</td>
         <td className={CELL} data-local=""><Tag word={brief.word} tone={brief.tone} />{brief.note && <Sub>{brief.note}</Sub>}</td>
       </tr>
       {several && open && efforts.filter((e) => e !== best).sort(byEffort).map((e) => (
@@ -253,18 +267,20 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
 
 // ---- Effort levels -------------------------------------------------------------------------------------
 const WEIGHTS = { open: 'Open weights', closed: 'Closed weights', unknown: 'Weights not known' };
-function EffortLevels({ body, local }) {
+function EffortLevels({ body, local, kept }) {
   const { items, fx, ranking } = body;
+  // A copy kept from another order's read says nothing of the best balance.
+  const balanced = ranking.order === 'balance';
   const mine = items.filter((m) => m.runnable);
   const shown = mine.length ? mine : items.filter((m) => m.efforts.some((e) => e.measured));
   const extra = [...new Map(shown.flatMap((m) => m.efforts).filter((e) => !EFFORTS.includes(e.effort)).map((e) => [e.effort, e])).values()].sort(byEffort).map((e) => e.effort);
   const columns = [...EFFORTS, ...extra];
-  const under = (m) => `${WEIGHTS[m.weights]}${m.weights === 'open' && local.has(m.id) ? `, 8 local agents: ${verdictOf(local.get(m.id)).word.toLowerCase()}` : ''}`;
+  const under = (m) => `${WEIGHTS[m.weights]}${m.weights === 'open' && local.has(m.id) ? `, 8 local agents: ${verdictOf(local.get(m.id)).word.toLowerCase()}` : ''}${limitsOf(m).map((l) => `, ${l.word.toLowerCase()}`).join('')}`;
   return (
     <>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-1 text-[13px] text-muted-fg">
         <div className="max-w-[680px]"><h2 className="m-0 mb-1 text-[17px] font-semibold tracking-tight text-foreground">How far to turn each model up</h2>
-          Yellow is each model’s best balance of coding index, cost and time. {effortWhy(shown)}</div>
+          {balanced ? `Yellow is each model’s best balance of coding index, cost and time. ${effortWhy(shown)}` : kept && 'This copy was ranked another way, so no best balance is marked.'}</div>
         <span className="text-xs">Each cell: coding index, cost per task, time per task</span>
       </div>
       {!mine.length && <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">No model is ready to run, so this shows every measured one.</p>}
@@ -275,7 +291,7 @@ function EffortLevels({ body, local }) {
             <th scope="row" className="border-b border-border px-3 py-3.5 text-left align-top font-semibold">{m.release}<Sub>{[m.publisher, listed(planNames(m))].filter(Boolean).join(' · ')}<br />{under(m)}</Sub></th>
             {columns.map((effort) => {
               const e = m.efforts.find((x) => x.effort === effort);
-              const best = e?.score != null && e === m.efforts[0] && m.efforts.filter((x) => x.measured).length > 1;
+              const best = balanced && e?.score != null && e === m.efforts[0] && m.efforts.filter((x) => x.measured).length > 1;
               return (
                 <td key={effort} data-effort={effort ?? ''} data-best={best ? '' : undefined} className="border-b border-border p-1.5 align-top">
                   {e?.measured ? (
@@ -290,7 +306,7 @@ function EffortLevels({ body, local }) {
           </tr>
         ))}</tbody>
       </Table>
-      <Credit body={body}>Coding counts for {ranking.weights.coding_index}% of the balance, cost {ranking.weights.cost}% and time {ranking.weights.time}%.</Credit>
+      <Credit body={body}>{balanced && `Coding counts for ${ranking.weights.coding_index}% of the balance, cost ${ranking.weights.cost}% and time ${ranking.weights.time}%.`}</Credit>
     </>
   );
 }
@@ -348,52 +364,164 @@ function LocalAgents({ body, ranked }) {
   );
 }
 
+// ---- the sources ---------------------------------------------------------------------------------------
+// What is wrong now and what to do about it, then what a refresh or a recovery came to. It is there before it has
+// anything to say, so each new line is announced, and only that line.
+const TO = 'font-medium text-foreground underline underline-offset-2';
+function Feed({ path, notices, said, go, retry }) {
+  return (
+    <div aria-live="polite" aria-atomic="false" aria-relevant="additions text" data-feed="" className="text-[13px]">
+      {notices.length > 0 && (
+        <ul className="m-0 mb-[15px] flex list-none flex-col gap-1.5 rounded-lg bg-needs-bg px-4 py-3.5 text-needs">
+          {notices.map(({ id, text, action, retry: again }) => (
+            <li key={id} data-notice={id}>{text}
+              {action && action.to !== path && <> <a href={action.to} className={TO} onClick={(e) => { e.preventDefault(); go(action.to); }}>{action.label}</a></>}
+              {again && <> <button type="button" className={TO} onClick={retry}>Try again</button></>}</li>
+          ))}
+        </ul>
+      )}
+      {said.length > 0 && <div className="mb-[15px] flex flex-col gap-1.5 rounded-lg bg-subtle px-4 py-3.5">{said.map(([id, text]) => <p key={id} data-said-of={id} className="m-0">{text}</p>)}</div>}
+    </div>
+  );
+}
+
+// `read` as it last came back, while another is on its way in its place: a view or an order just chosen neither drops
+// what was wrong nor reads as its end.
+function useSettled(read) {
+  const was = useRef(null);
+  if (read && !read.pending) was.current = read;
+  return was.current;
+}
+
+// Says when a source that something was wrong with can be relied on again, and when the catalogue itself is read
+// after a try that failed. `bad` holds the ids now wrong, `unanswered` whether any read of the screen's came to nothing
+// and `live` whether every one has an answer to trust.
+function useRecovered(items, bad, unanswered, live) {
+  const [text, setText] = useState(null);
+  const was = useRef({ bad: new Set(), unanswered: false });
+  useEffect(() => {
+    const back = (items ?? []).filter((s) => was.current.bad.has(s.id) && s.status === 'ok' && !bad.includes(s.id));
+    const read = was.current.unanswered && live;
+    if (back.length || read) setText([read && 'The catalogue is read live again.', back.length && recoveredText(back)].filter(Boolean).join(' '));
+    else if (bad.some((id) => !was.current.bad.has(id)) || (unanswered && !was.current.unanswered)) setText(null);
+    was.current = { bad: new Set(items ? bad : was.current.bad), unanswered: unanswered || (was.current.unanswered && !live) };
+  }, [items, bad.join('\n'), unanswered, live]);
+  return text;
+}
+
+const STATED = { ok: 'plain', missing: 'plain' };
+function Registry({ items, owner, now }) {
+  const cell = `${CELL} align-top`;
+  return (
+    <>
+      <h2 className="m-0 mb-1 text-[17px] font-semibold tracking-tight">Source registry</h2>
+      <p className="m-0 mb-3 text-[13px] text-muted-fg">All times are UTC. Refresh reads again what Desk has saved: it asks no provider, runs no model and changes no subscription.</p>
+      <Table label="Where the figures come from" min="min-w-[760px]">
+        <thead><tr><Th width="24%">Feed</Th><Th width="24%">Last good</Th><Th width="22%">Next check</Th><Th width="30%">Method</Th></tr></thead>
+        <tbody>{items.map((s) => {
+          const status = statusOf(s, now), command = commandOf(s, owner, now), first = beforeCommand(s), credit = [s.attribution && !sourceName(s).startsWith(s.attribution) && `Credit: ${s.attribution}`, s.licence].filter(Boolean).join(' · ');
+          return (
+            <tr key={s.id} data-source={s.id}>
+              <th scope="row" className={`${cell} text-left font-semibold`}><Site name={sourceName(s)} site={s.site} />{credit && <Sub>{credit}</Sub>}</th>
+              <td className={cell}>{s.good_at ? readText(s.good_at) : status === 'missing' && s.kind === 'scores' ? 'Not imported' : 'Never read'}{s.good_at && <Sub>{ageText(s.good_at, now)}</Sub>}
+                {!STATED[status] && <div className="mt-1"><Tag word={STATUS_WORD[status]} tone="warn" /></div>}</td>
+              <td className={cell}>{nextCheck(s, now)}</td>
+              <td className={cell}>{methodOf(s)}
+                {first && <Sub>{first}</Sub>}
+                {command && <Sub>In Terminal: <code className="font-mono text-[11.5px] break-words text-foreground select-all">{command}</code></Sub>}</td>
+            </tr>
+          );
+        })}</tbody>
+      </Table>
+    </>
+  );
+}
+
 // ---- the screen ----------------------------------------------------------------------------------------
-export function Models({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
+// Nothing is read until the snapshot says whose models they are, and another owner's start afresh. `sized` with no
+// snapshot is a server that gave none (App.jsx): that is said, and `retry` asks it again.
+export function Models({ sized = false, retry, ...props }) {
+  if (props.snapshot) return <Screen key={props.snapshot.models?.scope ?? ''} {...props} />;
+  return (
+    <main aria-label="Models" className="px-4 pt-5 pb-6 min-[1200px]:px-6">{TITLE}
+      {sized ? <Unanswered className="mt-3" error="Desk’s server didn’t say whose models to show, so none are shown." retry={retry} /> : <Loading what={props.path === PERFORMANCE ? 'your results' : undefined} />}</main>
+  );
+}
+const TITLE = <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>;
+
+function Screen({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const own = path === PERFORMANCE, view = own ? null : viewOf(path);
   const now = useNow();
   const [order, setOrder] = useKept('models-order', 'balance');
-  const again = `${snapshot?.models?.scope} ${snapshot?.models?.rev}`;
+  const owner = snapshot.models?.scope ?? null;
+  const again = `${snapshot.models?.rev} ${snapshot.models?.sources}`;
   const failed = "desk can't read the model catalogue.";
   // Only the Ranked view goes by the order chosen: the others are about the balance.
-  const rankedUrl = own ? null : urlOf(`order=${view === 'ranked' ? order : 'balance'}`), localUrl = own ? null : urlOf('view=local');
-  const results = usePerformance(get, own, again, snapshot?.models?.scope);
-  const ranked = useRead(get, rankedUrl, again, failed, { read: readPages, keep: true });
-  const local = useRead(get, localUrl, again, failed, { read: readPages });
+  const rankedUrl = own ? null : urlOf(`order=${view === 'ranked' ? order : 'balance'}`, owner), localUrl = own ? null : urlOf('view=local', owner), sourcesUrl = own ? null : sourcesOf(owner);
+  const results = usePerformance(get, own, again, snapshot.models?.scope);
+  const ranked = useRead(get, rankedUrl, again, failed, { read: readList, keep: true });
+  const local = useRead(get, localUrl, again, failed, { read: readList });
+  const sources = useRead(get, sourcesUrl, again, "desk can't read where its figures come from.");
   const localOf = useMemo(() => new Map((local?.body?.items ?? []).map((m) => [m.id, m.local])), [local?.body]);
-  const read = own ? results.read : view === 'local' ? local : ranked, url = own ? results.url : view === 'local' ? localUrl : rankedUrl;
+  const [read, url] = own ? [results.read, results.url] : { local: [local, localUrl], sources: [sources, sourcesUrl] }[view] ?? [ranked, rankedUrl];
   const at = ranked?.body?.ranking?.scores_read_at ?? null;
   const age = at ? daysOld(at, now) : 0;
-  const none = !own && read?.body ? nothing(read.body, view !== 'local') : null;
+  const none = !own && read?.body ? nothing(read.body, !['local', 'sources'].includes(view)) : null;
   const ended = own ? read?.body?.asOf : null;
   const link = (to) => (e) => { e.preventDefault(); if (to !== path) go(to); };
-  const tab = (to, on, label) => (
-    <a href={to} aria-current={on ? 'page' : undefined} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${on ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
+  // `current` is aria-current's word for the tab this page is under, or undefined.
+  const tab = (to, current, label) => (
+    <a href={to} aria-current={current} onClick={link(to)} className={`-mb-px border-b-2 py-2.5 font-medium no-underline ${current ? 'border-primary text-focus' : 'border-transparent text-muted-fg hover:text-foreground'}`}>{label}</a>
   );
+
+  const ofSources = (sources?.body?.items ?? []).map((s) => sourceNotice(s, now)).filter(Boolean);
+  const ofModels = useMemo(() => limitNotices(ranked?.body?.items ?? []), [ranked?.body]);
+  const reads = [useSettled(ranked), useSettled(local), useSettled(sources)];
+  const kept = keptNotice(reads.find((r) => r?.unanswered));
+  const recovered = useRecovered(sources?.body?.items, ofSources.map((n) => n.id), !!kept, reads.every((r) => r?.body && !r.unanswered && r.body.state !== 'unreadable'));
+  const [refreshing, setRefreshing] = useState(false);
+  // What the last refresh came to, said on the page it was of: { own, text }.
+  const [refreshed, setRefreshed] = useState(null);
+  const said = own ? [['refresh', refreshed?.own && refreshed.text]] : [['refresh', refreshed && !refreshed.own && refreshed.text], ['recovered', recovered]];
+  const refresh = async () => {
+    if (refreshing) return;
+    const urls = own ? [results.url].filter(Boolean) : [rankedUrl, localUrl, sourcesUrl];
+    setRefreshing(true);
+    setRefreshed(null);
+    await Promise.all(urls.map(readAgain));
+    setRefreshing(false);
+    const when = readText(new Date().toISOString());
+    setRefreshed({ own, text: urls.some(readFailed) ? `Refresh failed on ${when}.` : `Refresh complete. ${own ? 'Your results were' : 'Desk’s saved catalogue was'} read on ${when}.` });
+  };
   return (
     <main aria-label="Models" className="flex min-h-full flex-col px-4 pt-5 pb-6 min-[1200px]:px-6">
       <header className="flex flex-wrap items-center gap-2.5">
-        <h1 className="m-0 text-2xl leading-[34px] font-semibold tracking-tight">Models</h1>
-        <span className="ml-auto text-xs text-muted-fg tabular-nums"><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{at && <span data-scores-read="">Scores read {readText(at)}</span>}{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>
+        {TITLE}
+        {!own && <a href={REGISTRY} data-scores-read="" title="Where these figures come from" aria-current={view === 'sources' ? 'page' : undefined} onClick={link(REGISTRY)}
+          className="ml-auto text-[13px] font-medium text-focus tabular-nums no-underline underline-offset-2 hover:underline">{at ? `Scores read ${readText(at)}` : 'Sources'}</a>}
+        {/* A catalogue read that gave nothing is the panel's to say (Feed), so the stamp never says it a second time. */}
+        {(own || !kept) && <span className={`text-xs text-muted-fg tabular-nums ${own ? 'ml-auto' : ''}`}><ResourceStamp url={url} aged={false} className="w-auto! max-w-none!">{ended && <span data-last-ended="">Last attempt ended {readText(ended)}</span>}</ResourceStamp></span>}
+        <button type="button" data-place="refresh" aria-disabled={refreshing || undefined} onClick={refresh} className={`${BTN} gap-1.5 aria-disabled:opacity-50`}><Icon name="rotate-cw" size={14} />{refreshing ? 'Refreshing…' : 'Refresh'}</button>
       </header>
       <nav aria-label="Models pages" className="mt-1.5 mb-[18px] flex gap-6 border-b border-border text-[13px]">
-        {tab('/models', !own, 'Catalogue')}{tab(PERFORMANCE, own, 'My performance')}
+        {tab('/models', own ? undefined : view === 'sources' ? 'true' : 'page', 'Catalogue')}{tab(PERFORMANCE, own ? 'page' : undefined, 'My performance')}
       </nav>
-      {!own && (
+      <Feed path={path} notices={own ? [] : [kept, ...ofSources, ...(view === 'sources' ? [] : ofModels)].filter(Boolean)} said={said.filter(([, text]) => text)} go={go} retry={refresh} />
+      {!own && view !== 'sources' && (
         <nav aria-label="Catalogue view" className={`${GROUP} mb-4 self-start`}>
           {VIEWS.map(([id, to, label]) => <a key={id} href={to} aria-current={view === id ? 'page' : undefined} onClick={link(to)} className={chosen(view === id)}>{label}</a>)}
         </nav>
       )}
-      {!none && age >= OLD_DAYS && (
+      {!none && view !== 'sources' && age >= OLD_DAYS && (
         <div role="status" data-old="" className="mb-[15px] flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-needs-bg px-4 py-3.5 text-[13px] text-needs"><b className="font-semibold">These scores are {age} days old.</b><span>Rankings may have changed.</span></div>
       )}
-      {!own && !read && <Loading />}
+      {!own && !read && <Loading what={view === 'sources' ? 'sources' : undefined} />}
       {read?.error && <Unanswered error={read.error} retry={() => readAgain(url)} />}
       {none}
       {own && <Performance page={results} go={go} />}
-      {!own && read?.body && !none && (view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body} />
-        : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} />
-          : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={order} setOrder={setOrder} />)}
+      {!own && read?.body && !none && (view === 'sources' ? <Registry items={read.body.items} owner={owner} now={now} /> : view === 'local' ? <LocalAgents body={read.body} ranked={ranked?.body?.ranking?.order === 'balance' ? ranked.body : null} />
+        : view === 'efforts' ? <EffortLevels body={read.body} local={localOf} kept={!!read.unanswered} />
+          : <Ranked body={read.body} local={localOf} localWhy={!local ? 'Desk is still reading the local results.' : local.error ? 'Desk couldn’t read the local results.' : null} now={now} order={read.unanswered ? read.body.ranking.order : order} setOrder={setOrder} />)}
     </main>
   );
 }

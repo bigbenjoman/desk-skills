@@ -14,7 +14,7 @@ export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : 
 
 // ---- figures -----------------------------------------------------------------------------------------
 export const round = (n) => String(Number(n.toFixed(1)));
-export const indexText = (e) => (e?.coding_index == null ? '–' : round(e.coding_index));
+export const indexText = (e) => (e?.coding_index == null ? 'No index' : round(e.coding_index));
 // A cost in pounds, or null where nothing gives a rate for its currency.
 export const poundsOf = (e, fx) => {
   if (e?.cost_micro == null) return null;
@@ -27,8 +27,8 @@ export function costText(e, fx) {
   if (gbp == null) return `${(e.cost_micro / 1e6).toFixed(2)} ${e.currency}${mark}`;
   return `${gbp > 0 && gbp < 0.01 ? 'Under £0.01' : `£${gbp.toFixed(2)}`}${mark}`;
 }
-export const timeText = (e) => (e?.time_s == null ? '–' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
-export const scoreText = (e) => (e?.score == null ? '–' : String(Math.round(e.score)));
+export const timeText = (e) => (e?.time_s == null ? 'No time' : e.time_s >= 3600 ? `${(e.time_s / 3600).toFixed(1)} hours` : `${(e.time_s / 60).toFixed(1)} min`);
+export const scoreText = (e) => (e?.score == null ? 'No score' : String(Math.round(e.score)));
 export const readText = (iso) => {
   const d = new Date(iso), of = (o) => d.toLocaleString('en-GB', { timeZone: 'UTC', ...o });
   return `${of({ day: 'numeric', month: 'short', year: 'numeric' })}, ${of({ hour: '2-digit', minute: '2-digit' })} UTC`;
@@ -39,23 +39,37 @@ export const OLD_DAYS = 7;
 export const daysOld = (iso, now) => Math.floor((now - Date.parse(iso)) / DAY);
 
 // ---- what it runs on ---------------------------------------------------------------------------------
-const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
+export const PLAN = { claude: 'Claude plan', codex: 'Codex plan', 'opencode-go': 'OpenCode Go' };
 const PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 export const providerName = (p) => PROVIDER[p] ?? p;
 const uniq = (xs) => [...new Set(xs)];
-const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
+export const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
 // The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
 // never names a plan it cannot be run on.
 const waysOf = (m) => { const all = m.routes ?? []; return m.runnable ? all.filter((r) => r.runnable) : all; };
 const plansOn = (m) => waysOf(m).filter((r) => r.covered);
 export const planNames = (m) => uniq(plansOn(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
-export const availability = (m) => (m.prohibited ? 'Not allowed' : m.runnable ? 'You can run it' : covering(m).length ? 'Held' : 'No plan');
+const isRetired = (m) => m.lifecycle === 'retired';
+export const availability = (m) => (m.prohibited ? 'Not allowed' : isRetired(m) ? 'Retired' : m.runnable ? 'You can run it' : covering(m).length ? 'Held' : 'No plan');
+// What limits the routes a plan covers, in the words its row says it with: { id, word, note }. A price that moved is said
+// of any route, since the ones billed by price are the ones no plan covers. A model that is no longer offered has nothing
+// else worth saying.
+export function limitsOf(m) {
+  const ways = plansOn(m), every = (test) => ways.length > 0 && ways.every(test);
+  if (isRetired(m)) return [{ id: 'retired', word: 'Retired', note: 'Match a replacement' }];
+  if (every((r) => r.held.includes('not_listed'))) return [{ id: 'unlisted', word: 'Not listed', note: 'Match a replacement' }];
+  const moved = (m.routes ?? []).map((r) => r.price_changed_at).filter(Boolean).sort().at(-1);
+  return [
+    every((r) => r.quota === 'unread') ? { id: 'unread', word: 'Quota unread', note: '' } : every((r) => ['stale', 'unread'].includes(r.quota)) ? { id: 'stale', word: 'Quota expired', note: '' } : null,
+    moved ? { id: 'price', word: 'Price changed', note: readText(moved).split(',')[0] } : null,
+  ].filter(Boolean);
+}
 export function runsOn(m, best) {
-  if (m.prohibited || !covering(m).length) return { on: availability(m), note: '' };
+  if (m.prohibited || !covering(m).length) return { on: isRetired(m) && !m.prohibited ? 'No plan' : availability(m), note: '' };
   const own = uniq(plansOn(m).map((r) => harnessName(r.harness)));
-  const note = !m.runnable ? 'Held by its source’s list' : best?.harness && !own.includes(harnessName(best.harness)) ? `Measured in ${harnessName(best.harness)}` : '';
+  const note = !m.runnable ? (limitsOf(m).some((l) => ['retired', 'unlisted'].includes(l.id)) ? '' : 'Held by its source’s list') : best?.harness && !own.includes(harnessName(best.harness)) ? `Measured in ${harnessName(best.harness)}` : '';
   return { on: listed(planNames(m)), note };
 }
 
@@ -89,8 +103,8 @@ const IN_SCOPE = {
   fits: (m, l) => l?.memory_gb != null && l.verdict !== 'too_big', pass: (m, l) => l?.verdict === 'passes',
 };
 export const inScope = (items, scope, local) => items.filter((m) => IN_SCOPE[scope](m, local.get(m.id)));
-// The best of a choice, which is never one desk may not run, nor one with no rank.
-export const pickOf = (items, scope) => items.find((m) => m.rank != null && !m.prohibited && (scope !== 'all' || m.runnable)) ?? null;
+// The best of a choice, which is never one desk may not run or that is no longer offered, nor one with no rank.
+export const pickOf = (items, scope) => items.find((m) => m.rank != null && !m.prohibited && !isRetired(m) && (scope !== 'all' || m.runnable)) ?? null;
 
 const NONE = 'Not known';
 const FRESH = [`Read in the last ${OLD_DAYS} days`, 'Older'];

@@ -121,6 +121,18 @@ t('a row that is not sound is set aside with why, and the rest kept', [(await q.
   [{ index: 1, path: 'glint/glint-3-mini', code: 'invalid_price' }, { index: 2, path: null, code: 'invalid_path' }, { index: 3, path: 'glint/huge', code: 'invalid_price' }, { index: 5, path: null, code: 'invalid_path' }], ['glint/glint-3', 'glint/video']]);
 t('a model with no price keeps none, never a zero', q.read().rows[1].input, null);
 t('a path it listed before and no longer does is remembered', q.read().gone, ['glint/glint-3-mini']);
+// A price that moves is dated until its path is no longer listed, whatever else the feed says since.
+const p = desk();
+p.answers = [ok()];
+await p.refresh();
+const steps = [];
+for (const data of [[model('glint/glint-3', '0.000002', '0.00001'), model('glint/glint-3-mini')], [model('glint/glint-3', '0.000002', '0.00001'), model('glint/glint-3-mini'), model('glint/new')], [model('glint/new')]]) {
+  p.now += HOUR;
+  p.answers = [ok({ data })];
+  await p.refresh();
+  steps.push(p.read().repriced);
+}
+t('DS-1890 a price that moved says when, and one first listed or not listed any more does not', steps, [{ 'glint/glint-3': isoAt(T0 + HOUR) }, { 'glint/glint-3': isoAt(T0 + HOUR) }, {}]);
 
 // ---- AC3: rate limits and outages
 const b = desk();

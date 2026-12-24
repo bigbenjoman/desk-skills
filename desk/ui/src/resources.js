@@ -39,6 +39,7 @@ const SAVED = [
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
   /^\/api\/models\?[^/]*$/,
+  /^\/api\/sources(\?[^/]*)?$/,
   /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
@@ -63,8 +64,8 @@ let started = 0;
 export const readsStarted = () => started;
 
 // The header on an answer the window's fetch gave from its own kept copy because the server could not be
-// reached (App.jsx useKeptReads): drawn like any answer, but never saved, so the saved copy keeps the time
-// it was really read.
+// reached (App.jsx useKeptReads), holding when that was read in ms: drawn like any answer, but never saved, so
+// the saved copy keeps the time it was really read.
 export const KEPT_HEADER = 'X-Desk-Kept';
 
 // One read of `url`: the answer, or the server's refusal. With no answer it throws, so the read before it,
@@ -74,7 +75,8 @@ export async function readUrl(get, url) {
   const r = await get(url);
   const body = await r.json();
   if (!r.ok) return { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
-  return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
+  const kept = r.headers?.get?.(KEPT_HEADER);
+  return kept ? { ok: true, body, at, kept: true, readAt: Number(kept) } : { ok: true, body, at };
 }
 
 // readUrl for a list the server gives a page at a time: the first page's answer, holding every page's items. A list
@@ -97,6 +99,26 @@ export async function readPages(get, url, { waitMs = 1000 } = {}) {
     if (!cursor) return { ...first, ...(d.kept ? { kept: true } : {}), body: { ...first.body, items, next: null } };
   }
 }
+
+// `read` for a snapshot whose answer says whether it can be trusted (`state`). With one that cannot, or none, the last the
+// window holds that could stays, with when it was read: `url`'s own (this throws), else the newest of a url that is the
+// same to `plain`, given as a kept copy (`why` as useRead's `unanswered`).
+export const readTrusted = (read, plain) => async (get, url) => {
+  let d = null, error = null;
+  try { d = await read(get, url); } catch (e) { error = e; }
+  if (d && d.body?.state !== 'unreadable') return d;
+  error ??= Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
+  const at = (q) => q.state.data.readAt ?? q.state.dataUpdatedAt;
+  const held = client.getQueryCache().getAll().filter((q) => q.state.data?.body?.state === 'current' && plain(q.queryKey[0]) === plain(url));
+  if (held.some((q) => q.queryKey[0] === url)) throw error;
+  const other = held.sort((a, b) => at(b) - at(a))[0];
+  if (other) return { ...other.state.data, kept: true, why: d ? 'unreadable' : 'offline', readAt: at(other) };
+  if (d) return d;
+  throw error;
+};
+
+// Whether the last read of `url` gave no usable answer, whatever is still held for it.
+export const readFailed = (url) => { const q = client.getQueryState([url]); return !q || q.status === 'error' || !!q.data?.kept || q.data?.ok === false || q.data?.body?.state === 'unreadable'; };
 
 // The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
 // meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
