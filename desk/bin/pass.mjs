@@ -10398,9 +10398,13 @@ if (!DRY) {
     try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
   }
   log = log.slice(-20000);
-  // The driver's last open-PR list, with each PR's state (merge-driver.sh LIST_RAW).
-  let prs = [];
-  try { prs = JSON.parse(readFileSync(join(DRIVER_DIR, 'open-prs.loop.json'), 'utf8')); } catch { prs = []; }
+  // The driver's last open-PR list, with each PR's state, and when it wrote it (merge-driver.sh LIST_RAW).
+  let prs = [], prsAt = null;
+  try {
+    const p = join(DRIVER_DIR, 'open-prs.loop.json');
+    const at = statSync(p).mtimeMs;
+    prs = JSON.parse(readFileSync(p, 'utf8')); prsAt = at;
+  } catch { prs = []; }
   // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
   // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
   // no driver keeps a record here.
@@ -10416,7 +10420,7 @@ if (!DRY) {
     }
   } catch { /* what was read stands */ }
   let r = { seen, stalls: [] };
-  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
+  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, prsAt, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
