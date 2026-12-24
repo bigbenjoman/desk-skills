@@ -59,7 +59,7 @@ _desk_read() {
   node "$DESK_ENV_CLI" "$2" "$3"
 }
 
-# desk_tool_args worker|triage|none: sets DESK_TOOL_ARGS to the --tools flag a headless claude -p call
+# desk_tool_args worker|none: sets DESK_TOOL_ARGS to the --tools flag a headless claude -p call
 # is launched with (worker-tools.mjs), or to nothing when AUTOPILOT_DEFAULT_TOOLS is set, so the
 # call gets Claude Code's default tool list. Expand it as ${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"}.
 desk_tool_args() {

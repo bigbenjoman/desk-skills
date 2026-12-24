@@ -49,18 +49,20 @@ export function codexVerdict({ code, timedOut, message, tail, error }, timeout) 
   return { ok: true, why: null };
 }
 
-// Build the request. fixedExec refuses missing models and unapproved overrides before spawn.
+// Build the request. fixedExec refuses missing models and unapproved overrides before spawn. With no
+// `sandbox`, the call must run under a permission profile (codexExec's `profile`).
 export function execArgs({ sandbox, cd = null, model = null, effort, last, prompt, config = [] }) {
-  return ['exec', '--sandbox', sandbox, '--skip-git-repo-check', ...(cd ? ['--cd', cd] : []),
+  return ['exec', ...(sandbox ? ['--sandbox', sandbox] : []), '--skip-git-repo-check', ...(cd ? ['--cd', cd] : []),
     ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...config.flatMap((c) => ['-c', c]),
     '--output-last-message', last, '--', prompt];
 }
 
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
-//      why it did not start (code 127), else null.
-export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false }) {
-  const pinned = fixedExec(args, env, cwd, review);
+//      why it did not start (code 127), else null. `profile` is the `-c` items of the permission profile
+//      it runs under in place of a sandbox mode (triage-profile.mjs).
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout, review = false, profile = null }) {
+  const pinned = fixedExec(args, env, cwd, review, profile);
   const quarantine = pinned && routeGuard(env);
   if (!quarantine) return { code: 1, timedOut: false, message: '', tail: '', error: HOLD };
   const since = Date.now();
@@ -120,7 +122,15 @@ function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, qua
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
     const initTimer = quarantine && setTimeout(() => { if (!verified || !provider) reject('missing startup route'); }, 10000);
-    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref(); }, timeout * 1000);
+    // Past the grace the call is over even where a process outside the group still holds its pipes open,
+    // which would keep `close` from ever coming.
+    const giveUp = () => {
+      group('SIGKILL');
+      child.stderr.destroy();
+      child.stdout?.destroy();
+      settle(mismatch ? { code: 1, timedOut, stdout: '', tail: '', error: HOLD } : { code: 137, timedOut, stdout, tail, error: null });
+    };
+    const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(giveUp, KILL_GRACE_MS).unref(); }, timeout * 1000);
     const handlers = Object.keys(EXIT_FOR).map((sig) => [sig, () => { group('SIGKILL'); process.exit(128 + EXIT_FOR[sig]); }]);
     for (const [sig, h] of handlers) process.on(sig, h);
     let settled = false;
@@ -301,5 +311,5 @@ else if (isMain) {
     console.error(`codex-exec: ${e.message}`);
     process.exit(2);
   }
-  codexExec({ ...call, review: false, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
+  codexExec({ ...call, review: false, profile: null, timeout: Number(call.timeout) }).then((r) => { process.stdout.write(`${JSON.stringify(r)}\n`); });
 }

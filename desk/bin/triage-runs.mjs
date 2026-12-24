@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendRows } from './session-cost.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
+import { callEvents } from './triage-log.mjs';
 
 // The version of what a row's fingerprint is, recorded with it: two of different versions are never matched.
 export const TRIAGE_RUNS_VERSION = 1;
@@ -22,9 +23,10 @@ export const TRIAGE_RUNS_VERSION = 1;
 export const runsPath = (state) => join(state, 'triage', 'runs.jsonl');
 export const readTriageRuns = (state) => jsonlRows(runsPath(state));
 
-// The sessions a stream-json log's init lines start, in order, each once.
+// The sessions a triage log's calls ran in (triage-log.mjs), or a stream-json log's init lines start, in
+// order, each once.
 export function sessionsIn(text) {
-  const ids = new Set();
+  const ids = new Set(callEvents(text).map((c) => c.session_id).filter(Boolean));
   for (const l of String(text).split('\n')) {
     if (!l.includes('"init"')) continue;
     try { const d = JSON.parse(l); if (d.type === 'system' && d.subtype === 'init' && d.session_id) ids.add(d.session_id); } catch { /* a torn line */ }

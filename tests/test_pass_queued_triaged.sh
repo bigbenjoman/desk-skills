@@ -3,7 +3,8 @@
 # layer: L3
 # The real pass.mjs and queue.mjs: a ticket `queued` with lane "?" beside a triage record older than a
 # pass interval is admitted from that record in place; one whose admit is refused (a blocker that failed
-# in the batch) is said once, naming queue.mjs admit, and not again on the next pass. Scratch HOME only.
+# in the batch) is said once, naming queue.mjs admit, and not again on the next pass. A ticket whose last
+# triage did not finish is not started (DS-1864). Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 # shellcheck source=pass_setup.sh
@@ -29,4 +30,25 @@ check "DS-1407 a queued ticket with no triage record is left as it is" '[ "$(fie
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1407 AC2 the refusal is not said again on the next pass" '[ "$(field K-2 state)" = "\"queued\"" ] && ! echo "$out" | grep -qF "K-2: queued beside"'
 
-echo "pass queued triaged: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]
+# DS-1864 AC3: no ticket starts on a triage that did not finish (its record set aside), whether it was
+# triaged already (N-1) or a hold on it ends (N-2, behind N-0, merged). N-3 starts beside them, and N-1
+# does once a triage of it finishes.
+export DESK_QUEUE="$T/queue-un.json" DESK_AUTOPILOT_STATE="$T/state-un"; mkdir -p "$T/state-un/logs" "$T/state-un/triage"
+q init un; q set-batch concurrency=5 concurrency_by=user
+q add N-0; q add N-1; q add N-2; q add N-3
+for k in N-1 N-2 N-3; do q set "$k" state=triaged lane=A "branch=fix/$k"; done
+for k in N-1 N-2; do printf '{"ticket":"%s"}\n' "$k" > "$T/state-un/triage/$k.earlier.json"; done
+q set N-0 state=done 'result={"pr":90}' merged_at=2026-11-27T08:00:00Z 'pr_status={"pr":90,"state":"MERGED","merged_at":"2026-11-27T08:00:00Z","checks":[]}'
+q hold N-2 N-0
+held=$(field N-2 state)
+out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1; DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
+check "DS-1864 AC3 a triaged ticket whose re-triage failed does not start, and the pass says why" \
+  '[ "$(field N-1 state)" = "\"triaged\"" ] && echo "$out" | grep -q "not spawning N-1.*: the last triage of each did not finish"'
+check "DS-1864 AC3 nor does one whose hold has ended" \
+  '[ "$held" = "\"parked\"" ] && [ "$(field N-2 state)" = "\"triaged\"" ] && echo "$out" | grep -q "not spawning N-2, N-1: the last triage of each did not finish"'
+check "DS-1864 AC3 a ticket beside them starts" '[ "$(field N-3 state)" = "\"running\"" ]'
+rm "$T/state-un/triage/N-1.earlier.json"
+out=$(DESK_MEM_AVAIL_GB=64 node "$B/pass.mjs" 2>&1)
+check "DS-1864 AC3 and it starts once a triage of it finishes" '[ "$(field N-1 state)" = "\"running\"" ] && [ "$(field N-2 state)" = "\"triaged\"" ]'
+
+echo "pass queued triaged:$PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

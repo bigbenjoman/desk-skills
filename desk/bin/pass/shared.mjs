@@ -1,6 +1,7 @@
 // The pure helpers more than one phase of a pass uses, and the snapshot every phase starts from. Each
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
+import { onOpenPr } from '../batch-state.mjs';
 import { cutText } from '../cut-text.mjs';
 import { isNone, CONFIG_ROWS, configValues } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
@@ -605,7 +606,13 @@ export const toHandoff = (r) => r.handoff === 'pending';
 // The tickets a `|`-separated queue field names.
 export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // A ticket placed at the front of the queue that is a new start, as far as its own record says: the pass's
-// atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
+// atFront adds what only the pass knows (not running, its worker not finished, its last triage finished),
+// and desk-q reads the rest. One a person placed (`--front`, or queue.mjs move or order --placed) above a
+// pending handoff in the spawn order goes first for a file they both need at its budget, and the handoff
+// waits with its briefing kept (#1667); below it, or unplaced, it does not, and the handoff keeps its
+// place. That wait is no collision hold: the front ticket fills no place until it starts, and the spawn
+// loop can still skip it (a busy worktree, no login), so the handoff's deadline keeps running and a front
+// ticket that never starts escalates it.
 export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
 // What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
 // check: triaged, with no open question and no blocker cycle to settle, and not an epic batch's deferred
@@ -613,6 +620,12 @@ export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t
 // says each try). One that started before (its worktree or PR kept, a resume or handoff due) carries on.
 export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0
   && (!t.deferred || !!t.worktree || t.result?.pr != null || toResume(t) || toHandoff(t));
+// Whether a ticket would start on a triage that did not finish (`unfinished(key)`, batch-state.mjs
+// triageUnfinished), so on a record nobody verified. Read where a worker is about to start, whatever
+// released the ticket. Work begun on a triage that finished carries on: a session resuming or handed on, or
+// a try on the ticket's own open PR. One sent back to start over (queue.mjs requeue --fresh, requeued_fresh)
+// is a new start, whatever PR it has open.
+export const unverifiedStart = (t, unfinished) => !toResume(t) && !toHandoff(t) && (!onOpenPr(t) || !!t.requeued_fresh) && unfinished(t.key);
 // A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
 // until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
 // alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.
