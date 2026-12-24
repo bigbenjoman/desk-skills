@@ -2320,7 +2320,7 @@ function keepLinks(t, needs, pr) {
   if (!needs.length) return;
   const have = queue().tickets[t.key]?.follow_on ?? [];
   const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
-    .filter((s) => !have.some((h) => h?.step === s.step));
+    .filter((s) => !have.some((h) => String(h?.step).split(': ').at(-1) === s.step.split(': ').at(-1))); // by its command: why it was not made may be worded otherwise now
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
   report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed in needs-you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
 }

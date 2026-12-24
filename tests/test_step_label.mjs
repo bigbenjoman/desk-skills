@@ -63,6 +63,13 @@ t('AC1 its line names the command, its row, the old label and the undo reply',
   /`\.\/scripts\/ensure-flows-image\.sh` \(config §4 Check builds\).*relabelled host from question.*Reply undo/.test(call.question), true);
 t('DS-1861 AC2 the line, which the digest shows for anyone\'s ticket, says whose the park is to no one', /\byours?\b|\bthe person\b/.test(call.question), false);
 const id = (step, run = null) => decisionEntry({ decision: relabelCall(hit, 'question', step), ticket: 'KAN-1', run, repo: 'o/r', pr: null, source: 'pass' }).id;
+{
+  // The sentence as it was worded when the undos already in a decision log were recorded, written out here.
+  const first = 'Its park "' + STEP.replace(/\s+/g, ' ').trim() + '" names `./scripts/ensure-flows-image.sh` (config §4 Check builds), a command desk runs on this computer, so it was relabelled host from question: desk\'s own step. Reply undo to put it back as yours.';
+  const logged = decisionEntry({ decision: { question: first, options: ['host', 'undo'], chose: 'host', category: 'engineering' }, ticket: 'KAN-1', run: null, repo: 'o/r', pr: null, source: 'pass' });
+  t('DS-1861 an undo logged under the sentence\'s first wording still stops the relabel', [logged.id === id(STEP), relabelUndone(id(STEP), [{ override_of: logged.id, chose: 'undo' }])], [true, true]);
+  t('DS-1861 the logged decision does not keep the first wording', 'id_as' in decisionEntry({ decision: call, ticket: 'KAN-1', run: null, repo: 'o/r', pr: null, source: 'pass' }), false);
+}
 t('AC1 each step of a ticket is its own decision', id(STEP) === id(`${STEP} again`), false);
 
 // A ticket parked on the relabelled step, as the harvest records it (test_pass_advance.mjs).

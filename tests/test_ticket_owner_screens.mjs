@@ -35,7 +35,7 @@ write(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
   `## 1. Who you are\n\n${table({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}## 2. Paths\n\n${table({ 'Primary repo root': join(T, 'checkout') })}`
   + '## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| `autopilot-merge` | `no` |\n| `pr-merge-green` | `no` |\n\n'
   + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `4890` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n\n'
-  + `## 4. Repo\n\n${table({ 'Person-step labels': 'ops-step', 'Required checks': 'unit' })}`);
+  + `## 4. Repo\n\n${table({ 'Person-step labels': 'ops-step', 'Required checks': 'unit', 'Code reviewer': 'you' })}`);
 
 const NOW = Date.now();
 const minsAgo = (m) => new Date(NOW - m * 60_000).toISOString();
@@ -75,7 +75,17 @@ Object.assign(tickets, {
   'Y-1': stalled({ cycle_link: 'Y-2' }), 'Y-2': heldBy('Y-1'),
 });
 tickets['D-1'].pr_status.isDraft = true;
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1'];
+// PRs on Chris's tickets that only the person settles: review gaps, one their own comment accepts and one they
+// answer, a draft whose review left gaps, and an approval config gives them on a PR Chris opened.
+const gapOn = (pr, gap) => green(pr, { stuck: { why: `review gaps only you can settle: PERSON'S CALL · AC3: "the pass requeues it" — ${gap}`, pr, head: HEAD } });
+Object.assign(tickets, {
+  'A-1': gapOn(34, 'only a live run checks it. Recommended: accept AC3 as built'), 'A-2': gapOn(35, 'the ticket names no order. Recommended: sort by date'),
+  'A-3': green(36, { undraft: { call: 'person', pr: 36, why: `its review verdict at ${HEAD.slice(0, 7)} is not clean (gaps=1)` } }),
+  'A-4': green(37, { merge_blocked: `approval: an approving review is required at ${HEAD.slice(0, 9)}: a person approves it before desk merges it` }),
+});
+tickets['A-3'].pr_status.isDraft = true;
+tickets['A-4'].pr_status.author = 'chris-a';
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'G-3', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1', 'G-1', 'Y-1', 'A-1', 'A-2', 'A-3', 'A-4'];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -161,6 +171,11 @@ t('DS-1861 AC2 a stopped worker, a hold on outside tickets, a worktree in use an
 const itemOn = (key) => N.collect({ repos, now: NOW }).items.find((i) => i.t.key === key) ?? {};
 t('DS-1861 AC2 a handoff no pass respawns is the person\'s item on anyone\'s ticket, its requeue recommended', ['G-1', 'G-2'].map((k) => [itemOn(k).kind, !!itemOn(k).fyi, itemOn(k).actions?.[0][0], /printed AUTOPILOT_DONE/.test(itemOn(k).need)]),
   Array(2).fill(['handoff', false, 'requeue', true]));
+{
+  const { prCause } = await import(join(BIN, 'step-owner.mjs'));
+  const on = (k) => [!!itemOn(k).need, !!itemOn(k).fyi, page(k).owner, N.itemOwner(batch, k), prCause(SLUG, r.q.tickets[k], { assignee: 'Chris Anthony' })];
+  t('DS-1861 AC2 review gaps, and an approval config gives the person, stay theirs on anyone\'s ticket, in every lookup', ['A-1', 'A-2', 'A-3', 'A-4'].map(on), Array(4).fill([true, false, null, null, 'step']));
+}
 t('DS-1861 AC2 so is one its blocker cycle holds, with nothing to requeue', [itemOn('Y-1').kind, !!itemOn('Y-1').fyi, itemOn('Y-1').actions?.[0][0]], ['handoff', false, 'done']);
 t('DS-1861 AC2 every lookup agrees, a pass\'s with no screen read among them', ['G-1', 'Y-1'].map((k) => [page(k).owner, page(k).in_inbox, N.itemOwner(batch, k), N.theirTicket(batch, r.q.tickets[k])]), Array(2).fill([null, true, null, false]));
 t('DS-1861 AC2 its page gives the requeue, and a ticket held behind it names the person', [screenOf('G-1').includes('queue.mjs requeue G-1'), said(screenOf('G-1')), rowText('H-7')], [true, [true, false], 'behind G-1, which needs you']);

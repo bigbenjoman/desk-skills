@@ -40,7 +40,7 @@ const itemMakers = (text) => text.split(/^(?=(?:export )?(?:async )?(?:const|fun
 
 // A line of code whose words put something to the person ("for you", "the person's step"), but not one that
 // names an owner it looked up. A comment, whole or at a line's end, says nothing to anyone.
-const PUTS = /\bfor (?:you|the person)\b|\byours\b|\bneeds? your?\b|\bwait(?:s|ing)? (?:on|for) (?:you|the person)\b|\b(?:the person's|your) (?:own |input )?(?:step|merge)\b|\bis the person's\b|\bto the person\b|\bthe person (?:pushes|merges|approves|answers|takes)\b/i;
+const PUTS = /\bonly you\b|\bagreed with you\b|\bfor (?:you|the person)\b|\byours\b|\bneeds? your?\b|\bwait(?:s|ing)? (?:on|for) (?:you|the person)\b|\b(?:the person's|your) (?:own |input )?(?:step|merge)\b|\bis the person's\b|\bto the person\b|\bthe person (?:pushes|merges|approves|answers|takes)\b/i;
 const NAMES = /\b(?:who|whose|owner|other)\b|\bownedCause\b/;
 const wordLines = (text) => text.split('\n').map((l, i) => ({ n: i + 1, l: l.replace(/(?:^|\s)(?:\/\/|#) .*$/, '') })).filter(({ l }) => PUTS.test(l) && !NAMES.test(l));
 
@@ -140,10 +140,16 @@ const ITEMS = {
   ],
   'desk-q-owner.mjs': [['stalledItem(', QUEUE]],
 };
-const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'intake.mjs', 'merge-driver.sh', 'new-holds.mjs', 'plan-batch.mjs', 'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'supervisor.mjs', 'undraft.mjs'];
+// The scripts whose lines about a ticket the person reads. Not fix-tries.mjs, whose words are nearly all a worker's briefing.
+const WORDED = ['answer.mjs', 'batch-state.mjs', 'codex-attempt.mjs', 'dispute-judge.mjs', 'intake.mjs', 'link-requests.mjs', 'merge-driver.sh', 'needs-you.mjs', 'new-holds.mjs', 'plan-batch.mjs',
+  'queue.mjs', 'recorded-answers.mjs', 'step-label.mjs', 'step-owner.mjs', 'stuck-time.mjs', 'supervisor.mjs', 'undraft.mjs'];
 const TOTAL = 'heads or counts a list each of whose lines was looked up';
 const WORKER = 'words to a worker, not the person';
 const BATCH_PR = 'the promotion or epic PR, which no ticket\'s assignee has';
+const GAPS = 'review gaps, which only the person settles, whoever has the ticket (step-owner.mjs onlyMine)';
+const VARIABLE = 'a variable\'s name, which nothing shows';
+const NO_TICKET = 'a PR no ticket owns, under the person\'s account';
+const REPLY = 'a reply to the person on what they just recorded';
 const PLAN = 'a plan of the person\'s own tickets: one assigned to someone else is left out of it';
 const WORDS = {
   'pass.mjs': [['Change no acceptance spec you do not own', WORKER], ["'leave the gap to the person'", GAP], ['waits on the person accepting review gaps', GAP], ['listed under Taken for you', TOTAL], ['PROMOTION PR: #${n} is red: ', BATCH_PR]],
@@ -157,6 +163,15 @@ const WORDS = {
   'pass/start-local.mjs': [['Your merge is held, not your build', WORKER]],
   'pass/ticketless-prs.mjs': [['no ticket owns it', 'a PR no ticket owns, under the person\'s account']],
   'merge-driver.sh': [["for the person's instruction", 'an instruction the person gave'], ["the person's merge or leave on ask", 'a Dependabot PR no ticket owns']],
+  'needs-you.mjs': [
+    ['only you can accept: ', GAPS], ['only you can settle: ', GAPS], ['const yours = [settleYours', GAPS], ['code review left ${yours}', GAPS], ['It also left ${yours}', GAPS],
+    ["yours = str.endsWith('+yours')", VARIABLE], ['str.length - yours.length', VARIABLE], ['}${yours}`;', VARIABLE], ["? '+yours' : ''", VARIABLE], ['${yours(o)}', VARIABLE],
+    ['merging it stays yours', BATCH_PR], ['The queue commands here are yours', QUEUE], ['const ASK_USAGE', 'a command\'s usage'], ['it is yours again once the review', NO_TICKET], ['is yours to merge or close', NO_TICKET], ['yours again once it is answered', NO_TICKET],
+    ['desk-env subscription set ${r.slug} for you', MACHINE], ['unused for you and shows', MACHINE], ['you put it back to draft', 'a draft the person put back'], ['not yours to queue here', QUEUE], ["['done', 'only you can do this step; once you have", QUEUE],
+    ['admitting a ticket is yours', ADMIT], ['nothing for you to do', TOTAL], ['Nothing needs you', TOTAL], ['yours was not saved', REPLY], ['yours is saved in its briefing', REPLY], ['once your step shows', REPLY],
+  ],
+  'step-label.mjs': [['id_as: ', 'an id, which nothing shows']],
+  'step-owner.mjs': [["'your'} step ${k}", HERE], ['its approval is not yours to give', HERE]],
   'plan-batch.mjs': [['your input step: the build reads', PLAN], ['NOT YOURS', PLAN], ['  ! your step: ', PLAN], ['YOUR STEPS (', PLAN]],
   'queue.mjs': [["closing someone else's PR is yours", 'closing another author\'s PR, which the person approves'], ['it is yours to approve', 'closing another author\'s PR, which the person approves'], ['with no ticket, no worker takes it', 'a PR no ticket owns, under the person\'s account']],
   'recorded-answers.mjs': [['never takes for you', 'why desk takes no default, on an answer the person gave']],

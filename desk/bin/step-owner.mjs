@@ -13,12 +13,32 @@
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
 import { promotionHolds } from './batch-state.mjs';
-import { repoConfigValue, repoConfigValues, repoPermission } from './desk-env.mjs';
+import {
+  repoConfigValue,
+  repoConfigValues,
+  repoPermission,
+} from './desk-env.mjs';
 import { parseHoldNote } from './desk-q-waits.mjs';
-import { approvalHand, approvalOnly, peopleLogin } from './feedback-options.mjs';
+import {
+  approvalHand,
+  approvalOnly,
+  peopleLogin,
+} from './feedback-options.mjs';
+import {
+  reviewGapsHeld,
+  stuckAtHead,
+} from './fix-tries.mjs';
 import { approvalFiles } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
-import { ROLES, envRole, isPerson, nameOf, ownerOf, peopleRows, unsetRow } from './route-step.mjs';
+import {
+  ROLES,
+  envRole,
+  isPerson,
+  nameOf,
+  ownerOf,
+  peopleRows,
+  unsetRow,
+} from './route-step.mjs';
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
@@ -278,6 +298,14 @@ function answeredItem(item, end) {
     need: `${ended(item.need)} Your account opened it, so its approval is not yours to give: ${askNext}.` };
 }
 
+// Whether what holds ticket t's PR (`w`, prWhy's, less a merge hold) only the person settles, whoever has the
+// ticket: review gaps, which desk settles on their own comment or needs-you answer alone (fix-tries.mjs
+// acceptancesAtHead), and an approval config gives them on a PR their account did not open.
+function onlyMine(slug, t, w) {
+  if (w.code === 'hold' || t.pr_status == null) return false;
+  if (reviewGapsHeld(t, w.stuck ?? stuckAtHead(t))) return true;
+  return !ownPr(slug, t) && wanted(t, false) && isPerson(row(slug, 'code-reviewer') ?? row(slug, 'product-owner')) && !(t.pr_status.approvals ?? []).some((a) => same(a, myLogin(slug)));
+}
 // The kinds of ticket item whose step an assignee takes, and those whose words can name credentials. The
 // rest (a stopped worker, a busy worktree, a held start) are what the person does to their own queue.
 export const HANDED_KINDS = ['pr', 'parked', 'session', 'spine', 'triage'];
@@ -290,7 +318,7 @@ export function handed(r, t, item, { w = null, assignee = null, text = '', mine 
     if (!end || due) return handItem(item, { name: who.length ? andList(who) : null, said: `It is not yours to approve: your account opened the PR. ${askedText(r.slug, t)}` });
     item = answeredItem(item, end); // no longer the reviewers', so whose step it is, is read as any other's
   }
-  if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED') return item;
+  if (item.queued || t.park?.approve || t.park?.route || /^\s*production broken\b/i.test(text) || t.pr_status?.state === 'CLOSED' || (w && onlyMine(r.slug, t, w))) return item;
   // A draft whose evidence run needs one fix for the whole repo (pass/evidence-failures.mjs) asks for that fix, not for a step on t.
   if (t.pr_status?.isDraft === true && t.undraft?.repo_step) return item;
   const step = w ? [w.code === 'hold' ? w.why : '', ...(w.stuck?.outside ?? []).map((c) => c.command)].filter(Boolean).join('; ') : text;

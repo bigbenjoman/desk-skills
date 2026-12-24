@@ -62,9 +62,12 @@ export function stepLabel(question, steps) {
 // The decision the relabel of park `step` is logged as (decisions.mjs parseDecision's shape): the
 // digest lists it as one line under the ticket's key, and an override choosing UNDO puts `was` back.
 // The step is in its question, so each step of a ticket is its own decision, whichever session parked it.
+// Its id is made from the sentence as first worded (`id_as`), which the undos already logged name.
 export function relabelCall(label, was, step) {
+  const said = `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), a command desk runs on this computer, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put`;
   return {
-    question: `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), a command desk runs on this computer, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put that label back.`,
+    question: `${said} that label back.`,
+    id_as: `${said} it back as yours.`,
     options: [label.kind, UNDO],
     chose: label.kind,
     category: 'engineering',
