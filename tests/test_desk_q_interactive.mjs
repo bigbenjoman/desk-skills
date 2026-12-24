@@ -1737,6 +1737,15 @@ const r541 = () => Q.loadRepos(FIXED).find((r) => r.name === 's541');
 t('DS-541 AC5 held behind a blocker outside the batch that is Done but not on the base: it says so, never "until it is Done"; an open one still waits until it is Done',
   [railText(Q.ticketScreen(r541(), 'DS-541', { now: FIXED, width: 120 })), railText(Q.ticketScreen(r541(), 'DS-542', { now: FIXED, width: 120 }))].join(' / '),
   'Moves without you: behind OUT-2, outside this batch: Done, waiting for its code to reach main. / Moves without you: behind OUT-1, outside this batch, until it is Done and on main.');
+// Held behind a blocker whose code is on another batch's base (base_move.split).
+dated('s1931', 6931, { hours: twelveHours, tickets: { 'DS-931': { ...heldBy('OUT-2'), held_outside: 'OUT-2', outside_blockers: [], base_move: { waits: ['OUT-2'], split: { 'OUT-2': 'feat/E-2' } } } } });
+writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__s1931', 'triage', 'DS-931.json'), JSON.stringify({ ticket: 'DS-931', summary: 'held outside', size: 'M', blockers: [{ key: 'OUT-2', category: 'done' }] }));
+{
+  const page = Q.ticketScreen(Q.loadRepos(FIXED).find((r) => r.name === 's1931'), 'DS-931', { now: FIXED, width: 120 });
+  t('DS-1931 AC2 the ticket page names the branch its blocker is on and the one it has to reach',
+    `${railText(page)} | ${lines(page).find((l) => l.startsWith('  ◌ OUT-2'))}`,
+    'Moves without you: behind OUT-2, outside this batch: merged into feat/E-2, still to reach main. |   ◌ OUT-2     merged into feat/E-2, not yet on main');
+}
 // DS-811 AC6: held behind a blocker Done a day or more whose code sits on another branch, recorded by the
 // pass (unpromoted): the row and the ticket page show that branch's promotion PR state, never "no date".
 dated('s811', 5811, { hours: twelveHours, tickets: {

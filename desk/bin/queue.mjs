@@ -17,6 +17,7 @@ import {
   badLabelText,
   bareHold,
   bareHoldText,
+  blockedQuestion,
   blockerHold,
   capacityHold,
   capacityText,
@@ -392,7 +393,7 @@ const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', '
 }
 const QUEUE = queueFile();
 // The park a hold writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
-const heldPark = (blockers) => newPark(`held by orchestrator: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
+const heldPark = (blockers) => newPark(blockedQuestion(blockers), undefined, 'hold');
 
 // queue.mjs hold <TICKET> --until "<condition>" --reason "<why>": hold a triaged ticket on purpose
 // until a condition the pass reads is met (hold-until.mjs), when the pass releases it by itself

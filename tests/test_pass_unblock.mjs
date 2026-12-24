@@ -2,6 +2,8 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideBaseMoves, unblockModes, outsideWaits, moveCommand, BASE_MOVE } from '../desk/bin/pass/unblock.mjs';
+import { baseMoveHandlers } from '../desk/bin/pass/unblock-run.mjs';
+import { decideOutsideHolds } from '../desk/bin/pass/parks.mjs';
 import { anyRule } from '../desk/bin/pass/reconcile.mjs';
 import { HELD_PREFIX, IDLE_RECHECK_MS } from '../desk/bin/batch-state.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -22,14 +24,14 @@ const snap = (tickets, triage, more = {}) => ({ tickets, triage, defaultBranch: 
   logins: 'desk-bot', queueBin: '/bin/queue.mjs', batch: null, ...more });
 
 const RUNNING = [{ name: 'DS-691', base: 'feat/DS-691' }, { name: null, base: 'main' }];
-const READS = { unpromoted: { branch: 'feat/DS-691', pr: null, state: 'none' }, running: RUNNING, transfer: { ok: true, out: 'moved' } };
-function run(s, answers = {}) {
-  const handlers = Object.fromEntries([...Object.keys(READS), 'set', 'report', 'epic-line'].map((type) => [type, (a) => {
+const READS = { unpromoted: { branch: 'feat/DS-691', pr: null, state: 'none' }, 'on-base': false, running: RUNNING, transfer: { ok: true, out: 'moved' } };
+function run(s, answers = {}, decide = decideBaseMoves) {
+  const handlers = Object.fromEntries([...Object.keys(READS), 'landed', 'other-repo', 'epic-merged', 'front', 'set', 'report', 'epic-line'].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
     return typeof v === 'function' ? v(a) : v;
   }]));
   const report = { failed: [] };
-  const actions = runSteps({ name: 'base moves', snapshot: () => s, decide: decideBaseMoves, handlers, report });
+  const actions = runSteps({ name: 'base moves', snapshot: () => s, decide, handlers, report });
   return { actions, of: (type) => actions.filter((a) => a.type === type), report };
 }
 
@@ -84,6 +86,72 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const s = snap(byKey(built('DS-705', 'DS-700|DS-701')), { 'DS-705': two });
   t('its PR\'s blockers on two other bases: it is not moved', run(s, on('feat/DS-691', 'feat/DS-692')).of('transfer').length, 0);
   t('both on one other base: it moves there', j(run(s, on('feat/DS-691', 'feat/DS-691')).of('transfer').map((a) => a.to)), j(['DS-691']));
+}
+
+// ---- one blocker only on this feature base, one only on another ----
+{
+  const A = 'feat/E-1', B = 'feat/E-2';
+  const batches = [{ name: 'E-1', base: A }, { name: 'E-2', base: B }];
+  const triage = { 'T-9': { blockers: [...rec('X-1').blockers, ...rec('X-2').blockers] } };
+  // A pass on the batch based on `base`, `code` giving the branches each blocker's code is on.
+  const pass = (base, ticket, code, more = {}, answers = {}) => run(snap(byKey(ticket), triage, { defaultBranch: base, batch: batches.find((b) => b.base === base)?.name ?? null, ...more }), {
+    unpromoted: (a) => { const on = code[a.key].find((x) => x !== a.into); return on ? { branch: on, pr: null, state: 'none' } : null; },
+    'on-base': (a) => code[a.key].includes(a.base), running: batches.filter((b) => b.base !== base), ...answers });
+  const fieldsOf = (r) => r.of('set').flatMap((a) => a.fields);
+  const recorded = (r) => JSON.parse(fieldsOf(r).find((f) => f.startsWith('base_move=')).slice('base_move='.length));
+  const question = (r) => fieldsOf(r).find((f) => f.startsWith('park.question='))?.slice('park.question='.length);
+  const code = { 'X-1': [A], 'X-2': [B] };
+  const inA = held('T-9', 'X-2');
+  const a = pass(A, inA, code), b = pass(B, held('T-9', 'X-1'), code);
+  t('DS-1931 AC1 neither batch moves it to the other', j([a.of('transfer').length, b.of('transfer').length]), j([0, 0]));
+  t('DS-1931 AC1 nor while the blocker merged here is still among its holds', pass(A, held('T-9', 'X-1|X-2', { held_outside: 'X-2' }), code).of('transfer').length, 0);
+  const bothWait = pass(A, held('T-9', 'X-1|X-2'), code);
+  t('DS-1931 AC1 nor while the blocker merged here is still one it waits on outside the batch', j([bothWait.of('transfer').length, recorded(bothWait).split]), j([0, { 'X-2': B }]));
+  const pr = built('T-9', 'X-1|X-2');
+  t('DS-1931 AC1 nor a built ticket whose PR waits on both, from either batch', j([pass(A, pr, code).of('transfer').length, pass(B, pr, code).of('transfer').length]), j([0, 0]));
+  t('DS-1931 AC1 nor for a blocker merged into both bases, from either batch', j([A, B].map((base) => pass(base, held('T-9', 'X-1'), { 'X-1': [A, B], 'X-2': [] }).of('transfer').length)), j([0, 0]));
+  t('DS-1931 AC1 nor while the other base has yet to take in a blocker on main and here', pass(A, inA, { 'X-1': ['main', A], 'X-2': [B] }).of('transfer').length, 0);
+  const wantA = `${HELD_PREFIX}: blocked by X-2 — X-2 is merged into ${B} and still has to reach ${A}`;
+  t('DS-1931 AC2 its hold names the blocker and the branch it still has to reach', j([question(a), question(b)]),
+    j([wantA, `${HELD_PREFIX}: blocked by X-1 — X-1 is merged into ${A} and still has to reach ${B}`]));
+  t('DS-1931 AC2 the split is recorded', j(recorded(a).split), j({ 'X-2': B }));
+  t('DS-1931 AC2 the report says why it stays', a.of('epic-line')[0]?.line, `base move: T-9: stays in this batch: X-2 is merged into ${B} and still has to reach ${A}; X-1 is on ${A} and not on ${B}`);
+  const both = pass('main', held('T-9', 'X-1|X-2'), code);
+  t('DS-1931 AC2 two blockers on two other bases: both are named', question(both),
+    `${HELD_PREFIX}: blocked by X-1, X-2 — X-1 is merged into ${A} and still has to reach main; X-2 is merged into ${B} and still has to reach main`);
+  const named = { ...inA, park: { question: wantA }, base_move: { ...recorded(a), read: at(-60000) } };
+  t('DS-1931 within the interval it stays, with nothing read or written again', pass(A, named, code).actions.length, 0);
+  const later = { ...named, base_move: { ...named.base_move, read: at(-IDLE_RECHECK_MS - 1) } };
+  for (const [what, answers] of [['where it merged', { unpromoted: null }], ['which base holds it', { 'on-base': null }]]) {
+    const failed = pass(A, later, code, {}, answers);
+    t(`DS-1931 AC2 a later read that fails to say ${what} keeps the split and the hold's words`, j([failed.of('transfer').length, recorded(failed).split, question(failed) ?? null]), j([0, { 'X-2': B }, null]));
+  }
+  t('DS-1931 AC3 once the other base has both, it moves there', j(pass(A, later, { 'X-1': [A, B], 'X-2': [B] }).of('transfer').map((x) => x.to)), j(['E-2']));
+  t('DS-1931 AC3 blockers all on one other base move it there', j(pass(A, held('T-9', 'X-1|X-2'), { 'X-1': [B], 'X-2': [B] }).of('transfer').map((x) => x.to)), j(['E-2']));
+  t('DS-1931 AC3 a blocker merged nowhere yet does not keep it', pass(A, inA, { 'X-1': [], 'X-2': [B] }).of('transfer').length, 1);
+  t('DS-1931 AC3 nor one on the default branch keep it in the standing batch', pass('main', inA, { 'X-1': ['main'], 'X-2': [B] }).of('transfer').length, 1);
+  const unread = pass(A, inA, code, {}, { 'on-base': null });
+  t('DS-1931 a blocker that could not be read: no move, and no split claimed', j([unread.of('transfer').length, question(unread) ?? null]), j([0, null]));
+  const shadow = pass(A, inA, code, { modes: modes('shadow') });
+  t('DS-1931 shadow reports the split and leaves the hold as it reads', j([shadow.of('epic-line').length, question(shadow) ?? null]), j([1, null]));
+  // AC4: B reaches main and A takes main in, so A has both.
+  const lands = (ticket, on) => run(snap(byKey(ticket), triage, { defaultBranch: A }), { landed: (x) => ({ landed: on[x.key].includes(A), onBase: on[x.key].includes(A), open: [] }) }, decideOutsideHolds);
+  const waiting = lands(later, code), freed = lands(later, { 'X-1': [A], 'X-2': [B, 'main', A] });
+  t('DS-1931 AC4 it is held until then', fieldsOf(waiting).includes('state=triaged'), false);
+  t('DS-1931 AC4 and released in batch A', j([fieldsOf(freed).includes('state=triaged'), freed.of('epic-line')[0]?.line.endsWith('RELEASED')]), j([true, true]));
+  t('DS-1931 AC4 with the other base only on main so far, it stays', pass(A, later, { 'X-1': [A], 'X-2': [B, 'main'] }).of('transfer').length, 0);
+  const landed = pass(A, { ...named, held_by: 'X-1', held_outside: null }, code);
+  t('DS-1931 once the split blocker has landed, a hold that stays no longer names a branch', j(fieldsOf(landed)), j([`park.question=${HELD_PREFIX}: blocked by X-1 — starts once their PRs merge`, 'base_move=null']));
+}
+
+// ---- the pass's own handlers ----
+{
+  const ran = [];
+  const { transfer, ...reads } = baseMoveHandlers({ slug: 'acme__app', queueFile: '/q.json', repoDefault: 'main', qTry: (args) => { ran.push(args.join(' ')); return { ok: true, out: 'moved' }; } });
+  const r = transfer({ key: 'T-9', to: 'E-2', retarget: true });
+  transfer({ key: 'T-9', to: 'standing' });
+  t('a move is one queue.mjs transfer, retargeting a PR only when asked', j([ran, r]), j([['transfer T-9 E-2 --retarget', 'transfer T-9 standing'], { ok: true, out: 'moved' }]));
+  t('and each other action it adds is a read the decision yields', j(Object.keys(reads).sort()), j(['on-base', 'running', 'unpromoted']));
 }
 
 // ---- AC1 a built ticket's PR goes with it, retargeted ----
