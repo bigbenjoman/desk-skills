@@ -29,14 +29,17 @@ function byTicket(items) {
 }
 
 const TONE = { ready: 'good', done: 'good', needs: 'warn', fail: 'fail' };
+// The states that ask for the person. A row in one that is put off, or held behind another item, says so
+// only in its group, which the Queue shows in the state's place (desk-q-model needsGroups).
+const ASKS = new Set(['needs', 'stuck', 'failed', 'unadmitted']);
 // Where a ticket is now, from the snapshot's rows: { stage, word, tone, running }. One the snapshot does
 // not hold is Unknown, never guessed from its decision.
 function whereNow(snapshot, repo, ticket) {
   const slug = (snapshot?.repos ?? []).find((r) => r.name === repo)?.slug;
   const row = (snapshot?.tickets?.[slug] ?? []).find((t) => t.key === ticket);
   if (!row) return { stage: 'Unknown', word: 'Unknown', tone: 'neutral', running: false };
-  // A row put off, or held behind another item, keeps its own state: its group says so, as the Queue does.
-  const [, word, tone] = stateOf(row.group === 'putoff' || row.group === 'waiting' ? { state: row.group } : row);
+  const moved = ASKS.has(row.state) && (row.group === 'putoff' || row.group === 'waiting');
+  const [, word, tone] = stateOf(moved ? { state: row.group } : row);
   const stage = typeof row.stage === 'string' ? row.stage : row.stage?.label;
   return { stage: stage ? stageName(stage) : 'Not reported', word: word.replace(/^./, (c) => c.toUpperCase()), tone: TONE[tone] ?? 'neutral', running: row.state === 'running' };
 }

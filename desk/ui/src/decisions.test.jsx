@@ -110,10 +110,14 @@ describe('Decisions', () => {
   });
 
   it('DS-1881: a ticket put off, or waiting behind another, reads as the Queue has it, not as Needs you', async () => {
-    const tickets = { [SLUG]: [{ key: 'DS-1', state: 'needs', group: 'putoff' }, { key: 'DS-2', state: 'stuck', group: 'waiting' }] };
-    render(<Decisions snapshot={{ at: at(10, 8), repos: REPOS, tickets }} go={vi.fn()} get={async () => json(TWO)} />);
+    const page = (...rows) => <Decisions snapshot={{ at: at(10, 8), repos: REPOS, tickets: { [SLUG]: rows.map(([state, group], i) => ({ key: `DS-${i + 1}`, state, group })) } }} go={vi.fn()} get={async () => json(TWO)} />;
+    const said = () => [...document.querySelectorAll('[data-disposition]')].map((t) => t.textContent);
+    const { rerender } = render(page(['needs', 'putoff'], ['stuck', 'waiting']));
     await screen.findByText(/3 since/);
-    expect([...document.querySelectorAll('[data-disposition]')].map((t) => t.textContent)).toEqual(['Put off', 'Waiting', 'Unknown']);
+    expect(said()).toEqual(['Put off', 'Waiting', 'Unknown']);
+    // Two states the server lists under Waiting that the Queue still names by their own word.
+    rerender(page(['finishing', 'waiting'], ['queued', 'waiting']));
+    expect(said()).toEqual(['Running', 'Ready', 'Unknown']);
   });
 
   it('DS-1881 AC3: a call arriving keeps focus on the control it was on, and the table where it was scrolled', async () => {
