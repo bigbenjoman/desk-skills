@@ -4,7 +4,7 @@
 // yet" and both act on one PR. The lease is held only for one check, merge and record, never for the
 // driver's life, and with the kind on the driver bounds the merge call (desk_timeout) so the hold is too.
 //
-//   merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> --by <merger> (--pid <owner pid> | --owner claude)
+//   merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> [--head <branch>] --by <merger> (--pid <owner pid> | --owner claude)
 //                        [--ttl <seconds>] [--wait <seconds>]
 //       takes the lease for --ttl (default 120: the driver passes its merge bound plus the claim's and
 //       the records' margin) and waits for it up to --wait (default twice the TTL). Prints one JSON line: { lease, owner, mode, unreadable, lines }. `lease` is the lease id to release
@@ -13,10 +13,13 @@
 //       a session's lease outlives the command that took it), `unreadable` whether the lease store could
 //       not be read, `lines` what to log. While it waits, says on stderr who holds the lease. The ledger
 //       is that of the queue $DESK_QUEUE names, else desk-env's queue for this repo.
-//       Exit 0 merge, 3 the ledger already records a merge or an armed auto-merge at this head, 4 the
-//       lease store or the ledger is unreadable with the kind on, 75 gave up waiting, 2 usage.
+//       Exit 0 merge, 3 the ledger already records a merge or an armed auto-merge at this head, or a run's
+//       claim (run-claims.mjs) still holds the PR, its head or its branch (--head; without it, any claim of
+//       the repo that names no PR counts), 4 the claims are unreadable, or the lease store or the ledger is
+//       with the kind on, 75 gave up waiting, 2 usage.
 //
-// By the kind's mode (desk-env lease mode merge):
+// A claim, or claims that cannot be read, refuse the merge whatever the kind's mode. The rest goes by it
+// (desk-env lease mode merge):
 //   off     nothing is taken and the ledger is not read: the merge goes as before.
 //   shadow  the lease is taken as shadow takes any; a ledger record that on would refuse is logged to
 //           the lease log as a would-refuse naming the earlier path, and the merge goes. A store that
@@ -35,15 +38,16 @@
 //       Exit: the command's own code; 3 refused or the lease held (after --wait, default 0); 4 the lease
 //       store unreadable; 2 usage.
 import { existsSync, realpathSync } from 'node:fs';
-import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
 import { sameHead } from './merge-log.mjs';
+import { ClaimStoreError, claimOn, tokenOf } from './run-claims.mjs';
 import { PROD_CLASSES } from './standing.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
+import { runGroup } from './worker-stop.mjs';
 
 // The lease's TTL where --ttl is not given. A holder that hangs lapses at twice its TTL, so the
 // default wait, twice the TTL, outlasts it.
@@ -62,18 +66,19 @@ function ledgerRecord(state, pr, sha) {
 }
 const recordText = (r) => `the ticket ledger records it ${r.event === 'merged' ? 'merged' : 'armed for auto-merge'} by ${r.by} at ${String(r.head_sha).slice(0, 9)}${r.key ? ` (${r.key})` : ''}`;
 
-// One hold's start: the lease, then the ledger check inside it. `env` is desk-env's exports; `ledger`
-// whether the ledger lever is on; `readLedger()` the folded ledger. -> { code, lease, mode, unreadable,
-// lines }; a refused or failed take has released any lease it took.
-export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = leaseDir(), ledger, readLedger, onWait }) {
+// One hold's start: the lease, then inside it the check that no run's claim still holds the PR's branch
+// (run-claims.mjs claimOn), and the ledger check. The claims bind in every mode, so turning the lease kind
+// back never lets a held run's work merge. `env` is desk-env's exports; `ledger` whether the ledger lever is
+// on; `readLedger()` the folded ledger; `branch` the PR's, null where the caller does not know it. -> { code,
+// lease, mode, unreadable, lines }; a refused or failed take has released any lease it took.
+export function take({ pr, sha, repo, base, branch = null, by, pid, ttl, wait, env, dir = leaseDir(), ledger, readLedger, onWait }) {
   const key = mergeKey(repo, base);
   const { mode } = kindMode('merge', env);
   let unreadable = false;
   const out = (code, lease, lines) => ({ code, lease, mode, unreadable, lines });
-  if (mode === 'off') return out(EXIT_OK, null, []);
   const lines = [];
   let lease = null;
-  try {
+  if (mode !== 'off') try {
     const r = acquire({ kind: 'merge', key, units: 1, ttl, label: `${by} #${pr}`, pid, wait }, { env, dir, onWait });
     // Busy with no wait is a give-up, not a refusal: 3 is the ledger's, which the driver backs off on.
     if (r.code !== EXIT_OK) return out(r.code === EXIT_REFUSED ? EXIT_GAVE_UP : r.code, null, [`the merge lease for ${key}: ${r.why}`]);
@@ -86,6 +91,13 @@ export function take({ pr, sha, repo, base, by, pid, ttl, wait, env, dir = lease
     lines.push(`leases were unreadable (${e.message}): merging without the merge lease`);
   }
   const free = () => { try { if (lease) release(lease, pid, { env, dir }); } catch { /* it lapses at its TTL */ } };
+  let writer;
+  try { writer = claimOn({ repo, pr, sha, branch }, { dir }); } catch (e) {
+    if (!(e instanceof ClaimStoreError)) throw e;
+    free(); return out(EXIT_UNREADABLE, null, [...lines, `${e.message}: not merging until a person has put that file right (never an empty one, which would free every held claim)`]);
+  }
+  if (writer) { free(); return out(EXIT_REFUSED, null, [...lines, `NOT merged: claim ${tokenOf(writer)} (${writer.ticket} ${writer.activity}, ${writer.state}) still holds ${writer.branch}`]); }
+  if (mode === 'off') return out(EXIT_OK, null, []);
   if (!ledger) return out(EXIT_OK, lease, [...lines, 'the ledger lever is off: no ledger check']);
   let rec;
   try { rec = ledgerRecord(readLedger(), pr, sha); } catch (e) {
@@ -121,7 +133,7 @@ export function prodAnswer(cls, repo, env, root = env.deskConfigRoot()) {
   return env.repoStandingAnswer(slug, cls, root);
 }
 
-const USAGE = 'usage: merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> --by <merger> (--pid <owner pid> | --owner claude) [--ttl <seconds>] [--wait <seconds>]\n'
+const USAGE = 'usage: merge-lease.mjs take <PR> <head sha> --repo <owner/name> --base <base> [--head <branch>] --by <merger> (--pid <owner pid> | --owner claude) [--ttl <seconds>] [--wait <seconds>]\n'
   + '       merge-lease.mjs prod <class> --repo <owner/name> --by <who> --approved [--ttl <seconds>] [--wait <seconds>] -- <command> [args…]';
 
 // prod: the command runs only once the lease is held, and the lease is released however it ends.
@@ -158,20 +170,12 @@ async function prodCli(rest) {
   }, (ttl * 1000) / 2);
   // The lease's owner is this process, so a stop sent to it reaches the action too: the lease is never
   // released, nor swept as its owner gone, while the action runs on.
-  const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-  const code = await new Promise((done) => {
-    // Its own process group, so a stop reaches every process the action started, not only a wrapper shell.
-    const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', detached: true });
-    for (const s of SIGNALS) process.on(s, () => { try { process.kill(-child.pid, s); } catch { /* already gone */ } });
-    child.on('error', (e) => { console.error(`merge-lease: ${cmd[0]} could not start: ${e.message}`); done(127); });
-    child.on('exit', (c, sig) => done(c ?? (sig ? 128 : 1)));
-  });
-  for (const s of SIGNALS) process.removeAllListeners(s);
+  const code = await runGroup(cmd, { say: (l) => console.error(`merge-lease: ${l}`) });
   clearInterval(keep);
   try { release(r.lease, pid, { env }); } catch { /* it lapses at its TTL */ }
   return code;
 }
-const OPTIONS = Object.fromEntries(['repo', 'base', 'by', 'pid', 'owner', 'ttl', 'wait'].map((k) => [k, { type: 'string' }]));
+const OPTIONS = Object.fromEntries(['repo', 'base', 'head', 'by', 'pid', 'owner', 'ttl', 'wait'].map((k) => [k, { type: 'string' }]));
 
 const whole = (v, what) => { if (!/^\d+$/.test(String(v ?? ''))) throw new LeaseUsageError(`${what} is a whole number, not "${v ?? ''}"`); return Number(v); };
 
@@ -201,7 +205,7 @@ async function cli(argv) {
     const pid = ownerPid(opt, env);
     const key = mergeKey(opt.repo, opt.base);
     const onWait = (why) => console.error(`${new Date().toISOString().slice(11, 19)}Z #${pr} waiting for the merge lease on ${key}: ${why}`);
-    const r = take({ pr, sha: pos[1], repo: opt.repo, base: opt.base, by: opt.by, pid, ttl,
+    const r = take({ pr, sha: pos[1], repo: opt.repo, base: opt.base, branch: opt.head ?? null, by: opt.by, pid, ttl,
       wait: opt.wait == null ? 2 * ttl : whole(opt.wait, '--wait'), env, ledger: ledgerOn(), onWait, readLedger: repoLedger(env) });
     // One log line each: a JSON parse error's message spans lines.
     const lines = r.lines.map((l) => l.replace(/\s*\n\s*/g, ' '));

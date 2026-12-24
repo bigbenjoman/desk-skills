@@ -3,6 +3,8 @@
 // wrapper spawn-worker.sh runs it under both carry `--session-id <sid>` or `--resume <sid>`.
 // And the exit file each ended session leaves: the stop row's write (writeStopRow; the row itself is
 // stop-row.mjs's) and the wrapper's exit record (recordExit, its `exit` command).
+// And a command run in a group of its own (runGroup), so it can be ended whole.
+import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,6 +106,31 @@ export function endProcs(target, { graceMs = 10_000, killMs = 3_000, rows = proc
   return { ended: before.filter((p) => !still.includes(p)), left: still };
 }
 
+// ---- a command in its own group ------------------------------------------
+const STOPS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+// Holds the command until a line arrives on descriptor 3; a pipe that closes without one starts nothing.
+const GATE = 'read -r go <&3 && exec 3<&- "$@"';
+// Runs `cmd` in a process group of its own, so a stop sent to this process reaches everything the command
+// started, not only a wrapper shell. With `ready(group)`, the command starts only once that returned true: until
+// then nothing of it has run, and nothing does where this process dies first. -> its exit code, once it ends:
+// 127 where it could not start, 128 where a signal ended it.
+export function runGroup(cmd, { say, ready = null }) {
+  const [bin, args] = ready ? ['/bin/sh', ['-c', GATE, 'sh', ...cmd]] : [cmd[0], cmd.slice(1)]; // cut-ok: a list of arguments
+  const child = spawn(bin, args, { stdio: ['inherit', 'inherit', 'inherit', ...(ready ? ['pipe'] : [])], detached: true });
+  const forward = STOPS.map((s) => [s, () => { try { process.kill(-child.pid, s); } catch { /* already gone */ } }]);
+  for (const [s, f] of forward) process.on(s, f);
+  const code = new Promise((done) => {
+    child.on('error', (e) => { say(`${cmd[0]} could not start: ${e.message}`); done(127); });
+    child.on('exit', (c, sig) => done(c ?? (sig ? 128 : 1)));
+  });
+  if (ready && child.pid) {
+    const gate = child.stdio[3];
+    gate.on('error', () => { /* the command has gone: its exit says so */ });
+    gate.end(ready(child.pid) ? 'go\n' : '');
+  }
+  return code.finally(() => { for (const [s, f] of forward) process.off(s, f); });
+}
+
 // ---- the exit file -------------------------------------------------------
 // Whether `file` was written at or after `since` (a file the session's spawn wrote): false when
 // either cannot be read.
@@ -169,8 +196,10 @@ function attemptOf(exitFile, sid) {
 }
 
 // Adds `fields` (a stop row, a Codex attempt's exit evidence) to session `sid`'s record in exit file
-// `file`, keeping what is there for that session; a record left by an earlier session is replaced.
+// `file`, keeping what is there for that session; a record left by an earlier session is replaced. A
+// session a later start superseded (supersededBy) writes nothing here: the file is that start's.
 export function mergeExit(file, sid, fields) {
+  if (supersededBy(runsFile(file), sid)) return;
   const e = readExit(file);
   mkdirSync(dirname(file), { recursive: true });
   writeExit(file, { ...(e?.session === sid ? e : { session: sid }), ...fields });
@@ -178,8 +207,9 @@ export function mergeExit(file, sid, fields) {
 
 // The record spawn-worker.sh's wrapper writes once its session's process exits: { session, code, at },
 // keeping what the pass or the worker already wrote for that session (a kill's stop row, a Codex
-// attempt's exit evidence), which a plain overwrite would drop.
+// attempt's exit evidence), which a plain overwrite would drop. Nothing for a superseded session, as mergeExit.
 export function recordExit(file, sid, code, at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')) {
+  if (supersededBy(runsFile(file), sid)) return;
   const e = readExit(file);
   const { session: _s, code: _c, at: _a, ...kept } = e?.session === sid ? e : {};
   writeExit(file, { session: sid, code, at, ...kept });

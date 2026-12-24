@@ -16,7 +16,8 @@
 //
 // Exit 0 merged at the head given; 1 the enqueue was refused, GitHub did not report the PR merged in
 // time, or it merged at another head; 2 usage; 3 the ledger already records a merge or an armed
-// auto-merge at this head; 4 the lease store or ledger is unreadable with the kind on; 11 another merger
+// auto-merge at this head, or a run's claim still holds its branch; 4 the claims are unreadable, or the
+// lease store or the ledger is with the kind on; 11 another merger
 // claimed it in the merge log; 75 gave up waiting for the lease. By the merge kind's mode: off takes no
 // lease, reads no ledger and writes no ledger record, as before; shadow takes it without waiting.
 import { spawnSync } from 'node:child_process';
@@ -67,7 +68,7 @@ export function hold({ pr, sha, repo, base, by, method, ticket = null, head = nu
   const pid = process.pid;
   const ttl = settle + 60;
   const key = mergeKey(repo, base);
-  const t = take({ pr, sha, repo, base, by, pid, ttl, wait: wait ?? 2 * ttl, env, dir, ledger, readLedger, onWait });
+  const t = take({ pr, sha, repo, base, branch: head, by, pid, ttl, wait: wait ?? 2 * ttl, env, dir, ledger, readLedger, onWait });
   for (const l of t.lines) say(`#${pr} ${l}`);
   if (t.code !== EXIT_OK) return t.code;
   const log = logPath ? { path: logPath } : {};
