@@ -64,7 +64,7 @@ check "a comment already on the ticket is not posted again" '! grep -q "^comment
 q add C-2; q set C-2 state=done location=cloud result.pr=52 tracker_steps=due
 out=$(DESK_CONFIG="$T/config-cja.md" node "$B/pass.mjs" 2>&1)
 check "a step whose §3 row is not yes is the person's, with its command" \
-  '! grep -q "^transition C-2" "$T/cj-calls" && echo "$out" | grep -qF "C-2: cloud PR #52'"'"'s tracker step is yours: config §3 jira-transition is \"ask\": move it to In Review with desk-jira transition C-2"'
+  '! grep -q "^transition C-2" "$T/cj-calls" && echo "$out" | grep -qF "C-2: cloud PR #52'"'"'s tracker step is to be made by hand: config §3 jira-transition is \"ask\": move it to In Review with desk-jira transition C-2"'
 
 # ---- DS-573: a parked ticket whose own PR merged before its Jira tail was done goes back to a worker
 # for its after-merge steps only. PR 701, 703 and 704 merged, 702 is open; MT-3 is done in Jira. GitHub's

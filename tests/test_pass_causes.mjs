@@ -2,8 +2,9 @@
 // layer: L1
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CAUSES, causedReport, listOf, reportAction, yoursText, unknownFindings } from '../desk/bin/pass/causes.mjs';
+import { CAUSES, causedReport, listOf, reportAction, saidCause, yoursText, unknownFindings } from '../desk/bin/pass/causes.mjs';
 import { decideReportLines } from '../desk/bin/pass/report.mjs';
+import { stepOn, stepWait } from '../desk/bin/pass/shared.mjs';
 import { passSource } from './static_checks.mjs';
 
 let fails = 0;
@@ -75,7 +76,20 @@ const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
   r.say({ cause: 'others-step', who: 'Chris Anthony' }, 'A-3: READY TO MERGE');
   t('DS-1861 AC2 another person\'s step is said under waiting, naming them, and kept by its cause', j([r.waiting, r.waits, r.causes[0].cause, r.unknownCauses]), j([[], ['A-3: READY TO MERGE (Chris Anthony\'s step, not yours)'], 'others-step', []]));
 }
-t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report\)/.test(src['pass.mjs']), true);
+t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report, \(key, mine\) => whoseKey\(key, mine\)\)/.test(src['pass.mjs']), true);
+{
+  const theirs = { 'A-1': { cause: 'others-step', who: 'Chris Anthony' } };
+  const whose = (key, mine) => theirs[key] ?? mine;
+  const r = causedReport({ waiting: [], waits: [] });
+  const on = reportAction(r, whose);
+  on(stepOn('A-1', 'A-1: move it to Done'));
+  on(stepOn('B-1', 'B-1: move it to Done'));
+  on(stepOn('B-2', 'B-2: grant it', 'grant'));
+  on({ type: 'report', list: 'waiting', cause: 'step', key: 'A-1', line: 'A-1: a step on the machine' });
+  t('DS-1861 AC2 a phase\'s line on a ticket goes to whoever takes that ticket\'s step, and one not said to be on it stays the person\'s',
+    j([r.waiting, r.waits, r.unknownCauses]), j([['B-1: move it to Done', 'B-2: grant it', 'A-1: a step on the machine'], ['A-1: move it to Done (Chris Anthony\'s step, not yours)'], []]));
+  t('DS-1861 AC2 so does a wait a phase says for a ticket', j([stepWait('A-1', 'x'), stepWait('B-1', 'x', 'grant')].map((a) => saidCause(a, whose))), j([theirs['A-1'], 'grant']));
+}
 {
   const r = causedReport({ waiting: [], waits: [], done: [] });
   const on = reportAction(r);

@@ -46,7 +46,7 @@ import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
-import { openPrLine, keysOf } from './shared.mjs';
+import { openPrLine, keysOf, stepWait } from './shared.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
@@ -155,7 +155,7 @@ function* doneMerged(t, s) {
 // Done in Jira, its PR #n still open: one item for the person each pass at on, said once at shadow.
 function* openPrDone(t, n, s) {
   const line = openPrLine(t.key, n);
-  if (s.modes['reconcile-done-merged'] === 'on') yield { type: 'wait', key: t.key, cause: 'step', line };
+  if (s.modes['reconcile-done-merged'] === 'on') yield stepWait(t.key, line);
   else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would put to you: ${line}`);
 }
 
@@ -384,7 +384,7 @@ function* supersededPrs(s) {
     const what = `PR #${by} for ${t.key} merged and supersedes it`;
     const grant = s.closeGrant ?? 'no';
     if (s.modes[CLOSE_SUPERSEDED] === 'on' && grant !== 'yes') {
-      if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${p.number} is superseded (${what}): close it unmerged with \`gh pr close ${p.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+      if (grant === 'ask') yield stepWait(t.key, `${t.key}: PR #${p.number} is superseded (${what}): close it unmerged with \`gh pr close ${p.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then`, 'grant');
       else yield* noteOnce(s, CLOSE_SUPERSEDED, `#${p.number}|grant|${grant}`, t.key, `PR #${p.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
       continue;
     }
@@ -427,7 +427,7 @@ function* containingPrs(s) {
     const st = { ...base, holds };
     const pre = adoptPr.preconditions(st);
     if (pre.apart && s.modes[ADOPT_PR] === 'on') {
-      yield { type: 'wait', key: t.key, cause: 'step', line: `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open` };
+      yield stepWait(t.key, `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open`);
       continue;
     }
     if (!pre.ok) { yield* noteOnce(s, ADOPT_PR, `${pair}|unmet|${pre.why}`, t.key, `PRs #${p.number} and #${q.number} left as they are: ${pre.why}`); continue; }
@@ -452,7 +452,7 @@ function* containingPrs(s) {
       s.ledger.ran[ran] = { at: s.passAt, key: t.key, closed: close };
       if (close) continue;
     }
-    if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+    if (grant === 'ask') yield stepWait(t.key, `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then`, 'grant');
     else yield* noteOnce(s, ADOPT_PR, `${pair}|grant|${grant}`, t.key, `PR #${drop.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
   }
 }
@@ -598,10 +598,10 @@ function* mirrorLinks(s) {
   // until its ticket is read again.
   for (const c of Object.values(s.ledger.mirror_cycles)) {
     if (s.tickets[c.key].state === 'done') continue;
-    yield { type: 'wait', key: c.key, cause: 'step', line: `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle` };
+    yield stepWait(c.key, `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle`);
   }
   if (s.linkGrant !== 'ask') return;
-  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield { type: 'wait', key: a.key, cause: 'grant', line: a.line };
+  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield stepWait(a.key, a.line, 'grant');
 }
 
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming

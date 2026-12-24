@@ -42,6 +42,7 @@ import { queueLine } from '../suite-wait.mjs';
 import {
   causeByLine,
   listOf,
+  saidLine,
   yoursText,
 } from './causes.mjs';
 import { waitOn } from './shared.mjs';
@@ -148,6 +149,8 @@ export function* decidePutOffRefresh(s) {
 //   report, drift           the report lists (`waiting` the person's, `waits` nobody's), and the drift lines
 //   answerBin               answer.mjs, as the person runs it
 //   base, source, promotion the batch base, the default branch, and the queue's `promotion`
+//   approval                whose step that PR's approval is, where the person cannot give it
+//                           (step-owner.mjs batchPrStep), or null
 //   overrides, overridesSeen  the digest's overridden calls (digest.mjs readDecisions), and the ids
 //                           already listed: a call the person overrode is listed once, on the next pass,
 //                           for the orchestrator to act on, as the work may need redoing to the new choice
@@ -167,12 +170,16 @@ export function* decidePutOffRefresh(s) {
 //   baseRed                 the red base's one line for the batch (base-red.mjs batchLine), or null
 export function decideReportLines(s) {
   const acts = [];
-  // Both lines here are a person's step: a merge only they make, and work to redo to their new choice.
-  // Each is a report action said through its cause when it runs, and listed below by that cause.
-  const said = [];
+  // Both lines here are a person's step: a merge only they make, but where its approval is another's to give
+  // first (`approval`), and work to redo to their new choice. Each is a report action said through its cause
+  // when it runs, and listed below by that cause.
+  const said = [], others = [];
   const wait = (l, key) => { const a = waitOn(key ?? null, 'step', l); said.push(a); acts.push(a); };
   const hold = promotionHoldLine(s);
-  if (hold) wait(hold);
+  if (hold && s.approval) {
+    acts.push(waitOn(null, s.approval, `${hold}. ${s.approval.said}`));
+    others.push(saidLine(s.approval, `${hold}. ${s.approval.said}`));
+  } else if (hold) wait(hold);
   const fresh = [];
   for (const e of s.overrides) {
     // A lever's override is applied by the override itself (lever-changes.mjs): no ticket waits on it.
@@ -193,7 +200,8 @@ export function decideReportLines(s) {
   const waiting = [...s.report.waiting, ...mine.map((a) => a.line)];
   if (waiting.length) acts.push(out(`WAITING ON YOU:\n  ${waiting.map((l) => `${l} ${yoursText(causeOf.get(l))}`).join('\n  ')}`));
   // What waits on a slot or the next pass moves without the person, so it is listed apart and never in the verdict.
-  if (s.report.waits?.length) acts.push(out(`waiting, nothing for you to do:\n  ${s.report.waits.join('\n  ')}`));
+  const waits = [...(s.report.waits ?? []), ...others];
+  if (waits.length) acts.push(out(`waiting, nothing for you to do:\n  ${waits.join('\n  ')}`));
 
   if (s.blocked.length) acts.push(out(`BLOCKED ON ANSWERS: ${s.blocked.map((b) => `${b.key} (${b.open_questions})`).join(', ')}\n  answer with: node ${s.answerBin} <TICKET> "<answer>"`));
   const budgetText = (h) => {
@@ -342,9 +350,9 @@ const FINAL = new Set(['MERGED', 'CLOSED']);
 const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x) => x.pr === n)
   || (!!t.merged_at && t.merge?.pr == null && !mergedPrs(t).length && (t.result?.pr == null || Number(t.result.pr) === n))
   || (FINAL.has(t.pr_status?.state) && (t.pr_status?.pr == null || Number(t.pr_status.pr) === n));
-// `waitOf({ hold, t } or { hold, ticketless })` is step-owner.mjs heldWait: a PR that is someone else's step
-// is not pushed, and one wanting an approval its opener cannot give is pushed as asking for that. The epic
-// PR's author is not on the queue and Dependabot's is never the person, so neither is asked about.
+// `waitOf({ hold, t }, { hold, ticketless } or { hold, batch: queue })` is step-owner.mjs heldWait: a PR that is
+// someone else's step is not pushed, and one wanting an approval its opener cannot give is pushed as asking for
+// that. A Dependabot PR's author is never the person, so it is not asked about.
 export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = () => null) {
   const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
   const recs = Object.values(queue?.tickets ?? {})
@@ -355,7 +363,7 @@ export function heldGreenPushes(queue, slug, isRepair = () => false, waitOf = ()
   const p = queue?.promotion;
   const epicHold = String(p?.merge_blocked ?? '').startsWith('merge hold: ') ? p.merge_blocked : p?.hold_green?.hold;
   if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
-    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold });
+    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold, wait: waitOf({ hold: epicHold, batch: queue }) });
   }
   const open = new Map((queue?.ticketless_prs ?? []).map((x) => [Number(x.pr), x]));
   for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {

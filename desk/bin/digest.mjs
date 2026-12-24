@@ -68,7 +68,9 @@ import {
   andList,
   baseFailingText,
   newHoldPrs,
+  parseHoldNote,
   stalledPrs as stalledOf,
+  triageOf,
 } from './desk-q-model.mjs';
 import {
   digestLines as spendLines,
@@ -108,6 +110,7 @@ import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
   followChecks,
+  forInfo,
   parkClaim,
   putOffItemsByState,
   theirTicket,
@@ -146,6 +149,7 @@ import {
 } from './queue-store.mjs';
 import { handedBySentry } from './sentry-watch.mjs';
 import { readTaken } from './standing.mjs';
+import { heldWait } from './step-owner.mjs';
 import {
   compare as compareStops,
   readStopRows,
@@ -456,8 +460,15 @@ export const previousSlot = (times, slot) => (slot ? latestSlot(times, new Date(
 
 // One repo's Merging PRs with no change for desk-q's STALL_MS, as desk-q words them.
 const stalledPrs = (r, now) => stalledOf({ slug: r.slug, stateDir: r.state, queuePath: r.queue, q: readJson(r.queue, null), now: now.getTime() });
-// One repo's PRs a change pushed after they opened put under §4 Merge holds, as desk-q words them.
-const newHolds = (r) => newHoldPrs(readJson(r.queue, null));
+// One repo's PRs a change pushed after they opened put under §4 Merge holds, as desk-q words them, less
+// those whose step is another person's: needs-you names them.
+const newHolds = (r) => {
+  const q = readJson(r.queue, null);
+  return newHoldPrs(q).filter(({ ticket }) => {
+    const t = q.tickets[ticket], hold = parseHoldNote(t.merge_blocked) ? t.merge_blocked : 'merge hold: §4 Merge holds';
+    return !heldWait(r.slug, { hold, t, rec: triageOf({ stateDir: r.state }, ticket) })?.theirs;
+  });
+};
 
 // The Levers page the digest's Levers section links.
 export const leversPageUrl = (dir = leversDir()) => `file://${join(dir, 'index.html')}`;
@@ -736,11 +747,12 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson
   .map((t) => ({ at: t.follow_on_unreadable.at, text: `${t.key}: ${unreadableFollowOn(t.follow_on_unreadable.raw)}` }));
 
 // The batch's follow steps listed in needs-you (followChecks): {key, ticket, text, claim}, `text` from
-// its first check on, `claim` the session (or person) checking it or null. One that cannot be read lists none.
+// its first check on, `claim` the session (or person) checking it or null. One another person takes
+// (forInfo) is left out, as is a batch that cannot be read.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
   try { fs = checks({ slug: r.slug, stateDir: r.state, q: readJson(r.queue, null) }, register); } catch { return []; }
-  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
+  return fs.filter(({ item }) => !forInfo(item)).map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 
 // `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).

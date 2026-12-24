@@ -1835,7 +1835,7 @@ function dropOvertaken(state, a, { updated, queuesOf, prsOf }) {
 // recorded at, after its Jira writes. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null,
   admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding),
-  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
+  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { on: k }) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
     const said = (text) => lines.push(`intake: ${a.key} answered drop on its already-covered question: ${text}`);

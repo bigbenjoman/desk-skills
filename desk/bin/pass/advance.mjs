@@ -150,6 +150,7 @@ import {
   say,
   set,
   staleUpload,
+  stepOn,
   untilText,
   waitOn,
 } from './shared.mjs';
@@ -505,7 +506,7 @@ export function* decideAdvance(s) {
   } else if (live) {
     // A worker sitting on an unanswered question is waiting, not working.
     const asked = yield { type: 'open-question', key: t.key };
-    if (asked) yield waitOn(t.key, 'answer', `${t.key}: ${asked}`);
+    if (asked) yield stepOn(t.key, `${t.key}: ${asked}`, 'answer');
     return;
   }
   if (!registry.read) return; // cannot tell — leave it alone rather than guess

@@ -361,7 +361,8 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   if (full) { ctx.frozen.prs.push(`#${n} (${t.key})`); ctx.frozen.why ??= full; return; }
   const fc = fixClass(c.fix, t);
   if (ctx.leverFor('failure-class', t) && WAITING_CLASSES.includes(fc.class)) {
-    ctx.sayWait(fc.class === 'missing decision' ? 'answer' : 'priority', `${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
+    const own = stepCause(ctx, t);
+    ctx.sayWait(fc.class !== 'missing decision' ? 'priority' : own === 'step' ? 'answer' : own, `${t.key}: WAITING — PR #${n}: no fix try for ${c.fix.what}, classed ${fc.class}: ${fc.waiting}`);
     // The wait goes in the run record, where the stale-wait trip reads it (levers-trips.mjs).
     if (!ctx.dry) recordWait(ctx.state, t.key, { class: fc.class, waiting: fc.waiting, blockers: [...new Set(blockersOf(t))], pr: n, head }, PASS_AT);
     return;

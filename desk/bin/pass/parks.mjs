@@ -104,6 +104,7 @@ import {
   parkFollowOn,
   say,
   set,
+  stepWait,
 } from './shared.mjs';
 
 // ---- parks whose condition cleared ---------------------------------------------
@@ -228,7 +229,7 @@ function* settleClear(t, s) {
   if (c.kind === 'ticket-done') {
     const truth = yield { type: 'landed', key: c.ticket };
     if (truth?.open?.length) {
-      yield { type: 'wait', key: c.ticket, cause: 'step', line: openPrLine(c.ticket, truth.open[0]) };
+      yield stepWait(c.ticket, openPrLine(c.ticket, truth.open[0]));
       yield say(t.key, 'clears', `${t.key}: "${cond}" holds in Jira, but ${c.ticket}'s PR #${truth.open[0]} is still open: left parked`);
       return;
     }

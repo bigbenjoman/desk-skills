@@ -768,7 +768,7 @@ function holdContext(r) {
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), stepOwner: (key, b) => SO.stepOwner(r.slug, [[r, r.q?.tickets?.[key]]], b, triageOf)?.name ?? null, ownerOf: (t, w) => SO.ticketOwner(r.slug, t, triageOf(r, t.key), w), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -836,11 +836,11 @@ function blockerHold(q, key, b, ctx, seen) {
     if (n == null) return { k: 'needs', name: b, lift: b, finished: b, text: `${b} finished with no PR: let it start`, act: releaseCmd(key) };
     const ps = prStatusOf(bt), pr = `#${n}`;
     if (ps.state === 'CLOSED' && !owesReopen(bt)) return { k: 'needs', name: pr, lift: b, text: `${pr} was closed unmerged: let it start`, act: releaseCmd(key) };
-    // Its first reason is enough: its page lists the checks. A PR that needs the user is their one
-    // thing to do, on its own row, so the ticket behind it waits on it rather than counting twice.
-    // `you` marks that wait: it ends only once the user has acted on the PR, so it has no date.
-    const m = prNeed(q, bt, ctx, null);
-    return m.k === 'needs' ? { k: 'waiting', name: pr, you: true, text: `behind ${pr}, which needs you` } : { k: 'waiting', name: pr, text: `behind ${pr}: ${m.segs[0][0]}` };
+    // Its first reason is enough: its page lists the checks. A PR that needs someone is one step, on its own row,
+    // so the ticket behind it waits rather than counting twice. `you` marks a wait with no date, ended only by
+    // that step, and `who` names whose it is where it is not the user's (ctx.ownerOf).
+    const m = prNeed(q, bt, ctx, null), who = m.k === 'needs' ? ctx.ownerOf?.(bt, m.why) : null;
+    return m.k === 'needs' ? { k: 'waiting', name: pr, you: true, ...(who ? { who } : {}), text: `behind ${pr}, which needs ${who ?? 'you'}` } : { k: 'waiting', name: pr, text: `behind ${pr}: ${m.segs[0][0]}` };
   }
   if (bt.state === 'running') return { k: 'waiting', name: b, text: `behind ${b} (running, stage ${ctx.stage(b) ?? '?'})` };
   if (seen.has(b) || holdsReach(q, b, key)) return { k: 'needs', name: b, lift: b, text: `${b} is held behind this one: let one of them start`, act: releaseCmd(key) };
@@ -849,8 +849,8 @@ function blockerHold(q, key, b, ctx, seen) {
   // every one before it) has exponentially many paths.
   const memo = (seen.memo ??= new Map());
   if (!memo.has(b)) memo.set(b, groupOf(stateOf(q, bt, ctx, seen)));
-  const bk = memo.get(b);
-  return { k: 'waiting', name: b, text: bk === 'needs' ? `behind ${b}, which needs you` : `behind ${b}` };
+  const needs = memo.get(b) === 'needs', who = needs ? ctx.ownerOf?.(bt) : null;
+  return { k: 'waiting', name: b, ...(who ? { who } : {}), text: needs ? `behind ${b}, which needs ${who ?? 'you'}` : `behind ${b}` };
 }
 
 // The tickets a held ticket waits on at the end of its chain: each unmerged blocker that is not itself
@@ -887,10 +887,10 @@ function rootWords(b, key) {
     const m = prNeed(b.q, bt, b.ctx ?? NOBODY, null);
     // A held head that is not green is not yet the person's merge (DS-1503).
     const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
-    const what = m.k !== 'needs' ? m.k : merge ? 'your merge' : 'needs you';
+    const who = m.k === 'needs' ? b.ctx?.ownerOf?.(bt, m.why) : null, what = m.k !== 'needs' ? m.k : merge && !who ? 'your merge' : `needs ${who ?? 'you'}`;
     return ` (PR #${bt.result.pr}, ${what})`;
   }
-  return groupOf(shownState(b.q, bt, b.ctx ?? NOBODY)) === 'needs' ? ' (needs you)' : '';
+  return groupOf(shownState(b.q, bt, b.ctx ?? NOBODY)) === 'needs' ? ` (needs ${b.ctx?.ownerOf?.(bt) ?? 'you'})` : '';
 }
 
 // What a PR the pass recorded stuck is still stuck on, read against its checks as they are now:
@@ -5378,23 +5378,22 @@ const runnerOf = (name) => {
 // its checks are as old as the last pass, so it says when they were read, and is grey.
 // A change pushed after the PR opened that §4 Merge holds covers (new-holds.mjs) is said after it either way.
 export const NOW_NEEDS = 'now needs your merge';
-// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null.
-export const nowNeedsText = (t) => (t?.new_holds?.length ? `${NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
+// "now needs your merge: <files>" while the ticket has new holds (new-holds.mjs), else null; `who` takes that step in place of the user.
+export const nowNeedsText = (t, who = null) => (t?.new_holds?.length ? `${who ? `now needs ${who}` : NOW_NEEDS}: ${t.new_holds.join(', ')}` : null);
 // The files of its PR the pass's first read found under §4 Merge holds (new-holds.mjs hold_read.files),
 // read on drafts too: the merge driver never merges that PR, so a person must, though no merge_blocked
 // note says so until the driver tries. [] for none, or a read of another PR.
 export const ownHolds = (t) => (t?.hold_read && t.hold_read.pr === t.result?.pr && Array.isArray(t.hold_read.files) ? t.hold_read.files : []);
 // Held own files, where no merge_blocked hold note (prNeed) already says the merge is the person's.
 const personMerge = (t) => (ownHolds(t).length && !parseHoldNote(t.merge_blocked) ? `${PERSON_MERGES}: ${ownHolds(t).join(', ')}` : null);
-const holdText = (t) => [nowNeedsText(t), personMerge(t)].filter(Boolean).join(' · ') || null;
-const heldSegs = (t) => { const held = holdText(t); return held ? [[` · ${held}`, YOU]] : []; };
+const mergeOwner = (r, t) => r.ctx?.ownerOf?.(t, { code: 'hold' }) ?? null; // who but the user takes its held merge's step, or null
+const heldSegs = (r, t) => { const who = mergeOwner(r, t), held = [nowNeedsText(t, who), personMerge(t)].filter(Boolean).join(' · '); return held ? [[` · ${held}`, who ? null : YOU]] : []; };
 function prSegs(r, t, now) {
-  const lead = [[`#${t.result.pr}`, PR_SGR], [' · ', null]];
-  const held = holdText(t);
+  const lead = [[`#${t.result.pr}`, PR_SGR], [' · ', null]], who = mergeOwner(r, t);
   // That only a person merges it leads, so a narrow cell still says it; a later change's new holds follow.
-  const own = personMerge(t), later = nowNeedsText(t);
-  const front = own ? [[own, YOU], [' · ', null]] : [];
-  const tail = later ? [[` · ${later}`, YOU]] : [];
+  const own = personMerge(t), later = nowNeedsText(t, who), held = [later, own].filter(Boolean).join(' · ') || null;
+  const front = own ? [[own, who ? null : YOU], [' · ', null]] : [];
+  const tail = later ? [[` · ${later}`, who ? null : YOU]] : [];
   if (r.live) {
     // A Merging PR with no change for STALL_MS keeps its first reason and says so, which a 52-column
     // row has room for; the rest is moving nothing.
@@ -5472,7 +5471,7 @@ export function needSegs(r, x, now = Date.now()) {
   if (wb) return [[`${busyPark(t) ? `${busyPark(t).question} · ` : ''}${worktreeBusyText(wb)}`, null]];
   // A parked fix try waits on its park, which the lines below name, not on a worker.
   const f = t.state === 'parked' ? null : fixOn(t);
-  if (f && groupOf(k) !== 'needs') return [...fixSegs(f, k === 'running', ['running', 'finishing'].includes(k) ? null : startWait(r, t), { done: k === 'finishing', next: r.live ? 'at the next pass' : 'once passes resume' }), ...heldSegs(t)];
+  if (f && groupOf(k) !== 'needs') return [...fixSegs(f, k === 'running', ['running', 'finishing'].includes(k) ? null : startWait(r, t), { done: k === 'finishing', next: r.live ? 'at the next pass' : 'once passes resume' }), ...heldSegs(r, t)];
   if (k === 'running') return [[runningStage(r, x), null]];
   if (k === 'finishing') return [[FINISHING_TEXT, null]];
   if (answeredPark(t, r.ctx)) return [[answeredText(r.q), null]];
@@ -5961,7 +5960,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   if (row.pr) {
     const m = segText(prSegs(r, t, now).slice(2));
-    const lead = groupOf(k) === 'needs' ? 'Needs you' : personMerge(t) ? 'Moves without you until its merge, which is yours' : 'Moves without you';
+    const lead = groupOf(k) === 'needs' ? 'Needs you' : personMerge(t) ? `Moves without you until its merge, which is ${mergeOwner(r, t) ? `a step for ${mergeOwner(r, t)}` : 'yours'}` : 'Moves without you';
     return { text: m ? `${lead}: PR #${t.result.pr}, ${m}.` : `PR #${t.result.pr}.` };
   }
   if (k === 'stuck') {
@@ -6034,9 +6033,9 @@ function moveOf(r, row, k, t, h, now) {
   return { text: `Moves without you: it ${readyWhy(r, t)}.` };
 }
 
-// One blocker in the batch, as a row: its glyph and key in its state's colour, then, where it needs
-// the user, what to do with the action bold, else its state and its title or its PR's checks. A row
-// longer than `max` columns is cut with …, so a long reason never wraps; with no `max`, it is whole.
+// One blocker in the batch, as a row: its glyph and key in its state's colour, then, where it needs the user, what
+// to do with the action bold, where it needs someone else, whose step it is, else its state and its title or its
+// PR's checks. A row longer than `max` columns is cut with …, so a long reason never wraps; with no `max`, it is whole.
 function blockerRow(r, key, b, kw, now, max = null) {
   const fit = (segs) => (max == null ? segs : cutSegs(segs, max));
   const bt = r.q.tickets[b];
@@ -6044,7 +6043,7 @@ function blockerRow(r, key, b, kw, now, max = null) {
   const bk = shownState(r.q, bt, r.ctx);
   const bh = blockerHold(r.q, key, b, r.ctx, new Set([key]));
   const open = { kind: 'ticket', slug: r.id, key: b };
-  // A PR that needs the user is theirs to move, so it reads as its action, as a blocker that needs them does.
+  if (bh.who) return segRow(b, fit([[`  ${LABEL.waiting[0]} ${pad(b, kw)}  `, STATE_SGR.waiting ?? null], [`${bh.name === b ? '' : `${bh.name}: `}${bh.who}'s step, not yours`, null]]), open);
   const m = bh.you ? prNeed(r.q, bt, r.ctx, null) : null;
   const text = bh.k === 'needs' ? bh.text : m ? `${bh.name}: ${m.segs[0][0]}${m.segs.length > 1 ? m.segs.at(-1)[0] : ''}` : null;
   if (text) {
@@ -6096,7 +6095,7 @@ export function timingFields(r, F, x, h, now) {
   const prs = open.map((b) => b.name).filter((n) => /^#\d+$/.test(n));
   const starts = k === 'running' ? 'running now' : unadmittedKey(k) ? 'not until it is admitted' : k === 'stuck' ? 'not until its outside blockers are done'
     // Once its PRs merge, a pass lets the ticket start only where something moves holds (holdOf).
-    : h && (h.k === 'needs' || open.some((b) => b.you)) ? (open.length && prs.length === open.length
+    : h && (h.k === 'needs' || open.some((b) => b.you && !b.who)) ? (open.length && prs.length === open.length
       ? (r.ctx.releases ? `at the next pass after ${listed(prs)} ${prs.length > 1 ? 'merge' : 'merges'}` : `once ${listed(prs)} ${prs.length > 1 ? 'merge' : 'merges'} and you let it start`)
       : 'not until you act')
       : h ? (open.length ? `after ${listed(open.map((b) => b.name))} ${open.length > 1 ? 'merge' : 'merges'}`

@@ -49,6 +49,11 @@ export const stoppedShortPark = (q) => String(q ?? '').startsWith(STOPPED_SHORT)
 export const set = (key, ...fields) => ({ type: 'set', key, fields });
 export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {}), list, line });
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
+// A waiting line for a step on ticket `key`: another person's where the ticket is theirs, else the person's,
+// with cause `mine` (pass/causes.mjs saidCause).
+export const stepOn = (key, line, mine = 'step') => ({ ...waitOn(key, mine, line), whose: true });
+// The same as the `wait` action of the clears and reconcile steps, which pass.mjs says once a pass by its line.
+export const stepWait = (key, line, mine = 'step') => ({ type: 'wait', key, cause: mine, line, whose: true });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 // The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or

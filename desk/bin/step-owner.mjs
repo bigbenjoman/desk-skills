@@ -12,6 +12,7 @@
 // person with no name in §1 leave the step the person's, as does a missing credential no one else has,
 // which the item then says. pass/ask-approvals.mjs asks the reviewers on GitHub. This also holds how a
 // check's error line reads as asking for an approval (approvalCause).
+import { browserRead, holdsKept, promotionHolds } from './batch-state.mjs';
 import { repoConfigValue, repoConfigValues, repoPermission } from './desk-env.mjs';
 import { parseHoldNote } from './desk-q-waits.mjs';
 import { approvalHand, approvalOnly, peopleLogin } from './feedback-options.mjs';
@@ -107,6 +108,8 @@ export function ownApproval(slug, t, w) {
 export const handOptions = (slug, t) => (ownPr(slug, t) ? reviewersOf(slug).flatMap((p) => approvalHand({ codeReviewer: p.login && `@${p.login}` }))
   : approvalHand({ me: row(slug, 'github-handle'), codeReviewer: row(slug, 'code-reviewer') }));
 
+// Config §3 pr-request-review, 'unread' where it cannot be read, which grants nothing.
+const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'); } catch { return 'unread'; } };
 // Whether desk asked the reviewers of the person's own PR on GitHub (pass/ask-approvals.mjs approval_asked).
 function askedText(slug, t) {
   const who = reviewersOf(slug), logins = who.filter((p) => p.login);
@@ -115,8 +118,7 @@ function askedText(slug, t) {
   const a = t.approval_asked?.pr === t.result?.pr ? t.approval_asked : null;
   if (a && !a.why) return `Desk requested a review from ${andList(a.to.map((l) => `@${l}`))} on GitHub.`;
   if (a) return `Desk's review request was refused (${one(a.why)}): hand asks again.`;
-  let perm = 'unread';
-  try { perm = repoPermission(slug, 'pr-request-review'); } catch { /* unread: not granted */ }
+  const perm = mayAsk(slug);
   return perm === 'yes' ? 'The next pass requests their review on GitHub.' : `Desk has not asked them, as config §3 pr-request-review is "${perm}": hand asks them.`;
 }
 
@@ -147,11 +149,14 @@ export function ownerOfStep(slug, { key = null, assignee = null, text = '', opts
 }
 // Who but the person takes step ticket `key`, from what the tickets waiting on it ([batch, ticket] pairs)
 // last read of it: its assignee, the pass's read before triage's, and its summary.
-export function stepOwner(slug, waits, key, triageOf) {
+export const stepOwner = (slug, waits, key, triageOf) => ownerOfStep(slug, { key, ...readOf(waits, key, triageOf) });
+// The same for a step on `key`'s PR, which its summary does not describe: by its assignee alone.
+export const blockerOwner = (slug, waits, key, triageOf) => ownerOfStep(slug, { key, assignee: readOf(waits, key, triageOf).assignee });
+function readOf(waits, key, triageOf) {
   const read = waits.map(([b, t]) => ({ now: (Array.isArray(t?.outside_blockers) ? t.outside_blockers : []).find((x) => x?.key === key),
     then: (triageOf(b, t?.key)?.blockers ?? []).find((x) => x?.key === key) }));
   const last = [...read.map((x) => x.now), ...read.map((x) => x.then)].find((x) => x?.assignee !== undefined);
-  return ownerOfStep(slug, { key, assignee: last?.assignee, text: read.map((x) => x.then?.summary).find(Boolean) ?? '' });
+  return { assignee: last?.assignee, text: read.map((x) => x.then?.summary).find(Boolean) ?? '' };
 }
 // Steps `keys` as desk-q names them: "your step A-1, A-2", or each by its owner (`owner(key)`, a name) where one is not yours.
 export function stepWords(keys, owner = () => null) {
@@ -211,16 +216,103 @@ export function prCause(slug, t, rec, stuck = null) {
   const i = handedPr(slug, t, rec, w);
   return i.theirs ? { cause: 'others-step', who: i.owner ?? 'someone else' } : 'step';
 }
-// What a green PR under merge hold note `hold` waits on, where it is not the person's merge: { theirs } where
-// its step is someone else's, { ask } where it wants an approval of the person's own PR and desk has no record
-// of a review asked for, else null. `t` is its ticket and `rec` that ticket's triage record; `ticketless` is
-// instead the record of a PR no ticket owns, which is under the person's account (pass/ticketless-prs.mjs).
-export function heldWait(slug, { hold, t = null, rec = null, ticketless = null }) {
-  if (t) return handedPr(slug, t, rec, { code: 'hold', why: parseHoldNote(hold)?.why }).theirs ? { theirs: true } : null;
-  if (!ticketless || !holdApproval(hold)) return null;
-  if (ticketless.waiting_on?.length) return { theirs: true };
+// Who but the person ticket t waits on, by name, or null, for desk-q's words about it: on its PR's step, `w`
+// prWhy's, or without one on its park or its open question. A hold, and a park on the person's own config,
+// are theirs whoever has the ticket.
+const OWN_ROW = /\bconfig §|\/desk-setup\b/;
+export function ticketOwner(slug, t, rec, w = null) {
+  if (!slug || (!w && (!['parked', 'triaged'].includes(t.state) || holdsKept(t)))) return null;
+  const text = w ? '' : String(t.park?.question ?? '');
+  const i = handed({ slug }, t, { need: '', actions: [], queued: !w && browserRead(text) }, { w, assignee: rec?.assignee, text, mine: () => OWN_ROW.test(text) });
+  return i.theirs ? i.owner ?? 'someone else' : null;
+}
+// The pass's two lookups of whose step a line is, over the queue's tickets now (`tickets()`) and their triage
+// records (`recOf(key)`). Each gives the cause of a line that is the person's as `mine` ('step', or the answer
+// or grant it asks for), and another person's step as prCause does:
+//   whoseStep(t, mine)     a line on ticket t
+//   whoseKey(key, mine)    a line on ticket `key`: one in no queue goes by the assignee the tickets waiting on
+//                          it last read, and the person's where none was
+// `slugOf()` is the repo's slug, thrown outside one, where every line is the person's.
+export function whoseSteps(slugOf, tickets, recOf) {
+  const slugNow = () => { try { return slugOf(); } catch { return null; } };
+  const whoseStep = (t, mine = 'step') => { const c = prCause(slugNow(), t, recOf(t.key)); return c === 'step' ? mine : c; };
+  const whoseKey = (key, mine = 'step') => {
+    const all = tickets() ?? {}, slug = slugNow();
+    if (!slug || !key) return mine;
+    if (all[key]) return whoseStep(all[key], mine);
+    const who = blockerOwner(slug, Object.values(all).map((t) => [null, t]), key, (_, k) => recOf(k))?.name;
+    return who ? { cause: 'others-step', who } : mine;
+  };
+  return { whoseStep, whoseKey };
+}
+
+// ---- the batch's own PR: its epic or promotion PR ---------------------------------------------------
+// The pass opens it under the person's account, and no ticket owns it, so what its approval is judged by is
+// kept on the queue's promotion record as `review`: { pr, state, draft, head, author, approvals }, `approvals`
+// those of its head. `v` is gh pr view's answer; `write(field)` records it, only when it changed. -> `p`, with it.
+export function keepReview(p, v, write) {
+  if (!v?.author?.login) return p;
+  const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
+  const review = JSON.stringify({ pr: p.pr, state: v.state ?? null, draft: v.isDraft === true, head: v.headRefOid ?? null, author: v.author.login, approvals });
+  if (JSON.stringify(p.review ?? null) !== review) write(`promotion.review=${review}`);
+  return Object.assign(p, { review: JSON.parse(review) });
+}
+// The hold on queue `q`'s promotion PR, as a merge note: a hold its children carried in that wants more than
+// an approval, else the merge driver's own note, else the approval they carried in, else the hold the driver
+// recorded the PR green under.
+function batchHold(q) {
+  const p = q.promotion;
+  const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null).flatMap((l) => l.slice(l.indexOf(': ') + 2).split(';')).map((h) => `merge hold: ${h.trim()}`);
+  return carried.find((h) => !holdApproval(h)) ?? p.merge_blocked ?? carried[0] ?? p.hold_green?.hold ?? null;
+}
+// Queue `q`'s open promotion or epic PR as a ticket's PR is read here, or null with none, or none read.
+export const BATCH_PR = 'batch PR';
+export function batchPr(q) {
+  const p = q?.promotion, v = p?.review;
+  if (p?.pr == null || p.merged_at || v?.pr !== p.pr) return null;
+  return { key: BATCH_PR, state: 'done', result: { pr: p.pr }, merge_blocked: batchHold(q), approval_asked: p.approval_asked,
+    pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], checks: [] } };
+}
+// Whose step queue `q`'s promotion or epic PR is where an approval holds it and the person's account opened
+// it: { cause, who, said, sent }, `said` what desk did to ask for it and `sent` whether desk asked, or will at
+// the next pass. null where it is the person's: another hold, another author, or approved, its merge theirs.
+export function batchPrStep(slug, q) {
+  const t = batchPr(q);
+  if (!t?.merge_blocked) return null;
+  const note = t.merge_blocked;
+  if (!ownApproval(slug, t, /^approval: /.test(note) ? { code: 'approval', text: note } : { code: 'hold' })) return null;
+  const who = reviewersOf(slug);
+  const asked = t.approval_asked?.pr === t.result.pr ? t.approval_asked : null;
+  return { cause: 'others-step', who: who.length ? andList(who.map((p) => p.name)) : 'someone else', said: `Your account opened it, so its approval is not yours to give. ${askedText(slug, t)}`,
+    sent: who.some((p) => p.login) && (asked ? !asked.why : mayAsk(slug) === 'yes') };
+}
+
+// What a green PR under merge hold note `hold` waits on, where it is not the person's merge: { theirs, who }
+// where its step is someone else's, { ask } where it wants an approval of the person's own PR and desk has not
+// asked for a review, else null. `t` is its ticket and `rec` that ticket's triage record; `ticketless` is
+// instead the record of a PR no ticket owns, which is under the person's account (pass/ticketless-prs.mjs),
+// and `batch` the queue whose promotion or epic PR it is.
+export function heldWait(slug, { hold, t = null, rec = null, ticketless = null, batch = null }) {
+  if (t) {
+    const i = handedPr(slug, { ...t, merge_blocked: hold }, rec, { code: 'hold', why: parseHoldNote(hold)?.why });
+    return i.theirs ? { theirs: true, who: i.owner ?? 'someone else' } : null;
+  }
+  const step = batch && batchPrStep(slug, batch);
+  if (batch ? !step : !ticketless || !holdApproval(hold)) return null;
+  if (step?.sent || ticketless?.waiting_on?.length) return { theirs: true };
   const who = reviewersOf(slug).map((p) => p.name);
   return { ask: `its approval, which you cannot give, as your account opened it: ${who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'}` };
+}
+// Ask item `item` of `a` (asks.mjs), which asks for a step on ticket `a.on` (under merge hold `a.hold`, where
+// it is a merge): handed to whoever takes that step, read afresh from the repo's `batches` so an ask follows
+// its ticket's assignee. One naming no ticket is the person's.
+export function handAsk(slug, a, item, batches, triageOf) {
+  if (!a.on) return item;
+  const own = batches.filter((b) => b.slug === slug && !b.error);
+  const at = own.find((b) => b.q?.tickets?.[a.on]);
+  const rec = (at ? [at] : own).map((b) => triageOf(b, a.on)).find(Boolean);
+  const t = { key: a.on, ...at?.q.tickets[a.on], park: null, merge_blocked: a.hold ?? null };
+  return handed({ slug }, t, item, { w: a.hold ? { code: 'hold', why: parseHoldNote(a.hold)?.why } : {}, assignee: rec?.assignee });
 }
 // The keys of the parks among `tickets` that are another person's step (`isTheirs(t)`), less those answered
 // since they parked (`answered(t)`): an answer is acted on whoever's step it was.
