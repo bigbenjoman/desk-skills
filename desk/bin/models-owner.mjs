@@ -17,7 +17,7 @@ export function ownersHere() {
   try { return readdirSync(root).filter((o) => NAME.test(o) && existsSync(join(root, o, POINTER))); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
 }
 
-// The owner this computer's reads are for:the one named on the only line of <config root>/models-owner,
+// The owner this computer's reads are for: the one named on the only line of <config root>/models-owner,
 // else the one owner with a revision here. `owner_unset` where that file names none, or where two have one.
 //   -> { owner, state: 'named' | 'only' | 'absent' | 'owner_unset' }, owner null for the last two
 export function sessionOwner() {

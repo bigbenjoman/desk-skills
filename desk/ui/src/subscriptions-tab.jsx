@@ -25,7 +25,7 @@ const UNDO_MS = 10_000;
 export const nameOf = (s) => (s.restricted ? 'Another owner’s' : s.account ?? s.name);
 const who = (s) => ({ kind: s.kind, name: s.name });
 export const LIST = '/api/subscriptions';
-export const accountPath =(n) => `/usage/subscriptions/${n}`;
+export const accountPath = (n) => `/usage/subscriptions/${n}`;
 
 // What runs on a row: "Coding: all repos · Reviews: 1 repo · 6 workers", or that nothing does.
 export function workOf(s) {

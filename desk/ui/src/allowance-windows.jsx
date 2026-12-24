@@ -27,7 +27,7 @@ export function WindowRows({ s, now, account = null }) {
       <tr key={x.k} className={ROW} data-window={`${s.n} ${x.k}`}>
         {account && <td className={`${CELL} truncate`}>{account(i)}</td>}
         <td className={CELL}>{s.restricted ? 'Not shown' : x.label}</td>
-        <td className={`${CELL} truncate`}>{s.restricted ? 'Not shown' :<Reported w={x.w} now={now} />}</td>
+        <td className={`${CELL} truncate`}>{s.restricted ? 'Not shown' : <Reported w={x.w} now={now} />}</td>
         <td className={`${CELL} truncate`} title={decision}><span key={decision} data-decision="">{decision}</span></td>
       </tr>
     );
