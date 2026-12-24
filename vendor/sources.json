@@ -232,12 +232,12 @@
         "path": "plugins/business-analytics/skills/kpi-dashboard-design"
       },
       "pin": {
-        "commit": "be57c0b2e",
-        "date": "2026-05-22"
+        "commit": "0cf53f446",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "Whole skill folder git-tree-identical to upstream at this commit (tree hash also equals ~/.agents/.skill-lock.json skillFolderHash; installed via npx skills). Newer upstream commits touch this folder; latest wshobson change is be57c0b2e 2026-05-22 (multi-harness marketplace) plus 47a5dbc3f 2026-03-0",
-      "tree_sha256": "b4d456f1ac5b039aa8d9ded1aa2eaee94dac9b4195db8cde382216b1a14a8f4c"
+      "tree_sha256": "7f81f5c91ace64acdfcb2d4381b542686ed3730a187fe5f7897432b93a61592e"
     },
     "monorepo-management": {
       "source": {
@@ -456,12 +456,12 @@
         "path": "plugins/cicd-automation/skills/github-actions-templates"
       },
       "pin": {
-        "commit": "156b7a5e7",
-        "date": "2026-09-29"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 4 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 2). Installed via `npx ski",
-      "tree_sha256": "1333e048feba98203574cad3d85e45bceaca2be8f407dd02a07fea45bdf4f132"
+      "tree_sha256": "afb7e0d57f946369193ee763d9138b0441d2ca02f7281c5e16420b396af5f85a"
     },
     "neon": {
       "source": {
@@ -470,15 +470,15 @@
         "path": "skills/neon"
       },
       "pin": {
-        "commit": "3d0a32483",
-        "date": "2026-12-18"
+        "commit": "e9c49e313",
+        "date": "2026-12-22"
       },
       "license": "Apache-2.0",
       "notes": "Before the patch below, git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 47 versions checked) and every local file in the skill dir was byte-identical upstream at this commit; with it, SKILL.md and references/getting-started.md differ from upstream by vendor-patches/neon.patch. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 11). Listed in ~/skills-l. Patched locally (DS-1341): upstream tells the agent to check and update the Neon skills every session with `neon skills update`, which would overwrite this pinned, hashed copy; the patch drops that and says desk updates it with `bin/skills-upstream upgrade neon`. `upgrade` re-applies the patch; if it no longer applies, rework it against the new upstream.",
       "patches": [
         "vendor-patches/neon.patch"
       ],
-      "tree_sha256": "4f424f3a6bc79db55779ac21086f961d10c8014b1ef7d3a1fe4b06bbc7a44f4b"
+      "tree_sha256": "a7da263afda002de0d272719503f44e5f36013e31a5474f5f51b3bbaf5baaa31"
     },
     "nextjs-app-router-patterns": {
       "source": {
@@ -627,12 +627,12 @@
         "path": "plugins/python-development/skills/async-python-patterns/"
       },
       "pin": {
-        "commit": "1f8ac5288",
-        "date": "2026-10-15"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (2 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "b3f7c8db592f92e423b2989a7abad7c5483307e2ed9540565b995d1e1dcaf969"
+      "tree_sha256": "4355bb5d7d665cf4ac752a5e421c3fbaa0c7d49caba203ef428f808c8189e490"
     },
     "data-quality-frameworks": {
       "source": {
@@ -655,12 +655,12 @@
         "path": "plugins/cicd-automation/skills/deployment-pipeline-design/"
       },
       "pin": {
-        "commit": "667b78fd4",
-        "date": "2026-12-21"
+        "commit": "a8f1fd329",
+        "date": "2026-12-23"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-02-13 (~/.agents/.skill-lock.json). Whole folder git tree at match == lock skillFolderHash; SKILL.md changed upstream since (5 newer commit(s) on the folder) - local is behind.",
-      "tree_sha256": "a3766ff0ad6e09c05d8a2de7e41f0fd7d8d3b5d6c7c8a07a50415081492d71a2"
+      "tree_sha256": "b3700e52db1aeca857db94f8b2fb8b721e3854ab87416811d6412a0a051e8322"
     },
     "e2e-testing-patterns": {
       "source": {

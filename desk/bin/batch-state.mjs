@@ -827,9 +827,14 @@ function allReads(asked) {
 // A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
 // snapshot too; one asking to confirm its lane is not.
 const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
+// A park on a design no worker can read and a session can snapshot: a designPark, or such a lane D park.
+export const designHold = (question) => {
+  const q = String(question ?? '');
+  return !!designParkUrls(q)?.length || canvasGapPark(q);
+};
 export function browserStep(question) {
   const q = String(question ?? '');
-  if (designParkUrls(q)?.length || canvasGapPark(q)) return 'read';
+  if (designHold(q)) return 'read';
   if (!BROWSER.test(q)) return null;
   const asked = parkClauses(q).filter((c) => !listTail(c)).join(' ');
   if (BROWSER_WRITE.test(asked)) return 'write';

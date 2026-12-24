@@ -153,7 +153,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const own = { tool: 'claude', name: 'own', dir: '/own', configDir: '/own' };
   const stalls = [];
   const ctx = { inherits: false, ownLogin: own, repoSub: { login: claudeRow, email: null, source: 'default', from: 'x', fix: 'the row' }, subs, health: {},
-    checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexUntil: () => null, repoCheck: null, noLoginWhy: null };
+    checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: () => {}, codexReading: () => ({ until: null }), repoCheck: null, noLoginWhy: null };
   const w = await walk(['go']);
   const p = chainPick(ctx, w.pick);
   t('DS-1856 the Go fallback cannot replace the configured coding subscription', p, null);
@@ -180,6 +180,31 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const sets = [];
   spendGoMarks(['A', 'B', 'C'], { A: { state: 'running', login_moved: { to: 'go' } }, B: { state: 'triaged', login_moved: { to: 'go' } }, C: { state: 'running' } }, (k, f) => sets.push(`${k} ${f}`));
   t('the Go move marker is spent only on a start that is running', j(sets), j(['A login_moved.to=null']));
+}
+
+// The fallback order's decision for the pass's decision record, each vendor skipped by one reason code.
+{
+  const since = new Date(NOW - 2 * HOUR * 1000).toISOString();
+  const read = (hoursAgo) => ({ five_hour: null, seven_day: null, at: NOW - hoursAgo * HOUR * 1000, none: [] });
+  const goFull = (claudeRead) => ({ why: 'at its 5-hour limit until x', kind: 'limit', resetsAt: secs(1), claude: claudeRead });
+  const cxFull = (claudeRead) => () => ({ unusable: null, until: secs(3), claude: claudeRead });
+  const recordOf = async (order, { go = free, codex = codexOk, s = subs, goConfig = null, from = since } = {}) => {
+    const w = await walkChain({ fallback: on(order), subs: s, goGate: gate(go), codexState: codex, goConfig, since: from, now: NOW });
+    return chainAfter({ applies: true, fallback: on(order), prev: EMPTY_PREV, still: null, walk: w }, { usageHold: claude, dry: true, report: { advanced: [], stalled: [] } }).record;
+  };
+  t('DS-1829 AC2 a vendor picked is the decision, with nothing skipped', j(await recordOf(['go', 'codex'])), j({ decision: 'go', skipped: [] }));
+  t('DS-1829 AC2 a limit on a reading newer than the standing decision is limited, on one older stale_reading, and every vendor full is a hold',
+    j(await recordOf(['go', 'codex'], { go: goFull(read(1)), codex: cxFull(read(3)) })), j({ decision: 'hold', skipped: [{ vendor: 'go', reason: 'limited' }, { vendor: 'codex', reason: 'stale_reading' }] }));
+  t('DS-1829 AC2 with no decision standing, or no reading time, a limit is limited', j([(await recordOf(['codex'], { codex: cxFull(read(3)), from: null })).skipped, (await recordOf(['go'], { go: goFull(null) })).skipped]),
+    j([[{ vendor: 'codex', reason: 'limited' }], [{ vendor: 'go', reason: 'limited' }]]));
+  t('DS-1829 AC2 a §3 row that grants no Go model is not_permitted, and Codex is the decision', j(await recordOf(['go', 'codex'], { goConfig: config('`no`') })), j({ decision: 'codex', skipped: [{ vendor: 'go', reason: 'not_permitted' }] }));
+  t('DS-1829 AC2 so is a subscription with no Go model', (await recordOf(['go'], { s: { ...subs, go: [{ ...goRow, model: null }] } })).skipped[0].reason, 'not_permitted');
+  t('DS-1829 AC2 no subscription, a signed-out login and a refused key are no_subscription', j([(await recordOf(['go'], { s: { ...subs, go: [] } })), (await recordOf(['codex'], { codex: () => ({ unusable: 'is signed out', until: null }) })),
+    (await recordOf(['go'], { go: { why: 'key refused (401)', kind: 'key', resetsAt: null } }))].map((r) => r.skipped[0].reason)), j(['no_subscription', 'no_subscription', 'no_subscription']));
+  const unwalked = (more) => chainAfter({ applies: true, fallback: { ...on(['go']), on: false }, prev: EMPTY_PREV, still: null, walk: null, ...more }, { usageHold: claude, dry: true, report: { advanced: [], stalled: [] } }).record;
+  t('DS-1829 AC2 the order off at a Claude limit decides none', j(unwalked({})), j({ decision: 'none', skipped: [] }));
+  t('DS-1829 AC2 a repo that takes no part in the order consulted nothing', unwalked({ applies: false }), null);
+  t('DS-1829 AC2 nor does a pass with no Claude limit', chainAfter({ applies: true, fallback: on(['go']), prev: EMPTY_PREV, still: null, walk: null }, { usageHold: null, dry: true, report: { advanced: [], stalled: [] } }).record, null);
 }
 
 // A recorded Claude reset is dropped once a newer reading finds the login free (the latched hold:
@@ -210,6 +235,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   t('a newer reading finding the login free lifts the recorded hold', (await before(() => free)).still, null);
   t('an older reading keeps it', (await before(() => ({ ...free, at: Date.parse(since) - 60_000 }))).still?.type, 'unknown');
   t('no reading keeps it', (await before(() => null)).still?.type, 'unknown');
+  const judged = { ...free, at: Date.parse(since) - 60_000 };
+  t('DS-1829 AC1 the hold it keeps carries the reading it was judged on', (await before(() => judged)).still?.reading, judged);
 
   // The record names the login its limit is on. Once the repo's subscription is another login,
   // the record is stale: it holds nothing, starts no walk, and is written lifted.

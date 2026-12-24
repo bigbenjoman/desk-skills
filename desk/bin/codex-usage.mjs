@@ -131,19 +131,24 @@ export function rolloutLogs(codexDir) {
 const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
 
 // The rollouts under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`, the
-// last written first.
-function sessionLogs(codexDir, wt, since) {
+// last written first.  -> [{ p, at, started (ms, NaN where its session_meta names no time) }]
+function sessionHits(codexDir, wt, since) {
   const hits = [];
   // A run's own log is still plain: Codex compresses only older ones.
   for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
     if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
     let first;
     try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
-    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
+    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs, started: Date.parse(first.timestamp ?? first.payload.timestamp) });
   }
-  return hits.sort((a, b) => b.at - a.at).map((h) => h.p);
+  return hits.sort((a, b) => b.at - a.at);
 }
+const sessionLogs = (codexDir, wt, since) => sessionHits(codexDir, wt, since).map((h) => h.p);
 export const sessionLog = (codexDir, wt, since) => sessionLogs(codexDir, wt, since)[0] ?? null;
+// The log of the run that started codex in `wt` at `since` (ms): the first session begun there from then,
+// and before `until`, when a later run of the ticket started. So never its preflight's, nor another run's.
+export const runSessionLog = (codexDir, wt, since, until = Infinity) => sessionHits(codexDir, wt, since)
+  .filter((h) => h.started >= since && h.started < until).sort((a, b) => a.started - b.started)[0]?.p ?? null;
 
 // A log's events, a torn line as null.
 const eventsOf = (text) => String(text).split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } });
@@ -287,8 +292,8 @@ export function recordReviewCall({ dir, wt, since, prompt, answered, say, fields
 export const codexUsageByLogin = ({ now = Date.now() } = {}) =>
   codexLogins().map((login) => ({ login, reading: readCodexUsage({ login, now }) }));
 
-// A Codex window in a Claude reading's shape.
-const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
+// A Codex or OpenCode Go window in a Claude reading's shape.
+export const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
 
 // When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
 // with none at its limit. A window past its reset is already no reading (readCodexUsage).

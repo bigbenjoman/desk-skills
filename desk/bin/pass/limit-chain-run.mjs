@@ -13,6 +13,7 @@ import { fullWindow } from '../usage-pace.mjs';
 import { readLoginUsage } from '../usage-probe.mjs';
 import {
   chainApplies,
+  chainRecord,
   chainTakes,
   decideChain,
   walkChain,
@@ -26,6 +27,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 export { chainTakes };
+export { storedReading, withReading } from './hold-reading.mjs';
 export { chainPick } from './start-login.mjs';
 
 // Before the usage-limit step. The order is walked only where it could act this pass: the setting on,
@@ -53,10 +55,11 @@ export async function chainBefore({ subs, repoSub, repoLogin, holdLogin, lifted,
   const back = prev.claude_back_at ? Math.floor(Date.parse(prev.claude_back_at) / 1000) : null;
   const resetsAt = Number.isFinite(back) ? back : null;
   const held = applies && recorded && !stale && !lifted({ resetsAt }, repoLogin);
-  const still = held && !freeSince(reading(repoLogin), prev.since)
-    ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin } : null;
+  const judged = held ? reading(repoLogin) : null;
+  const still = held && !freeSince(judged, prev.since)
+    ? { type: 'unknown', resetsAt, preflight: null, login: repoLogin, reading: judged } : null;
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
-    ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin), goConfig: E.parseConfig() })
+    ? await walkChain({ fallback, subs, goGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin), goConfig: E.parseConfig(), since: prev.since })
     : null;
   return { fallback, applies, prev, still, walk };
 }
@@ -72,21 +75,24 @@ export function freeSince(r, since, now = Date.now()) {
 function codexState(sub, checkLogin) {
   const c = checkLogin(sub);
   const unusable = c?.state === 'signed in' ? null : c?.state === 'signed out' ? 'is signed out' : `could not be checked (${c?.why ?? 'no answer'})`;
-  return { unusable, until: codexReading(sub).until };
+  const { until, claude } = codexReading(sub);
+  return { unusable, until, claude };
 }
 
 // After the usage-limit step: the decision (decideChain), recorded every pass for desk-q and the Desk
 // app (fallback-state.mjs), each switch said in one line. `usageHold` is the batch's hold on the
 // repo's Claude login (pass.mjs USAGE_HOLD). Claude's limit known only from the record holds the batch
 // as a stored hold would (`hold`), so everything the order does not take still waits for Claude.
-//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null }
+//   -> { chain: the vendor new coding work goes to, or null, hold: the usage hold to set, or null,
+//        record: what the pass's decision record says of it (chainRecord), or null }
 export function chainAfter(before, { usageHold, dry, report }) {
-  const d = decideChain({ applies: before.applies, fallback: before.fallback, claude: usageHold ?? before.still, walk: before.walk, prev: before.prev });
+  const claude = usageHold ?? before.still;
+  const d = decideChain({ applies: before.applies, fallback: before.fallback, claude, walk: before.walk, prev: before.prev });
   if (d.line) report.advanced.push(d.line);
   if (!dry) {
     try { writeFallbackState(d.state); } catch (e) { report.stalled.push(`fallback: its state was not recorded (${String(e?.message ?? e).split('\n')[0]})`); }
   }
-  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null };
+  return { chain: d.chain, hold: !usageHold && before.still ? before.still : null, record: chainRecord({ applies: before.applies, claude, walk: before.walk, decision: d }) };
 }
 
 // What chainTakes reads of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR open, or

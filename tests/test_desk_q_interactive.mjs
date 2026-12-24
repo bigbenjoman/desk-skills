@@ -219,6 +219,8 @@ const room = Q.overview(Q.loadRepos(), { avail: 36.6 });
 t('DS-116 AC11 (DS-188 AC5) the header gives running, the machine cap, the room left and free memory',
   unbanded(room)[1], '● 4 workers running │ machine cap 10 · room for 6 more │ 36.6 GiB free');
 t('DS-116 AC11 the room is the smaller of the machine cap and free memory', Q.headroom({ running: 4, cap: 10, avail: 18, gate: 8, perWorker: 3 }), 3);
+t('DS-1914 AC2 under the load limit there is no room beside a running worker, and for one with none', JSON.stringify([4, 0].map((running) => Q.headroom({ running, cap: 10, avail: 36, gate: 8, perWorker: 3, load: { load: 73, cores: 18, limit: 2 } }))), '[0,1]');
+t('DS-1914 AC5 nor does a paused worker take that one\'s room', Q.headroom({ running: 1, paused: 1, cap: 10, avail: 36, gate: 8, perWorker: 3, load: { load: 73, cores: 18, limit: 2 } }), 1);
 // issue-1523 AC5: the machine line's GB, each running worker at its repo's weight against the ceiling.
 {
   const fake = (slug, n) => ({ slug, rows: Array.from({ length: n }, () => ({ k: 'running' })), prs: [] });
@@ -1575,10 +1577,11 @@ t('DS-215 AC13 every text colour drawn is 4.5:1 or more on the window, the selec
   `${sel215 != null} ${drawn215.has('38;5;247')} ${textCodes(drawn215).filter((c) => { const f = textFg(c); return !f || [window217, sel215, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands215.join()} ${bands215.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
   'true true |1;7;38;5;210 true');
 // The theme is read when desk-q-model.mjs loads, so a ?light or ?truecolor copy of desk-q.mjs loads its
-// own copy of the model under the same query.
+// own copy of the model under the same query, and that copy its own usage lines, which draw with it.
+const THEMED = ['./desk-q-model.mjs', './desk-q-home-usage.mjs'];
 registerHooks({ resolve(s, c, next) {
   const r = next(s, c), parent = c.parentURL && new URL(c.parentURL);
-  return parent?.search && s === './desk-q-model.mjs' && parent.pathname.endsWith('/desk-q.mjs') ? { ...r, url: `${r.url}${parent.search}` } : r;
+  return parent?.search && THEMED.includes(s) ? { ...r, url: `${r.url}${parent.search}` } : r;
 } });
 process.env.COLORFGBG = '0;15';
 const QL = await import(`${pathToFileURL(BIN).href}?light`);

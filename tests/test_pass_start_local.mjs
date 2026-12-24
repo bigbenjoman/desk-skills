@@ -16,6 +16,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -194,6 +195,25 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
 }
 
+// Each way a resume ends logs its preflight as a resume's, so the log of the session it carries on is
+// never moved aside (worker-cost.mjs logPreflight).
+for (const [what, out, extra] of [
+  ['that starts', null, {}],
+  ['held for memory', null, { memHeld: () => 'memory is short' }],
+  ['whose preflight fails', '[preflight] cost=0.01 turns=1\n  W_IN   ?        FAIL (wanted OK)', {}],
+  ['refused at the usage limit', '[preflight] cost=0.01 turns=1\n[preflight] usage-limit: weekly', { onRepoLogin: () => false }],
+]) {
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  const how = [];
+  const { ctx } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+    logPreflight: (key, cost, opts) => { how.push([key, opts]); return 0; }, ...extra });
+  const shOut = ctx.shOut;
+  if (out) ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out } : shOut(cmd, args, opts));
+  await resumeKilled(ctx, { key: 'DS-9', worktree: wt, branch: 'fix/DS-9', session_id: 'sid-9', model: 'opus', resume: 'killed', resumes: 0 });
+  t(`a resume ${what} logs its preflight as a resume's`, j(how), j([['DS-9', { resume: true }]]));
+}
+
 // A session paused on Fable resumes on Opus without changing its session or login.
 {
   const { state, wt } = dirs();
@@ -246,6 +266,12 @@ const spawnCtx = (state, extra = {}) => {
     t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
       j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
     t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+    unlinkSync(keyFile);
+    ctx.goStanding = () => ({ why: '#1 Go Plus is no key (missing)', window: null, resetsAt: null, claude: null });
+    ctx.heldBy = () => { throw new Error('a missing key must not record an intentional hold'); };
+    await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resumes: 0,
+      login: { name: 'own', config_dir: loginDir, email: null, go } });
+    t('DS-1855 a missing resume key waits without an intentional hold', j([ctx.loginHeld ?? null, ctx.subscriptionHold ?? null]), j([null, null]));
   } finally {
     if (meter.exitCode == null) meter.kill();
     await meterExit;
@@ -259,6 +285,7 @@ const spawnCtx = (state, extra = {}) => {
 // is not among them, and a refusal that is not the subscription's limit records no hold.
 {
   const { passCtx } = await import('../desk/bin/pass/ctx.mjs');
+  const { holdUsage } = await import('../desk/bin/pass/hold-reading.mjs');
   const EP = 'opencode-go/kimi-k3.1-pro';
   const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: EP, label: '#1 Go Plus' };
   const run = async (full, before = (c) => c) => {
@@ -267,7 +294,7 @@ const spawnCtx = (state, extra = {}) => {
     mkdirSync(loginDir, { recursive: true });
     const p = passCtx({ env: {}, state, writer: () => ({}), run: () => null, flushLines: () => [] });
     const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
-      goFullWhy: () => full, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
+      goStanding: () => full && { why: full, window: 'monthly', resetsAt: 1900000000, claude: { five_hour: null, seven_day: null, at: Date.now(), none: [], others: { monthly: { utilization: 1, resetsAt: 1900000000 } } } }, noLoginWhy: null, loginHeld: null, loginRefused: [], heldKeys: [], heldBy: p.heldBy, loginHeldRec: p.loginHeldRec });
     before(ctx);
     await resumeKilled(ctx, { key: 'DS-20', worktree: wt, branch: 'feat/DS-20-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
       login: { name: 'own', config_dir: loginDir, email: null, go } });
@@ -276,6 +303,8 @@ const spawnCtx = (state, extra = {}) => {
   const held = await run('#1 Go Plus is at its monthly limit');
   t('DS-1751 the resume waits and starts nothing', j([held.rec.waits.length, held.rec.spawns.length]), j([1, 0]));
   t('DS-1751 AC1 a Go resume at its limit is among the tickets the hold refused', j(held.ctx.loginHeldRec()?.tickets), j(['DS-20']));
+  const { login: heldOn, vendor, window, pct } = holdUsage(held.ctx.subscriptionHold);
+  t('DS-1829 AC1 and the decision record names that subscription, its window and percent', j([heldOn, vendor, window, pct]), j(['plus', 'go', 'monthly', 100]));
   const accident = await run('#1 Go Plus is at its monthly limit', (c) => { c.noLoginWhy = 'o/r: signed out of work'; c.loginRefused.push('ABC-9'); });
   t('DS-1751 AC3 a ticket an accidental no-login stopped is left out', j(accident.ctx.loginHeldRec()?.tickets), j(['DS-20']));
   const refused = await run(null);

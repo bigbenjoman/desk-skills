@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
+import { Frame } from './frame.jsx';
 import { json, stubServer as stubWith } from './test-server.js';
 
 const AT = new Date(2026, 10, 26, 10, 8).toISOString();
@@ -43,6 +44,27 @@ const nav = () => screen.getByRole('navigation', { name: 'Desk' });
 const banners = () => [...document.querySelectorAll('[data-banner]')];
 const cmd = (key) => act(() => { fireEvent.keyDown(window, { key, metaKey: true }); });
 
+const THEME_CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'theme.css'), 'utf8');
+// theme.css in the document until the test ends, so getComputedStyle answers from its rules.
+const sheets = [];
+const addSheet = (text) => {
+  const el = document.createElement('style');
+  el.textContent = text;
+  document.head.append(el);
+  sheets.push(el);
+  return el.sheet;
+};
+// A colour as [r, g, b], from '#rrggbb' or the 'rgb(r, g, b)' getComputedStyle gives.
+const rgb = (c) => (c.startsWith('#') ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : c.match(/\d+/g).slice(0, 3).map(Number));
+const lum = (colour) => {
+  const [r, g, b] = rgb(colour).map((v) => v / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const INK = rgb('#220A0F');
+const LEMON = rgb('#FFFDD3');
+
+afterEach(() => { for (const el of sheets.splice(0)) el.remove(); });
 beforeEach(() => {
   window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });
@@ -103,6 +125,51 @@ describe('DS-735 a desk:// link opens its screen', () => {
 });
 
 describe('the title bar, sidebar and status bar', () => {
+  it.each([900, 1280, 1440].flatMap((width) => [false, true].map((dark) => [width, dark])))(
+    'DS-1878 shows the approved Dispatch identity at %i px (dark: %s) without adding a tab stop', async (width, dark) => {
+      window.matchMedia = vi.fn(() => ({ matches: dark, addEventListener() {}, removeEventListener() {} }));
+      const snapshot = { ...fixture(), repos: [repo('example')], no_batch: [] };
+      await open({ width, snapshot });
+      expect(document.documentElement.dataset.theme).toBe(dark ? 'dark' : 'light');
+      const brand = nav().querySelector('.desk-brand');
+      addSheet(THEME_CSS);
+      const { color, fontFamily, fontSize, fontWeight, letterSpacing } = getComputedStyle(brand);
+      // The approved boards' lettering: the system font at 670, never the app's bundled Geist.
+      expect(fontFamily.replace(/\s*,\s*/g, ',')).toBe('-apple-system,system-ui,sans-serif');
+      expect([fontSize, fontWeight, letterSpacing].map(parseFloat)).toEqual([18, 670, -0.5]);
+      expect(rgb(color)).toEqual(dark ? LEMON : INK);
+      expect(contrast(color, getComputedStyle(document.documentElement).getPropertyValue('--sidebar').trim())).toBeGreaterThanOrEqual(4.5);
+      const mark = brand.querySelector('img');
+      expect(mark.getAttribute('src')).toMatch(/dispatch\.svg$/);
+      expect([mark.width, mark.height, mark.alt]).toEqual([28, 28, '']);
+      expect(brand.textContent).toBe(width < 1200 ? '' : 'Desk');
+      expect(brand.getAttribute('aria-hidden')).toBe('true');
+      expect(brand.querySelector('a, button, [tabindex]')).toBeNull();
+      const items = within(nav()).getAllByRole('button');
+      expect(items).toEqual([
+        within(nav()).getByRole('button', { name: /Inbox/ }),
+        within(nav()).getByRole('button', { name: /Workers/ }),
+      ]);
+      const search = screen.getByRole('button', { name: 'Search tickets, PRs, commands' });
+      expect(search.compareDocumentPosition(items[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      items[0].focus();
+      expect(document.activeElement).toBe(items[0]);
+    }
+  );
+
+  it('DS-1878 on a dark Mac the wordmark is lemon before the theme is set, and ink once light is chosen', async () => {
+    await open();
+    const brand = nav().querySelector('.desk-brand');
+    const sheet = addSheet(THEME_CSS);
+    // jsdom never matches prefers-color-scheme, so the dark media rules are added as a dark Mac applies them.
+    const darkRules = [...sheet.cssRules].filter((r) => r.media?.mediaText.includes('prefers-color-scheme: dark'));
+    addSheet(darkRules.flatMap((r) => [...r.cssRules]).map((r) => r.cssText).join('\n'));
+    delete document.documentElement.dataset.theme;
+    expect(rgb(getComputedStyle(brand).color)).toEqual(LEMON);
+    document.documentElement.dataset.theme = 'light';
+    expect(rgb(getComputedStyle(brand).color)).toEqual(INK);
+  });
+
   it('AC1 the needs-you pill and the Inbox badge follow the count, live, with no reload', async () => {
     const s = await open();
     const pill = screen.getByRole('button', { name: /^25 need you · oldest 12d 14h$/ });
@@ -113,6 +180,54 @@ describe('the title bar, sidebar and status bar', () => {
     expect(document.querySelector('[data-count="needs"]').textContent).toBe('24');
     expect(document.querySelector('[data-badge="inbox"]').textContent).toBe('24');
     expect(s.get.mock.calls.length).toBe(reads);
+  });
+
+  it('DS-1851 AC3 a count that changes is drawn afresh, never the same element with new digits, which would score as a layout shift', async () => {
+    const s = await open();
+    const counts = () => [document.querySelector('[data-count="needs"]'), document.querySelector('[data-badge="inbox"]')];
+    const before = counts();
+    s.send('home', { ...fixture(), needs_you: { count: 4, put_off: 0, oldest_at: null } });
+    expect(counts().map((e) => e.textContent)).toEqual(['4', '4']);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false]);
+  });
+
+  it('DS-1851 AC3 the repos keep the order the window shows when a new snapshot ranks them another way, a new repo last', async () => {
+    const s = await open();
+    const rows = () => [...document.querySelectorAll('[data-repos] > li > div > :last-child > span:first-child')].map((e) => e.textContent);
+    expect(rows()).toEqual(['desk-skills', 'studia-web', 'studia-zendesk', 'ai-agents']);
+    const [desk, web, zendesk, agents] = fixture().repos;
+    s.send('snapshot', { ...fixture(), repos: [repo('studia-new', { needs_you: 40 }), { ...agents, needs_you: 30 }, zendesk, web, desk] });
+    expect(rows()).toEqual(['desk-skills', 'studia-web', 'studia-zendesk', 'ai-agents', 'studia-new']);
+    // Its new count is drawn, in its old place.
+    expect(within(nav()).getByText('ai-agents').parentElement.textContent).toBe('ai-agents◆ 30● 3');
+  });
+
+  it('DS-1851 AC3 a repo\'s batches keep their order too when a changed count ranks them another way, a new batch last', async () => {
+    const s = await open();
+    const under = () => [...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"] button, [data-under="bigbenjoman__desk-skills"] > div')].map((e) => e.textContent);
+    const batch = (key, needs_you = 0) => ({ id: `bigbenjoman__desk-skills:${key}`, name: `desk-skills:${key}`, running: 0, needs_you });
+    const send = (batches) => s.send('snapshot', { ...fixture(), repos: fixture().repos.map((r) => (r.name === 'desk-skills' ? { ...r, batches } : r)) });
+    send([batch('DS-631'), batch('DS-700', 2), batch('DS-701', 1)]);
+    expect(under()).toEqual(['DS-631', 'DS-700◆ 2', 'DS-701◆ 1']);
+    const rows = [...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"]')];
+    send([batch('DS-702', 9), batch('DS-701', 5), batch('DS-700', 2), batch('DS-631')]);
+    expect(under()).toEqual(['DS-631', 'DS-700◆ 2', 'DS-701◆ 5', 'DS-702◆ 9']);
+    expect([...document.querySelectorAll('[data-under="bigbenjoman__desk-skills"]')].slice(0, 3)).toEqual(rows);
+  });
+
+  it('DS-1851 AC3 in the rail too: a badge, the usage figure and the running count are each drawn afresh', () => {
+    const usage = (pct) => ({ claude: [{ name: 'a', email: 'a@studia.example', label: 'a', is_default: true, off: false, pinned: [], reading: { at: Date.now(), five_hour: { pct, resets_at: Date.now() + 1e7 }, seven_day: null }, limit: null }], codex: [],
+      default_email: 'a@studia.example', repos: [{ slug: 'x', name: 'x', source: 'default', known: true, email: 'a@studia.example', on: 'a', workers: 1, ready: 0 }], waiting: [] });
+    const snap = (n, pct) => ({ ...fixture(), needs_you: { count: n, put_off: 0, oldest_at: null }, machine: { ...fixture().machine, running: n }, subscriptions: usage(pct) });
+    const frame = (s) => <Frame snapshot={s} live path="/inbox" go={() => {}} routes={{ ...SOME, usage: () => null }} title="Inbox" />;
+    window.innerWidth = 1024;
+    const { rerender } = render(frame(snap(9, 8)));
+    const counts = () => ['[data-rail] [data-badge="inbox"]', '[data-rail] [data-badge="usage"]', '[data-count="running"]'].map((q) => document.querySelector(q));
+    const before = counts();
+    expect(before.map((e) => e.textContent)).toEqual(['9', '8', '9']);
+    rerender(frame(snap(12, 11)));
+    expect(counts().map((e) => e.textContent)).toEqual(['12', '11', '12']);
+    expect(before.map((e) => e.isConnected)).toEqual([false, false, false]);
   });
 
   it('DS-1727 AC8 once the Inbox list is held, the pill and the Inbox badge count it, marked ◌ while the snapshot\'s count has moved from it', async () => {
@@ -448,15 +563,10 @@ describe('the title bar, sidebar and status bar', () => {
     const item = within(nav()).getByRole('button', { name: /Inbox/ });
     item.focus();
     expect(document.activeElement).toBe(item);
-    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'theme.css'), 'utf8');
+    const css = THEME_CSS;
     const vars = (block) => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
     const light = vars(css.match(/:root\{([\s\S]*?)\n\}/)[1]);
     const dark = vars(css.match(/:root\[data-theme="dark"\]\{([\s\S]*?)\n\}/)[1]);
-    const lum = (hex) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     for (const t of [light, dark]) for (const surface of ['sidebar', 'sidebar-accent']) expect(contrast(t.focus, t[surface])).toBeGreaterThanOrEqual(3);
   });
 });
@@ -619,6 +729,49 @@ describe('Health ⌘7 and Decisions ⌘8 (DS-732)', () => {
     s.send('home', { decisions: { count: 13, since: snap().decisions.since }, health: { failing: 0, total: 9 } });
     expect(item.querySelector('[data-badge="decisions"]').textContent).toBe('13 new');
     expect(document.querySelector('[data-badge="health"]')).toBeNull();
+  });
+});
+
+describe('DS-1851 the sidebar on a first load, with no snapshot saved', () => {
+  const frame = (snapshot, more = {}) => <Frame snapshot={snapshot} live path="/inbox" go={() => {}} routes={{ ...SOME, settings: () => null }} title="Inbox" {...more} />;
+  const settings = () => within(nav()).queryByRole('button', { name: /Settings/ });
+  const workers = () => within(nav()).queryByRole('button', { name: /Workers/ });
+  beforeEach(() => { window.innerWidth = 1440; });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('draws the rows under the repos once the snapshot says how many repos there are', () => {
+    const { rerender } = render(frame(null));
+    expect(within(nav()).getByRole('button', { name: /Inbox/ })).toBeTruthy();
+    expect([workers(), settings()]).toEqual([null, null]);
+    expect(within(nav()).queryByText('No repos set up yet')).toBeNull();
+    rerender(frame(fixture()));
+    expect(workers()).toBeTruthy();
+    expect(settings()).toBeTruthy();
+  });
+
+  it('draws them while the server is down, whatever was read', () => {
+    render(frame(null, { reach: () => false }));
+    expect(workers()).toBeTruthy();
+    expect(settings()).toBeTruthy();
+  });
+
+  it('waits for a slow snapshot however long it takes, and no longer once the server answers without one', async () => {
+    let answer;
+    const s = stubServer();
+    const served = s.get.getMockImplementation();
+    s.get.mockImplementation((url, o) => (url === '/api/snapshot' ? new Promise((ok) => { answer = () => ok(json({ error: { code: 'read' } }, 500)); }) : served(url, o)));
+    vi.useFakeTimers();
+    render(<App deps={{ get: s.get, Events: s.Events, store: undefined, routes: SOME }} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(answer).toBeTruthy();
+    expect(workers()).toBeNull();
+    await act(async () => { answer(); await vi.advanceTimersByTimeAsync(10); });
+    const early = workers();
+    expect(early).toBeTruthy();
+    // The stream's first snapshot brings the repos: the rows are drawn afresh under them, not pushed down.
+    s.send('snapshot', fixture());
+    expect(workers()).toBeTruthy();
+    expect(early.isConnected).toBe(false);
   });
 });
 

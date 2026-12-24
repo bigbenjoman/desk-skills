@@ -8,7 +8,7 @@ import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
   runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
-import { GATEWAY_URL, broker, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
+import { GATEWAY_URL, broker, catalogueRows, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
 import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
 import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
@@ -578,6 +578,10 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('DS-1162 text parts are taken', j(readInput(j({ messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }] })).error ?? null), 'null');
   t('DS-1162 a price written as a string per token is read', j(modelPrice(PRICE, 'm-smoke')), j({ input: 0.000001, output: 0.000002 }));
   t('DS-1162 a model with no price is not priced', modelPrice({ data: [{ id: 'm', pricing: {} }] }, 'm').error, 'the gateway lists no input and output price for m');
+  t('DS-1872 the same list as catalogue rows keeps the price it is billed at, a cache price too, and says which are not listed',
+    j(catalogueRows({ data: [{ id: 'a/m', pricing: { input: '0.000001', output: '0.000002', input_cache_read: '0.0000001' } }] })),
+    j([{ path: 'a/m', currency: 'USD', input: 1000000, output: 2000000, cache_read: 100000, cache_write: null, missing: { cache_write: 'not_published' } }]));
+  t('DS-1872 a price too small to keep is no zero, and a body with no data gives no rows', j([Number.isNaN(catalogueRows({ data: [{ id: 'm', pricing: { input: '1e-13' } }] })[0].input), catalogueRows({})]), j([true, null]));
 
   // The CLI: a missing input runs nothing and settles at nothing.
   const cliSettle = stubSettle();

@@ -735,8 +735,8 @@ export function admitText(run) {
 // refused admit, so a pass killed in the next one keeps it. The admit itself assigns an
 // unassigned one to the person (intake.mjs, own-ticket.mjs) where `assignSelf` (config §3
 // jira-assign-self) is `yes`; the run says whether it did. The run is kept
-// in <state>/candidate-admit.json, which desk-q reads, unless `dry`. `on` is both §3b rows on: off, it
-// does nothing. -> the pass's lines.
+// in <state>/candidate-admit.json, which desk-q and the wait graph's backlog root read, unless `dry`;
+// `listed: false` marks one whose listing failed. `on` is both §3b rows on: off, it does nothing. -> the pass's lines.
 export function admitRun({ state, base, now = Date.now(), dry = false, list = runList, checks, admit, assignSelf = 'no',
   on = slotCandidatesOn() && admitCandidatesOn(), design = null, deadline = softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, ADMIT_SHARE), clock = Date.now }) {
   if (!on) return [];
@@ -754,7 +754,7 @@ export function admitRun({ state, base, now = Date.now(), dry = false, list = ru
   let tries = 0;
   const save = () => { if (!dry) { try { writeFileSync(file, `${JSON.stringify({ ...run, passed_over: passed, design_waits: waits }, null, 2)}\n`); } catch { /* run again next pass */ } } };
   const r = list({ ownOnly: false }).result;
-  if (!r?.ok) run.why = r?.why ?? 'the candidates could not be listed';
+  if (!r?.ok) Object.assign(run, { listed: false, why: r?.why ?? 'the candidates could not be listed' });
   else {
     const offered = r.offered.filter((c) => !passed[c.key]);
     if (!offered.length) run.why = r.offered.length ? 'every candidate was refused by its admit in the last day' : 'no candidates';

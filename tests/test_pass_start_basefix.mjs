@@ -7,6 +7,7 @@ import {
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
+import { holdUsage } from '../desk/bin/pass/hold-reading.mjs';
 import {
   baseFixer,
   noteConflict,
@@ -54,7 +55,7 @@ const baseCtx = (state, extra = {}) => {
     baseOut: [], baseLines: [],
     BASE: 'feature/x', SOURCE: 'main', BASE_FIX_KEY: KEY,
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
-    BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
+    BORROW: { on: false }, COUNT_MACHINE: false, SIBLINGS: false,
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
     models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
@@ -291,6 +292,18 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   await resumeBaseFix(ctx, { wt, why: null, ended, clear: {} });
   t('a Codex repo, a try on a folder not the pass\'s own: it ends, spending none, with no preflight', j([rec.ended, rec.calls.length]), j([[[offRepo(ended), wt, { usage_moved: true }]], 0]));
 }
+// (b3) A Go try whose subscription is at its own limit waits to resume, and the pass's decision record
+// names that subscription and its window.
+{
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: join(T, 'no-such.key'), model: 'opencode-go/kimi-k3.1-pro', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: go.model, go };
+  const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] }, sayWait: () => {},
+    goStanding: () => ({ why: '#1 Go Plus is at its weekly limit', window: 'seven_day', resetsAt: WEEKLY.resetsAt, claude: { five_hour: null, seven_day: { utilization: 1, resetsAt: WEEKLY.resetsAt }, at: Date.now(), none: [] } }) });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped for the maintenance window', clear: {} });
+  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHold);
+  t('DS-1829 AC1 a Go try held at its limit is recorded on its subscription, and ends no try', j([login, vendor, window, pct, rec.ended.length, rec.calls.length]), j(['plus', 'go', 'seven_day', 100, 0, 0]));
+}
 // (c) On the repo's own login the try resumes there: a refusal at the limit holds the batch, as before,
 // and ends no try.
 {
@@ -309,6 +322,33 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   ctx.shOut = (cmd, args, opts) => { rec.calls.push({ cmd, args, env: opts?.env ?? {} }); return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' }; };
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
+}
+// (d) A try on an OpenCode Go subscription refused at that subscription's limit: it waits while new work
+// has no Claude login, and ends, spending none, once new work starts on one. No Claude login is probed or
+// noted at a limit either way.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: '/keys/plus.key', model: 'stub', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: 'stub', go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  const held = [];
+  ctx.heldBy = (key, why) => held.push([key, why]);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t(`a Go try refused, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}`, j([rec.ended.map((e) => [/on #1 Go Plus \(.*weekly limit.*\), which new work has moved off/.test(e[0]), e[2]]), held.length, rec.waits.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
+  t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
+}
+// The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
+// key file, so the start is refused with no call to OpenCode.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: join(state, 'none.key'), model: 'opencode-go/kimi-k3.1-pro', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: go.model, go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`a Go try its endpoint refuses, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with no preflight`,
+    j([rec.ended.map((e) => [/its resume was refused on #1 Go Plus \(.+\), which new work has moved off/.test(e[0]), e[2]]), rec.waits.length, rec.calls.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 0]));
 }
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.

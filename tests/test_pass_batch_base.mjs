@@ -413,6 +413,8 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   // On the repo's own login it still waits for its limit, holding the batch as before.
   const own = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
   t('DS-1057 AC4 one gone at a limit with no other login free waits for it', j([types(own).includes('end-try'), state(own).baseFixLive, types(own).includes('usage-stop')]), '[false,true,true]');
+  t('DS-1914 AC5 one waiting at a limit is marked so on its record, live or gone, and one at work is not', j([own, pausedHeld, live].map((x) => state(x).bf.usage_paused ?? null)), '[true,true,null]');
+  t('DS-1914 AC5 one at work again loses the mark', j(state(sync(snap({ base_fix: { ...running, usage_paused: true } }, liveReg))).bf.usage_paused ?? null), 'null');
   t('DS-1219 AC1 and its ended session gets a stop row waiting on a usage resume', j(own.filter((a) => a.type === 'stop-row')), j([{ type: 'stop-row', resume: 'usage' }]));
   t('DS-1219 negative: one paused at a limit with its session live gets no stop row', types(pausedHeld).includes('stop-row'), false);
   t('DS-1219 negative: a dry run writes no stop row', types(sync(snap({ base_fix: running }, { dry: true, repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 })).includes('stop-row'), false);
@@ -429,6 +431,22 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
     // On the repo's own login it waits: no other login takes new work.
     const rvOwn = sync(snap({ base_fix: prTry }, { repoLogin: { dir: '/login-4', name: 'login-4' } }), { ...exitedLog, ...onL4 });
     t(`DS-1127 AC6 a ${kind} try on the repo's own login waits for its limit`, j([types(rvOwn).includes('end-try'), state(rvOwn).baseFixLive, lines(rvOwn).some((l) => l.includes(', and no other login takes new work'))]), '[false,true,true]');
+  }
+  // A try whose start its Go subscription refused after the pass recorded it running: no worker ran, so it
+  // ends spending none, on the first pass that reads it, however new its log is. Any other refusal counts.
+  const pre = '[preflight] BASE-feat-x cost=0\n';
+  const refusedStart = (why) => { const text = `${pre}${JSON.stringify({ type: 'desk_launch' })}\nworker-endpoint: refusing to start BASE-feat-x on opencode-go/kimi-k3.1-pro: ${why}\n`; return { raw: Buffer.from(text), text, bytes: text.length }; };
+  for (const kind of [null, 'review', 'checks']) {
+    const goTry = { ...running, log_bytes: pre.length, tries: [{ ...(kind ? { kind, pr: 300 } : {}), try: 1, head: HEAD, source: SRC }] };
+    const endOf = (why, recent, fields = {}) => {
+      const as = sync(snap({ base_fix: goTry }, fields), { 'fix-log': { ...refusedStart(why), recent }, 'end-try': { ...goTry, tries: [{ ...goTry.tries[0], outcome: 'x', usage_moved: true }], running: null, port: null } });
+      return [as.find((a) => a.type === 'end-try')?.extra ?? null, state(as).baseFixLive];
+    };
+    for (const why of ['usage_limit_reached: #4 Go is at its 7-day limit', 'key_unusable: #4 Go: the key is not valid']) {
+      t(`a ${kind ?? 'merge'} try refused its start by Go (${why.split(':')[0]}) spends none`, j([endOf(why, true), endOf(why, false)]), j([[{ usage_moved: true }, false], [{ usage_moved: true }, false]]));
+      t(`and so with the session registry unread (${kind ?? 'merge'}, ${why.split(':')[0]})`, j(endOf(why, true, { registry: registryView({ why: 'x' }) })), j([{ usage_moved: true }, false]));
+    }
+    t(`a ${kind ?? 'merge'} try refused its start for any other reason is spent`, j(endOf('its config folder is gone', false)), j([{}, false]));
   }
   // Once its limit has lifted it resumes its own session, wherever new work starts.
   const upMoved = sync(snap({ base_fix: running }, { repoLogin: { dir: '/login-3', name: 'login-3' } }), { ...exitedLog, ...onL4, lifted: true });
