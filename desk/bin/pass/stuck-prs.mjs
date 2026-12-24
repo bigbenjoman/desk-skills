@@ -49,7 +49,7 @@ import {
   stoppedShortPark,
 } from './shared.mjs';
 
-const STUCK_PR = 'stuck-pr';
+export const STUCK_PR = 'stuck-pr';
 const STUCK_MS = 2 * 60 * 60 * 1000;
 const stageOf = (t) => Math.max(...[t?.stage, t?.handoff_stage].map((x) => parseInt(String(x ?? ''), 10)).filter(Number.isFinite), 0);
 const tryUnderWay = (t) => t?.state === 'running' || !!(t?.fix && !t.fix.finished);

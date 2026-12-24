@@ -134,6 +134,12 @@ const holdsOn = (t) => [t.pr_status?.isDraft === true ? null : t.merge_blocked, 
 const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
+// What ticket t's PR wants approving for where approvals are all that its merge holds want, or null. A note that
+// counts other holds, with no other read beside it, does not say what they want, so it is never that.
+function approvalHold(t) {
+  const held = [...new Set(holdsOn(t))];
+  return beyondApproval(t) || (held.length === 1 && parseHoldNote(held[0]).more) ? null : holdApproval(held[0]);
+}
 // Ticket t with its PR under merge hold note `hold` alone.
 const underHold = (t, hold) => ({ ...t, merge_blocked: hold, hold_read: { pr: t.result?.pr, hold } });
 // Whether two PR numbers are one PR's: an adopted PR's is kept as text until a fix try writes it as a number.
@@ -148,7 +154,7 @@ export function ownApproval(slug, t, w) {
   if (ask) return ask.left.length ? null : ask.cause.why;
   if (w.code === 'approval') return approvalReason(one(w.text));
   const open = w.code === 'hold' && w.checks?.state !== 'failing' && !(t.pr_status?.approvals ?? []).length;
-  return open ? holdApproval(holdNote(t)) : null;
+  return open ? approvalHold(t) : null;
 }
 // The hand options of an approval item: one for each reviewer of the person's own PR with a GitHub login,
 // else the code reviewer's.
@@ -161,7 +167,7 @@ const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'
 const askedOf = (t) => (samePr(t.approval_asked?.pr, t.result?.pr) ? t.approval_asked : null);
 // Whether a PR's approval is asked for: by a red check's error line, else the merge driver's note, GitHub's
 // review decision or, with no check failing (`red`), merge holds that want the PR approved and nothing else.
-const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!parseHoldNote(t.merge_blocked) && !!holdApproval(holdNote(t)));
+const wanted = (t, red) => (t.pr_status.checks ?? []).some((c) => approvalCause(c.error)) || /^approval: /.test(String(t.merge_blocked ?? '')) || (!red && !!approvalHold(t));
 
 // The record of a review of ticket t's PR the person's hand requested from `login` at `at`, as the pass keeps its
 // own (approval_asked), with those already asked who have not answered: what they answer is then read the same way.

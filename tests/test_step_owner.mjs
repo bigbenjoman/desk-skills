@@ -154,6 +154,11 @@ const stepOfBatch = (...a) => { const s = batchPrStep(ASKING, batchOf(...a)); re
 t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; another\'s, an approved one, one held for another step and one unread are not',
   [stepOfBatch(read('acme-dev')), stepOfBatch(read('other')), stepOfBatch(read('acme-dev', ['mousedown'])), stepOfBatch(read('acme-dev'), { merge_blocked: APPLY }), stepOfBatch(null)],
   [['others-step', 'Chris Anthony', true], null, null, null, null]);
+{
+  const counted = { merge_blocked: `${APPROVE} (and 1 more merge hold(s))` };
+  t('AC1 nor is one whose note counts another hold, whose step may be the person\'s, and no review of it is requested',
+    [stepOfBatch(read('acme-dev'), counted), asked(drive([], { batchPr: batchPr(batchOf(read('acme-dev'), counted)) }))], [null, []]);
+}
 const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],
@@ -286,8 +291,8 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
     const listed = (more = {}) => readAsks(state).map((a) => { const i = handAsk(SLUG, a, item, [{ slug: SLUG, q: { tickets: { 'K-1': { ...own, ...more } } } }], () => null); return [a.hold, i.owner ?? null]; });
     const WORKFLOW = 'merge hold: workflow change — `.github/**`', COUNTED = `${APPROVE} (and 1 more merge hold(s))`;
     // The PR's own item out of draft, the reviews the next pass requests on it, and who desk-q says merges it.
-    const itself = (merge_blocked) => {
-      const x = { ...own, merge_blocked, pr_status: { ...own.pr_status, isDraft: false } };
+    const itself = (merge_blocked, more = {}) => {
+      const x = { ...own, merge_blocked, ...more, pr_status: { ...own.pr_status, isDraft: false } };
       return [handed({ slug: ASKING }, x, { need: 'N.', actions: [] }, { w: { code: 'hold' } }).owner ?? null, asked(drive([x])).length, mergeTaker(ASKING, x, null)];
     };
     const asDraft = (merge_blocked, isDraft = true) => ({ merge_blocked, pr_status: { ...own.pr_status, isDraft } });
@@ -298,6 +303,8 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
       [listed(), listed({ merge_blocked: COUNTED })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
     t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
+    t('AC1 the review an ask says the next pass requests is requested, though the merge driver has written no note', itself(null), ['Chris Anthony', 1, 'Chris Anthony']);
+    t('AC1 a note counting a hold no pass has read stays the person\'s', itself(COUNTED, { hold_read: null }), [null, 0, null]);
     t('AC1 on a PR put back to draft, the merge driver\'s old note keeps no ask on the person\'s list; out of draft its note counts', [listed(asDraft(WORKFLOW)), listed(asDraft(WORKFLOW, false))], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);
     t('AC1 nor does it say who merges that draft', mergeTaker(SLUG, { ...own, ...asDraft(WORKFLOW) }, null), 'Chris Anthony');
     t('AC1 a draft with that old note and no read of the pass\'s goes by the hold the ask was raised under', listed({ ...asDraft(APPROVE), hold_read: null }), [[WORKFLOW, null]]);
