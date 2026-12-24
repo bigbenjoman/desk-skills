@@ -31,6 +31,8 @@
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
 // `front:<n>`), the front is the stall, with `blocking` the PRs behind it. The driver passes a head over
 // by then (merge-driver.sh MERGE_DRIVER_HEAD_TURN_SECS, checked once a loop), so one still in front is its fault.
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { sameHead } from '../merge-log.mjs';
 import { prNames } from '../recoveries.mjs';
@@ -94,6 +96,17 @@ function ownerOf(p, tickets, listed) {
   const n = Number(p?.number);
   return tickets.find((t) => recordedPrs(t).includes(n) || (t.branch && t.branch === p.headRefName))
     ?? tickets.find((t) => (!t.branch ? prNames(t.key)(p) : !recordedPrs(t).some((x) => listed.has(x)) && namedFirst(t.key, p)));
+}
+
+// The driver's last open-PR list in its directory `dir`, with each PR's state (merge-driver.sh LIST_RAW), and
+// when it wrote it, for mergeStalls below: none, at no known time, where it cannot be read. The time is taken
+// first, so a list replaced in between is only ever thought older than it is.
+export function driverList(dir) {
+  try {
+    const p = join(dir, 'open-prs.loop.json');
+    const prsAt = statSync(p).mtimeMs;
+    return { prs: JSON.parse(readFileSync(p, 'utf8')), prsAt };
+  } catch { return { prs: [], prsAt: null }; }
 }
 
 // -> { seen, stalls: [{ key, pr, head, since, last }] }. `tickets` the queue's, `prs` the driver's last

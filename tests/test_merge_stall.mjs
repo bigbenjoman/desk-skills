@@ -3,6 +3,7 @@
 import {
   STALL_MS,
   TURN_MS,
+  driverList,
   mergeStalls,
   turnMs,
   stallFinding,
@@ -10,7 +11,9 @@ import {
   syncWaits,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -363,6 +366,18 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     seen: { 'front:2965': { head: OLD, since: at - TURN_MS } }, ...more, said: { 2964: { at: day('06:46:44'), lines: [wait] }, ...more.said } }).stalls.map((x) => x.pr);
   t('DS-1929 a PR first in order is reported at the head it kept, but not once updated or at a newer head',
     j([front({}), front({ said: { 2965: { at: day('06:46:44'), lines: ['#2965 BEHIND -> gh pr update-branch (new head and fresh checks follow)'] } } }), front({ said }), front(list)]), j([[2965], [], [], []]));
+}
+// ---- DS-1929: the driver's open-PR list, as the pass reads it ---------------------------------------
+{
+  const dir = scratch('merge-stall-');
+  const none = { prs: [], prsAt: null };
+  t('DS-1929 a list the driver has not written is none, at no known time', j(driverList(dir)), j(none));
+  const file = join(dir, 'open-prs.loop.json');
+  writeFileSync(file, '[{"number":2965}]');
+  utimesSync(file, NOW / 1000, NOW / 1000);
+  t('DS-1929 a written one is read with the time it was written', j(driverList(dir)), j({ prs: [{ number: 2965 }], prsAt: NOW }));
+  writeFileSync(file, '[{"number":');
+  t('DS-1929 one cut short is none, at no known time', j(driverList(dir)), j(none));
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {

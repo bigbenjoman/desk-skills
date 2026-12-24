@@ -836,6 +836,7 @@ import {
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
+  driverList,
   mergeStalls,
   stallFinding,
   stallLine,
@@ -10398,13 +10399,7 @@ if (!DRY) {
     try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
   }
   log = log.slice(-20000);
-  // The driver's last open-PR list, with each PR's state, and when it wrote it (merge-driver.sh LIST_RAW).
-  let prs = [], prsAt = null;
-  try {
-    const p = join(DRIVER_DIR, 'open-prs.loop.json');
-    const at = statSync(p).mtimeMs;
-    prs = JSON.parse(readFileSync(p, 'utf8')); prsAt = at;
-  } catch { prs = []; }
+  const { prs, prsAt } = driverList(DRIVER_DIR);
   // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
   // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
   // no driver keeps a record here.
