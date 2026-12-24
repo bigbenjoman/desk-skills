@@ -4,10 +4,9 @@
 // and no published score is on this page: those are the Catalogue's.
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
-import { Hold } from './loading.jsx';
 import { costText, effortName, harnessName, providerName, round } from './models-catalogue.js';
 import { monthText } from './models-compare.js';
-import { BTN, CELL, CONTROL, Notice, Sub, Table, Th } from './models-parts.jsx';
+import { BTN, CELL, CONTROL, Notice, Placeholder, Sub, Table, Th } from './models-parts.jsx';
 import { readPages } from './resources.js';
 import { queueName } from './routes.js';
 import { listed, plural } from './words.js';
@@ -162,12 +161,7 @@ function TooFew({ cohort, narrowed, clear }) {
 }
 
 // ---- the page ------------------------------------------------------------------------------------------
-const Loading = () => (
-  <div aria-busy="true">
-    <p role="status" className="m-0 mb-3 text-[13px] text-muted-fg">Loading your results…</p>
-    <div aria-hidden="true" className="flex flex-col gap-6 rounded-lg border border-border px-4 py-[22px]">{[88, 74, 82, 70].map((w) => <Hold key={w} className="h-3.5" style={{ width: `${w}%` }} />)}</div>
-  </div>
-);
+const Loading = () => <Placeholder text="Loading your results…" bars={[88, 74, 82, 70]} />;
 const NOTHING = {
   owner_unset: ['Desk doesn’t know whose results to show', 'This Mac holds models for more than one owner. Write the owner’s name in ~/.config/desk/models-owner.'],
   absent: ['Desk doesn’t know which repos are yours', 'It shows only the repos named for you when the usage ledger is matched to your models (models-store.mjs migrate). None are named yet.'],
