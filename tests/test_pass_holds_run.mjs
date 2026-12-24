@@ -2,6 +2,7 @@
 // layer: L1
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { LANDED_FORMAT } from '../desk/bin/merge-landed.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { auditMergeCommit, spawnAudit } from '../desk/bin/pass/holds-run.mjs';
@@ -62,7 +63,7 @@ const fakeCtx = ({ view, log = '', present = true }) => {
       E: { uuid: () => 'sid-audit', rotateRound: () => {} }, main: '/repo', state, bin: '/bin', WORKTREES, dry: false, inherits: true,
       ownLogin: { name: 'own', account: null }, models: { finder: null, text: null },
       shOut: (cmd, args, o) => { spawns.push([args[3], o.env.AUTOPILOT_ATTEMPT ?? null]); return { ok: true, out: args[3] === 'preflight' ? preOut : spawnOut }; },
-      sh: () => '', logPreflight: () => 0, envOutage: () => false, memHeld: () => null, freePort: async () => 3300,
+      sh: () => '', logPreflight: () => 0, envOutage: () => false, memHeld: (key) => { memLeases.set(key, 'lease-audit'); return null; }, freePort: async () => 3300,
       spawnRefusal: () => null, leaseToWorker: () => {}, attempts: 0, report: { spawned: [] },
     };
     return { ctx, spawns, state };
@@ -73,6 +74,7 @@ const fakeCtx = ({ view, log = '', present = true }) => {
   t('DS-1831 AC1 the audit starts', r.session, 'sid-audit');
   t('DS-1831 AC1 its start records one launch line, naming the hold-release path', j([launchLines(ok.state, 'audit.DS-1').length, l.path, l.kind, l.outcome, l.session]), j([1, 'hold_release', 'fresh', 'spawned', 'sid-audit']));
   t('DS-1831 AC1 with the main loop\'s routes, and fallback none', j([l.routes, l.fallback]), j([{ configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']));
+  t('DS-1874 its launch line names the memory lease reserved for it', l.reservation, 'lease-audit');
   t('DS-1831 AC1 the worker is given the attempt', ok.spawns.at(-1)[1], l.attempt);
   const bad = auditCtx('[preflight] W_IN FAIL\n');
   await spawnAudit(bad.ctx, { key: 'audit.DS-1', item: { pr: 5 }, sha: 'c'.repeat(40), model: 'opus', task: 'review', brief: '# brief\n' });

@@ -26,6 +26,7 @@ export const PASS_HOLDS = [
   [/^the usage limit was met this pass/, 'a usage limit'],
   [/^no login could start a new session/, 'no login to start a session on'],
   [/^the machine budget: /, 'the machine\'s worker cap'],
+  [/^load \d.* over the limit of /, 'the computer\'s load limit'],
   [/^the repo's shared cap: /, 'the repo\'s worker cap'],
   [/^every slot is taken: /, 'the batch\'s worker cap'],
   [/^memory: \S+ available, under the \S+ spawn gate|^a local start was refused its memory share/, 'the memory budget'],

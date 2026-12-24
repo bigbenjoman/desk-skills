@@ -12,12 +12,12 @@
 //
 // Once the live file holds SNAPSHOT_EVERY events, the folded state goes to ledger/snapshot.json and
 // those events move to events.<seq>.jsonl.gz beside it; a fold is the snapshot plus the live file.
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { lock, unlock } from './dir-lock.mjs';
+import { lock, unlock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { batchFields, same } from './queue-store.mjs';
 
@@ -525,15 +525,6 @@ function writeAll(fd, data) {
   for (let off = 0; off < buf.length;) off += writeSync(fd, buf, off, buf.length - off);
 }
 
-// Writes `data` to `file` through a temporary file fsynced before the rename, so a power cut leaves
-// the old file or the whole new one.
-function writeDurable(file, data) {
-  const fd = openSync(`${file}.tmp`, 'w');
-  try { writeAll(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(`${file}.tmp`, file);
-}
-const syncDir = (dir) => { const fd = openSync(dir, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } };
-
 // Folds the log into snapshot.json and moves the events it holds to events.<seq>.jsonl.gz, with the
 // ledger lock held. Each step leaves a log that folds the same if the next never happens, a power cut
 // included: the archive is written first, the snapshot second, both reach the disk, and the live
@@ -545,9 +536,7 @@ function snapshot(paths) {
   const state = reduce(events, base);
   // A torn line keeps its place: the next event took its seq, so nothing else shows a record was lost.
   const lines = [...events.map((ev) => [ev.seq, JSON.stringify(ev)]), ...torn.map((x) => [x.after + 0.5, x.text])].sort((a, b) => a[0] - b[0]);
-  writeDurable(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(lines.map(([, line]) => `${line}\n`).join('')));
-  writeDurable(paths.snapshot, `${JSON.stringify({ v: 1, fold: FOLD_RULES, at: new Date().toISOString(), state }, null, 2)}\n`);
-  syncDir(paths.dir);
-  writeDurable(paths.events, '');
-  syncDir(paths.dir);
+  writeTextAtomic(join(paths.dir, `events.${state.seq}.jsonl.gz`), gzipSync(lines.map(([, line]) => `${line}\n`).join('')), { sync: true });
+  writeJsonAtomic(paths.snapshot, { v: 1, fold: FOLD_RULES, at: new Date().toISOString(), state }, { sync: true });
+  writeTextAtomic(paths.events, '', { sync: true });
 }

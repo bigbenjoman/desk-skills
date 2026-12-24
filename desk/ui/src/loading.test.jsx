@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp } from './loading.jsx';
+import { AsOf, Field, FieldError, Hold, PaneHead, ReadStamp, ResourceStamp, fontsReady } from './loading.jsx';
 import { Frame } from './frame.jsx';
 import { Queue } from './queue.jsx';
 import { TicketPage } from './ticket.jsx';
@@ -36,6 +36,27 @@ describe('shared loading states', () => {
     expect(document.querySelector('.desk-field')).toBe(slot);
     expect(slot.style.width).toBe('10ch');
     expect(document.body.innerHTML).not.toMatch(/animate-|transition/);
+  });
+
+  it('fontsReady waits for every face the page declares, once each, and no longer than its limit where one never loads', async () => {
+    vi.useFakeTimers();
+    const asked = [];
+    let done = false;
+    // A face's subsets (here Geist Sans 600 twice) share one family, weight and style, and a browser may quote the family.
+    const declared = [{ family: 'Geist Sans', weight: '400', style: 'normal' }, { family: '"Geist Sans"', weight: '600', style: 'normal' },
+      { family: 'Geist Sans', weight: '600', style: 'normal' }, { family: 'Geist Mono', weight: '500', style: 'normal' }];
+    const set = (load) => ({ load, [Symbol.iterator]: () => declared[Symbol.iterator]() });
+    await fontsReady(set((f) => { asked.push(f); return Promise.resolve([]); })).then(() => { done = true; });
+    expect(done).toBe(true);
+    expect(asked).toEqual(['normal 400 13px "Geist Sans"', 'normal 600 13px "Geist Sans"', 'normal 500 13px "Geist Mono"']);
+    let late = false;
+    fontsReady(set(() => new Promise(() => {})), 300).then(() => { late = true; });
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(late).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(late).toBe(true);
+    await expect(fontsReady(set(() => Promise.reject(new Error('no face'))))).resolves.toBeUndefined();
+    await expect(fontsReady(null)).resolves.toBeUndefined();
   });
 
   it('keeps zero as a known figure, and an unanswered field has a dash, inline error and retry', () => {
@@ -106,9 +127,12 @@ describe('shared loading states', () => {
   it('cold Queue, Ticket and Cost show their headings and tabs with no full-pane Reading', () => {
     const get = () => new Promise(() => {});
     const { unmount } = render(<Queue path="/repos/acme__desk" go={() => {}} get={get} />);
-    expect(screen.getByRole('heading', { name: 'desk' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'desk · Queue' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Board' })).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/Reading|nothing needs you|0 running/);
+    expect(document.body.textContent).not.toContain('Reading');
+    const figures = [...document.querySelectorAll('[data-counts] [data-figure] dd')];
+    expect(figures).toHaveLength(6);
+    expect(figures.every((dd) => dd.querySelector('[data-placeholder]') && dd.textContent === '')).toBe(true);
     unmount();
     const ticket = render(<TicketPage path="/t/desk/DS-1" go={() => {}} get={get} snapshot={{ repos: [{ name: 'desk', slug: 'acme__desk' }] }} />);
     expect(screen.getByRole('navigation', { name: 'Ticket' })).toBeTruthy();
@@ -180,6 +204,34 @@ describe('shared loading states', () => {
     // The stamp says nothing over the server's own words: no "did not answer", no Try again.
     expect(document.querySelector('.desk-resource-stamp').textContent).toBe('');
   });
+
+  it('DS-1851: a stamp whose words grow as its read fails is drawn afresh, since they end at the right and would move', async () => {
+    const url = '/api/decisions';
+    remember(url, { count: 7 });
+    client.setQueryData([url], client.getQueryData([url]), { updatedAt: Date.now() - 120000 });
+    const get = async () => { throw new Error('down'); };
+    function Value() { useResource(get, url, 0, { fresh: Infinity }); return <ResourceStamp url={url} />; }
+    render(<Value />);
+    const old = document.querySelector('.desk-resource-stamp');
+    expect(old.textContent).toMatch(/^◌ As of \d\d:\d\d$/);
+    await act(async () => { await readAgain(url); });
+    expect(document.querySelector('.desk-resource-stamp').textContent).toMatch(/Desk did not answer/);
+    expect(old.isConnected).toBe(false);
+  });
+
+  it.each([[true, /^◌ As of \d\d:\d\d · Desk did not answer$/, ' · Try again'], [false, /^Desk did not answer\.$/, ' Try again']])(
+    'DS-1851: a stamp in a short row cuts its words, whole in a tooltip, and never its Try again (a value kept: %s)', (has, words, button) => {
+      const retry = vi.fn();
+      render(<ReadStamp cut has={has} at={Date.now() - 120000} error="Desk did not answer." source="Desk" retry={retry} />);
+      const [said, again] = document.querySelector('.desk-read-stamp > span').children;
+      expect(said.title).toMatch(words);
+      expect(said.textContent).toBe(said.title);
+      expect(said.className).toBe('min-w-0 truncate');
+      expect(again.textContent).toBe(button);
+      expect(again.className).toContain('shrink-0');
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(retry).toHaveBeenCalledOnce();
+    });
 
   it('a stamp given its screen\'s own read calls that, not a query the screen never made', async () => {
     const url = '/api/inbox-own';

@@ -16,6 +16,9 @@ export const claudeModel = (name = 'opus') => (name === 'default' ? 'opus' : CLA
 // A subagent that asks for Fable runs on the call's own model, which CLAUDE_CODE_SUBAGENT_MODEL sets.
 const NO_MODEL = 'desk-refuses-fable';
 const competing = /^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|OPENAI_API_KEY$)/;
+// True for a variable fixedClaude itself sets on every call, at a value it could have set.
+export const ownModelVar = (name, value) => (name === 'ANTHROPIC_DEFAULT_FABLE_MODEL' ? value === NO_MODEL
+  : name === 'CLAUDE_CODE_SUBAGENT_MODEL' && CLAUDE_FAMILIES.includes(value));
 const settingsOf = (arg) => arg.trim().startsWith('{') ? JSON.parse(arg) : JSON.parse(readFileSync(arg, 'utf8'));
 
 // A resume is confined to the selected login and a session whose model records are known.

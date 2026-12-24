@@ -99,7 +99,7 @@ export function advanceCloud(ctx, t) {
     try { const l = list(); return Array.isArray(l) ? l : l.prs; } catch { return []; }
   });
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
-  const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
+  const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...(t.branch ? read(['--head', t.branch]) : []), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
   if (!pr && unread) {
     report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);
@@ -134,7 +134,7 @@ export function advanceCloud(ctx, t) {
   const { unfinished: _was, ...kept } = c;
   const { fix: _fix, ...settled } = kept;
   const cloud = { ...settled, pr_at: c.fix ? c.pr_at ?? pr.createdAt : pr.createdAt };
-  const got = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'body,commits,comments,baseRefName,headRefName,author,title,headRefOid,statusCheckRollup'], { fresh: true });
+  const got = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'body,commits,comments,baseRefName,headRefName,author,title,headRefOid'], { proven: true });
   let view = null;
   try { view = got.ok ? JSON.parse(got.out) : null; } catch { view = null; }
   if (!view) {
@@ -144,7 +144,18 @@ export function advanceCloud(ctx, t) {
   // A PR its session marked unfinished (cloudPrompt's step 5) keeps the ticket running on its session,
   // and nothing of it is rewritten while the session may still push.
   const mark = unfinishedMark({ title: view.title ?? pr.title, body: view.body });
-  if (mark) { cloudUnfinished(ctx, t, c, pr, view, mark, where); return; }
+  if (mark) {
+    // Its checks move with no change to the PR itself, so they are a read of their own.
+    const run = shOut('gh', ['pr', 'view', String(pr.number), '--repo', GH_REPO, '--json', 'headRefOid,statusCheckRollup']);
+    let at = null;
+    try { at = run.ok ? JSON.parse(run.out) : null; } catch { at = null; }
+    if (!at || at.headRefOid !== view.headRefOid) {
+      report.quiet.push(`${t.key}: cloud session ${where} left PR #${pr.number} unfinished (${mark}), whose checks could not be read at its head; read again next pass`);
+      return;
+    }
+    cloudUnfinished(ctx, t, c, pr, { ...view, statusCheckRollup: at.statusCheckRollup }, mark, where);
+    return;
+  }
   // The PR is read against the rules its session was told (cloudRules) before the ticket is done: where
   // §5 forbids AI attribution, for that (a cloud session's harness adds a co-author trailer and a session
   // link by default, and no hook here sees its commits), and where an author is known, for commits
@@ -226,7 +237,7 @@ export function cloudFixPr(ctx, t, c, where) {
   const { dry: DRY, GH_REPO, q, report, shOut, addDisputes } = ctx;
   const f = c.fix;
   const label = tryLabel(f);
-  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { fresh: true });
+  const got = shOut('gh', ['pr', 'view', String(f.pr), '--repo', GH_REPO, '--json', 'number,state,headRefOid,headRefName,title,url,createdAt,comments,reviews'], { proven: true });
   let v = null;
   try { v = got.ok ? JSON.parse(got.out) : null; } catch { v = null; }
   if (!v?.state || !v.headRefOid) {
@@ -259,7 +270,7 @@ export function cloudFixPr(ctx, t, c, where) {
   // a local worker as placement says. The head it was abandoned at is kept, so a push from it after this
   // is seen when the next writer starts (lateCloudPush).
   const done = abandonCloud(ctx, t, null, ['state=triaged', `result.pr=${f.pr}`], f.head);
-  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: check config §3b "Cloud environment" names ${c.env}'s own env_… id, which every start passes as --environment)` : '';
+  const outside = c.env ? ` (if it ends "wrong cloud environment", it started outside cloud environment ${c.env}: check config §3b "Cloud environment" names ${c.env}'s own id, which every start keeps to, and that ${c.env} was not archived, as Claude Code then starts its sessions in another)` : '';
   report.stalled.push(`${t.key}: its ${label} out to cloud session ${where} has ${quiet}${outside}, past the ${wallTime(given)} a sent fix is given, so ${done}. The next pass starts the try in a new cloud session, or a local worker where placement says local`);
   return null;
 }

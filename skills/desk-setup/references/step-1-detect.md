@@ -95,7 +95,7 @@ git grep -nE 'MOBILE_BREAKPOINT|use-?mobile|viewport[^;]*width|width.?[[:space:]
 git ls-files | grep -iE '(^|/)(tokens?([.-][a-z]+)*\.(css|scss|json|ts|js)|theme\.(css|scss|json|ts|js)|tailwind\.config\.[cm]?[jt]s|design\.md)$'
 git grep -lE '^@theme' -- '*.css'                                                   # Tailwind v4 tokens in CSS
 # everything else
-(codex exec --sandbox read-only "Reply with exactly: CODEX_OK")
+(codex exec --sandbox read-only --disable hooks "Reply with exactly: CODEX_OK")
 claude plugin list --json | jq -r '.[] | "\(.id) enabled=\(.enabled)"'
 jq '.hooks.PreToolUse' ~/.claude/settings.json | grep -c deny-ai-attribution
 desk-env default-mode                                   # exit 1: defaultMode is dontAsk, SOURCE= names the file

@@ -17,6 +17,7 @@ import {
   badLabelText,
   bareHold,
   bareHoldText,
+  blockedQuestion,
   blockerHold,
   capacityHold,
   capacityText,
@@ -70,6 +71,7 @@ import {
   mergeAfterKinds,
   otherRunningBatches,
   ownRows,
+  readAsPass,
   settleStarted,
   useTicketBatch,
 } from './batches.mjs';
@@ -187,6 +189,7 @@ import {
 import {
   gapsOnOpenPr,
   instructionFix,
+  ownEntry,
   reviewOnlyRefusal,
   stuckAtHead,
   stuckFindings,
@@ -202,6 +205,7 @@ import {
 } from './handoff.mjs';
 import {
   followOnPending,
+  hostFault,
   lastStage,
   logStage,
   postMergeUnmade,
@@ -384,7 +388,7 @@ const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', '
 }
 const QUEUE = queueFile();
 // The park a hold writes (queue.mjs hold, admit --hold): released once every blocker's PR merges.
-const heldPark = (blockers) => newPark(`held by orchestrator: blocked by ${blockers.join(', ')} — starts once their PRs merge`, undefined, 'hold');
+const heldPark = (blockers) => newPark(blockedQuestion(blockers), undefined, 'hold');
 
 // queue.mjs hold <TICKET> --until "<condition>" --reason "<why>": hold a triaged ticket on purpose
 // until a condition the pass reads is met (hold-until.mjs), when the pass releases it by itself
@@ -678,6 +682,8 @@ let unstarted = null;
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
 let prePr = null;
+// The kept PR reads of the pass that started this command (batches.mjs readAsPass), or null for any other.
+let asPass = null;
 // Read before the queue lock as well, for `finish`: the PR it names, as GitHub shows it, or { error }.
 let finishPr = null;
 
@@ -730,8 +736,7 @@ function withdraw(q, key, why) {
   const f = t.fix;
   const at = new Date().toISOString();
   const mark = { withdrawn: at, withdrawn_why: why };
-  // The entry the pass wrote for this try, as unrunFields (fix-tries.mjs) finds it.
-  const own = (x) => x.at === f.at && x.kind === f.kind && !x.finished;
+  const own = ownEntry(f);
   const tries = t.fix_tries ?? [];
   const kept = tries.some(own) ? tries.map((x) => (own(x) ? { ...x, ...mark } : x))
     : [...tries, { try: f.try ?? null, head: f.head ?? null, kind: f.kind, what: f.what, at: f.at ?? at, ...mark }];
@@ -882,7 +887,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
       try { text = readFileSync(join(stateDir(), 'logs', `${key}.log`), 'utf8'); } catch { /* no log: no markers */ }
       // Ended here by --end-paused, or gone on its own: a died session reads as killed.
       const ended = endedLive?.key === key && endedLive.session === t.session_id;
-      pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
+      pausedStop = { sid: t.session_id, text, actions: [{ ...(ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }), cause: 'usage_limit' }] };
     } else if (!p && unstarted?.never && unstarted.key === key && unstarted.session === (t.session_id ?? null)) {
       // A start that never came up (neverCameUp) has no worker to stop. The pass lock keeps a pass from
       // starting it meanwhile; one running now may be, so the requeue waits for it to finish.
@@ -1020,7 +1025,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
   }
   save(q);
-  if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
+  // A park made because the computer could not run commands names that, as the pass's does (pass/advance.mjs hostPark).
+  if (parkedStop) stopRow(t, parkedStop.sid, p.text, hostFault(p.text) ? [{ type: 'park', key, cause: 'machine' }] : [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is
@@ -1416,7 +1422,8 @@ async function admitRecorded(q, key, { was = null, by = null, holds = [], outsid
   let asked = holds.length + outside.length + mergeAfter.length;
   if (was && !asked && r.blockers?.length) {
     // Loaded here alone: intake.mjs pulls in modules no other queue.mjs command needs.
-    const { holdsFor } = await import('./intake.mjs');
+    const { holdsFor, readThrough } = await import('./intake.mjs');
+    readThrough(asPass);
     const h = holdsFor(r, q.tickets, baseOf(q));
     const behind = heldBehindOf(q, key, { merges: true });
     const against = [...h.failed.map((b) => `blocked by ${b}, which failed in the batch: requeue or drop it`), ...h.ask,
@@ -1558,20 +1565,28 @@ function carriedFrom(head, from, base) {
 // Moves open PR `n` from base `from` to `base`, pinned to head `head`: refused before any change where
 // GitHub reads it closed, at another head or on another base, or where its head carries `from`'s own
 // commits that `base` lacks (carriedFrom); put back on `from`, and refused, where
-// its head moved while it was changed. -> nothing; throws why it was not moved.
+// its head moved while it was changed. A pass tries a refused move again every pass, so there the pass's kept
+// read is checked first, and GitHub only once that one would let it move. -> nothing; throws why it was not moved.
 function retargetPr(n, head, from, base) {
   const repo = ghRepo();
+  const FIELDS = 'state,headRefOid,baseRefName';
   const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const view = () => JSON.parse(gh(['pr', 'view', String(n), '--repo', repo, '--json', 'state,headRefOid,baseRefName']));
+  const view = () => JSON.parse(gh(['pr', 'view', String(n), '--repo', repo, '--json', FIELDS]));
   const short = (sha) => String(sha ?? '?').slice(0, 9);
-  let before;
-  try { before = view(); } catch (e) { throw new Error(`PR #${n} could not be read (${String(e.stderr || e.message).trim().split('\n').pop()}), so its base was not changed. Nothing was moved`); }
-  if (before.state !== 'OPEN') throw new Error(`PR #${n} is ${String(before.state).toLowerCase()} on GitHub, so its base was not changed. Nothing was moved`);
-  if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
-  if (before.baseRefName === base) return;
-  if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
-  const carried = carriedFrom(head, from, base);
-  if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
+  // Whether the PR as `read` gives it is on `base` already; throws where it may not be moved there.
+  const there = (read) => {
+    let before;
+    try { before = read(); } catch (e) { throw new Error(`PR #${n} could not be read (${String(e.stderr || e.message).trim().split('\n').pop()}), so its base was not changed. Nothing was moved`); }
+    if (before.state !== 'OPEN') throw new Error(`PR #${n} is ${String(before.state).toLowerCase()} on GitHub, so its base was not changed. Nothing was moved`);
+    if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
+    if (before.baseRefName === base) return true;
+    if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
+    const carried = carriedFrom(head, from, base);
+    if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
+    return false;
+  };
+  if (asPass) there(() => asPass.view(n, FIELDS));
+  if (there(view)) return;
   try { gh(['pr', 'edit', String(n), '--repo', repo, '--base', base]); } catch (e) { throw new Error(`gh pr edit could not move PR #${n} onto ${base} (${String(e.stderr || e.message).trim().split('\n').pop()}). Nothing was moved`); }
   let after = null;
   try { after = view(); } catch { /* below */ }
@@ -1770,6 +1785,7 @@ const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'loc
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
+asPass = await readAsPass();
 // requeue --end-paused ends a paused worker's live process first (endPaused), outside the queue lock.
 if (cmd === 'requeue' && args.includes('--end-paused') && args[0] && existsSync(QUEUE)) endPaused(args[0]);
 if (cmd === 'requeue' && args[0] && existsSync(QUEUE)) {
@@ -1785,7 +1801,7 @@ if (['handback', 'requeue', 'step-done', 'reject'].includes(cmd) && args[0] && e
   const t = readQueue(QUEUE).tickets?.[args[0]];
   if (t?.worktree && existsSync(t.worktree) && (cmd === 'handback' || ownPr(t) != null)) {
     // A requeue moves only to its recorded PR: one found by naming the ticket may be another's.
-    const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback' });
+    const pr = openPrOf({ key: args[0], pr: ownPr(t), repo: hereRepo(), worktree: t.worktree, naming: cmd === 'handback', view: asPass?.view });
     prePr = { key: args[0], worktree: t.worktree, branch: t.branch, recordedPr: ownPr(t), pr, fetchError: fetchPrHead({ worktree: t.worktree, pr }) };
   }
 }

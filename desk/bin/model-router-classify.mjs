@@ -36,8 +36,10 @@ import { fileURLToPath } from 'node:url';
 import { coverageOf, openUnknowns, readQueue, readTriage } from './batch-state.mjs';
 import { loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO } from './bench-quota.mjs';
+import { FetchRefused, boundedFetch } from './bounded-fetch.mjs';
 import { SAFE_ID, expandHome, queueFile, stateDir } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
+import { isObject as plain, within as only } from './models-common.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const PROVIDER = GO;
@@ -150,11 +152,10 @@ export function decode(text) {
   };
 }
 
-export const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
-export const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
-// `router` is the recommendation policy, which model-router.mjs reads and checks on its own, and
-// `observe` the shadow observer's (model-router-observe.mjs).
-const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe'];
+export { only, plain };
+// `router` is the recommendation policy, which model-router.mjs reads and checks on its own, `observe`
+// the shadow observer's (model-router-observe.mjs) and `chance` the measured chance's (model-router-chance.mjs).
+const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe', 'chance'];
 const APPROVAL = ['provider', 'origin', 'projection_version', 'approved_at', 'revoked_at'];
 const BILLING = ['limits_verified', 'overage', 'shares_quota_with_workers'];
 const posInt = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
@@ -338,50 +339,9 @@ export function prune(cutoff, dir = usageDir(), now = Date.now()) {
   return out;
 }
 
-class Unavailable extends Error { constructor(reason, http) { super(reason); this.reason = reason; this.http = http; } }
-
-// The response's body, read up to the byte limit.
-async function boundedText(res) {
-  const declared = Number(res.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new Unavailable('response_too_large');
-  if (!res.body?.getReader) {
-    const t = await res.text();
-    if (Buffer.byteLength(t) > MAX_RESPONSE_BYTES) throw new Unavailable('response_too_large');
-    return t;
-  }
-  const reader = res.body.getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_RESPONSE_BYTES) { reader.cancel().catch(() => {}); throw new Unavailable('response_too_large'); }
-    parts.push(Buffer.from(value));
-  }
-  return Buffer.concat(parts).toString('utf8');
-}
-
-// One send, with no retry and no redirect followed, ended at the deadline whatever the transport does.
-async function send(body, key, deadlineMs, fetchImpl) {
-  const ctl = new AbortController();
-  let timer;
-  const expiry = new Promise((_, reject) => { timer = setTimeout(() => { ctl.abort(); reject(new Unavailable('timeout')); }, deadlineMs); });
-  const attempt = (async () => {
-    let res;
-    try {
-      res = await fetchImpl(ENDPOINT, { method: 'POST', redirect: 'manual', signal: ctl.signal, body,
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json' } });
-    } catch { throw new Unavailable(ctl.signal.aborted ? 'timeout' : 'transport_error'); }
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw new Unavailable('redirect', res.status || undefined);
-    if (!res.ok) throw new Unavailable('http_refused', res.status);
-    try { return await boundedText(res); } catch (e) {
-      if (e instanceof Unavailable) throw e;
-      throw new Unavailable(ctl.signal.aborted ? 'timeout' : 'transport_error');
-    }
-  })();
-  try { return await Promise.race([attempt, expiry]); } finally { clearTimeout(timer); attempt.catch(() => {}); }
-}
+// One send, with no retry.
+const send = async (body, key, timeoutMs, fetch) => (await boundedFetch(ENDPOINT, { method: 'POST', body,
+  headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json' } }, { timeoutMs, maxBytes: MAX_RESPONSE_BYTES, fetch })).text;
 
 // One assessment of a triage record.  -> a typed result (above); every path writes one audit line.
 //   opts: ticket (the record's queue entry), and assessProjection's
@@ -407,7 +367,7 @@ export async function assessProjection(state, { key = null, dir = usageDir(), fe
   if (!withinLimit(r.id, before.settings.request_limit_per_day, dir, now())) { release(r.id, dir); return skip('no_reservation'); }
   let text;
   try { text = await send(body, before.key, before.settings.deadline_ms, fetchImpl); } catch (e) {
-    if (!(e instanceof Unavailable)) throw e;
+    if (!(e instanceof FetchRefused)) throw e;
     settle(r.id, dir);
     return done({ status: 'unavailable', reason: e.reason }, { http: e.http });
   }

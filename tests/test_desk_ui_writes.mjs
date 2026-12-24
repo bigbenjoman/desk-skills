@@ -1,11 +1,11 @@
 // suite: desk-ui writes (the allow-listed commands, their statuses, per-repo order and the audit log)
 // layer: L2
-// budget: 35 DS-1858 (28 CPU s at p90 over 37 CI runs, 2026-12-20 to 12-22)
+// budget: 85 DS-1930 (69 CPU s at p90 over 41 CI runs, 2026-12-24)
 // covers: desk/bin/desk-ui.mjs
 // desk-ui.mjs serve on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a test-only port, with
 // DESK_UI_TEST_BIN pointing at stub commands that record their argv and exit with a chosen code. A
 // preload wraps the server's own file system calls and reports any write-mode open of a queue.json.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -335,6 +335,172 @@ t('DS-1842 AC4 a put-off past its deadline is not put off: 400, nothing runs', [
 t('DS-1842 a dropped item is not put off either: 400, nothing runs', [(await bringBack('DS-5')).status, calls().length - before1842], [400, 0]);
 t('DS-1842 AC4 an item asked again, with only an entry it no longer keys to, is not put off: 400, nothing runs', [(await bringBack('DS-6')).status, calls().length - before1842], [400, 0]);
 t('DS-1842 bring-back with a body is refused, running nothing', [(await bringBack('DS-3', { text: 'x' })).status, calls().length - before1842], [400, 0]);
+// DS-1847: both batches' base pushes are put off, under one item key and one entry key, E-1's the longer ago.
+writeFileSync(DS_QUEUE, JSON.stringify({ ...JSON.parse(readFileSync(DS_QUEUE, 'utf8')), base_push_ask: { base: 'epic/w', source: 'main' } }));
+const listed1847 = () => JSON.parse(spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), 'list', '--json', '--no-settle', '--item', 'base-push', 'desk-skills'], { env, encoding: 'utf8' }).stdout);
+const pushOff = (batch, msAgo) => ({ ...putOffEntry({ ticket: 'base-push', cause: 'base-push', subject: '', question: 'base-push base-push', by: 'Ben', at: ago(msAgo),
+  inputs: { ticket: 'base-push', need: asked1847.find((i) => i.batch === batch)?.question } }) });
+const asked1847 = listed1847().items;
+const newer = pushOff('desk-skills', days(1)), older = pushOff('desk-skills:E-1', days(2));
+putOff(DS_STATE, [newer]);
+putOff(E1_STATE, [older]);
+t('DS-1847 two batches list a put-off base push under one key and one entry key', listed1847().put_off_items.map((i) => [i.batch, i.key, i.entry_key]).sort(),
+  [['desk-skills', 'base-push', newer.key], ['desk-skills:E-1', 'base-push', newer.key]]);
+for (const [batch, dir] of [['desk-skills:E-1', E1_STATE], ['desk-skills', DS_STATE]]) {
+  const r = await bringBack('base-push', { batch, entry_key: newer.key });
+  t(`DS-1847 bring-back naming ${batch} clears the entry in that batch's state`, [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', newer.key], realpathSync(dir)]);
+}
+const before1847 = calls().length;
+t('DS-1847 a batch or an entry with nothing put off is 400, and so is one that is not text; nothing runs',
+  [(await bringBack('base-push', { batch: 'desk-skills:nope', entry_key: newer.key })).json?.error?.code, (await bringBack('base-push', { batch: 'desk-skills', entry_key: 'nope' })).json?.error?.code,
+    (await bringBack('base-push', { batch: ['desk-skills'] })).json?.error?.code, calls().length - before1847], ['bring-back', 'bring-back', 'body', 0]);
+// The entry is read from the register, so one there that no longer puts the item off is refused too.
+putOff(E1_STATE, [{ ...older, dismissed: true }]);
+putOff(DS_STATE, [{ ...newer, deadline: ago(days(1)) }]);
+for (const [what, key, batch] of [['dropped', 'base-push', 'desk-skills:E-1'], ['past its deadline', 'base-push', 'desk-skills']]) {
+  t(`DS-1847 an entry ${what} is 400, running nothing`, [(await bringBack(key, { batch, entry_key: newer.key })).json?.error?.code, calls().length - before1847], ['bring-back', 0]);
+}
+putOff(DS_STATE, [newer]);
+t('DS-1847 an entry sent with another item\'s key is 400, running nothing', [(await bringBack('base-sync', { batch: 'desk-skills', entry_key: newer.key })).json?.error?.code, calls().length - before1847], ['bring-back', 0]);
+putOff(DS_STATE, []);
+putOff(E1_STATE, []);
+// DS-1847: both batches record one failing health check, a hold that is the repo's, and E-1 passed last,
+// so a list of every repo, the Inbox's, reads E-1 first and a list of this repo the standing batch.
+{
+  const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
+  const offRows = (...word) => JSON.parse(needsYou('list', '--json', ...(word.length ? ['--no-settle'] : ['--mirror']), ...word).stdout).put_off_items.filter((i) => i.key === 'repo-stalled');
+  for (const [dir, queue, batch, mins] of [[DS_STATE, DS_QUEUE, 'w', 5], [E1_STATE, E1_QUEUE, 'E-1', 1]]) {
+    mkdirSync(join(dir, 'orchestrators'), { recursive: true });
+    writeFileSync(join(dir, 'orchestrators', 'q.json'), JSON.stringify({ queue, batch, pid: 1, at: ago(mins * 60_000) }));
+    writeFileSync(join(dir, 'health.json'), JSON.stringify({ at: ago(mins * 60_000), failing: ['database'], holding: ['database'], since: { database: ago(30 * 60_000) },
+      results: { database: { ok: false, why: 'docker not found' } }, fixes: { database: 'start Docker' } }));
+  }
+  const recorded = needsYou('record', 'desk-skills', 'repo-stalled', 'not-now');
+  const [inbox, ...more] = offRows();
+  t('DS-1847 a health hold two batches share is put off once, listed first under E-1, whose pass was last', [recorded.status, more.length, inbox?.id], [0, 0, 'desk-skills:E-1:repo-stalled:repo-stalled']);
+  t('DS-1847 every list names it by the batch whose register keeps it', [inbox, ...offRows('desk-skills')].map((i) => [i?.batch, i?.entry_key]), [['desk-skills', inbox?.entry_key], ['desk-skills', inbox?.entry_key]]);
+  const r = await bringBack('repo-stalled', { batch: inbox?.batch, entry_key: inbox?.entry_key });
+  t('DS-1847 bring-back of it, named as the Inbox lists it, clears its entry in the standing batch\'s state',
+    [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', inbox?.entry_key], realpathSync(DS_STATE)]);
+  for (const dir of [DS_STATE, E1_STATE]) for (const f of [join('orchestrators', 'q.json'), 'health.json']) rmSync(join(dir, f));
+  putOff(DS_STATE, []);
+}
+// DS-1847: the machine's items are kept in desk's home. desk-skills's standing batch is quiet with nothing
+// that needs the person, so the Inbox's list leaves it out and reads E-1, or, with E-1 idle too, neither.
+{
+  const needsYou = (...args) => spawnSync('node', [join(dirname(BIN), 'needs-you.mjs'), ...args], { env, encoding: 'utf8' });
+  const listed = () => JSON.parse(needsYou('list', '--json', '--mirror').stdout);
+  const e1Was = readFileSync(E1_QUEUE, 'utf8');
+  const cfg = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__desk-skills', 'config.md'), cfgWas = readFileSync(cfg, 'utf8');
+  const uploads = join(env.DESK_HOME, 'upload-queue.json');
+  const signins = join(env.HOME, '.desk-autopilot', 'health-browser-signin');
+  const pass = join(E1_STATE, 'orchestrators', 'q.json');
+  const quiet = (batch) => JSON.stringify({ version: 1, batch, concurrency: 1, tickets: {} });
+  writeFileSync(DS_QUEUE, quiet('w'));
+  writeFileSync(pass, JSON.stringify({ queue: E1_QUEUE, batch: 'E-1', pid: 1, at: ago(60_000) }));
+  writeFileSync(uploads, JSON.stringify({ jobs: [], page: { at: ago(60_000), why: "GitHub's PR page changed", repo: 'acme/desk-skills', pr: 9 } }));
+  mkdirSync(signins, { recursive: true });
+  writeFileSync(join(signins, 'abc.json'), JSON.stringify({ at: ago(60_000), why: 'expired', state: DS_STATE, slug: 'acme__desk-skills', file: '/p.json' }));
+  writeFileSync(cfg, cfgWas.replace('| Preferred dev-server port', '| Worker location | `local` | `cloud` |\n| Preferred dev-server port'));
+  const KEYS = ['upload-page', 'login-trust:default', 'browser-signin:abc'];
+  for (const key of KEYS) t(`DS-1847 ${key} is put off`, needsYou('record', 'desk-skills', key, 'not-now').status, 0);
+  const check = async (keys, when, id) => {
+    const off = listed().put_off_items;
+    for (const key of keys) {
+      const [inbox, ...more] = off.filter((i) => i.key === key);
+      t(`DS-1847 ${key} put off, ${when}: the Inbox lists it once`, [more.length, inbox?.id.split(`:${key}`)[0]], [0, id]);
+      const ran = calls().length;
+      const r = await bringBack(key, { batch: inbox?.batch ?? '', entry_key: inbox?.entry_key ?? '' });
+      t(`DS-1847 ${key} put off, ${when}: bring-back named as the Inbox lists it clears its entry in desk's home`,
+        [r.status, calls().length - ran, last()?.argv, realpathSync(last()?.state ?? T)], [200, 1, ['clear', '--key', inbox?.entry_key], realpathSync(env.DESK_HOME)]);
+    }
+  };
+  await check(KEYS, 'the standing batch quiet and E-1 live', 'desk-skills:E-1');
+  // Both batches quiet: a login's item stays with its own repo, never another repo's batch.
+  rmSync(pass);
+  writeFileSync(E1_QUEUE, quiet('E-1'));
+  await check(KEYS.slice(1), 'its repo off the home screen', 'desk-skills');
+  for (const f of [uploads, join(signins, 'abc.json')]) rmSync(f);
+  // A login's item about a repo with no batch at all is listed, and brought back, in the machine's home.
+  writeFileSync(cfg, cfgWas);
+  mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle'), { recursive: true });
+  writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle', 'config.md'), cfgWas.replace('| Preferred dev-server port', '| Worker location | `local` | `cloud` |\n| Preferred dev-server port'));
+  putOff(env.DESK_HOME, []);
+  const trust = (i) => i.key === 'login-trust:default';
+  const asked = listed().items.find(trust);
+  t('DS-1847 a login yet to trust a repo with no batch is put off where it is listed', needsYou('record', asked?.batch ?? '', 'login-trust:default', 'not-now').status, 0);
+  const orphan = listed().put_off_items.find(trust);
+  const back2 = await post(`/api/repos/acme__${orphan?.repo}/tickets/login-trust:default/bring-back`, { batch: orphan?.batch ?? '', entry_key: orphan?.entry_key ?? '' });
+  t('DS-1847 and brought back there', [back2.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', orphan?.entry_key], realpathSync(env.DESK_HOME)]);
+  // The machine's home is the live repo that passed last, so it moves between the Inbox's list and the
+  // click: that login's item, and desk waiting on macOS, are still found in desk's home.
+  const passed = (dir, queue, batch, msAgo) => { mkdirSync(join(dir, 'orchestrators'), { recursive: true }); writeFileSync(join(dir, 'orchestrators', 'q.json'), JSON.stringify({ queue, batch, pid: 1, at: ago(msAgo) })); };
+  const SW_STATE = join(env.HOME, '.desk-autopilot', 'acme__studia-web'), SW_QUEUE = join(env.DESK_HOME, 'repos', 'acme__studia-web', 'queue.json');
+  passed(SW_STATE, SW_QUEUE, 'w', 3 * 60_000);
+  passed(DS_STATE, DS_QUEUE, 'w', 2 * 60_000);
+  const release = join(env.HOME, '.desk-autopilot', 'maintenance', 'release.json');
+  const macosWait = (hours) => { mkdirSync(dirname(release), { recursive: true }); writeFileSync(release, JSON.stringify({ macos_wait: { base: 'a'.repeat(40), head: 'c'.repeat(40), since: ago(hours * 3_600_000), fault: null } })); };
+  macosWait(13);
+  t('DS-1847 macos-wait is put off in the machine\'s home', needsYou('record', 'desk-skills', 'macos-wait', 'not-now').status, 0);
+  // An hour later its age has moved, which does not end the put-off.
+  macosWait(14);
+  const moving = listed().put_off_items;
+  passed(SW_STATE, SW_QUEUE, 'w', 0);
+  for (const key of ['macos-wait', 'login-trust:default']) {
+    const inbox = moving.find((i) => i.key === key);
+    t(`DS-1847 ${key} is listed as put off under the repo that passed last`, inbox?.batch, 'desk-skills');
+    const ran = calls().length;
+    const r = await bringBack(key, { batch: inbox?.batch ?? '', entry_key: inbox?.entry_key ?? '' });
+    t(`DS-1847 ${key}: once another repo has passed since, bring-back still clears its entry in desk's home`,
+      [r.status, calls().length - ran, last()?.argv, realpathSync(last()?.state ?? T)], [200, 1, ['clear', '--key', inbox?.entry_key], realpathSync(env.DESK_HOME)]);
+  }
+  const ran = calls().length;
+  t('DS-1847 an entry desk\'s home does not hold is still refused there: 400, nothing runs', [(await bringBack('macos-wait', { batch: 'desk-skills', entry_key: 'nope' })).status, calls().length - ran], [400, 0]);
+  rmSync(release);
+  rmSync(join(SW_STATE, 'orchestrators', 'q.json'));
+  rmSync(join(env.DESK_CONFIG_ROOT, 'repos', 'acme__idle'), { recursive: true });
+  putOff(env.DESK_HOME, []);
+
+  // A PR no ticket owns that both batches record, neither handed over, so the merge driver skips both and
+  // the item names the one it reads: the standing batch, unless the Inbox leaves that one out as quiet.
+  writeFileSync(cfg, `${cfgWas}\n## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`autopilot-merge\` | x | \`yes\` | \`yes\` |\n| \`pr-merge-green\` | x | \`yes\` | \`yes\` |\n\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`no\` |\n| Local review command | \`/desk-review\` |\n`);
+  const PR = 'ticketless:9';
+  const recording = (batch, title) => JSON.stringify({ ...JSON.parse(quiet(batch)), ticketless_prs: [{ pr: 9, title, branch: 'fix/flaky', since: ago(days(1)) }] });
+  writeFileSync(DS_QUEUE, recording('w', 'fix: an older title'));
+  writeFileSync(E1_QUEUE, recording('E-1', 'fix: the flaky spec'));
+  rmSync(join(DS_STATE, 'orchestrators', 'q.json'));
+  passed(E1_STATE, E1_QUEUE, 'E-1', 60_000);
+  t('DS-1847 a PR two batches record is put off for the named one', needsYou('record', 'desk-skills:E-1', PR, 'not-now').status, 0);
+  const bothWays = async (when, id) => {
+    const [inbox, ...more] = listed().put_off_items.filter((i) => i.key === PR);
+    t(`DS-1847 ${PR} put off, ${when}: the Inbox lists it once, named by the repo`, [more.length, inbox?.id, inbox?.batch], [0, `${id}:${PR}:ticketless`, 'desk-skills']);
+    const r = await bringBack(PR, { batch: inbox?.batch ?? '', entry_key: inbox?.entry_key ?? '' });
+    t(`DS-1847 ${PR} put off, ${when}: bring-back clears its entry in the standing batch's state`,
+      [r.status, last()?.argv, realpathSync(last()?.state ?? T)], [200, ['clear', '--key', inbox?.entry_key], realpathSync(DS_STATE)]);
+  };
+  await bothWays('the standing batch quiet and E-1 live', 'desk-skills:E-1');
+  passed(DS_STATE, DS_QUEUE, 'w', 5 * 60_000);
+  await bothWays('both live and E-1 passed last', 'desk-skills');
+  // The standing batch stopped while the PR waited on a reviewer, and only E-1's record has the answer: this
+  // repo's own list reads the old record, so has nothing put off for it, while the Inbox's list has it.
+  const waited = JSON.parse(recording('w', 'fix: an older title'));
+  waited.ticketless_prs[0].waiting_on = ['carol'];
+  writeFileSync(DS_QUEUE, JSON.stringify(waited));
+  rmSync(join(DS_STATE, 'orchestrators', 'q.json'));
+  t(`DS-1847 ${PR}: this repo's own list has it waiting on its reviewer, not put off`, JSON.parse(needsYou('list', '--json', '--no-settle', '--item', PR, 'desk-skills').stdout).put_off_items, []);
+  await bothWays('the stopped standing batch\'s record still waiting on a reviewer', 'desk-skills:E-1');
+  writeFileSync(DS_QUEUE, recording('w', 'fix: an older title'));
+  passed(DS_STATE, DS_QUEUE, 'w', 5 * 60_000);
+  // One put off before it was keyed on words the batches share, on the item's whole question.
+  putOff(DS_STATE, []);
+  const whole = listed().items.find((i) => i.key === PR)?.question;
+  putOff(DS_STATE, [putOffEntry({ ticket: PR, cause: 'ticketless', subject: '', question: `${PR} ticketless`, at: ago(days(1)), inputs: { ticket: PR, need: whole } })]);
+  t('DS-1847 one put off on its whole question before stays put off', listed().put_off_items.some((i) => i.key === PR), true);
+  for (const dir of [DS_STATE, E1_STATE]) rmSync(join(dir, 'orchestrators', 'q.json'));
+  putOff(DS_STATE, []);
+  writeFileSync(cfg, cfgWas);
+  writeFileSync(E1_QUEUE, e1Was);
+}
 writeFileSync(DS_QUEUE, dsQueueWas);
 
 // ---- DS-737: a record's batch picks the item of that batch; a batch that lists nothing for it is refused

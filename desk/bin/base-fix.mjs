@@ -8,7 +8,7 @@
 // `landed` is a try whose push put its `source` on origin's base, `kept` the merge a try committed and did not push ({ ref, sha }), `from` the kept merge a try
 // started from, `kept_stale` why the kept merge could not be, and `lock_wait` a try that parked only
 // on the busy test lock, which counts against no try, as `usage_moved` does: one ended at a usage limit
-// on a login new work had moved off.
+// on a login new work had moved off, or whose start its OpenCode Go subscription refused.
 // A merge try that is due and does not start is kept as `start` (notStarted), never as a try:
 //   { try, files, check, since, passes, failed, why }   (check: the §4 Merged-tree check's command, for a merged-tree fix)
 // `passes` counts the passes it waited, `failed` the spawns that failed or were refused, and `why` the
@@ -34,7 +34,8 @@ export const cleanedTry = (x) => mergeTry(x) || x?.kind === 'checks';
 const fileList = (files) => (files?.length ? files.join(', ') : 'not listed');
 
 // Whether try `x` (a merge try, or a review or check try, prTryCall) counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
-// one ended at a usage limit on a login new work had moved off (pass/batch-base.mjs decideBaseSync).
+// one ended at a usage limit on a login new work had moved off or refused its start by its OpenCode Go
+// subscription (pass/batch-base.mjs decideBaseSync).
 export const countedTry = (x) => !x.lock_wait && !x.usage_moved;
 // The merge tries that count against the cap now: those since the last try whose push landed on the
 // base (`landed`), since a conflict met after that is a new one, and not those countedTry leaves out.
@@ -264,6 +265,15 @@ export function promotionChecksCall(rec, v, { alive, push }) {
   }
   const c = prTryCall(rec, v, { alive, kind: 'checks', lead: `still failing ${v.failing.join(', ')} at ${short(v.head)}` });
   return c.call === 'spawn' ? { ...c, fix: { ...c.fix, failing: v.failing } } : c;
+}
+
+// promotionChecksCall of promotion PR `v` ({ pr, head }) failing `failing`, as { c, red, recorded }: `red` the
+// batch's `promotion.red` record where the call leaves the PR to the person, else null, and `recorded` whether
+// `was`, the record so far, says it already, so there is nothing to write.
+export function promotionRedCall(rec, v, failing, was, { at, ...opts }) {
+  const c = promotionChecksCall(rec, { pr: v.pr, head: v.head, failing }, opts);
+  const red = c.call === 'stuck' || c.call === 'person' ? { pr: v.pr, head: v.head, checks: failing, why: c.why, tried: c.tried, since: was?.pr === v.pr ? was.since : at } : null;
+  return { c, red, recorded: !!red && !!was && ['pr', 'head', 'why', 'tried'].every((k) => was[k] === red[k]) && was.checks?.join() === red.checks.join() };
 }
 
 export function promotionChecksTicket({ key, base, source, fix }) {

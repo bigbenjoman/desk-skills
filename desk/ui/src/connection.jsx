@@ -173,6 +173,7 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
     es.addEventListener('server', (e) => { try { heard(JSON.parse(e.data)); } catch { /* not JSON */ } });
     es.addEventListener('home', (e) => onto(e, (s, d) => ({ ...s, ...d })));
     es.addEventListener('inbox', (e) => onto(e, (s, d) => ({ ...s, inbox: d })));
+    es.addEventListener('models.changed', (e) => onto(e, (s, d) => ({ ...s, models: d })));
     es.addEventListener('repo', (e) => onto(e, (s, { slug, summary }) => {
       const repos = s.repos ?? [];
       const at = repos.findIndex((r) => r.slug === slug);
@@ -224,16 +225,20 @@ export function useMoved(...parts) {
 // What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
 // body, at } once it answers, { url, error, code } when it refuses (its message, else `refused`, and its
 // error code) or { url, error } when it does not answer, null before the first answer and while `url`
-// is null. A read that fails after one answered keeps the answer. The answer the window already holds
+// is null. A read that fails after one answered keeps the answer, with `unanswered` why (`offline`, or
+// `unreadable` from resources.js readTrusted) and `readAt` when it was read. One drawn for the url before, until this
+// one's own answers (`keep`), is `pending`. The answer the window already holds
 // (resources.js), the copy saved from an earlier window included, is drawn until the server's replaces
-// it. An answer younger than `fresh` ms is not read again as the screen opens.
-export function useRead(get, url, again, refused = "desk can't read this.", { fresh = 0 } = {}) {
-  const { data, isError } = useResource(get, url, again, { fresh });
+// it. `options` are useResource's.
+export function useRead(get, url, again, refused = "desk can't read this.", options = {}) {
+  const { data, isError, error, dataUpdatedAt, isPlaceholderData: pending } = useResource(get, url, again, options);
+  const unanswered = pending ? null : isError ? (error?.code === 'unreadable' ? 'unreadable' : 'offline') : data?.kept ? data.why ?? 'offline' : null;
+  const readAt = unanswered ? data?.readAt ?? dataUpdatedAt : null;
   return useMemo(() => {
     if (!url) return null;
     if (!data) return isError ? { url, error: "The server didn't answer." } : null;
-    return data.ok ? { url, body: data.body, at: data.at } : { url, error: data.error ?? refused, code: data.code ?? null };
-  }, [url, data, isError, refused]);
+    return data.ok ? { url, body: data.body, at: data.at, ...(unanswered ? { unanswered, readAt } : {}), ...(pending ? { pending } : {}) } : { url, error: data.error ?? refused, code: data.code ?? null };
+  }, [url, data, isError, refused, unanswered, readAt, pending]);
 }
 
 // Why writes are off right now, or null when they are allowed (blockedIn's text).

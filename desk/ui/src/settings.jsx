@@ -2,17 +2,16 @@
 // app's own preferences, the one place a choice is saved here), Subscriptions, each repo's desk setup and the
 // Desk install, all read only. A repo's setup changes through /desk-setup and a subscription in Usage
 // & costs; nothing here runs a desk command.
-import { useEffect, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { Hold, repoCount, ResourceStamp, Unanswered } from './loading.jsx';
 import { readAgain } from './resources.js';
 import { DENSITIES, PLACES, SWITCH, THEMES, usePrefsContext } from './color-scheme.js';
 import { useRead as useServerRead } from './connection.jsx';
 import { fullName } from './frame.jsx';
 import { Button, clock, dayClock as day, Switch } from './system.jsx';
-import { plural, short } from './words.js';
+import { capital, plural, short } from './words.js';
 
 const SAVED_MS = 2000;
-const cap = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
 
 // One read of a settings route: { data, failed }, read again when `url` changes (connection.jsx useRead).
 function useRead(get, url) {
@@ -33,16 +32,17 @@ function Skeleton({ rows = 3 }) {
 function Header({ title, sub, url }) {
   return (
     <header className="flex flex-col gap-0.5 pb-4">
-      <h1 className="text-base font-semibold tracking-tight">{title}</h1>{url && <ResourceStamp url={url} />}
+      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>{url && <ResourceStamp url={url} />}
       {sub && <p className="text-[13px] text-muted-fg">{sub}</p>}
     </header>
   );
 }
+const GROUP_TITLE = 'text-[17px] leading-6 font-semibold tracking-tight';
 function Group({ title, children }) {
   return (
     <section aria-label={title} className="flex flex-col pb-5">
-      <h2 className="pb-1.5 text-xs font-medium text-muted-fg">{title}</h2>
-      <div className="flex flex-col divide-y divide-border rounded-lg border border-border">{children}</div>
+      <h2 className={`pb-2 ${GROUP_TITLE}`}>{title}</h2>
+      <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-subtle">{children}</div>
     </section>
   );
 }
@@ -50,19 +50,29 @@ const Note = ({ children, tone = 'muted' }) => (
   <p role={tone === 'fail' ? 'alert' : undefined} className={`rounded-md border px-3 py-2 text-[13px] ${tone === 'fail' ? 'border-fail-bd bg-fail-bg' : 'border-border bg-subtle'}`}>{children}</p>
 );
 
-// Which control last saved: its id shows `Saved` for 2 s once the file has it. -> [savedId, save(id, ok-promise)]
+// What the last change came to: { id, ok }, the control's id with `Saved` for 2 s once the file has it, or
+// `Not saved` until the next change where it was refused. -> [result, save(id, ok-promise)]
 function useSaved() {
   const [saved, setSaved] = useState(null);
   const timer = useRef(null);
+  const last = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
   const save = async (id, pending) => {
     clearTimeout(timer.current);
     setSaved(null);
-    if (await pending) { setSaved(id); timer.current = setTimeout(() => setSaved(null), SAVED_MS); }
+    const n = ++last.current;
+    const ok = !!(await pending);
+    if (n !== last.current) return; // a later change says its own
+    setSaved({ id, ok });
+    if (ok) timer.current = setTimeout(() => setSaved(null), SAVED_MS);
   };
   return [saved, save];
 }
-const Saved = ({ on, className = 'ml-auto shrink-0' }) => (on ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span> : null);
+function Saved({ of, id, className = 'ml-auto shrink-0' }) {
+  if (of?.id !== id) return null;
+  return of.ok ? <span role="status" className={`${className} flex items-center gap-1 text-[12.5px] text-done`}><span aria-hidden="true">✓</span>Saved</span>
+    : <span role="alert" className={`${className} flex items-center gap-1 text-[12.5px] text-fail`}><span aria-hidden="true">✕</span>Not saved. Try again.</span>;
+}
 
 // ---- App ------------------------------------------------------------------------------------------
 
@@ -77,14 +87,14 @@ function Choice({ label, value, options, onPick, names = {} }) {
       <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-md border border-border bg-muted p-0.5">
         {options.map((o) => (
           <button key={o} type="button" role="radio" aria-checked={o === value} onClick={() => pick(o)}
-            className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{names[o] ?? cap(o)}</button>
+            className={`h-7 rounded-[5px] px-3 text-[13px] ${o === value ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{names[o] ?? capital(o)}</button>
         ))}
       </div>
-      <Saved on={saved === label} className="" />
+      <Saved of={saved} id={label} className="" />
     </div>
   );
 }
-function AppSection() {
+function AppSection({ go }) {
   const { prefs, setPref } = usePrefsContext();
   return (
     <>
@@ -101,6 +111,11 @@ function AppSection() {
         <Choice label="Default place for conversations" value={prefs.conversations} options={PLACES} names={{ iterm: 'iTerm' }}
           onPick={(v) => setPref('conversations', v)} />
       </Group>
+      <section aria-label="Worker restrictions" className="pb-5">
+        <h2 className={`pb-2 ${GROUP_TITLE}`}>Worker restrictions</h2>
+        <p className="pb-2 text-[13px] text-muted-fg">Fable is excluded across all worker routes. Nothing in this window can change that.</p>
+        <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }} className="text-[13px] font-medium text-focus hover:underline">View controls <span aria-hidden="true">→</span></a>
+      </section>
     </>
   );
 }
@@ -132,10 +147,11 @@ function Hour({ label, value, onPick }) {
   );
 }
 
-function NotificationsSection({ get }) {
+// `repos` is the repo list and `held` how many rows hold its place until it is read, as the nav's do. What
+// follows Mute a repo waits until the repos are `counted`, and is drawn afresh when their number changes.
+function NotificationsSection({ repos, held, counted }) {
   const { prefs, setPref } = usePrefsContext();
   const n = prefs.notifications;
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
   const [saved, save] = useSaved();
   const change = (id, next) => save(id, setPref('notifications', { ...n, ...next }));
   const flip = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
@@ -147,12 +163,12 @@ function NotificationsSection({ get }) {
           const on = t.locked || !n.off.includes(t.kind);
           return (
             <div key={t.kind} data-kind={t.kind} className="flex items-start gap-3 px-4 py-2.5">
-              <Switch on={on} locked={t.locked} label={t.label} onFlip={() => change(`tell:${t.kind}`, { off: flip(n.off, t.kind) })} />
+              <Switch on={on} locked={t.locked} label={t.label} note={t.note && `tell-${t.kind}`} onFlip={() => change(`tell:${t.kind}`, { off: flip(n.off, t.kind) })} />
               <span className="flex min-w-0 flex-col">
                 <span className="text-[13.5px]">{t.label}</span>
-                {t.note && <span className="text-[12.5px] text-muted-fg">{t.note}</span>}
+                {t.note && <span id={`tell-${t.kind}`} className="text-[12.5px] text-muted-fg">{t.note}</span>}
               </span>
-              <Saved on={saved === `tell:${t.kind}`} />
+              <Saved of={saved} id={`tell:${t.kind}`} />
             </div>
           );
         })}
@@ -171,27 +187,28 @@ function NotificationsSection({ get }) {
               <Hour label="Quiet until" value={n.quiet.to} onPick={(v) => change('quiet', { quiet: { ...n.quiet, to: v } })} />
             </span>
           )}
-          <Saved on={saved === 'quiet'} />
+          <Saved of={saved} id="quiet" />
         </div>
       </Group>
-      <Group title="Mute a repo">
-        {repos.length === 0 && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
+      {(counted || held > 0) && <Group title="Mute a repo">
+        {Array.from({ length: held }, (_, i) => <div key={i} data-mute-held="" className="flex px-4 py-2.5"><Hold className="mt-px h-5 w-48" /></div>)}
+        {repos.length === 0 && !held && <p className="px-4 py-2.5 text-[13px] text-muted-fg">No repo is set up on this computer yet.</p>}
         {repos.map((r) => (
           <div key={r.slug} data-mute={r.slug} className="flex items-center gap-3 px-4 py-2.5">
             <Switch on={n.muted.includes(r.slug)} label={`Mute ${r.name}`} onFlip={() => change(`mute:${r.slug}`, { muted: flip(n.muted, r.slug) })} />
             <span className="text-[13.5px]">{r.name}</span>
-            <Saved on={saved === `mute:${r.slug}`} />
+            <Saved of={saved} id={`mute:${r.slug}`} />
           </div>
         ))}
-      </Group>
-      <p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
+      </Group>}
+      {counted && <Fragment key={repos.length}><p className="-mt-3 pb-5 text-[12.5px] text-muted-fg">A muted repo sends no notifications, except when production breaks.</p>
       <section aria-label="Who sends notifications" className="flex flex-col gap-2 pb-5">
-        <h2 id="notify-sender" className="flex items-center text-xs font-medium text-muted-fg">Who sends notifications<Saved on={saved === 'sender'} /></h2>
+        <div className="flex items-center"><h2 id="notify-sender" className={GROUP_TITLE}>Who sends notifications</h2><Saved of={saved} id="sender" /></div>
         <div role="radiogroup" aria-labelledby="notify-sender" className="flex flex-col gap-2">
           {SENDERS.map((s) => (
             <button key={s.id} type="button" role="radio" aria-checked={n.sender === s.id}
               onClick={() => { if (n.sender !== s.id) change('sender', { sender: s.id }); }}
-              className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-left ${n.sender === s.id ? 'border-foreground' : 'border-border hover:bg-subtle'}`}>
+              className={`flex items-start gap-3 rounded-lg border bg-subtle px-3 py-2 text-left ${n.sender === s.id ? 'border-foreground' : 'border-border hover:bg-muted'}`}>
               <span aria-hidden="true" className={`mt-0.5 size-4 shrink-0 rounded-full border ${n.sender === s.id ? 'border-4 border-foreground' : 'border-input'}`} />
               <span className="flex flex-col">
                 <span className="flex items-center gap-2 text-[13.5px] font-medium">{s.label}
@@ -202,7 +219,7 @@ function NotificationsSection({ get }) {
             </button>
           ))}
         </div>
-      </section>
+      </section></Fragment>}
     </>
   );
 }
@@ -233,7 +250,7 @@ function SubscriptionsSection({ get, go, routes }) {
                   <span className="truncate text-[12.5px] text-muted-fg">{[r.badge === 'Default' ? r.note : r.tool, r.name === 'default' ? null : r.name, r.plan].filter(Boolean).join(' · ')}</span>
                 </span>
                 {r.badge === 'Off' && <span className="text-[12.5px] text-muted-fg">{r.note}</span>}
-                <span className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
+                <span key={r.badge} className={`ml-auto ${BADGE} ${badgeTone(r.badge)}`} data-badge="">{r.badge}</span>
               </div>
             ))}
           </Group>
@@ -296,7 +313,7 @@ function InstallSection({ get }) {
             </div>
             <div className="flex gap-3 px-4 py-2.5 text-[13px]">
               <span className="w-28 font-medium">GitHub main</span>
-              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{data.main.ahead ? ` · ${plural(data.main.ahead, 'commit')} ahead` : ''}{CHECK_WORD[data.main.check] ? ` · ${CHECK_WORD[data.main.check]}` : ''}</> : 'Not fetched yet.'}</span>
+              <span>{data.main ? <><span className="font-mono text-[12.5px]">{short(data.main.commit)}</span>{[data.main.ahead && `${plural(data.main.ahead, 'commit')} ahead`, CHECK_WORD[data.main.check]].filter(Boolean).map((t) => ` · ${t}`).join('')}</> : 'Not fetched yet.'}</span>
             </div>
             <p data-state-line="" className={`px-4 py-2.5 text-[13px] ${STATE_TONE[data.state.glyph] ?? ''}`}>{data.state.text}</p>
           </Group>
@@ -325,22 +342,29 @@ export function sectionOf(path) {
   return { id: ['notifications', 'app', 'subscriptions', 'install'].includes(rest) ? rest : 'app' };
 }
 
-function NavItem({ on, onClick, children, badge = null }) {
+function NavItem({ on, onClick, children, badge = null, place }) {
   return (
     <li>
-      <button type="button" onClick={onClick} aria-current={on ? 'page' : undefined}
+      <button type="button" data-place={place} onClick={onClick} aria-current={on ? 'page' : undefined}
         className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] whitespace-nowrap hover:bg-muted ${on ? 'bg-muted font-medium' : ''}`}>
         <span className="min-w-0 truncate">{children}</span>
-        {badge && <span data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
+        {badge && <span key={badge} data-badge="install" className="ml-auto rounded-full bg-needs-bg px-1.5 text-[11px] font-medium text-needs ring-1 ring-inset ring-needs-bd">{badge}</span>}
       </button>
     </li>
   );
 }
 
 // `path` is /settings/<section>; `go` opens another; `get` is the window's fetch.
-export function Settings({ path, go, get, routes }) {
+export function Settings({ path, go, get, routes, snapshot = null }) {
   const s = sectionOf(path);
-  const repos = useRead(get, '/api/settings/repos').data ?? [];
+  const list = useRead(get, '/api/settings/repos');
+  const repos = list.data ?? [];
+  // What sits under the repos is drawn once the list is read or has failed, and afresh when a later read
+  // changes how many there are. The snapshot can't size it: a repo whose setup was never finished is in
+  // the list alone.
+  const counted = !!(list.data || list.failed);
+  // Until then, a row is held for each repo the snapshot does name.
+  const held = counted ? 0 : repoCount(snapshot);
   // The skill and plugin updates the server counted (/api/meta), for Desk install's badge only (§9.6):
   // no banner and no Inbox item.
   const updates = useRead(get, '/api/meta').data?.updates;
@@ -357,15 +381,16 @@ export function Settings({ path, go, get, routes }) {
         <div className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-fg" id="settings-repos">Repos</div>
         <ul aria-labelledby="settings-repos" className="flex flex-col gap-px">
           {repos.map((r) => <NavItem key={r.slug} on={s.id === 'repo' && s.slug === r.slug} onClick={() => go(`/settings/repos/${encodeURIComponent(r.slug)}`)}>{r.name}</NavItem>)}
+          {Array.from({ length: held }, (_, i) => <li key={i} data-repo-held="" className="flex h-8"><Hold className="w-full" /></li>)}
         </ul>
-        <ul className="mt-3 flex flex-col gap-px">
-          <NavItem on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
-        </ul>
+        {counted && <ul key={repos.length} className="mt-3 flex flex-col gap-px">
+          <NavItem place="/settings/install" on={s.id === 'install'} onClick={() => go('/settings/install')} badge={n > 0 ? plural(n, 'update') : null}>Desk install</NavItem>
+        </ul>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
         <div className="max-w-160">
-          {s.id === 'notifications' && <NotificationsSection get={get} />}
-          {s.id === 'app' && <AppSection />}
+          {s.id === 'notifications' && <NotificationsSection repos={repos} held={held} counted={counted} />}
+          {s.id === 'app' && <AppSection go={go} />}
           {s.id === 'subscriptions' && <SubscriptionsSection get={get} go={go} routes={routes} />}
           {s.id === 'repo' && <RepoSection key={repo.slug} get={get} slug={repo.slug} name={repo.name} />}
           {s.id === 'install' && <InstallSection get={get} />}

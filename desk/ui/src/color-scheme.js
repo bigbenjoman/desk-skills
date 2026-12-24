@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 const DARK = '(prefers-color-scheme: dark)';
 
@@ -44,10 +44,12 @@ const allowed = (key, value) => (key === 'notifications' ? !!value && typeof val
 // `bridge` is window.desk (the tests pass a stub). -> { prefs, setPref(key, value) -> Promise<boolean> }
 export function usePrefs(bridge = globalThis.window?.desk) {
   const [prefs, setPrefs] = useState(() => ({ ...DEFAULT_PREFS }));
+  // The preferences as the file last held them, which a refused change goes back to.
+  const filed = useRef(prefs);
   useEffect(() => {
     if (!bridge?.prefs) return undefined;
     let live = true;
-    Promise.resolve().then(() => bridge.prefs()).then((p) => { if (live) setPrefs(valid(p)); }, () => {});
+    Promise.resolve().then(() => bridge.prefs()).then((p) => { if (live) { filed.current = valid(p); setPrefs(filed.current); } }, () => {});
     return () => { live = false; };
   }, [bridge]);
   const setPref = useCallback(async (key, value) => {
@@ -57,7 +59,9 @@ export function usePrefs(bridge = globalThis.window?.desk) {
     // Shown at once; the file follows.
     setPrefs((p) => ({ ...p, [key]: value }));
     try { saved = bridge?.setPref ? await bridge.setPref(key, value) : null; } catch { saved = null; }
-    if (saved && typeof saved === 'object') setPrefs(valid(saved));
+    if (saved && typeof saved === 'object') { filed.current = valid(saved); setPrefs(filed.current); }
+    // Refused: back to what the file holds, unless a later choice has replaced this one.
+    else if (!saved && bridge?.setPref) setPrefs((p) => (p[key] === value ? { ...p, [key]: filed.current[key] } : p));
     return !!saved;
   }, [bridge]);
   return { prefs, setPref };

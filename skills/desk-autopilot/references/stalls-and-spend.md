@@ -61,6 +61,18 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 `~/.config/desk/billing.md`, filled in by hand (`/desk-setup costs`), and a month with no entry prints
 `unknown`, whatever the Fees table says.
 
+**Plan cost per verified task** (`usage-ledger.mjs plan-cost <YYYY-MM> [--rates <file.json>]`, which
+only a person runs) splits each subscription's entered fee for a finished UTC month over the tasks accepted in it, as JSON. Retries,
+failed tasks and the unused part of the allowance are in the figure; use beyond desk's own runs is shown
+apart and charged to no task. What no reading shows as used or unused could be either, so the cost is a
+low and a high figure (`estimated`), or one (`measured`) where nothing is unread. Tasks compare within one repo and one size. The overage, the quota in
+points, the API-price value of the runs and the accepted tasks are separate fields. A figure that
+cannot be known is `insufficient_evidence` with its reasons. Those are no accepted task, unlike
+workloads added together, a run with no quota reading (a task whose reviews ran on a second plan has none for that plan), or a fee
+not entered. Pounds need a rate in the
+file's `fx`. Each subscription also carries a forecast of how many more attempts it has room for in the
+next seven days, with the window that limits it, its assumptions and what is uncertain.
+
 **Allowance per run, by stage and launch kind** (`allowance-runs.mjs`).
 `node ~/.claude/desk/bin/allowance-runs.mjs [--days <n>]` reads the usage ledger's runs that ended in
 the last 14 days (or n). For each run it takes the rise in its login's 5-hour and 7-day readings and
@@ -272,6 +284,11 @@ projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-e
 prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
 and starts from before the evidence existed as historical, their routes `unknown`.
 `DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+`usage-ledger.mjs outcomes <KEY>`, which only a person runs, joins each attempt once with its memory lease, the model its init event proved, its stages, time, tokens and dollars, its review seats and its result, and
+gives each merged PR once at the head that merged. It reads this repo's records only and prints no
+prompt, login or account. An attempt's `held` list says why it may not count as verified work: no init event
+(`model_unverified`), a result that came after a later start (`stale_result`), a cost or result not
+recorded. The ticket's cost is unknown while any part of it is. Terminal only: it holds ledger figures.
 `node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
 lines and records the model router's assessment and both recommendations beside each fresh local build,
 once `model-router.json` has an `observe` block naming its activation and retention. Every other
@@ -286,6 +303,13 @@ flight is unknown). With a frozen plan
 and its paired results (the format is at the top of `desk/bin/model-router-report.mjs`) it adds case
 counts by tier, cost per acceptance with its coverage, paired differences with a seeded bootstrap
 interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`, never a go.
+`node ~/.claude/desk/bin/model-router-chance.mjs [--scores <scores.json>] [--json]` prints each route's
+chance of passing first time, by issue type and size: the share of this repo's finished tickets whose first
+attempt merged with no other attempt and no fix try that could change code. Attempts cut short by a usage limit, an outage or the machine are left out
+and counted apart, and a ticket whose model no init event confirmed is left out. Under 20 finished tickets
+in the last 90 days the chance is unknown; `model-router.json`'s optional `chance` block
+(`{"min_tickets": 20, "window_days": 90}`) changes both. A public coding score, from this computer's Models
+snapshot or the `--scores` file, is shown beside it and never used in it. No start reads any of this.
 `desk/bin/model-router-trial.mjs` makes that plan and its results in one pilot folder, on this computer
 and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --out <dir>` freezes the
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
@@ -368,8 +392,8 @@ share only": only the tickets that run here draw an arm of it, and each other ti
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
 per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only
-in the repo's own environment, `claude --cloud --environment <id>` with the id config §3b "Cloud
-environment" names: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
+in the repo's own environment, the id config §3b "Cloud environment" names, passed as
+`--environment` unless it is an `env_…` id the login saved as its default: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
 every ticket stays local and says why, and a plan refuses where another repo at `cloud` names the same
 id. A start whose `--environment` is refused is never made again without it: that ticket, and every
 cloud-able one after it that pass, runs here, naming the refusal. A ticket stays local,

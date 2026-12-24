@@ -2,8 +2,8 @@
 // A repo's AWS fallback: the repo variable DESK_AWS_FALLBACK, which every AWS job's runs-on reads, so
 // at `on` the repo's CI runs on GitHub-hosted runners. Everything goes through `gh api`.
 //   node aws-fallback.mjs watch
-// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes here, or called from a
-// workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
+// The watchdog (.github/workflows/aws-fallback-watch.yml, dispatched by hand here, or called every
+// 10 minutes from a workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
 // DESK_AWS_WATCHED_REPOS (comma-separated owner/name) it reads the AWS runner labels the repo's
 // .github/desk-ci.yml declares at its default branch. A repo with a job queued on one of them for over
 // 15 minutes gets its fallback turned on, an issue in this repo naming it, the time and the oldest
@@ -22,6 +22,7 @@
 // Whether each repo's fallback is on and since when (the variable's updated_at), and when the
 // watchdog in its home last ran. Without --repo, every repo the home watches. The home is §4 AWS
 // fallback watch home (watchHome), whose aws-fallback-watch.yml runs the watch or calls this repo's.
+// Where that is HOME_REPO, which has no schedule, it says so and names the row.
 // desk-ci.mjs runs off and status as `desk-ci.mjs aws-fallback off|status`.
 //   node aws-fallback.mjs overflow
 // The other way round, for GITHUB_REPOSITORY alone (.github/workflows/ci-overflow.yml, every 10
@@ -508,6 +509,7 @@ export function status({ api, repos, home = HOME_REPO, log }) {
     const last = api(`repos/${home}/actions/workflows/${WATCHDOG}/runs?per_page=1`)?.workflow_runs?.[0];
     log(last ? `watchdog last ran ${last.created_at} (${last.conclusion ?? last.status}): ${last.html_url}` : `watchdog has not run on ${home}`);
   } catch (e) { log(`cannot read the watchdog's runs on ${home}: ${msg(e)}`); code = 1; }
+  if (home === HOME_REPO) log(`${home} runs the watchdog only when dispatched by hand: set §4 AWS fallback watch home to the repo that runs it on a schedule, to read that repo's`);
   return code;
 }
 

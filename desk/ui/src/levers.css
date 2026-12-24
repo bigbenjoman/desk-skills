@@ -208,6 +208,16 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 /* The window's own: the loading skeleton (board 2, E), and the tiles 2 × 2 below a 1100px window, where
    the sidebar is the rail (board 1b). */
 .sk{background:var(--muted);border-radius:6px}
+/* The header keeps to one line, so what the read brings moves no tab: the stamp has the room of its longest,
+   "◌ As of 08:07 · Desk did not answer · Try again", and the sentence or the badges beside the title are cut. */
+.ph{flex-wrap:nowrap}
+.ph h1,.crumb a{flex:none;white-space:nowrap}
+.ph .sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crumb{min-width:0}
+.crumb .bs{display:flex;gap:6px;min-width:0;overflow:hidden}
+.ph .end{flex:none;width:22rem}
+.ph .desk-resource-stamp{width:auto;max-width:none}
+.ph .desk-read-stamp{margin-left:0}
 @media (max-width:1099px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px){
 .ph,.utabs,.banner{padding-left:16px;padding-right:16px}
@@ -221,4 +231,18 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .bxs{grid-template-columns:1fr}
 .hrow{grid-template-columns:1fr;gap:2px}
 }
+/* The approved boards' title, tabs and summary strip: the Overview's four figures in one bordered row, two by
+   two where the sidebar is the rail. */
+.ph h1{font-size:24px;line-height:32px;letter-spacing:-.7px}
+.crumb h1{font-size:18px;line-height:24px;letter-spacing:normal}
+/* A long page scrolls rather than squeezing what is above it: a tab bar that scrolls sideways can shrink to nothing. */
+.ph,.utabs,.banner{flex:none}
+.utabs{gap:24px}
+.utabs a.on::after{bottom:0;background:var(--primary)}
+.tiles{gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.tile{border:0;border-left:1px solid var(--border);border-radius:0}
+.tile:first-child{border-left:0}
+.tile:hover{background:var(--subtle)}
+.tile:focus-visible{outline-offset:-2px}
+@media (max-width:1099px){.tile:nth-child(odd){border-left:0}.tile:nth-child(n+3){border-top:1px solid var(--border)}}
 }

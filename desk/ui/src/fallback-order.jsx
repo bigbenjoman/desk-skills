@@ -174,14 +174,18 @@ export function FallbackOrder({ chain, rows, now, get, say, onChain }) {
             const inUse = i >= 0;
             const x = vendor(v);
             const name = nameOf(rows, v, chain);
+            const skip = inUse && x && !x.usable && x.why ? `Skipped for now: ${x.why}` : null;
             return (
               <li key={v} className={`${grid} border-t border-border`} data-fallback-row={v}>
                 <span className="font-mono font-semibold">{inUse ? i + 2 : '–'}</span>
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className={`truncate text-[14px] font-medium ${inUse ? '' : 'opacity-45'}`}>{name}</span>
                   <span className="text-[12.5px] text-muted-fg">{NOTE[v]}</span>
-                  {inUse && x?.usable && x.checked === false && <span className="text-[12.5px] text-muted-fg" data-unchecked="">Sign-in is checked when Claude is full.</span>}
-                  {inUse && x && !x.usable && x.why && <span className="text-[12.5px] text-needs" data-skip="">{`Skipped for now: ${x.why}`}</span>}
+                  {/* Its place is kept while it says nothing, so what it comes to say moves no row under it. */}
+                  <span className="h-5 truncate text-[12.5px]" title={skip ?? undefined}>
+                    {inUse && x?.usable && x.checked === false && <span className="text-muted-fg" data-unchecked="">Sign-in is checked when Claude is full.</span>}
+                    {skip && <span className="text-needs" data-skip="">{skip}</span>}
+                  </span>
                 </span>
                 <span className="text-[12.5px] text-muted-fg tabular-nums">{usageOf(rowOf(rows, v, chain))}</span>
                 <label className="inline-flex min-h-11 cursor-pointer items-center gap-2" title={blocked ?? undefined}>
@@ -237,10 +241,11 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
             const first = hold.vendor === v;
             const kind = v === 'claude' ? null : windowWord(rowOf(rows, v, chain)?.limit?.type);
             return (
-              <li key={v} className={`grid grid-cols-[32px_minmax(0,1fr)_240px] items-center gap-3 px-4 py-3 ${i ? 'border-t border-border' : ''}`} data-hold-row={v}>
+              <li key={v} className={`grid grid-cols-[32px_minmax(0,1fr)_25rem] items-center gap-3 px-4 py-3 ${i ? 'border-t border-border' : ''}`} data-hold-row={v}>
                 <span className="font-mono font-semibold">{i + 1}</span>
-                <span className="font-medium">{nameOf(rows, v, chain)}</span>
-                <span className="text-needs"><b className="font-semibold">Full</b>{` · ${kind ? `${kind} window, ` : ''}back ${at(first && hold.at != null ? ms(hold.at) : t, now) ?? 'when its limit lifts'}${first ? ' · first back' : ''}`}</span>
+                <span className="truncate font-medium" title={nameOf(rows, v, chain)}>{nameOf(rows, v, chain)}</span>
+                {/* Its column fits "Full · 5-hour window, back when its limit lifts · first back" on one line. */}
+                <span className="whitespace-nowrap text-needs"><b className="font-semibold">Full</b>{` · ${kind ? `${kind} window, ` : ''}back ${at(first && hold.at != null ? ms(hold.at) : t, now) ?? 'when its limit lifts'}${first ? ' · first back' : ''}`}</span>
               </li>
             );
           })}
@@ -256,32 +261,35 @@ export function FallbackVerdict({ chain, rows, now, onOrder }) {
   const skipped = (stateOf(chain).skipped ?? []).filter((s) => VENDORS.includes(s.vendor));
   const next = order.slice(order.indexOf(active) + 1)[0] ?? null;
   const week = row?.reading?.seven_day;
+  const chips = order.map((v, i) => {
+    const here = v === active;
+    const passed = i < order.indexOf(active);
+    const word = here ? `in use${week ? ` · 7 day ${pct(week)}` : ''}`
+      : passed ? (skipped.some((s) => s.vendor === v) ? 'skipped' : 'full') : `next if ${VENDOR_NAME[active]} fills`;
+    return { v, here, passed, text: `${i + 2} ${VENDOR_NAME[v]} · ${word}` };
+  });
+  const title = `${nameOf(rows, 'claude', chain)} has used its ${kind ? `${kind} ` : ''}allowance. New coding work is on ${name} ${claudeBack != null ? `until ${at(claudeBack, now)}` : 'until Claude resets'}.`;
+  // Why a vendor was skipped comes last: it is the longest part, and its own row below says it too.
+  const note = [workers ? `${plural(workers, 'worker')} running on ${VENDOR_NAME[active]}.` : null,
+    'Commits, reviews and resumes wait for Claude.',
+    next ? null : `If ${VENDOR_NAME[active]} fills too, new work waits for the first reset.`,
+    ...skipped.map((s) => `${VENDOR_NAME[s.vendor]} was skipped: ${s.why}.`)].filter(Boolean).join(' ');
+  // The title and the note keep the height of their longest usual words, so new ones move nothing under them.
   return (
     <section aria-labelledby="verdict-title" className="flex flex-col gap-3 rounded-lg border border-border p-5" data-verdict="active">
-      <h2 id="verdict-title" className="text-xl font-semibold tracking-tight">
-        {`${nameOf(rows, 'claude', chain)} has used its ${kind ? `${kind} ` : ''}allowance. New coding work is on ${name} ${claudeBack != null ? `until ${at(claudeBack, now)}` : 'until Claude resets'}.`}
-      </h2>
-      <ol className="flex flex-wrap items-center gap-2 text-[13px]" aria-label="Fallback order">
+      <h2 id="verdict-title" className="line-clamp-2 h-[2lh] text-xl font-semibold tracking-tight" title={title}>{title}</h2>
+      {/* Each chip starts where the one before it ends, so new words in any draw them all afresh. */}
+      <ol key={chips.map((c) => c.text).join()} className="flex flex-wrap items-center gap-2 text-[13px]" aria-label="Fallback order">
         <li className="inline-flex h-7 items-center rounded-md bg-muted px-2.5 text-muted-fg line-through">1 Claude · full</li>
-        {order.map((v, i) => {
-          const skip = skipped.find((s) => s.vendor === v);
-          const here = v === active;
-          const passed = i < order.indexOf(active);
-          return [
-            <li key={`${v} to`} aria-hidden="true" className="text-faint">→</li>,
-            <li key={v} data-chip={v}
-              className={`inline-flex h-7 items-center rounded-md px-2.5 ${here ? 'border border-run-bd bg-run-bg font-semibold text-run' : passed ? 'bg-muted text-muted-fg line-through' : 'border border-border'}`}>
-              {`${i + 2} ${VENDOR_NAME[v]} · ${here ? `in use${week ? ` · 7 day ${pct(week)}` : ''}` : passed ? (skip ? 'skipped' : 'full') : `next if ${VENDOR_NAME[active]} fills`}`}
-            </li>,
-          ];
-        })}
+        {chips.map(({ v, here, passed, text }) => [
+          <li key={`${v} to`} aria-hidden="true" className="text-faint">→</li>,
+          <li key={v} data-chip={v}
+            className={`inline-flex h-7 items-center rounded-md px-2.5 ${here ? 'border border-run-bd bg-run-bg font-semibold text-run' : passed ? 'bg-muted text-muted-fg line-through' : 'border border-border'}`}>
+            {text}
+          </li>,
+        ])}
       </ol>
-      <p className="max-w-[72ch] text-[14px] leading-[21px] text-muted-fg" data-verdict-note="">
-        {[workers ? `${plural(workers, 'worker')} running on ${VENDOR_NAME[active]}.` : null,
-          ...skipped.map((s) => `${VENDOR_NAME[s.vendor]} was skipped: ${s.why}.`),
-          'Commits, reviews and resumes wait for Claude.',
-          next ? null : `If ${VENDOR_NAME[active]} fills too, new work waits for the first reset.`].filter(Boolean).join(' ')}
-      </p>
+      <p className="line-clamp-3 h-[3lh] max-w-[72ch] text-[14px] leading-[21px] text-muted-fg" title={note} data-verdict-note="">{note}</p>
       <div className="flex gap-2"><Button variant="outline" onClick={onOrder}>Change the order</Button></div>
     </section>
   );

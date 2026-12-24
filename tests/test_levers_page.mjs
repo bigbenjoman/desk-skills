@@ -223,7 +223,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
 {
   const h = mainOf(pLog['index.html']);
   t('AC3 the verdict first', h.indexOf('<section class="verdict"') >= 0 && h.indexOf('<section class="verdict"') < h.indexOf('<div class="tiles">'), true);
-  const tiles = [...h.split('<div class="tiles">')[1].split('<section')[0].matchAll(/<a class="card tile[^"]*" href="trends.html"><span class="lb">([^<]+)<\/span>/g)].map((m) => m[1]);
+  const tiles = [...h.split('<div class="tiles">')[1].split('<section')[0].matchAll(/<a class="card tile[^"]*" href="trends.html" data-place="tile-\w+"><span class="lb">([^<]+)<\/span>/g)].map((m) => m[1]);
   t('AC3 four tiles: cost, tokens, time and fix tries', j(tiles), j(['Cost per ticket', 'Tokens per ticket', 'Time per ticket', 'Fix tries per ticket']));
   t('AC3 no Needs you tile', /class="card tile[^"]*"[^>]*><span class="lb">Needs you/.test(h), false);
   t('AC3 one cost chart', count(h, /<section class="card chart"/g), 1);
@@ -249,7 +249,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const v = h.split('<section class="verdict"')[1].split('</section>')[0];
   t('AC4 the over-limit badge comes first', /^[^>]*><div class="top"><span class="badge b-fail"><span class="g">✕<\/span>Fix tries over their limit<\/span>/.test(v), true);
   t('AC4 the verdict names it', v.includes('fix tries have doubled to 0.30 a ticket, over the 0.16 limit'), true);
-  t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
+  t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html" data-place="tile-fixes"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
 }
 
 // The Overview's headline, the verdict card's <h2>.
@@ -366,7 +366,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('AC7 failed: a build that could not read an input names it', run(P.withFailure(built['index.html'], broken, { now: m0 + 95 * MIN }), { now: m0 + 95 * MIN }).banner.includes('it couldn’t read studia-web lever-evals.jsonl line 3.'), true);
   t('fresh: no banner', P.bannerHtml(P.pageAge(at, ms + 2 * MIN), 'x', null, ms + 2 * MIN, [], '08:12'), '');
   // A number desk does not have: the dash and why.
-  const tile = /<a class="card tile" href="trends.html"><span class="lb">Cost per ticket<\/span>(.*?)<\/a>/.exec(pToday['index.html'])?.[1].replace(/<[^>]+>/g, '|').replace(/\|+/g, '|') ?? '';
+  const tile = /<a class="card tile" href="trends.html" data-place="tile-cost"><span class="lb">Cost per ticket<\/span>(.*?)<\/a>/.exec(pToday['index.html'])?.[1].replace(/<[^>]+>/g, '|').replace(/\|+/g, '|') ?? '';
   t('AC7 missing number: the tile shows the dash and the reason', /^\|—\|(No number yet|Not recorded)\|.+\.\|$/.test(tile), true);
   // Every repo set to none: nothing is tested anywhere.
   const none = V.buildView({ ...machine({ repos: REPOS.map((r) => ({ ...r, levers: '`none`' })), now: NOW1 }), now: NOW1, tz: 'UTC', generatedAt: NOW1 });
@@ -482,10 +482,52 @@ for (const f of ['index.html', 'trends.html']) {
 
 // AC12: Time per ticket is a tile beside cost and tokens, and the second chart on Trends.
 {
-  t('AC12 the Time per ticket tile', /<span class="lb">Tokens per ticket<\/span>.*?<\/a><a class="card tile[^"]*" href="trends.html"><span class="lb">Time per ticket<\/span>/.test(pSix['index.html']), true);
+  t('AC12 the Time per ticket tile', /<span class="lb">Tokens per ticket<\/span>.*?<\/a><a class="card tile[^"]*" href="trends.html" data-place="tile-time"><span class="lb">Time per ticket<\/span>/.test(pSix['index.html']), true);
   const cards = [...pSix['trends.html'].matchAll(/<h3 id="t-(\w+)">/g)].map((m) => m[1]);
   t('AC12 time is the second chart on Trends', cards.slice(0, 2).join(), 'cost,time');
   t('AC12 with its own measure', pSix['trends.html'].includes('<span class="sub end">median, first start to merge</span>'), true);
+}
+
+// A lever page's Mode section, and each of its rows as `<repo>: <badge> | <effect>`.
+const modeOf = (page) => page.split('aria-labelledby="md"')[1]?.split('</section>')[0] ?? '';
+const modes = (page) => [...modeOf(page).matchAll(/<tr data-mode="([^"]+)"><th scope="row">[^<]+<\/th><td><span class="badge [^"]+">([^<]+)<\/span><\/td><td>([^<]*)</g)].map((m) => `${m[1]}: ${m[2]} | ${m[3]}`);
+const badges = (page) => modes(page).map((m) => m.split(' | ')[0]);
+
+// The mode is what admission does with the next ticket, whatever the latest evaluation last read.
+{
+  const at = (h) => iso2(NOW2 - h * HOUR);
+  const event = (lever, h, o) => ({ v: 1, id: `${lever}-${h}`, at: at(h), repo: DS, lever, actor: 'ben', reason_code: 'ben_override', ...o });
+  const modeWith = (lever, { levers = '`auto`', evaluated = null, events = [], frozen = false } = {}) => {
+    const files = { [`${DS}/levers.jsonl`]: jsonl(events), ...(evaluated ? { [`${DS}/lever-evals.jsonl`]: jsonl([ev(lever, { state: evaluated, on: 5, off: 5 })]) } : {}), ...(frozen ? { 'levers.freeze': '{}\n' } : {}) };
+    const page = P.renderPages(V.buildView({ ...machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers }], now: NOW2, files }), now: NOW2, tz: 'UTC', generatedAt: NOW2 }))[`lever-${lever}.html`];
+    return { row: modes(page)[0], h2: /<h2 id="vh">([^<]*)</.exec(page)[1], crumb: page.split('<h1>')[1].split('</div>')[0].replace(/<[^>]+>/g, '|') };
+  };
+  const row = (lever, o) => modeWith(lever, o).row;
+  const kept = (lever) => event(lever, 90, { kind: 'transition', from: 'trial', to: 'adopted', actor: 'controller', reason_code: 'adopt_all_conditions' });
+  t('mode: set by hand to a value reads on, with the value', row('preflight', { evaluated: 'overridden', events: [event('preflight', 30, { kind: 'override', from: 'trial', to: 'overridden', value: 'fingerprint' })] }), 'desk-skills: On by hand · fingerprint | On for new tickets, because it was set by hand.');
+  t('mode: set by hand to its baseline reads off', row('preflight', { evaluated: 'overridden', events: [event('preflight', 30, { kind: 'override', from: 'trial', to: 'overridden', value: 'config' })] }), 'desk-skills: Off · 28 Dec | It was set by hand to config.');
+  t('mode: turned off by hand since the evaluation reads off at once', row('wrappers', { evaluated: 'adopted', events: [kept('wrappers'), event('wrappers', 1, { kind: 'override', from: 'adopted', to: 'off', value: 'off' })] }), 'desk-skills: Off · 29 Dec | It was set by hand.');
+  t('mode: named by the row after it was evaluated reads on by hand', row('wrappers', { levers: '`auto` `wrappers`', evaluated: 'reverted' }), 'desk-skills: On by hand | On for new tickets, because the levers row names it.');
+  t('mode: evaluated once, then left out of a row with no auto, reads off', row('wrappers', { levers: '`preflight`', evaluated: 'trial' }), 'desk-skills: Off | The levers row does not name it.');
+  const fresh = modeWith('wrappers');
+  t('mode: on trial before its first evaluation reads as being tested, in the heading too', `${fresh.row} ${/Being tested/.test(fresh.crumb)} ${/never tested/.test(fresh.crumb)}`, 'desk-skills: Being tested | On for some new tickets and off for the rest, drawn at random. true false');
+  t('mode: a freeze stops a trial', row('wrappers', { evaluated: 'trial', frozen: true }), 'desk-skills: Off · trials frozen | Trials are frozen on this computer, so no new ticket draws it.');
+  t('mode: a freeze leaves a kept lever on', row('wrappers', { events: [kept('wrappers')], frozen: true })?.split(' | ')[0], 'desk-skills: Kept');
+  const hold = (id) => event('wrappers', 2, { kind: 'needs_you', actor: 'controller', reason_code: 'held_for_harm', state_id: id });
+  t('mode: a trial held for harm reads off', row('wrappers', { evaluated: 'trial', events: [hold(null)] }), 'desk-skills: Off · held for harm | A check crossed its limit, so no new ticket gets it until you decide.');
+  t('mode: a kept lever held for harm reads off', row('wrappers', { evaluated: 'adopted', events: [kept('wrappers'), hold('wrappers-90')] })?.split(' | ')[0], 'desk-skills: Off · held for harm');
+  t('mode: a log that can’t be read is not called off', row('wrappers', { events: ['x'] }), 'desk-skills: Couldn’t read | levers.jsonl line 1 can’t be read, so desk can’t say which mode it is in.');
+  t('mode: a worker model waits for the codex trial', row('worker-model', { levers: '`auto` `trial:worker-model` `trial:codex`' })?.split(' | ')[0], 'desk-skills: Off · waiting for codex');
+  t('mode: a worker model with its every arm stopped for harm reads off', row('worker-model', { levers: '`auto` `trial:worker-model=sonnet`', evaluated: 'trial', events: [event('worker-model', 3, { kind: 'arm_stop', actor: 'controller', arm: 'sonnet', state_id: null })] }),
+    'desk-skills: Off · on config | Every ticket runs on config: sonnet is stopped for harm until you clear it.');
+  t('mode: a worker model no ticket here can run on reads off', /^desk-skills: Off · on config \| Every ticket runs on config: waiting on the bench/.test(row('worker-model', { levers: '`auto` `trial:worker-model=opencode-go/kimi-k3.1-pro`', evaluated: 'trial' })), true);
+  const byHand = (lever, value) => [event(lever, 30, { kind: 'override', from: 'trial', to: 'overridden', value })];
+  t('mode: a lever set by hand that only local workers can take says so', row('handoff-threshold', { levers: '`auto` |\n| Worker location | `local` | `cloud local=25%`', events: byHand('handoff-threshold', '30') }), 'desk-skills: On by hand · 30 | On for new tickets, because it was set by hand. Local share only.');
+  t('mode: a lever banded to small tickets says so', row('effort', { events: byHand('effort', 'low') }), 'desk-skills: On by hand · low | On for new tickets, because it was set by hand. Only tickets sized XS or S.');
+  // The heading's sentence is the evaluation's only while the mode is still the one it read.
+  t('mode: a lever turned off by hand is no longer headed as kept', modeWith('wrappers', { evaluated: 'adopted', events: [kept('wrappers'), event('wrappers', 1, { kind: 'override', from: 'adopted', to: 'off', value: 'off' })] }).h2, 'Off in desk-skills.');
+  t('mode: a lever the row names is no longer headed as a test', modeWith('wrappers', { levers: '`auto` `wrappers`', evaluated: 'trial' }).h2, 'On by hand in desk-skills.');
+  t('mode: a lever still on trial keeps its test’s heading', modeWith('wrappers', { evaluated: 'trial' }).h2, 'Too early to tell: 5 of 30 merged tickets on the smaller side so far.');
 }
 
 // A lever waiting on Ben: its page has the decision, each choice with its command and a Copy button.
@@ -531,6 +573,8 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   const twice = P.renderPages(tripState({ reverts: [{ v: 1, repo: DS, lever: TL, id: 'r0', at: '2026-11-22T08:00:00.000Z', kind: 'trip', from: 'trial', to: 'reverted', actor: 'trip', reason_code: 'own_step_error' },
     { v: 1, repo: DS, lever: TL, id: 'r1', at: '2026-11-23T08:00:00.000Z', kind: 'override', from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override' }] }))[`lever-${TL}.html`];
   t('decision: frozen after a second revert says so', twice.includes('desk has turned it off 2 times. If desk turns it off again, it stays off until you turn it back on.'), true);
+  t('DS-1883 AC1 a lever desk turned off reads Off with its day', badges(h).some((b) => /^desk-skills: Off · \d+ \w+$/.test(b)), true);
+  t('DS-1883 the mode comes before the measured results, and holds no cost', `${h.indexOf('id="md"') < h.indexOf('id="mr"')} ${/\$/.test(modeOf(h))}`, 'true false');
   const never = pSix['lever-codex.html'];
   t('decision: an item with no revert behind it asks without saying desk turned it off', never.includes('codex in desk-skills needs your decision.') && !never.includes('If desk turns it off again'), true);
 }

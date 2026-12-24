@@ -58,6 +58,12 @@ check "AC1: its log is moved aside"                                        '[ ! 
 check "AC1: the note it printed reaches the batch notes once"              '[ "$(grep -c "^- \[R-1\] helper x lives in y$" "$T/state/batch-notes.md")" = 1 ]'
 check "the exited park leaves its session's stop row: parked by its marker, owned by the person" \
   'jq -e ".session == \"s-dead\" and .stop.class == \"parked\" and .stop.marker == \"AUTOPILOT_PARK\" and .stop.end_marker_inferred == false and .stop.reaped == false and .stop.host_action == \"park\" and .stop.owner == \"person\"" "$T/state/workers/R-1.exit.json" >/dev/null && jq -se "map(.session) == [\"s-dead\"]" "$T/state/workers/R-1.stops.jsonl" >/dev/null'
+check "and names no cause for a park of its own" 'jq -e ".stop | has(\"cause\") | not" "$T/state/workers/R-1.exit.json" >/dev/null'
+running R-9 session_id=s-full
+{ spawn s-full; echo '{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"mkdir: cannot create directory: No space left on device"}]}}'; says "AUTOPILOT_PARK: cannot go on"; } > "$T/state/logs/R-9.log"
+q requeue R-9
+check "DS-1911 a park made because the computer could not run commands names the machine on its stop row" \
+  '[ $rc -eq 0 ] && jq -e ".session == \"s-full\" and .stop.class == \"parked\" and .stop.cause == \"machine\"" "$T/state/workers/R-9.exit.json" >/dev/null'
 
 # AC2: its session is live in the registry.
 running R-2 session_id=s-live

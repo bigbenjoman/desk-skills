@@ -14,7 +14,31 @@ user = home / 'config.toml'
 # Additional policy/profile/endpoint settings require qualification before a start.
 allowed = {'model', 'model_provider', 'model_reasoning_effort', 'approvals_reviewer',
            'notify', 'marketplaces', 'plugins', 'mcp_servers', 'desktop', 'tui', 'projects',
-           'features', 'approval_policy', 'sandbox_mode'}
+           'features', 'approval_policy', 'sandbox_mode',
+           'service_tier', 'notice', 'shell_environment_policy', 'hooks'}
+# The one variable the Codex app sets in its shell environment policy: a digest its browser tool trusts.
+app_variables = {'NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S'}
+# The one feature the Codex app turns off, in the login's own file. Any other name, or any feature in a
+# repo's or the machine's file, could switch off a protection that is on by default.
+app_features = {'js_repl'}
+
+
+def refuse_app_settings(config, login):
+    """Hold the settings the Codex app writes for itself to the harmless forms it writes."""
+    features = config.get('features', {})
+    if set(features) - (app_features if login else set()) or any(value is not False for value in features.values()):
+        raise ValueError('custom feature policy')
+    if config.get('service_tier', 'default') != 'default':
+        raise ValueError('custom service tier')
+    if set(config.get('notice', {})) - {'model_migrations'}:
+        raise ValueError('unqualified notice')
+    environment = config.get('shell_environment_policy', {})
+    if set(environment) - {'set'} or set(environment.get('set', {})) - app_variables:
+        raise ValueError('custom shell environment policy')
+    if set(config.get('hooks', {})) - {'state'}:
+        raise ValueError('unqualified hook definition')
+
+
 paths = [user, pathlib.Path('/etc/codex/config.toml')]
 root = cwd
 try:
@@ -41,8 +65,7 @@ for path in dict.fromkeys(paths):
         raise ValueError('custom approval policy')
     if config.get('sandbox_mode', 'workspace-write') != 'workspace-write':
         raise ValueError('custom sandbox policy')
-    if config.get('features'):
-        raise ValueError('custom feature policy')
+    refuse_app_settings(config, login=path == user)
     if path == user:
         model = config.get('model')
     elif 'model' in config and config['model'] != model and not review_model:
@@ -52,10 +75,11 @@ for path in dict.fromkeys(paths):
     if any(not isinstance(key, str) for key in config.get('mcp_servers', {})):
         raise ValueError('invalid server name')
     servers.update(config.get('mcp_servers', {}))
-# Do not change or bypass execpolicy rules or hooks. An explicit hook file requires review.
-for file in [home / 'hooks.json', *[p / '.codex/hooks.json' for p in project_dirs]]:
-    if file.exists():
-        raise ValueError('unqualified hook definition')
+# Do not change or bypass execpolicy rules. A repo's own .codex/hooks.json may stand, as worker-policy.mjs
+# turns hooks off for the calls it builds and each bare probe passes --disable hooks itself; a hook file
+# in the login's folder requires review.
+if (home / 'hooks.json').exists():
+    raise ValueError('unqualified hook definition')
 auth = json.loads((home / 'auth.json').read_text())
 if auth.get('auth_mode') != 'chatgpt':
     raise ValueError('not subscription authentication')
