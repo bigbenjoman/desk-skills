@@ -148,7 +148,6 @@ import {
   planFirst,
   planPark,
   prParkWaits,
-  prStatusOf,
   promotionPr,
   readQueue,
   readTriage,
@@ -753,6 +752,9 @@ import { checksBox } from './pass/codex-checks.mjs';
 import {
   loadNow,
   personNow,
+  poolNow,
+  pressureRead,
+  reserveSet,
 } from './pass/computer-run.mjs';
 import {
   decideCrashedUploads,
@@ -776,6 +778,8 @@ import {
   decideSlots,
   expediteLine,
   machineWait,
+  runningHereOf,
+  strainHeld,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -1041,6 +1045,7 @@ import {
   refreshDesignPark,
   refreshTicketFile,
   resumeKilled,
+  resumePool,
   resumeRound,
   setUpWorktree,
   spawnHandoff,
@@ -1097,7 +1102,7 @@ import {
   uploadPush,
 } from './pass/undraft.mjs';
 import * as LEFT from './pass/unfinished.mjs';
-import { applyCap } from './pass/worker-cap-run.mjs';
+import { adjustCap } from './pass/worker-cap-run.mjs';
 import { modeLine as personModeLine } from './person-use.mjs';
 import { passClaims } from './port-claims.mjs';
 import {
@@ -1421,14 +1426,6 @@ import {
   loadBatches,
   reportCycles,
 } from './wait-graph.mjs';
-import {
-  lockShareOf,
-  nextCap,
-  readMeminfo,
-  readState as readCapState,
-  usageOf,
-  workerCapRows,
-} from './worker-cap.mjs';
 import {
   batchCost,
   batchTickets,
@@ -1971,6 +1968,7 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, bin: BIN, modelLimits: queue().model_limits ?? [],
+  poolHeld: (sub) => poolNow(CTX, sub),
   goFullWhy: (go, check) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit, { check }); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin,
   get health() { return HEALTH; },
@@ -5942,7 +5940,7 @@ runSteps({
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
-    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    maintHold: MAINT.hold, timedHold: TIMED.hold, usageHold: USAGE_HOLD, chain: !!CHAIN, poolHold: poolNow(CTX, REPO_SUB.go ?? REPO_SUB.codex ?? REPO_LOGIN), chainPoolHold: CHAIN ? poolNow(CTX, CHAIN.sub) : null, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
   }),
   decide: decideEligibility,
   handlers: {
@@ -6014,7 +6012,9 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
+// Audits and shadow reviews start on the login reviewPick gives, whose account another computer may own.
+const REVIEW_POOL = poolNow(CTX, REPO_SUB.go || REPO_SUB.codex ? OWN_LOGIN : REPO_LOGIN);
+const auditDue = !DRY && REPO_SLUG != null && !REVIEW_POOL && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !CHAIN && !ENV_HOLD && !HEALTH.budgetHold && !TIMED.hold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // Whether the person is using this computer, which lowers the local cap to person-use-floor and sends
@@ -6022,8 +6022,8 @@ const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE
 // which holds every new local worker while one runs here (pass/computer-run.mjs).
 const PERSON = personNow(CTX, { workerCap: MACHINE_CAP ?? LIMITS.cap, marks: [SHOWN_BIN, BIN, WORKTREES] });
 const LOAD = loadNow(CTX);
-// Whether every worker on the computer is counted: against the machine's cap, or for the load limit's room.
-const COUNT_MACHINE = MACHINE_CAP != null || LOAD.state === 'held';
+// Whether every worker on the computer is counted: against the machine's cap, or for the load limit's or the measured room.
+const COUNT_MACHINE = MACHINE_CAP != null || LOAD.state === 'held' || reserveSet(CTX);
 // A cloud-able ticket takes a local slot only once a local slot stayed free for the whole last pass
 // (local_free_at, written at the end of the spawn loop) and the person is not using the computer.
 const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
@@ -6255,6 +6255,8 @@ const SLOTS_SNAP = {
   memPool: MEM_POOL,
   load: LOAD, paused: running.filter(pausedOnLimit).length + (baseFixPaused(fresh.base_fix) ? 1 : 0),
 };
+// The room measured on this computer (host-pressure.mjs), null with the machine profile's host-reserve-gb unset.
+const PRESSURE = SLOTS_SNAP.pressure = pressureRead(CTX, { running: runningHereOf(SLOTS_SNAP), cap: MACHINE_CAP });
 let SLOTS = null;
 runPhase({ name: 'slots', snapshot: () => SLOTS_SNAP, decide: decideSlots, handlers: { slots: (a) => { SLOTS = a; } }, report });
 const { machine: MACHINE, repo: REPO, baseRepo: BASE_REPO, repoUnlocked, slots, plainSlots, machineLine, machineAll, repoLine, memLine, expedite: EXPEDITE_SLOT, capRoom: CAP_ROOM = Infinity } = SLOTS;
@@ -6401,9 +6403,9 @@ const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && P
 // A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the floor
 // too, a higher Batch priority claim, the §3b cap's room and the load limit's one start, against this
 // pass's starts so far; null: it may.
-const LOAD_ROOM = SLOTS.load?.room ?? Infinity;
+const LOAD_ROOM = Math.min(SLOTS.load?.room ?? Infinity, SLOTS.pressure?.room ?? Infinity);
 const baseTryRoom = () => baseFixRoom && attempts < PERSON_ROOM && attempts < PRIORITY_ROOM && attempts < CAP_ROOM && attempts < LOAD_ROOM;
-const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= LOAD_ROOM ? 'the load limit left one start this pass, which is taken' : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
+const noBaseTryRoom = () => (!baseFixRoom ? noBaseFixRoom() : attempts >= LOAD_ROOM ? `the ${SLOTS.load ? 'load limit' : 'measured host pressure'} left ${LOAD_ROOM === 1 ? 'one start' : `${LOAD_ROOM} starts`} this pass, which ${LOAD_ROOM === 1 ? 'is' : 'are'} taken` : attempts >= PRIORITY_ROOM ? PRIORITY_LINE : attempts >= PERSON_ROOM ? PERSON_LINE : attempts >= CAP_ROOM ? `no room left under the §3b cap of ${LIMITS.cap}` : null);
 // Why no base worker may start this pass, the first of the holds baseFixRoom tests (machineWait: whose next slot).
 const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : lowMemory ? `memory: ${availGB.toFixed(1)}G available, under the ${MIN_AVAIL_GB}G spawn gate`
@@ -6413,34 +6415,11 @@ const noBaseFixRoom = () => baseWorkerHeld ?? (harmWhy ? harmWhy
   : repoUnlocked ? repoLine
   : PRIORITY_ROOM <= 0 ? PRIORITY_LINE : CAP_ROOM <= 0 ? `no room left under the §3b cap of ${LIMITS.cap}`
   : BASE_REPO.line);
-// Worker cap: adjust from data (worker-cap.mjs). With the machine profile's worker-cap-adjust row on,
-// this pass takes a reading of the computer and may raise or lower the cap in the profile's
-// autopilot-concurrency by one; the new cap binds from the next pass, as this one has counted its slots.
-// Running workers are never stopped. Off (unset), nothing is read or written. AUTOPILOT_WORKER_CAP=off
-// skips it, as every test suite but the one that tests it sets. CAP_HELD is the footer's line naming
-// what held a raise at this reading (nextCap's state.held), or null.
-let CAP_HELD = null;
-if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (() => {
-  const lim = E.concurrencyLimits(E.machineValue('autopilot-concurrency'));
-  const rows = workerCapRows((k) => E.machineValue(k), { cap: lim.cap, def: lim.def });
-  for (const p of rows.problems) sayWait('rerun', `worker cap: ${p} (machine profile)`);
-  if (!rows.on) return;
-  const profilePath = E.machineProfilePath();
-  const mem = readMeminfo() ?? { availGb: Math.round(availGB * 10) / 10, swapGb: null };
-  const openPrs = [fresh, ...otherRepos.map((o) => o.q).filter(Boolean)]
-    .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
-  // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
-  // this batch's.
-  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
-  const reading = {
-    busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
-    ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
-    usage: usageOf(READING.seven_day, Date.parse(PASS_AT)), openPrs, personUse: PERSON.inUse === true,
-  };
-  const prev = readCapState(profilePath);
-  const { state, change } = nextCap(prev, reading, rows, lim.cap, PASS_AT, lim.def);
-  CAP_HELD = applyCap({ profilePath, prev, state, change, passAt: PASS_AT, repo: REPO_SLUG, report });
-})();
+// Worker cap: adjust from data (pass/worker-cap-run.mjs). CAP_HELD is the footer's line naming what held a raise, or null.
+const CAP_HELD = adjustCap(CTX, {
+  machineCap: MACHINE_CAP, others: otherRepos, own: fresh, running: running.length + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers, ready: spawnableLocal.length,
+  availGB, swapGb: PRESSURE?.swapGb ?? null, lockQueue: LOCK_QUEUE, seven: READING.seven_day, personUse: PERSON.inUse === true, repo: REPO_SLUG,
+});
 if (BASE && SOURCE && BASE !== SOURCE) {
   const quiet = { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] };
   const fetchBase = (opts) => sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/heads/${BASE}:refs/remotes/origin/${BASE}`, `refs/heads/${SOURCE}:refs/remotes/origin/${SOURCE}`], opts);
@@ -6454,7 +6433,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
       promotionDue: promotionOpens({ promotion: fresh.promotion ?? null, featureMode: fresh.feature === true, epicOn, epicDue: epicDue(fresh), gateBusy },
         (pr) => promotionMerge(pr)?.state === 'MERGED'),
-      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null),
+      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null) ?? strainHeld(SLOTS),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
@@ -6707,9 +6686,9 @@ let BASE_TOOK = 0, REPAIR_GIVEN = false;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 // A red base's repair also gets back any slot a base worker started before the loop took from it, but not
-// under the load limit, whose one start that was.
+// under the load limit, whose one start that was, nor past the room measured on the computer.
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
-  + (isBaseRedRepair(t) && !SLOTS.load ? BASE_TOOK : 0);
+  + (isBaseRedRepair(t) && !SLOTS.load && attempts < (SLOTS.pressure?.room ?? Infinity) ? BASE_TOOK : 0);
 // A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
 // overdue review's held resume slot included.
 // The sync try of the PR next to merge is held by a shadow review's kept slot only once that review is
@@ -7564,7 +7543,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || (usageStop && !CHAIN) || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
-      rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
+      rerun: rerunAllowed.has(t.key), resume: toResume(t), pool: toResume(t) ? resumePool(CTX, t) : null, handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
       dbDown: !!dbDown, dbUp: !HEALTH.reused && HEALTH.results?.database?.ok === true, fetchLimit: SETUP_FETCH_S }),
     decide: decideSpawn,
     handlers: SPAWN_HANDLERS,
@@ -7576,7 +7555,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
-  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? (SLOTS.load && !LOAD_ONE ? SLOTS.load.line : null))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
+  if (isBaseRedRepair(t)) { if (verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict, (REPAIR_THROUGH ? null : spawnHeld) ?? strainHeld(SLOTS))); else if (BASE_TOOK) REPAIR_GIVEN = true; }
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7662,6 +7641,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre, pick: started.pick };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
+  // Held by its account's owner alone, it gives back the slot it took for the next ticket.
+  if (started.pool) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); attempts -= 1; continue; }
   if (started.wait) { CTX.heldBy(t.key, started.wait); launch.end('usage_limit', refusedAt); CTX.limitStop = true; break; }
   ({ pick } = started);
   const { pre } = started;
@@ -7810,7 +7791,7 @@ const capFull = (b) => Number.isFinite(b.room) && b.room <= ticketSlots;
 // A cloud session holds no local slot, so only the workers on this computer are counted here.
 const localNow = localKeys();
 const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
-  : capFull(MACHINE) ? (MACHINE.load ? "the computer's load limit" : MACHINE.line === memLine ? "the machine's memory reservations" : "the machine's worker cap")
+  : capFull(MACHINE) ? (MACHINE.load ? "the computer's load limit" : MACHINE.pressure ? "the computer's measured room" : MACHINE.line === memLine ? "the machine's memory reservations" : "the machine's worker cap")
   : capFull(REPO) ? "the repo's worker cap" : null;
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
@@ -9411,7 +9392,7 @@ if (!DRY) {
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 // A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`); the §3b cap binds both.
 const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
-  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold
+  : HEALTH.budgetHold ? HEALTH.budgetHold.text : TIMED.hold ? TIMED.hold : REVIEW_POOL ? REVIEW_POOL
   : lowMemory || usageStop || CHAIN || envStop || MAINT.hold || repoUnlocked || (LOAD_ONE && !borrowLock) || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= CAP_ROOM || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);

@@ -253,6 +253,7 @@ import {
   headroom,
   heldLoad,
   machinePaused,
+  strainCopy,
   weightedRoom,
   workerGB,
 } from './desk-q-room.mjs';
@@ -4331,13 +4332,12 @@ function holdCopy(h, g, now = Date.now()) {
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
-    case 'load': return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
     case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
     case 'memory': {
       const free = gb(h.numbers?.availGB), need = gb(h.numbers?.minAvailGB);
       return { what: `the computer is low on memory${free && need ? ` (${free} free, ${need} needed to start a worker)` : ''}.`, grey: true, then: 'Nothing to do: workers start once memory frees up.' };
     }
-    case 'harm': return { what: 'the computer is under strain.', grey: true, then: 'Nothing to do: workers start once it eases.' };
+    case 'harm': case 'load': case 'pressure': case 'pool': return strainCopy(h);
     case 'maintenance': return { what: 'the maintenance window is on.', grey: true, then: 'Nothing to do: workers start when it ends.' };
     case 'spawn-hold': case 'github-budget': {
       const end = holdEnd(h.detail), until = end && Number.isFinite(+end) ? ` until ${todayOrDay(+end, now)}` : '';
@@ -4538,7 +4538,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'pressure', 'pool', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -5230,7 +5230,7 @@ export function startHold(r, t) {
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && ['machine', 'load', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'load', 'pressure', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
   // A pass that started anything (a cloud session, the load limit's one worker) records no hold on every
   // spawn, so the load is read here for the tickets still waiting on it.
   const load = r.live && r.machine && loadRoom(r.machine.running - (r.machine.paused ?? 0)) === 0 ? remember(['desk-q load'], () => heldLoad()) : null;

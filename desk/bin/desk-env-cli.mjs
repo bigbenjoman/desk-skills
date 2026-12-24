@@ -1284,8 +1284,8 @@ try {
             rows.push({ key: k, value: null });
             continue;
           }
-          // `load-limit-per-core=` takes the row off again: no number means no limit.
-          if (i > 0 && k === M.LOAD_LIMIT_KEY && v === '') { rows.push({ key: k, value: null }); continue; }
+          // `load-limit-per-core=` and `host-reserve-gb=` take the row off again: no number means no limit.
+          if (i > 0 && [M.LOAD_LIMIT_KEY, M.HOST_RESERVE_KEY].includes(k) && v === '') { rows.push({ key: k, value: null }); continue; }
           const bad = i > 0 ? M.benchSettingError(k, v) : `"${pair}" is not <key>=<value>`;
           if (bad) { console.error(`nothing written: ${bad}${i > 0 && !M.benchWhy(k) ? `, or a size: ${M.SIZING_KEYS.join(', ')}` : ''}`); process.exit(1); }
           rows.push({ key: k, value: v, why: M.benchWhy(k) });

@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { readQueue } from './batch-state.mjs';
 import { treeOf as descendants } from './desk-wait.mjs';
 import { runningHere } from './pass/shared.mjs';
+import { WORKER } from './person-use.mjs';
 import { psRows } from './ps-rows.mjs';
 import { startsSession } from './worker-stop.mjs';
 
@@ -78,6 +79,17 @@ export function treeOf(root, rows) {
   }
   const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5); // cut-ok: a list of the five commands
   return { procs: seen.size, rssKb, top };
+}
+
+// The GB each running worker's tree (treeOf) holds, one figure a wrapper, two decimals. A wrapper under
+// another's tree, as a worker's own test run may start, is part of that one. `rows` are psRows of
+// WORKER_COLUMNS, whose first word of args stands for comm.
+export const WORKER_COLUMNS = 'pid=,ppid=,pgid=,rss=,args=';
+export function workerTrees(rows = psRows(WORKER_COLUMNS)) {
+  const procs = rows.map((r) => ({ ...r, comm: r.args.split(/\s/, 1)[0] }));
+  const roots = procs.filter((r) => WORKER.test(r.args) && r.pgid === r.pid && isShell(r.comm)).map((r) => r.pid);
+  const inner = new Set(roots.flatMap((pid) => [...descendants([pid], procs)].filter((p) => p !== pid)));
+  return roots.filter((pid) => !inner.has(pid)).map((pid) => Math.round(treeOf(pid, procs).rssKb / KB_PER_GB * 100) / 100);
 }
 
 // What tree `m` (treeOf) is over, one phrase per threshold `s` (treeSettings) it passes; [] for none.

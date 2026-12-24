@@ -78,6 +78,7 @@ import {
   limitPreflight,
   loginVars,
   onSubscription,
+  poolWhy,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -91,6 +92,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+
+// Why killed worker `t`'s session may not resume here: another computer owns the account it started on.
+export const resumePool = (ctx, t) => poolWhy(ctx, { ...t.login, login: loginOf(ctx.loginDirOf(t)) });
 
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
