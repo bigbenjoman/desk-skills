@@ -89,12 +89,12 @@ export function newBook({ worker, host }) {
   const free = Number.isFinite(host.memory_gb) && Number.isFinite(host.weights_gb) ? host.memory_gb - host.weights_gb : null;
   return { v: 1, epoch: 0, pools: { worker: { on: worker.host, slots: worker.slots, memory_gb: worker.memory_gb }, inference: { on: host.host, slots: host.slots, memory_gb: free } }, jobs: {} };
 }
-// A saved book, for a process that did not make those calls itself: every job still holding anything is
-// uncertain. One that cannot be read throws, as an empty book would free what the saved one held.
+// A saved book, for a process that did not make those calls itself: every job still holding a place on the
+// host is uncertain. One that cannot be read throws, as an empty book would free what the saved one held.
 export function restoreBook(saved) {
   const book = JSON.parse(saved);
   if (book?.v !== 1 || !Number.isSafeInteger(book.epoch) || !isObject(book.pools) || !isObject(book.jobs)) throw new Error('local-inference: the saved book cannot be read, so nothing it held is released');
-  for (const job of Object.values(book.jobs)) if (holding(job)) job.state = 'uncertain';
+  for (const job of Object.values(book.jobs)) if (job.holds.inference) job.state = 'uncertain';
   return book;
 }
 const holding = (job) => !!(job?.holds.worker || job?.holds.inference);

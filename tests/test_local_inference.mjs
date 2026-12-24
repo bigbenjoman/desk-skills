@@ -126,6 +126,10 @@ const held = (b) => Object.fromEntries(Object.entries(b.jobs).map(([id, j]) => [
   await startJob(saved, job('one'), run.adapter);
   const again = restoreBook(JSON.stringify(saved));
   t('a book read back holds its unverified work', [again.jobs.one.state, held(again)], ['uncertain', { one: [true, true] }]);
+  await cancelJob(saved, 'one', run.adapter);
+  const done = restoreBook(JSON.stringify(saved));
+  t('one the host said had stopped comes back stopped, its worker\'s place held until that exits', [done.jobs.one.state, held(done), await recoverBook(done, run.adapter, { workersExited: ['one'] })],
+    ['stopped', { one: [true, false] }, [{ id: 'one', state: 'stopped', worker_held: false, inference_held: false }]]);
   let threw = '';
   try { restoreBook('{"v":1}'); } catch (e) { threw = e.message; }
   t('one that cannot be read is refused, never empty', threw.includes('nothing it held is released'), true);
