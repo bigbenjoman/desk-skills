@@ -90,7 +90,6 @@ import {
   ensureBaseWorktree,
   keepUnpushed,
   mergedTreeCheck,
-  openingCommit,
   syncBase,
 } from './base-sync.mjs';
 import * as BL from './baseline.mjs';
@@ -873,6 +872,7 @@ import {
   statusOfView,
   tookPostMerge,
 } from './pass/pr-status.mjs';
+import { openPromotion } from './pass/promotion-open.mjs';
 import {
   decideEpicPr,
   decideEpicReads,
@@ -1131,6 +1131,7 @@ import {
   baseSyncSlot,
   freePreviewSlot,
   keepPreviewSlot,
+  keptStateLookup,
   openPrLookup,
   prStateLookup,
   takePreviewSlot,
@@ -1689,9 +1690,10 @@ const sh = (cmd, args, { fresh, proven = false, keep = true, ...opts } = {}) => 
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
 // as GitHub reads it (preview-slot.mjs). freeSlot gives back a unit a failed push took; keepSlot renews
 // one a push that went through took, for its build, with `pr` once the pass has opened the PR.
-const slotRun = (cmd, args) => { const r = shOut(cmd, args); return r.ok ? r.out : null; };
+const slotRun = (cmd, args, opts) => { const r = shOut(cmd, args, opts); return r.ok ? r.out : null; };
 const openPr = openPrLookup(GH_REPO, slotRun);
-const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY, prState: prStateLookup(slotRun) });
+// Whether a unit's PR, this repo's or another's, has closed: the kept read (clearsRead), and a live one before its unit is released.
+const slotOpts = () => ({ repo: GH_REPO, openPr, dry: DRY, prState: keptStateLookup((repo, n) => clearsRead.pr(n, repo).state, prStateLookup((cmd, args) => slotRun(cmd, args, { fresh: true }))) });
 function previewSlot(t, branch) { return takePreviewSlot(branch, slotOpts()); }
 function freeSlot(slot) { freePreviewSlot(slot); }
 function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }); }
@@ -6508,7 +6510,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       'set-batch': (a) => q('set-batch', ...a.fields),
       'base-line': (a) => { baseLines.push(a.line); },
       'promotion-merge': (a) => promotionMerge(a.pr),
-      'open-draft-promotion': (a) => openPromotion(baseWt, a.carry, a.title),
+      'open-draft-promotion': (a) => openPromotionNow(baseWt, a.carry, a.title),
     },
     report,
   });
@@ -6585,79 +6587,12 @@ function promotionMerge(pr) {
 }
 
 PASS_CLOCK.mark('promotion PR'); // ----------------------------------------------------------
-// A feature-mode batch opens its promotion PR (base → default branch) as a draft on its first pass, so
-// the feature has one PR to be reviewed by as it is built. It is tried once and recorded on the queue
-// as `promotion` ({pr, url} or {pr: null, why}): a refusal is reported and the batch carries on
-// without it. The base gate marks it ready; merging it is the person's. When to open one is
-// pass/promotion-pr.mjs decidePromotion; this is its open-draft-promotion handler.
-function openPromotion(path, carry, title) {
-  const epic = fresh.epic ?? null;
-  const record = (p) => q('set-batch', `promotion=${JSON.stringify({ ...carry, ...p, at: new Date().toISOString() })}`);
-  // In feature mode it opens as the batch starts; an epic PR opens once every child has merged, so
-  // nothing lands on the default branch without it, and it is tried again each pass.
-  const asEpic = fresh.feature !== true;
-  const label = asEpic ? 'epic PR' : 'promotion PR';
-  const notOpened = (why) => {
-    record({ pr: null, why });
-    sayWait('step', `${label}: not opened — ${why}. ${asEpic ? `Every child has merged into ${BASE}, and nothing lands on ${SOURCE} until it is open` : 'The batch carries on without it'}: open it by hand ` +
-      `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' })}"${!epic && E.ticketlessLabelFor('')?.label ? ` --label ${E.ticketlessLabelFor('').label}` : ''}), then record it: queue.mjs set-batch promotion.pr=<number>`);
-  };
-  const prUrl = (n) => `https://github.com/${GH_REPO}/pull/${n}`;
-  // DS-1246 AC5: a list read that failed, a held one (exit 75) included, is unread, never "none open":
-  // nothing is committed, created or recorded, and a later pass reads it again.
-  const listed = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number'], { keep: false });
-  if (!listed.ok) {
-    baseLines.push(`${label}: not opened this pass — its PRs could not be listed (${lastLine(listed.out)}); nothing pushed or recorded, and a later pass reads them again`);
-    return;
-  }
-  const existing = listed.out;
-  if (/^\d+$/.test(existing)) {
-    record({ pr: Number(existing), url: prUrl(existing) });
-    baseLines.push(`${label} #${existing} (${BASE} → ${SOURCE}) was already open: recorded`);
-    return;
-  }
-  const openPerm = E.permission('pr-open');
-  if (openPerm !== 'yes') { notOpened(`config §3 ${E.permissionKey('pr-open')} is "${openPerm}"`); return; }
-  const c = openingCommit({ path, base: BASE, branch: SOURCE, push: mayPushBase, message: `${epic ?? 'feature'}: open the promotion PR for ${BASE}`,
-    slot: baseSyncSlot(BASE, slotOpts()) });
-  // Another build holds the preview-build slot: nothing was pushed or recorded, so a later pass opens it.
-  if (!c.ok && c.reason === 'slot') {
-    baseLines.push(`${label}: not opened this pass — ${c.why}; nothing pushed, and a later pass opens it`);
-    return;
-  }
-  if (!c.ok) {
-    notOpened(c.reason === 'permission'
-      ? `${BASE} has no commits beyond ${SOURCE}, and the empty commit a PR needs is a push config §3 ${BASE_PUSH_KEY} ("${basePushPerm}") does not grant${basePushPerm === 'ask' ? ' without AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`
-      : c.why);
-    return;
-  }
-  const body = asEpic ? [
-    `Epic PR for ${epic}: every child the batch merged into \`${BASE}\`, landing on \`${SOURCE}\` as one change.`,
-    '',
-    `It stays draft until a review worker's review is clean at its head, then leaves draft, and the merge driver merges it once it is green, as it merges a child (config §3 pr-merge-green). A §4 Merge hold it touches, or one its children carried, leaves the merge to a person.`,
-  ].join('\n') : [
-    `Promotion PR for ${epic ?? 'this feature'}: everything the batch merges into \`${BASE}\`, landing on \`${SOURCE}\` as one feature.`,
-    '',
-    `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
-  ].join('\n');
-  // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
-  let unlisted = null;
-  const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' }), '--body', body],
-    E.ticketlessLabelFor(epic ?? ''), label,
-    () => { const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url'], { keep: false }); if (!r.ok) unlisted = lastLine(r.out); return r; });
-  // DS-1246 AC5: a failed create whose recovery read was unread may have opened it anyway, so it is not
-  // recorded as unopened: a later pass lists its PRs again.
-  if (!made.ok && unlisted != null) {
-    baseLines.push(`${label}: not recorded this pass — gh pr create failed (${lastLine(made.out)}), and its PRs could not be listed to see whether it opened (${unlisted}); a later pass reads them again`);
-    return;
-  }
-  const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
-  if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
-  const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
-  record({ pr: n, url });
-  // The opening commit's unit was taken under the branch; the base's later pushes take it by the PR.
-  if (c.unit) keepSlot(c.unit, n);
-  baseLines.push(`${label} #${n} opened as a draft, ${BASE} → ${SOURCE}${c.pushed ? ` (after an empty commit pushed to ${BASE}, which had none beyond ${SOURCE})` : ''}: ${url}`);
+// When a promotion or epic PR is opened is pass/promotion-pr.mjs decidePromotion; this is its
+// open-draft-promotion handler, whose work is pass/promotion-open.mjs.
+function openPromotionNow(path, carry, title) {
+  openPromotion({ path, carry, title, epic: fresh.epic ?? null, feature: fresh.feature === true, repo: GH_REPO, base: BASE, source: SOURCE, sliceSize: SLICE.size,
+    push: BASE_PUSH, slot: baseSyncSlot(BASE, slotOpts()), lists: LIVE.lists, shOut, create: labelledCreate, keepSlot,
+    record: (p) => q('set-batch', `promotion=${JSON.stringify(p)}`), line: (l) => baseLines.push(l), wait: (l) => sayWait('step', l) });
 }
 
 PASS_CLOCK.mark('baseline checks'); // -------------------------------------------------------
@@ -8266,7 +8201,7 @@ runSteps({
   handlers: {
     ...EPIC_HANDLERS,
     'edge-owner': edgeOwner,
-    'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
+    'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW, state: (n) => FACTS.state(n, { proven: true }) }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
     unpromoted: (a) => unpromotedBase(a.key, a.into),

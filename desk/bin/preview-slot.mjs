@@ -47,12 +47,21 @@ function heldUnit(repo, branch, pr) {
   return held ? { id: held.id, renewed: true, expires: held.expires } : null;
 }
 
+// A PR's state as gh reports it (OPEN, CLOSED or MERGED), or null unread.
+export const prStateLookup = (run = ghRun) => (repo, n) => String(run('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state']) ?? '').trim() || null;
+// The same for a caller that asks every pass: the PR's state as `kept(repo, n)` has it from an earlier read
+// (null where that throws), and `live(repo, n)` (prStateLookup) only where that says it closed, since its
+// unit is released on the answer and a closed PR may have been reopened. A merged one stays merged.
+export const keptStateLookup = (kept, live) => (repo, n) => {
+  let s = null;
+  try { s = kept(repo, n) ?? null; } catch { /* unread: its unit stays */ }
+  return s === 'CLOSED' ? live(repo, n) : s;
+};
 // The ownerless units whose label names a PR (`<repo>#<n>`) that is no longer open, released: the PR
 // merged or closed, so nothing waits on its preview build, and its unit is not counted as a holder.
-// `prState(repo, n)` -> the PR's state as gh reports it (OPEN, CLOSED or MERGED), or null unread; only
+// `prState(repo, n)` -> the PR's state (prStateLookup, keptStateLookup); only
 // CLOSED and MERGED release, and an unread state or a branch's label keeps its unit. Released only where
 // the unit was not renewed since it was read (--if-expires). -> how many were released.
-export const prStateLookup = (run = ghRun) => (repo, n) => String(run('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state', '--jq', '.state']) ?? '').trim() || null;
 export function reclaimClosedUnits({ prState = prStateLookup(),units = teamUnits() } = {}) {
   let freed = 0;
   for (const l of units) {

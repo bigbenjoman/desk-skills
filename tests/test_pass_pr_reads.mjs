@@ -8,7 +8,7 @@
 // while the tick shows the PR unchanged, so a second pass in a later tick makes no GitHub read at all.
 // Scratch directory only: nothing touches GitHub.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -145,6 +145,17 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
     'W-3': parked('W-3', 'b61', { kind: 'pr-merged', pr: 50 }),
     'W-4': { key: 'W-4', state: 'running', location: 'cloud', branch: 'b70', spawned_at: now, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', started: now } },
   } }));
+  // A ticket held on an epic whose batch was archived with its epic PR closed and no merge recorded.
+  const standing = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue)`],
+    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: config } }).stdout.trim();
+  const archive = join(dirname(standing), 'batches', '.done', 'E-10');
+  mkdirSync(archive, { recursive: true });
+  writeFileSync(join(archive, 'queue.json'), JSON.stringify({ epic: 'E-10', base: 'feat/w', feature: false, promotion: { pr: 40 }, tickets: {} }));
+  writeFileSync(join(views, '40.json'), JSON.stringify({ ...view(40), state: 'CLOSED' }));
+  const held = JSON.parse(readFileSync(waiting.q, 'utf8'));
+  held.tickets['W-5'] = { key: 'W-5', state: 'parked', park: { question: 'held by orchestrator: behind E-10', since: now }, held_by: 'E-10', held_outside: 'E-10' };
+  writeFileSync(waiting.q, JSON.stringify(held));
+  const epicRead = join(archive, 'promotion-read.json');
   // A preview database made for PR 13, and screenshots of W-1, whose open PR 11 does not name it: each asks
   // whether its PR is still open every pass.
   mkdirSync(join(st, 'preview-db'), { recursive: true });
@@ -157,6 +168,8 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   const lists = reads(one).filter((l) => l.startsWith('pr list'));
   t('DS-1915 and no list twice', new Set(lists).size, lists.length);
   t('DS-1915 and the PR they wait on once, in a batched query', reads(one).filter((l) => l.includes('pr50: pullRequest(')).length, 1);
+  t('DS-1915 and the archived epic\'s closed PR once', [reads(one).filter((l) => l.startsWith('pr view 40 ')).length, existsSync(epicRead) && JSON.parse(readFileSync(epicRead, 'utf8')).state], [1, 'CLOSED']);
+  rmSync(epicRead, { force: true }); // its half hour is up: the next pass asks again
   const two = pass(waiting);
   // Whether the PR they wait on now conflicts moves with its base, not with it, so that is asked each pass.
   const batched = (l) => l.startsWith('api graphql');
@@ -164,6 +177,7 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
     [two.ended, reads(two).filter((l) => !batched(l)), reads(two).filter(batched).length], [true, [], 1]);
   t('DS-1915 the first pass read the PR of the preview database and that of the screenshots, and both are still kept',
     [[11, 13].map((n) => reads(one).filter((l) => l.startsWith(`pr view ${n} `) && l.includes('--jq .state')).length), existsSync(join(st, 'images', 'W-1', 'a.png')), existsSync(join(st, 'preview-db', '13.json'))], [[1, 1], true, true]);
+  t('DS-1915 the archived epic\'s PR was asked for again, and answered from the kept read', existsSync(epicRead) && JSON.parse(readFileSync(epicRead, 'utf8')).state, 'CLOSED');
   t('DS-1915 it asked GitHub once whether any PR changed', two.calls.filter((l) => l.startsWith('api repos/acme/widgets/pulls?')).length, 1);
   writeFileSync(join(views, '50.json'), JSON.stringify({ ...view(50), state: 'MERGED', mergedAt: iso(Date.now()), updatedAt: iso(Date.now() + 1000) }));
   const three = pass(waiting);
