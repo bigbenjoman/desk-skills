@@ -38,8 +38,9 @@
 // the default changes; the next review's probe resolves it afresh. Each call says
 // `desk-codex: on Codex login <name>` and `desk-codex: on subscription #<n> Codex <plan>` on stderr for
 // the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
-// subscription at its limit or signed out is never swapped for another: no call runs, it says why and,
-// at a limit, `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// subscription at its limit, signed out, blocked, or held after slow starts (codex-holds.mjs) is never
+// swapped for another: no call runs, it says why and, at a limit or in a slow-start hold,
+// `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
 // subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
 // records the seat as died.
 //
@@ -80,7 +81,8 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, routeGuard } from './worker-policy.mjs';
+import { HOLD, isFixedNativeModel, nativeConfig, nativeModel, ownSlug, routeGuard } from './worker-policy.mjs';
+import { slowHold, slowWhy } from './codex-holds.mjs';
 import { REVIEW_ROW, fallbackModel, modelRefusal, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 import { CODEX_PROBE_PROMPT as PROBE_PROMPT } from './prompt-openings.mjs';
@@ -126,7 +128,6 @@ const checkout = () => {
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : (cdDir ?? process.cwd());
 };
 const heldPath = () => { try { return join(E.stateDir(), 'codex-review', `${createHash('sha1').update(checkout()).digest('hex').slice(0, 16)}.json`); } catch { return null; } };
-const repo = () => { try { return E.repoSlug(); } catch { return null; } };
 const readHeld = (slug) => { try { const h = JSON.parse(readFileSync(heldPath(), 'utf8')); return h.slug === slug ? h : null; } catch { return null; } };
 const writeHeld = (slug, sub) => {
   const p = heldPath();
@@ -148,13 +149,17 @@ const waitExit = (why, until = null) => {
   process.exit(76);
 };
 const choose = (role) => {
-  const slug = repo();
+  const slug = ownSlug();
   try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
   if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
   if (role === 'probe') writeHeld(slug, pick.sub);
   if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
   if (pick.runner !== 'codex' || !routeGuard(pick.env)) waitExit(HOLD);
+  waitOnHold(slowHold(codexHome(pick.env)));
 };
+// A login held after slow starts, until `until` (epoch ms): the review waits. A call can meet a hold that
+// began, or a try another call took, after `choose` read none (codex-exec.mjs `heldUntil`).
+const waitOnHold = (until) => { if (until) waitExit(`this Codex login ${slowWhy(until)}`, until / 1000); };
 // A Claude or Go reviewer's login is named with its kind, so a probe passed on one never stands for a
 // Codex login of the same name.
 const onLogin = () => (!pick.login ? null : pick.runner === 'claude' ? `${pick.sub.tool} ${pick.login.name}` : pick.login.name);
@@ -306,6 +311,7 @@ function probe() {
   if (pick.runner === 'claude' || finder.model === runAt(cfg.refuter).model) return run('probe', PROBE_PROMPT, cdDir);
   const since = Date.now();
   readOnlyCall({ prompt: PROBE_PROMPT, cd: cdDir, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout, review: true }).then((f) => {
+    waitOnHold(f.heldUntil);
     const answered = !f.error && !f.timedOut && f.code === 0 && f.message.includes('CODEX_OK');
     const ok = !f.error && observed('finder', { model: f.model, effort: finder.effort }, cdDir, since, PROBE_PROMPT, answered);
     if (process.exitCode === 77) { writeRecord(false, refusedNow); return; }
@@ -332,6 +338,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout, review: true })
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
+    waitOnHold(r.heldUntil);
     // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
     if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
       writeRecord(false);
@@ -372,7 +379,7 @@ if (role === 'settings') {
   cdDir = cd;
   // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
   // the probe, and settings prints the models the roles run at there.
-  const slug = repo();
+  const slug = ownSlug();
   let codexEnv = process.env;
   try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; else codexEnv = p.env ?? codexEnv; } catch { /* Codex's settings */ }
   const refused = pick.runner === 'claude' ? [] : readRecord()?.refused ?? [];
