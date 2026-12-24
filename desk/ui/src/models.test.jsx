@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
-import { CREDIT_SITES, effortWhy, inScope, linkOf, rowsOf } from './models-catalogue.js';
+import { CREDIT_SITES, effortWhy, inScope, linkOf, readText, rowsOf } from './models-catalogue.js';
+import { sourceNotice } from './models-sources.js';
 import { readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
@@ -46,7 +47,17 @@ const LOCALS = () => [
 ];
 const localBody = (items = LOCALS()) => ({ v: 1, rev: 1, asOf: ago(1), stale: false, state: 'current', items, next: null, total: items.length, local: { agents: 8, memory_gb: 256, min_tokens_per_second: 20 } });
 
-const serve = ({ ranked = rankedBody, local = localBody } = {}) => vi.fn(async (url) => {
+// The sources as GET /api/sources gives them, every one sound; `wrong` replaces fields of the one of that id.
+const HOUR = 60 * 60 * 1000;
+const inHours = (h) => new Date(NOW + h * HOUR).toISOString();
+const source = (id, kind, more = {}) => ({ id, kind, status: 'ok', code: null, good_at: inHours(-1), until: inHours(35), retry_at: null, attribution: null, licence: null, site: null, ...more });
+const sourcesBody = (wrong = {}) => {
+  const items = [source('scores:bench.example', 'scores', { until: null, attribution: 'Example Bench', licence: 'Example terms', site: 'bench.example' }), source('claude', 'models', { attribution: 'Glint' }), source('codex', 'models'), source('gateway', 'tariffs', { site: 'gateway.example' }),
+    source('quota:claude', 'quota', { plan: 'claude', of: 2, short: 0 }), source('outcomes', 'outcomes', { until: null })].map((s) => ({ ...s, ...wrong[s.id] }));
+  return { v: 1, rev: JSON.stringify(wrong).length, asOf: ago(0), stale: false, state: 'current', items, next: null, total: items.length };
+};
+const serve = ({ ranked = rankedBody, local = localBody, sources = sourcesBody } = {}) => vi.fn(async (url) => {
+  if (url === '/api/sources') return json(sources());
   const q = new URL(url, 'http://desk').searchParams;
   return json(q.get('view') === 'local' ? local() : ranked(q.get('order')));
 });
@@ -285,7 +296,7 @@ describe('AC6 every effort', () => {
   it('a row opens to each other effort in order, one with no result reading Not measured', async () => {
     await show();
     const efforts = () => [...document.querySelectorAll('tr[data-effort]')].map(cells);
-    expect(efforts()).toEqual([['Pro 5 at Low', '–', 'Not measured', '–', '–', '', ''], ['Pro 5 at Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
+    expect(efforts()).toEqual([['Pro 5 at Low', 'No score', 'Not measured', '–', '–', '', ''], ['Pro 5 at Max', '53', '60', '£8.52', '1.1 hours', '', '']]);
     fireEvent.click(screen.getByRole('button', { name: 'Hide efforts for Pro 5' }));
     expect(efforts()).toEqual([]);
     expect(screen.getByRole('button', { name: 'Show efforts for Pro 5' }).getAttribute('aria-expanded')).toBe('false');
@@ -400,6 +411,160 @@ describe('AC8 the states', () => {
     const before = get.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(before));
+  });
+});
+
+const notices = () => Object.fromEntries([...document.querySelectorAll('[data-notice]')].map((n) => [n.dataset.notice, n.textContent]));
+const live = () => document.querySelector('[data-feed]');
+const when = (iso) => readText(iso);
+const snap = (rev, sources = 'a') => ({ models: { v: 1, rev, scope: 'acme', sources } });
+
+describe('DS-1890 AC1 the last good copy', () => {
+  it('a source that is offline or came back corrupted is dated, and its rows stay', async () => {
+    await show('/models', { sources: () => sourcesBody({ codex: { status: 'offline', code: 'timeout' }, claude: { status: 'failed', code: 'invalid_schema' }, gateway: { until: inHours(-2) } }) });
+    await waitFor(() => expect(Object.keys(notices())).toEqual(['claude', 'codex', 'gateway']));
+    const read = when(inHours(-1));
+    expect(notices().codex).toBe(`Codex model list: the provider is offline. Showing the last good copy, read ${read}. Check Health before using its routes. Open Health`);
+    expect(notices().claude).toBe(`Claude model list: refresh failed, because the feed’s format changed. The last good copy, read ${read}, is still shown. See the sources`);
+    expect(notices().gateway).toContain('this copy is out of date.');
+    expect(names()).toEqual(['Pro 5', 'Swift 2', 'Bare 1']);
+  });
+
+  it('a catalogue that can no longer be trusted keeps the last one that could, dated, for the same owner alone', async () => {
+    let state = 'current';
+    const get = serve({ ranked: (o) => (state === 'current' ? rankedBody(o) : rankedBody(o, [], { state, rev: null })) });
+    const at = (rev, scope = 'acme') => <Models path="/models" go={() => {}} get={get} snapshot={{ models: { v: 1, rev, scope, sources: 'a' } }} />;
+    const { rerender } = render(at(1));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    state = 'unreadable';
+    rerender(at(null));
+    await waitFor(() => expect(notices().kept).toMatch(/^Refresh failed, because the saved catalogue doesn’t match its own record\. Showing the last good copy, read \d+ \w+ \d{4}, \d\d:\d\d UTC\. Don’t route by it until a refresh succeeds\. Try again$/));
+    expect(names()).toHaveLength(3);
+    state = 'current';
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(notices().kept).toBeUndefined());
+    expect(live().textContent).toContain('The catalogue is read live again.');
+    state = 'unreadable';
+    rerender(at(null, 'employer'));
+    expect(await screen.findByText('Desk can’t read its model catalogue')).toBeTruthy();
+    expect(names()).toEqual([]);
+  });
+
+  it('with Desk’s server not answering, the rows stay and are said to be a copy', async () => {
+    let down = false;
+    const up = serve(), get = vi.fn(async (url) => { if (down) throw new TypeError('fetch failed'); return up(url); });
+    const { rerender } = render(<Models path="/models" go={() => {}} get={get} snapshot={snap(1)} />);
+    await waitFor(() => expect(names()).toHaveLength(3));
+    down = true;
+    rerender(<Models path="/models" go={() => {}} get={get} snapshot={snap(2)} />);
+    await waitFor(() => expect(notices().kept).toMatch(/^Offline\. Showing the last good copy, read .* UTC\. Reconnect to check availability\. Try again$/));
+    expect(names()).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(live().textContent).toMatch(/Refresh failed on .* UTC\. Anything shown is the last good copy\./));
+  });
+});
+
+describe('DS-1890 AC2 what limits a row', () => {
+  const on = (id) => rowOf(id).querySelector('[data-runs-on]').textContent;
+  it('an unread or expired quota, a changed price and a retired or unlisted route each say so', async () => {
+    const at = (id, more, m = {}) => model(id, [effort('high', 50, 1, 10, 50)], { routes: [route('claude', more)], ...m });
+    const items = [at('Unread', { quota: 'unread' }), at('Expired', { quota: 'stale' }), at('Priced', { quota: 'read', price_changed_at: '2026-12-22T08:00:00Z' }), at('Fine', { quota: 'read', price_changed_at: null }),
+      at('Old', { runnable: false, held: ['model_retired'], quota: 'unread' }, { lifecycle: 'retired', runnable: false }), at('Dropped', { runnable: false, held: ['not_listed'], quota: 'read' }, { runnable: false }),
+      model('Two ways', [effort('high', 50, 1, 10, 50)], { routes: [route('claude', { quota: 'unread' }), route('codex', { quota: 'read' })] })];
+    await show('/models', { ranked: () => rankedBody('balance', items) });
+    scope('all');
+    expect(Object.fromEntries(items.map((m) => [m.id, on(m.id)]))).toEqual({ Unread: 'Claude planQuota unread', Expired: 'Claude planQuota expired', Priced: 'Claude planPrice changed22 Dec 2026', Fine: 'Claude plan',
+      Old: 'Claude planRetiredMatch a replacement', Dropped: 'Claude planNot listedMatch a replacement', 'Two ways': 'Claude plan and Codex plan' });
+    expect(notices()).toEqual({ 'limit:retired': 'Retired: Old. Match a supported replacement before routing.', 'limit:unlisted': 'No longer listed by their source: Dropped. Match a supported replacement before routing.',
+      'limit:price': 'Price changed: Priced. Confirm the tariff before approving a new budget.' });
+  });
+
+  it('a retired model is never the pick, and a missing score, index or time is named and has no bar', async () => {
+    const retired = model('Old', [effort('high', 90, 1, 1, 100)], { lifecycle: 'retired', runnable: false, weights: 'open' });
+    const partial = model('Part', [effort('high', null, 1, 1, null, { time_s: null })], { rank: null });
+    await show('/models', { ranked: () => rankedBody('balance', [retired, SWIFT(), partial]) });
+    scope('open');
+    expect(names()).toEqual(['Old', 'Swift 2']);
+    expect(document.querySelector('[data-pick]').dataset.pick).toBe('Swift 2');
+    scope('mine');
+    expect(cells(rowOf('Part')).slice(1, 5)).toEqual(['No score', 'No index', '£0.78', 'No time']);
+    expect(rowOf('Part').children[1].querySelector('[aria-hidden]')).toBeNull();
+    expect(rowOf('Swift 2').children[1].querySelector('[aria-hidden]')).toBeTruthy();
+  });
+
+  it('a plan with no quota reading says for how many accounts, and where to look', async () => {
+    const { go } = await show('/models', { sources: () => sourcesBody({ 'quota:claude': { status: 'unread', short: 1, good_at: null, until: null } }) });
+    await waitFor(() => expect(notices()['quota:claude']).toBe('Claude plan quota: no reading for 1 of 2 accounts. Check the account in Usage & costs. Open Usage & costs'));
+    fireEvent.click(screen.getByRole('link', { name: 'Open Usage & costs' }));
+    expect(go).toHaveBeenCalledWith('/usage');
+  });
+});
+
+describe('DS-1890 AC3 what is announced', () => {
+  it('a limit, a refusal and the recovery each reach a live region that was there before them', async () => {
+    let wrong = {};
+    const get = serve({ sources: () => sourcesBody(wrong) });
+    const at = (sources) => <Models path="/models" go={() => {}} get={get} snapshot={snap(1, sources)} />;
+    const { rerender } = render(at('a'));
+    await waitFor(() => expect(names()).toHaveLength(3));
+    const region = live();
+    expect([region.getAttribute('aria-live'), region.getAttribute('aria-atomic'), region.textContent]).toEqual(['polite', 'false', '']);
+    wrong = { gateway: { status: 'limited', code: 'http_refused', retry_at: inHours(1) } };
+    rerender(at('b'));
+    await waitFor(() => expect(notices().gateway).toContain(`the provider is limiting requests (429). Showing the last good copy, read ${when(inHours(-1))}. Retry after ${when(inHours(1))}.`));
+    wrong = { gateway: { status: 'refused', code: 'http_refused' } };
+    rerender(at('c'));
+    await waitFor(() => expect(notices().gateway).toContain('the provider refused Desk’s sign-in.'));
+    expect(notices().gateway).toContain('Confirm the approved harness and terms.');
+    wrong = {};
+    rerender(at('d'));
+    await waitFor(() => expect(region.textContent).toBe(`Vercel AI Gateway prices: refresh complete, read ${when(inHours(-1))}. You can go by its prices again.`));
+    expect(live()).toBe(region);
+  });
+
+  it('a wait that is over says to refresh now, and one never read says there is no earlier copy', () => {
+    const s = source('gateway', 'tariffs', { status: 'limited', retry_at: inHours(-0.1), good_at: null });
+    expect(sourceNotice(s, NOW).text).toBe('Vercel AI Gateway prices: the provider is limiting requests (429). Desk holds no earlier copy. The wait is over, so refresh it now.');
+    expect(sourceNotice({ ...s, status: 'refused', code: 'rights_expired' }, NOW).text).toContain('Desk has no licence in force to use it.');
+  });
+
+  it('Refresh says it is working and what it came to, and only ever reads what Desk has saved', async () => {
+    const { get } = await show();
+    const button = screen.getByRole('button', { name: 'Refresh' });
+    button.focus();
+    const before = get.mock.calls.length;
+    fireEvent.click(button);
+    expect(button.textContent).toBe('Refreshing…');
+    await waitFor(() => expect(live().textContent).toMatch(/^Refresh complete\. Desk’s saved catalogue was read on \d+ \w+ \d{4}, \d\d:\d\d UTC\.$/));
+    expect([button.textContent, document.activeElement]).toEqual(['Refresh', button]);
+    expect(get.mock.calls.length).toBe(before + 3);
+    expect(get.mock.calls.every(([url, o]) => (url.startsWith('/api/models?') || url === '/api/sources') && (o?.method ?? 'GET') === 'GET')).toBe(true);
+  });
+});
+
+describe('DS-1890 the source registry', () => {
+  const registry = () => Object.fromEntries([...document.querySelectorAll('tr[data-source]')].map((r) => [r.dataset.source, cells(r)]));
+  it('the header opens it, and each source gives its last good reading, its next check and how it is read', async () => {
+    const { go } = await show();
+    fireEvent.click(document.querySelector('[data-scores-read]'));
+    expect(go).toHaveBeenCalledWith('/models/sources');
+    cleanup();
+    await show('/models/sources', { sources: () => sourcesBody({ gateway: { status: 'limited', retry_at: inHours(1) } }) });
+    expect(screen.getByRole('heading', { name: 'Source registry' })).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Catalogue view' })).toBeNull();
+    const got = registry(), read = when(inHours(-1));
+    expect(got['scores:bench.example']).toEqual(['Example Bench scoresExample terms', `${read}1 hour old`, 'On release', 'Licensed import']);
+    expect(got.claude).toEqual(['Claude model listCredit: Glint', `${read}1 hour old`, `By ${when(inHours(35))}`, 'Claude Code’s own list']);
+    expect(got.gateway.slice(1, 3)).toEqual([`${read}1 hour oldRate limited`, `After ${when(inHours(1))}`]);
+    expect(got.gateway[3]).toContain('models-catalogue.mjs refresh gateway --owner acme');
+    expect(got['quota:claude'][0]).toBe('Claude plan quota');
+  });
+
+  it('with no scores it says how a licensed set is imported', async () => {
+    await show('/models/sources', { sources: () => ({ ...sourcesBody(), items: [source('scores', 'scores', { status: 'missing', good_at: null, until: null }), source('codex', 'models', { status: 'refused', code: 'rights_missing', good_at: null, until: null })] }) });
+    expect(registry().scores).toEqual(['Coding index', 'Not imported', 'When a set is imported', 'Licensed import requiredIn Terminal: node ~/.claude/desk/bin/models-benchmarks.mjs import <file.json> --owner acme']);
+    expect(registry().codex[1]).toBe('Never readRefused');
+    expect(registry().codex[3]).toContain('First record its licence and attribution');
   });
 });
 

@@ -316,8 +316,9 @@ function heldBy(e, windows, sub, spends, published, now) {
 // `owner`'s snapshot in force as readers take it: each route with its model and its entitlements, each
 // pool once with its windows and the routes that draw on it. `held` says why a route may not be used,
 // empty only where one of its entitlements stands and no source's catalogue that has listed its path holds
-// it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`. With no snapshot to
-// trust there are no routes at all. `retired` is every record an earlier revision held and this one does not.
+// it (models-catalogue.mjs catalogueHolds), whose reasons alone are `catalogue_held`.
+// `price_changed_at` is when one of them last saw its price move, null where none has. With no snapshot to trust there
+// are no routes at all. `retired` is every record an earlier revision held and this one does not.
 //   -> { v, owner, state: 'current' | 'absent' | 'unreadable', why?, rev, at, counts, models: [{ …model, weights }], aliases, routes, pools,
 //        observations, retired: [{ table, record }] }
 export function readModels(owner, { usage, subs = readSubscriptions(E.subscriptionsPath()), now = Date.now() } = {}) {
@@ -341,7 +342,8 @@ export function readModels(owner, { usage, subs = readSubscriptions(E.subscripti
     const mine = entitled.get(r.id);
     const held = !mine.length ? ['no_entitlement'] : mine.some((e) => !e.held.length) ? [] : [...new Set(mine.flatMap((e) => e.held))];
     const catalogue_held = catalogueHolds(sources, r);
-    return { ...r, model: models.get(r.model_id), entitlements: mine, held: [...held, ...catalogue_held], catalogue_held };
+    const price_changed_at = sources.filter((x) => x.provider === r.provider).map((x) => x.repriced[r.path]).filter(Boolean).sort().at(-1) ?? null;
+    return { ...r, model: models.get(r.model_id), entitlements: mine, held: [...held, ...catalogue_held], catalogue_held, price_changed_at };
   });
   const pools = s.pools.map((p) => {
     const mine = entitlements.filter((e) => e.pool_id === p.id);

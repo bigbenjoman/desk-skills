@@ -39,6 +39,7 @@ const SAVED = [
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
   /^\/api\/models\?[^/]*$/,
+  /^\/api\/sources$/,
   /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
@@ -97,6 +98,18 @@ export async function readPages(get, url, { waitMs = 1000 } = {}) {
     if (!cursor) return { ...first, ...(d.kept ? { kept: true } : {}), body: { ...first.body, items, next: null } };
   }
 }
+
+// `read` for a snapshot whose answer says whether it can be trusted (`state`), read as `scope`'s. One that cannot
+// throws where the window holds one of the same scope that could, so that one stays, with when it was read.
+export const readTrusted = (read, scope) => async (get, url) => {
+  const d = { ...await read(get, url), scope };
+  const held = client.getQueryData([url]);
+  if (d.body?.state === 'unreadable' && held?.body?.state === 'current' && held.scope === scope) throw Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
+  return d;
+};
+
+// Whether the last read of `url` gave no usable answer, whatever is still held for it.
+export const readFailed = (url) => { const q = client.getQueryState([url]); return !q || q.status === 'error' || !!q.data?.kept || q.data?.ok === false || q.data?.body?.state === 'unreadable'; };
 
 // The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
 // meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
