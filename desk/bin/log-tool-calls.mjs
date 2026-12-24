@@ -13,6 +13,8 @@
 //   startOpener()      -> (event) => the start that event opens, or null
 //   shellCommands(cmd) -> [[word, …]], one shell command's simple commands
 //   gitPushArgs(words) -> the words after `push` in a git push, else null
+import { CODEX_PROBE_PROMPT } from './prompt-openings.mjs';
+
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -234,7 +236,7 @@ export function waitCalls(text) {
 const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
 const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
 // The probe runs through the same review form with the lever off, but is no seat, as desk-codex probe is not.
-const CODEX_PROBE = /Reply with exactly: CODEX_OK/;
+const CODEX_PROBE = new RegExp(`\\sreview\\s+(?:--cd\\s+\\S+\\s+)?(["'])${CODEX_PROBE_PROMPT}\\1`);
 const execSeat = (c) => CODEX_EXEC_REVIEW.test(c) && !CODEX_PROBE.test(c);
 export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command) || execSeat(c.command));
 

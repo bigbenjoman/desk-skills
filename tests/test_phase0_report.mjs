@@ -96,7 +96,7 @@ t('commandKey: an absolute path is its program', commandKey('Bash', { command: '
   const done = (id, exit) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: exit !== 0, content: exit ? `Exit code ${exit}\ntimed out` : 'NO FINDINGS' }] } });
   const seats = logFacts([
     use('o1', 'Bash', { command: 'node /home/u/.claude/desk/bin/codex-exec.mjs review \'Read the brief\'' }), done('o1', 124),
-    use('o2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs review \'Refute this\'' }), done('o2', 0),
+    use('o2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs review \'Refute this: the prompt "Reply with exactly: CODEX_OK" is copied\'' }), done('o2', 0),
     use('n1', 'Bash', { command: 'desk-codex finder --base origin/main \'Read the brief\'' }), done('n1', 77),
     use('p1', 'Bash', { command: 'desk-codex probe' }), done('p1', 0),
     use('p2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs version' }), done('p2', 124),
