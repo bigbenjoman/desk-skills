@@ -571,7 +571,7 @@ function OutcomeBar({ ticket, draft, setDraft, busy, running, result, onRecord }
   return (
     <section aria-labelledby="outcome-title" className="mb-2 flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-background px-4 py-3" data-outcome-bar="">
       <h3 id="outcome-title" className="text-[13.5px] font-semibold">{`Record this as the answer to ${ticket}?`}</h3>
-      <textarea aria-labelledby="outcome-title" aria-describedby="outcome-help" rows={3} maxLength={MAX_ANSWER} value={draft} disabled={busy}
+      <textarea aria-labelledby="outcome-title" aria-describedby="outcome-help" rows={2} maxLength={MAX_ANSWER} value={draft} disabled={busy}
         onChange={(e) => setDraft(e.target.value)}
         className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
       <AnswerHelp id="outcome-help" length={draft.length} />
@@ -657,12 +657,13 @@ function useOrigin(c, itemId, name, get, snapshot) {
 // What the conversation is about, over its transcript: the item's question word for word, whose it is, and
 // the way back to it.
 const ORIGIN_HEAD = { listed: 'Needs your answer', left: 'No longer in the Inbox', failed: "Couldn't read the Inbox item" };
-function Origin({ origin: { item, state }, go }) {
+function Origin({ origin: { item, state }, recorded, go }) {
   return (
     <section aria-label="The Inbox item" data-origin={state} className="flex shrink-0 flex-col gap-1.5 rounded-lg border border-border bg-subtle px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-semibold">{ORIGIN_HEAD[state]}</span>
-        {item && <span className="text-muted-fg">{[item.repo, item.ticket ?? item.key, item.kind, state === 'listed' && item.since ? `waited ${waited(item.since)}` : null].filter(Boolean).join(' · ')}</span>}
+        {/* The Inbox can list it a moment longer than its answer here takes. */}
+        <span className="font-semibold">{recorded && state === 'listed' ? 'Answered here' : ORIGIN_HEAD[state]}</span>
+        {item && <span className="text-muted-fg">{[item.repo, item.kind, !recorded && state === 'listed' && item.since ? `waited ${waited(item.since)}` : null].filter(Boolean).join(' · ')}</span>}
         <span className="ml-auto">
           {state === 'listed' ? <Button variant="outline" onClick={() => go(itemPath(item.id))}>Back to item</Button>
             : state === 'failed' ? <Button variant="outline" onClick={() => readAgain(INBOX_KEY)}>Try again</Button> : null}
@@ -794,8 +795,8 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
         </div>
         <h2 className="text-[17px] leading-6 font-semibold tracking-tight">{c.ticket ? <><TicketLink ticket={c.ticket} {...ticketLink} /> · {name}</> : name}</h2>
       </header>
-      {origin && <Origin origin={origin} go={go} />}
-      <div ref={box} role="log" aria-label="Transcript" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto py-3.5">
+      {origin && <Origin origin={origin} recorded={!!recorded} go={go} />}
+      <div ref={box} role="log" aria-label="Transcript" className="flex min-h-36 flex-1 flex-col gap-3 overflow-auto py-3.5">
         {quotes.length > 0 && <SeededQuote quotes={quotes} />}
         {opened && t.items.length === 0 && (item ?? c).turns > 0 && (
           <p className="text-[12.5px] text-muted-fg">Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.</p>
@@ -842,7 +843,7 @@ export function Conversation({ c, name, get, go, origin = null, ticketLink = {},
       ) : (
         <div className="flex shrink-0 flex-col gap-2.5 pt-1">
           <label className="flex flex-col gap-1 text-xs text-muted-fg">Message to Claude
-            <textarea placeholder="Ask or tell Claude…" rows={3} value={text} onChange={(e) => setText(e.target.value)}
+            <textarea placeholder="Ask or tell Claude…" rows={answerable ? 2 : 3} value={text} onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => { if (e.metaKey && e.key === 'Enter') { e.preventDefault(); send(); } }}
               className="w-full resize-none rounded-lg border border-input bg-background p-3 text-[13px] text-foreground" />
           </label>
@@ -928,7 +929,7 @@ export function grouped(items, now = Date.now()) {
 
 function Row({ c, name, on, now, onOpen }) {
   const live = c.state !== 'ended';
-  const parts = [live ? STATE[c.state] ?? c.state : `ended ${dayClock(endOf(c), '')}`, ...(live ? [waited(c.startedAt, now)] : [])];
+  const parts = [live ? (c.recorded ? 'Read-only' : STATE[c.state] ?? c.state) : `ended ${dayClock(endOf(c), '')}`, ...(live ? [waited(c.startedAt, now)] : [])];
   return (
     <li>
       <button type="button" onClick={onOpen} aria-current={on ? 'true' : undefined} data-conversation={c.id}

@@ -727,7 +727,7 @@ describe('the Conversations list', () => {
     const s = await list({ path: `/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}` });
     expect(origin().dataset.origin).toBe('listed');
     expect(origin().querySelector('[data-origin-question]').textContent).toBe(INBOX_ITEM.question);
-    expect(within(origin()).getByText('studia-web · SV-3844 · parked · waited 2h 0m')).toBeTruthy();
+    expect(within(origin()).getByText('studia-web · parked · waited 2h 0m')).toBeTruthy();
     expect(document.querySelector('[data-owner]').textContent).toContain('studia/studia-web');
     fireEvent.click(within(origin()).getByRole('button', { name: 'Back to item' }));
     expect(s.go).toHaveBeenCalledWith(`/inbox/${encodeURIComponent(INBOX_ITEM.id)}`);
@@ -736,6 +736,13 @@ describe('the Conversations list', () => {
     await s.show(`/conversations/${LIVE}/from/${encodeURIComponent(INBOX_ITEM.id)}`, { ...snapshot(), inbox: { at: at(10, 1), count: 0 } });
     await waitFor(() => expect(origin().dataset.origin).toBe('left'));
     expect([origin().querySelector('[data-origin-question]').textContent, within(origin()).queryByRole('button')]).toEqual([INBOX_ITEM.question, null]);
+  });
+
+  it('DS-1882 AC1 once its answer is recorded, the item no longer reads as needing one, though the Inbox still lists it', async () => {
+    const recorded = { at: at(9, 59), by: 'you', line: 'recorded', resumesAt: null };
+    await list({ path: `/conversations/${LIVE}`, items: ITEMS.map((c) => (c.id === LIVE ? { ...c, recorded } : c)) });
+    expect([origin().dataset.origin, origin().querySelector('span').textContent]).toEqual(['listed', 'Answered here']);
+    expect(document.querySelector(`[data-conversation="${LIVE}"]`).textContent).toBe('SV-3844 · studia-web● Read-only · 12m');
   });
 
   it('DS-1882 AC1 a conversation opened from the list finds its ticket\'s item, and never one of another repo', async () => {

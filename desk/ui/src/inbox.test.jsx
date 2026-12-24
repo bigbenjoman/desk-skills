@@ -293,7 +293,7 @@ describe('the Inbox list', () => {
     key('j');
     expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(row('SV-3844')));
-    expect(row('SV-3844').className).toContain('focus-visible:shadow-[inset_0_0_0_2px_var(--focus)]');
+    expect(row('SV-3844').className).toContain('focus-visible:after:shadow-[inset_0_0_0_2px_var(--focus)]');
     key('j');
     expect(screen.getByRole('article', { name: 'DS-651 detail' })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(row('DS-651')));
@@ -1115,7 +1115,8 @@ describe('items that answer differently', () => {
         expect(detail().querySelector('[data-runs]').textContent).toBe(`Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web ${f.key} ${a}${field ? " 'go on'" : ''}`);
       }
     }
-  });
+    // It opens every kind and chooses each of its answers, over a hundred renders: more than 5 s on a busy machine.
+  }, 20_000);
 });
 
 // ---- A parked write approved as written, and a batch grant behind a typed confirmation

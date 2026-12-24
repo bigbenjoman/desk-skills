@@ -224,7 +224,7 @@ function Card({ item, on, read, toggleRead, select, converse, health, rowRef }) 
       ${on ? 'shadow-[0_0_0_1px_var(--foreground)]' : ''}`}>
       <div role="button" aria-label={rowName(item)} aria-current={on || undefined} ref={rowRef} tabIndex={on ? 0 : -1} data-item={item.id} onClick={select}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); } }}
-        className={`flex cursor-default flex-col gap-2 rounded-lg px-4 pt-3.5 pb-3 outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus)] ${broken ? 'bg-fail-bg' : ''}`}>
+        className={`flex cursor-default flex-col gap-2 rounded-lg px-4 pt-3.5 pb-3 outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:shadow-[inset_0_0_0_2px_var(--focus)] ${broken ? 'bg-fail-bg' : ''}`}>
         <span className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 pr-30 text-[13px] font-medium">
           {broken && <span aria-hidden="true" className="font-semibold text-fail">!</span>}
           <span data-read={read ? 'read' : 'new'} className="inline-flex h-5.5 items-center rounded border border-border bg-subtle px-1.5 text-xs font-medium text-muted-fg">{read ? 'Read' : 'New'}</span>
@@ -243,7 +243,7 @@ function Card({ item, on, read, toggleRead, select, converse, health, rowRef }) 
       <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5">
         <Button variant="primary" aria-label={`Review ${item.ticket ? 'ticket' : 'item'}: ${key}`} onClick={select}>Review {item.ticket ? 'ticket' : 'item'}</Button>
         {converse && <Button variant="outline" aria-label={`Open conversation: ${key}`} onClick={converse}>Open conversation</Button>}
-        {health && <Button variant="ghost" className="ml-auto" aria-label={`Health →: ${key}`} onClick={health}>Health →</Button>}
+        {health && <Button variant="ghost" className="ml-auto px-0! hover:bg-transparent! hover:underline" aria-label={`Health →: ${key}`} onClick={health}>Health →</Button>}
       </div>
     </li>
   );
