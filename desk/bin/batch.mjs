@@ -249,11 +249,12 @@ function checkArchive(b, { commit, state = prState, mergedAt = prMergedAt, now =
   // since a pass still opens the next. A live pass records its own.
   const slice = !epicBatch(q) && !(last && !running);
   let recorded = !!rp || String(q.promotion?.landed?.pr) === String(p);
+  let written = q; // the queue with that record in it, which the wake at the archive reads
   if (ps === 'MERGED' && !rp && !(slice && recorded) && !orchestratorHolder(b.state)) {
     const at = pAt();
     if (at && !record(b, q, at, slice ? { slice } : { oid: commit(p) })) {
       recorded = true;
-      try { q = readQueue(b.queue); } catch { /* as read above */ }
+      try { written = readQueue(b.queue); } catch { /* as read above */ }
     }
   }
   if (!(shut || empty) || running) {
@@ -389,7 +390,7 @@ function checkArchive(b, { commit, state = prState, mergedAt = prMergedAt, now =
   const told = readStopped(b.state);
   // What landed with no merge recorded for it (an empty base, or a merge that could not be recorded above),
   // read before the queue moves. The wake follows the move: an archived epic's merge is read from GitHub.
-  const landed = ps === 'CLOSED' ? [] : landedUnrecorded(q, { epic: ps === 'MERGED' && !recorded });
+  const landed = ps === 'CLOSED' ? [] : landedUnrecorded(written, { epic: ps === 'MERGED' && !recorded });
   const q2 = moveDone(dirname(b.queue), now);
   const s2 = moveDone(b.state, now);
   wakeUnblocked(landed);
