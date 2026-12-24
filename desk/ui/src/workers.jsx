@@ -1,17 +1,20 @@
-// Workers (screen-spec §7): the grid of running workers at /workers, and one worker's live view at
-// /workers/<repo>/<KEY>, which is also the ticket page's Live tab. The running workers come from GET
+// Workers (screen-spec §7), as its approved boards draw it: the table of running workers at /workers, one
+// repo's at /workers/<repo>, and one worker's live view at /workers/<repo>/<KEY>, which is also the
+// ticket page's Live tab. The running workers come from GET
 // /api/workers, and their logs from the server's worker stream (GET /api/events?watch=…,
 // desk-ui-worker.mjs), which reads a log only while a window watches it. A tool result's body is read
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
+import { Hold, Unanswered } from './loading.jsx';
+import { BoardHead, BoardTable, CELL, Filters, GUTTER, NoMatches, RepoLink, repoNames, RepoTabs, ROW, Tag, TextLink, useFilter } from './boards.jsx';
 import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { resetOf, windowWord } from './usage-figures.js';
-import { listed, plural, runningSplit, stageName } from './words.js';
+import { decoded, listed, plural, runningSplit, stageName } from './words.js';
 import { rememberAnswer, savedBody, ticketUrl, useSaved } from './resources.js';
+import { ticketPath, workerPath } from './routes.js';
 
 export const NO_LOG_YET = 'Preflight: getting the worktree and subscription ready. The log starts when the worker does.';
 const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes after, from the merge driver, not the worker.";
@@ -19,7 +22,6 @@ const STAGE_NOTE = "desk-ticket's stages. The PR opens at 7/9. Merging comes aft
 // happened in it for STUCK_MS (§7.1).
 const STUCK_MS = 10 * 60 * 1000;
 const STUCK_PASSES = 2;
-const TLOG_LINES = 4;
 const OUTPUT_LINES = 8;
 const KEEP = 2000;
 const REFRESH_MS = 15_000;
@@ -226,7 +228,7 @@ function StopPanel({ w, s, back }) {
   );
 }
 
-// The trigger: `Stop…` on a tile, `Stop worker…` in the live view; while the stop runs, `Stopping <KEY>…`.
+// The trigger: `Stop…` on a row,`Stop worker…` in the live view; while the stop runs, `Stopping <KEY>…`.
 function StopButton({ w, s, label, variant, trigger }) {
   if (s.phase === 'busy') return <Button variant={variant} disabled aria-busy="true">Stopping {w.key}…</Button>;
   return <WriteButton variant={variant} ref={trigger} aria-expanded={s.phase === 'confirm'} onClick={s.phase === 'confirm' ? s.cancel : s.ask}>{label}</WriteButton>;
@@ -236,7 +238,9 @@ const heldLine = (o, label) => [`held by you${o.at ? ` at ${clock(o.at)}` : ''}`
 
 // When a worker last did anything: the newest of its log's mtime and the events read from it.
 const lastOf = (w, log) => Math.max(ms(w?.log_at) ?? 0, log?.logAt ?? 0, log?.lastAt ?? 0) || null;
-// A worker paused at a usage limit (its `usage_paused`), as its card words it: { limit, resumes, by }.
+// The stage a worker is at, as its row and its live view both read it: the log's latest, else the list's.
+const stageLabel = (w, log) => log?.stage?.label ?? w?.stage?.label ?? null;
+// A worker paused at a usage limit (its `usage_paused`), as its row and its live view word it: { limit, resumes, by }.
 // "5-hour limit", "resumes 16:10", "at 16:10"; a reset on another day "resumes Sun 21:00", "on Sun 21:00",
 // and a week or more away "resumes 05 Dec 21:00"; with no reset time "resumes when the limit lifts", and
 // a window Desk can't name is the "usage limit".
@@ -261,110 +265,82 @@ const stuckFor = (w, log, now) => {
   const last = lastOf(w, log);
   return (w?.idle_passes ?? 0) >= STUCK_PASSES && last != null && now - last > STUCK_MS ? now - last : null;
 };
-const modelLine = (w, log) => [modelWord(log?.model) ?? modelWord(w?.model), log?.effort ?? w?.effort, w?.subscription].filter(Boolean).join(' · ');
 
-// ---- the grid ----
+// ---- the list ----
 
-// A stepper of desk-ticket's ten numbered stages, the current one solid.
-function Mini({ label }) {
-  const n = Number.parseInt(String(label ?? ''), 10);
-  return (
-    <span aria-hidden="true" className="inline-flex items-center gap-0.5">
-      {Array.from({ length: 10 }, (_, i) => <i key={i} className={`block h-1.5 w-1 rounded-[1px] ${i < n ? 'bg-run opacity-55' : i === n ? 'bg-run' : 'bg-border'}`} />)}
-    </span>
-  );
-}
-
-// The last few lines of activity, as the tile's mono log draws them: [class, text]. The usage limit's
-// own message and the results that end a session at it are left out: the card says a pause in its own words.
-function tlog(log, n = TLOG_LINES) {
-  const out = [];
-  for (const e of log?.events ?? []) {
-    if (e.limit) continue;
-    if (e.kind === 'tool') out.push(['tool', `▸ ${e.name}  ${e.summary}`]);
-    else if (e.kind === 'tools') out.push(['tool', `▸ +${plural(e.n, 'tool call')}`]);
-    else if (e.kind === 'output') out.push([e.error ? 'err' : 'ok', `  ${e.error ? '✕' : '✓'} ${plural(e.lines, 'line')} of output`]);
-    else if (e.kind === 'text') out.push(['say', e.text.split('\n').find((l) => l.trim()) ?? '']);
-    else if (e.kind === 'preflight') out.push(['', 'desk_preflight']);
-    else if (e.kind === 'spawn') out.push(['', `desk_spawn  stage ${e.stage ?? '?'}${modelWord(e.model) ? ` · ${modelWord(e.model)}` : ''}`]);
-    else if (e.kind === 'result') out.push([e.ok ? 'ok' : 'err', e.ok ? '✓ finished' : '✕ ended with an error']);
-  }
-  return out.slice(-n);
-}
-const TLOG = { tool: 'text-foreground', ok: 'text-done', err: 'text-fail', say: 'font-sans text-[12.5px] text-foreground', '': '' };
-// A paused tile keeps this many lines from before the limit, in the box's own muted colour, above its pause note.
-const PAUSED_LINES = 2;
-const TLOG_PAUSED = { say: 'font-sans text-[12.5px]' };
+const NOT_REPORTED = 'Not reported yet';
 const GHOST = 'inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-muted';
 const OUTLINE = 'inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted';
 
+// Two lines of a cell, each cut to its column with the whole text in a tooltip, so every row is as tall as
+// every other and a longer or shorter value moves nothing.
+const Two = ({ sub, title, children }) => (
+  <div title={title} className="min-w-0">
+    <div className="flex h-5 items-center gap-1.5"><span className="min-w-0 truncate">{children}</span></div>
+    <div className="h-[18px] truncate text-xs leading-[18px] text-muted-fg tabular-nums">{sub}</div>
+  </div>
+);
+
+// What a worker last showed: held, paused, maybe stuck, or how long ago it last did anything. Each opens
+// with its own mark, all one width.
+function Signal({ w, log, now, label, held, stuck }) {
+  const mark = 'inline-flex w-3 shrink-0 justify-center';
+  if (held) return <Two sub={<span data-state-line="">{heldLine(held, label)}</span>} title={heldLine(held, label)}><span className="font-medium text-needs">◆ held</span></Two>;
+  if (w.usage_paused) {
+    const s = pauseWords(w.usage_paused, now);
+    return (
+      <div data-state-line="" data-pause-note={pauseNote(w, now)} title={pauseNote(w, now)} className="min-w-0">
+        <div className="flex h-5 items-center gap-1.5"><span className={`${mark} text-muted-fg`} role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
+          <span className="min-w-0 truncate"><span className="font-medium">Paused</span> · {s.limit}</span></div>
+        <span className="sr-only"> · </span>
+        <div className="h-[18px] truncate text-xs leading-[18px] text-muted-fg">{s.resumes}</div>
+      </div>
+    );
+  }
+  if (stuck != null) {
+    const quiet = `No activity for ${Math.floor(stuck / 60000)} min`;
+    return <Two sub={quiet} title={`${quiet}. It may be stuck.`}><span className="inline-flex items-center gap-1.5 font-medium text-needs"><span className={mark}><Icon name="hourglass" size={12} /></span>May be stuck</span></Two>;
+  }
+  const last = lastOf(w, log);
+  return <Two sub={null}><span className={`${mark} mr-1.5 text-run`} role="img" aria-label="running">●</span><span className="tabular-nums">{last != null ? ago(now - last) : 'No signal yet'}</span></Two>;
+}
+
+// In a narrow window the ticket's title gives room to the stage and to when a pause ends.
+const COLS = [{ name: 'Worker', w: 9 }, { name: 'Repository', w: 11 }, { name: 'Ticket', w: 23, narrow: 17 }, { name: 'Stage', w: 14, narrow: 15 },
+  { name: 'Signal', w: 20, narrow: 23 }, { name: 'Executor', w: 13, narrow: 14 }, { name: 'Actions', w: 10, narrow: 11, hidden: true }];
+
 // `held` is the stop that held this worker, while the window has seen no newer run of it; `stopped` hears
 // each stop's result.
-function Tile({ w, log, now, open, get, held, stopped }) {
-  const label = log?.stage?.label ?? w.stage?.label;
+function Row({ w, log, now, open, openTicket, repoLink, get, held, stopped }) {
+  const label = stageLabel(w, log);
   const since = ms(log?.stage?.at) ?? ms(w.stage?.at);
   const start = ms(w.spawned_at);
   const stuck = held ? null : stuckFor(w, log, now);
-  const last = lastOf(w, log);
-  // Paused at a usage limit: the same tile, with a pause glyph and its limit and resume time for the live marks.
-  const paused = !held && w.usage_paused ? w.usage_paused : null;
-  const lines = tlog(log, paused ? PAUSED_LINES : TLOG_LINES);
   const s = useStop(w, get, stopped);
   const trigger = useRef(null);
-  // A stuck tile has no Stop of its own: Look closer opens the live view, whose Stop is the place to stop it (§7.1).
-  const canStop = !held && !w.base_fix && stuck == null;
+  const title = w.title ?? 'Title not reported';
+  const model = [modelWord(log?.model) ?? modelWord(w.model) ?? 'Model unknown', log?.effort ?? w.effort ?? 'effort unknown'].join(' · ');
+  const subscription = w.subscription ?? 'Subscription unknown';
   return (
-    <article data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={paused ? '' : undefined}
-      className={`flex min-w-0 flex-col gap-2.5 rounded-lg border bg-card px-4 py-3.5 ${stuck != null ? 'border-needs-bd shadow-[0_0_0_1px_var(--color-needs-bd)]' : 'border-border'}`}>
-      <div className="flex items-center gap-2">
-        {held ? <span className="text-needs" aria-label="held">◆ held</span>
-          : paused ? <span className="flex text-muted-fg" role="img" aria-label="paused"><Icon name="pause" size={12} /></span>
-            : <span className="text-run" aria-label="running">●</span>}
-        <span className="font-mono font-semibold">{w.key}</span>
-        <span className="text-[12.5px] text-muted-fg">{w.repo}</span>
-        <span className="grow" />
-        <Mini label={label} />
-        <span className="text-[12.5px]">{label ? stageName(label) : 'stage not reported yet'}</span>
-      </div>
-      <div className="-mt-1 text-xs text-muted-fg tabular-nums">
-        {[since != null && `${took(now - since)} in stage`, start != null && `${took(now - start)} total`].filter(Boolean).join(' · ')}
-      </div>
-      <div data-tlog="" className="flex min-h-[86px] flex-col rounded-md border border-faint bg-subtle px-2.5 py-2 font-mono text-xs leading-[18px] text-muted-fg">
-        {lines.length ? lines.map(([cls, text], i) => <div key={i} className={`truncate whitespace-pre ${(paused ? TLOG_PAUSED : TLOG)[cls] ?? ''}`}>{text}</div>)
-          : !paused && <div className="font-sans text-[12.5px]">{log?.error ? `Can't read ${log.error.file} (${log.error.reason}).` : log?.backfilled ? 'Nothing logged yet.' : <span data-log-pending="" className="block"><Hold className="h-3 w-[70%]" /></span>}</div>}
-        {paused && <div data-pause-note="" className="font-sans text-[12.5px]">{pauseNote(w, now)}</div>}
-      </div>
-      {held ? (
-        <div className="flex items-center gap-1.5 text-xs">
-          <span data-state-line="" className="text-needs">{heldLine(held, label)}</span>
-          <span className="grow" /><button type="button" className={GHOST} onClick={open}>Open</button>
-        </div>
-      ) : stuck != null ? (
-        <div className="flex items-center gap-1.5 text-[12.5px] text-needs">
-          <Icon name="hourglass" size={14} /><span>No activity for {Math.floor(stuck / 60000)} min. It may be stuck.</span>
-          <span className="grow" /><button type="button" className={OUTLINE} onClick={open}>Look closer</button>
-        </div>
-      ) : (
-        <div className="flex items-center gap-1.5 text-xs">
-          {paused ? (
-            <>
-              <span className="flex text-muted-fg" aria-hidden="true"><Icon name="pause" size={12} /></span>
-              <span data-state-line="" className="shrink-0 text-muted-fg"><span className="font-medium text-foreground">Paused</span>{` · ${pauseWords(paused, now).limit} · ${pauseWords(paused, now).resumes}`}</span>
-            </>
-          ) : (
-            <>
-              <span className="size-[7px] rounded-full bg-done" aria-hidden="true" />
-              <span className="text-done">{last != null ? `last activity ${ago(now - last)}` : 'no activity yet'}</span>
-            </>
-          )}
-          {modelLine(w, log) && <span className="truncate text-muted-fg">· {modelLine(w, log)}</span>}
-          <span className="grow" />
-          {canStop && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
-          <button type="button" className={GHOST} onClick={open}>Open</button>
-        </div>
-      )}
-      <StopPanel w={w} s={s} back={trigger} />
-    </article>
+    <tbody data-worker={w.key} data-stuck={stuck != null ? '' : undefined} data-held={held ? '' : undefined} data-paused={!held && w.usage_paused ? '' : undefined}>
+      <tr onClick={open} className={`h-16 cursor-pointer hover:bg-subtle ${ROW}`}>
+        <th scope="row" className={`${CELL} truncate text-left font-normal`}><TextLink onClick={open} title={`Open ${w.key}'s live view`}>{w.key}</TextLink></th>
+        <td className={`${CELL} truncate`}>{repoLink}</td>
+        <td className={CELL}>
+          <Two title={title} sub={start != null ? `${took(now - start)} total` : 'Start not reported'}>
+            {openTicket ? <TextLink className="max-w-full truncate" onClick={openTicket}>{title}</TextLink> : title}
+          </Two>
+        </td>
+        <td className={CELL}><Two title={label ? stageName(label) : NOT_REPORTED} sub={since != null ? `${took(now - since)} in stage` : label ? 'Start not reported' : null}><span data-stage="">{label ? stageName(label) : NOT_REPORTED}</span></Two></td>
+        <td className={CELL} key={held ? 'held' : w.usage_paused ? 'paused' : stuck != null ? 'stuck' : 'live'} data-signal=""><Signal w={w} log={log} now={now} label={label} held={held} stuck={stuck} /></td>
+        <td className={CELL}><Two title={`${model} · ${subscription}`} sub={subscription}>{model}</Two></td>
+        {/* A worker that may be stuck has no Stop here: Look closer opens the live view, whose Stop is the place to stop it (§7.1). */}
+        <td className={`${CELL} text-right`} onClick={(e) => e.stopPropagation()}>
+          {stuck != null ? <TextLink onClick={open}>Look closer</TextLink> : !held && !w.base_fix && <StopButton w={w} s={s} label="Stop…" variant="ghost" trigger={trigger} />}
+        </td>
+      </tr>
+      {(s.phase !== 'idle' || s.result) && <tr><td colSpan={COLS.length} className="px-2.5 pb-3"><StopPanel w={w} s={s} back={trigger} /></td></tr>}
+    </tbody>
   );
 }
 
@@ -382,10 +358,9 @@ export function idleLine(read) {
 function headerLine(m, workers) {
   const running = m?.running ?? workers.length;
   const paused = Math.min(running, m?.paused ?? workers.filter((w) => w.usage_paused).length);
-  return [runningSplit(running, paused, `${running} running`), m?.cap != null && `machine cap ${m.cap}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
+  return [runningSplit(running, paused, `${running} running`), m && `machine cap ${m.cap ?? 'unknown'}`, m?.avail_gib != null && `${Number(m.avail_gib).toFixed(1)} GiB free`].filter(Boolean).join(' · ');
 }
 
-const workerPath = (w) => `/workers/${encodeURIComponent(w.repo)}/${encodeURIComponent(w.key)}`;
 const idOf = (w) => `${w.slug}/${w.key}`;
 
 // The stop `o` that held a worker, while it is still the run the stop ended: { ...o } or null. `listedW` is
@@ -401,10 +376,15 @@ function stopsMoved(stops, read) {
   return { gone: all.filter(([id, o]) => !ids.has(id) && !o.gone).map(([id]) => id), back: all.filter(([id, o]) => ids.has(id) && o.gone).map(([id]) => id) };
 }
 
-function Grid({ read, snapshot, go, get, reload, Events }) {
+// The rows held for a list not read yet: as many as the snapshot says are running, within reason.
+const HELD_ROWS = 12;
+
+// Every repo's workers, or only `repo`'s.
+function List({ read, repo, snapshot, go, get, reload, routes, Events }) {
   const now = useNow();
+  const filter = useFilter('workers-filter');
   // Each stop this window ran, by worker id: { w, gone, ...its result }. A worker its stop held keeps its
-  // tile, shown held, once the list no longer has it; one listed again is a new run, with a fresh tile (`runs`).
+  // row, shown held, once the list no longer has it; one listed again is a new run, with a fresh row (`runs`).
   const [stops, setStops] = useState({});
   const [runs, setRuns] = useState({});
   const listed = read?.workers ?? [];
@@ -422,22 +402,34 @@ function Grid({ read, snapshot, go, get, reload, Events }) {
   const workers = [...listed, ...Object.values(stops).filter((o) => o.held).map((o) => o.w).filter((w) => !listed.some((x) => idOf(x) === idOf(w)))];
   const logs = useWorkerStream(listed.map(idOf), Events);
   const stopped = (w) => (o) => { setStops((was) => ({ ...was, [idOf(w)]: { ...o, w } })); reload?.(); };
+  const inRepo = workers.filter((w) => !repo || w.repo === repo);
+  const stageOf = (w) => { const label = stageLabel(w, logs[idOf(w)]); return label ? stageName(label) : NOT_REPORTED; };
+  const shown = inRepo.filter((w) => filter.keeps([w.key, w.repo, w.title, stageOf(w), w.model, w.subscription], stageOf(w)));
+  const machine = snapshot?.machine;
+  const expected = Math.min(HELD_ROWS, (repo ? snapshot?.repos?.find((r) => r.name === repo)?.running : machine?.running) ?? 0);
+  const free = machine?.avail_gib == null ? null : `${Number(machine.avail_gib).toFixed(1)} GiB`;
   return (
     <div className="flex min-h-full flex-col">
-      <header className="flex min-h-14 items-center gap-3 border-b border-border px-5">
-        <h1 className="m-0 text-lg font-semibold tracking-tight">Workers</h1><ResourceStamp url="/api/workers" retry={reload ?? undefined} />
-        <span data-header-line="" className="text-[13px] text-muted-fg tabular-nums">{headerLine(snapshot?.machine, listed)}</span>
-      </header>
-      <div className="flex grow flex-col gap-4 p-5">
+      <BoardHead title="Workers" line={headerLine(machine, listed)} url="/api/workers" retry={reload ?? undefined} data-header-line="" />
+      <div className={`flex grow flex-col gap-4 pb-6 ${GUTTER}`}>
+        <RepoTabs label="Workers by repository" all="All workers" base="/workers" repos={repoNames(snapshot, listed, repo)} current={repo} go={go} />
+        <Filters noun="workers" by="stage" filter={filter} groups={inRepo.map(stageOf)} n={read && !read.error ? shown.length : null} />
         {read?.error && <Unanswered error={read.error} retry={reload ?? undefined} />}
-        {!read && <Hold className="h-9 w-full" />}
-        {read && !read.error && !workers.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{idleLine(read)}</p>}
-        {workers.length > 0 && (
-          <div className="grid content-start gap-4 grid-cols-2 min-[1400px]:grid-cols-3">
-            {workers.map((w) => <Tile key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w))} get={get}
+        {!read && !expected && <Hold className="h-9 w-full" />}
+        {read && !read.error && !inRepo.length && <p data-idle="" className="m-0 rounded-lg border border-border bg-card p-4 text-center text-[13.5px] text-muted-fg">{workers.length ? `No worker is running in ${repo}.` : idleLine(read)}</p>}
+        {inRepo.length > 0 && !shown.length && <NoMatches clear={filter.clear} />}
+        {(shown.length > 0 || (!read && expected > 0)) && (
+          <BoardTable label="Workers" cols={COLS}>
+            {!read && <tbody data-held-rows="">{Array.from({ length: expected }, (_, i) => <tr key={i} className={`h-16 ${ROW}`}><td colSpan={COLS.length} className={CELL}><Hold className="h-5 w-full" /></td></tr>)}</tbody>}
+            {shown.map((w) => <Row key={`${idOf(w)}#${runs[idOf(w)] ?? 0}`} w={w} log={logs[idOf(w)]} now={now} open={() => go(workerPath(w.repo, w.key))} get={get}
+              repoLink={<RepoLink name={w.repo} snapshot={snapshot} routes={routes} go={go} />} openTicket={routes.ticket && !w.base_fix ? () => go(ticketPath(w.repo, w.key)) : null}
               held={heldOf(stops[idOf(w)], listed.find((x) => idOf(x) === idOf(w)))} stopped={stopped(w)} />)}
-          </div>
+          </BoardTable>
         )}
+        <p data-capacity="" className="m-0 text-[13px] text-muted-fg">
+          Running counts describe this snapshot. {free ? `Host headroom is ${free}.` : 'Host headroom is unknown.'}
+          {routes.health && <> <TextLink data-place="capacity" onClick={() => go('/health')}>Check capacity →</TextLink></>}
+        </p>
       </div>
     </div>
   );
@@ -453,13 +445,50 @@ function Stages({ label, times }) {
         const state = cur < 0 ? 'f' : i < cur ? 'd' : i === cur ? 'c' : 'f';
         return (
           <li key={id} data-stage={id} aria-current={state === 'c' ? 'step' : undefined} className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
-            <i className={`block h-1 rounded-sm ${state === 'd' ? 'bg-run opacity-50' : state === 'c' ? 'bg-run' : 'bg-border'}`} />
-            <span className={`truncate ${state === 'f' ? 'text-muted-fg' : 'font-medium'}`}>{state === 'd' ? '✓ ' : ''}{id} {name}</span>
+            <i className={`block h-[5px] rounded-sm ${state === 'f' ? 'bg-border' : 'bg-focus'}`} />
+            <span title={`${id} ${name}`} className={`truncate ${state === 'f' ? 'text-muted-fg' : 'font-medium'}`}>{state === 'd' ? '✓ ' : ''}{id} {name}</span>
             <span className="font-mono text-[11px] text-muted-fg">{times[id] ? clock(times[id]) : ' '}</span>
           </li>
         );
       })}
     </ol>
+  );
+}
+
+// What happened to a worker, oldest first: its start, then each stage it reported with the time it took.
+// `at` is null for a stage whose start was not reported.
+function eventsOf(w, label, times, now, held) {
+  const start = ms(w?.spawned_at);
+  const rows = STAGES.flatMap(([id, name]) => (ms(times[id]) != null ? [{ id, at: ms(times[id]), name: `${id}/9 ${name}` }] : []));
+  if (start != null) rows.push({ id: 'spawned', at: start, name: 'Spawned', said: [w.port ? `port ${w.port}` : 'port unknown', w.subscription ?? 'subscription unknown'].join(' · ') });
+  rows.sort((a, b) => a.at - b.at);
+  const cur = stageId(label);
+  if (cur && ms(times[cur]) == null) rows.push({ id: cur, at: null, name: stageName(label), said: 'Start not reported' });
+  return rows.map((r, i) => {
+    if (r.said) return r;
+    const next = rows.slice(i + 1).find((x) => x.at != null);
+    return { ...r, said: next ? `${took(next.at - r.at)} in stage` : w && !held ? `${took(now - r.at)} so far${w.usage_paused ? ', paused now' : ''}` : 'Last stage reported' };
+  });
+}
+
+const EVENT_COLS = [{ name: 'Time', w: 22 }, { name: 'Event', w: 37 }, { name: 'Evidence', w: 41 }];
+// The events in a box of one height, kept at the newest, so one that arrives moves nothing under it.
+function EventTable({ rows, pending }) {
+  const box = useRef(null);
+  useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [rows.length]);
+  return (
+    <BoardTable label="Events" cols={EVENT_COLS} ref={box} role="region" aria-label="Worker events" tabIndex={0} data-events="" className="h-44 overflow-y-auto">
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.id} className={ROW} data-event={r.id}>
+            <td className={`${CELL} tabular-nums`}>{r.at != null ? clock(r.at) : 'Not reported'}</td>
+            <td className={CELL}>{r.name}</td>
+            <td className={`${CELL} truncate tabular-nums`} title={r.said}>{r.said}</td>
+          </tr>
+        ))}
+        {!rows.length && <tr className={ROW}><td colSpan={EVENT_COLS.length} className={`${CELL} text-muted-fg`}>{pending ? <Hold className="h-5 w-full" /> : 'No events reported yet'}</td></tr>}
+      </tbody>
+    </BoardTable>
   );
 }
 
@@ -527,7 +556,7 @@ function RoundDivider({ round, at, w, shownRounds, showRound }) {
   return (
     <Divider>
       Round {round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''}{at ? ` started ${clock(at)}` : ''}
-      {before.map((n) => <span key={n}> · <button type="button" className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
+      {before.map((n) => <span key={n}> · <button type="button" data-place={`round-${n}`} className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
     </Divider>
   );
 }
@@ -598,8 +627,9 @@ function Facts({ rows }) {
 
 // One worker's live view: the stage stepper, what it is doing, its stream and its facts. `embedded` is
 // the ticket page's Live tab, under the ticket's own header.
-// `converse`, where given, is Open conversation about this worker.
-export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null, converse = null }) {
+// `converse`, where given, is Open conversation about this worker, `openTicket` opens its ticket's page and
+// `health` the Health screen.
+export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null, converse = null, openTicket = null, health = null }) {
   const now = useNow();
   const own = useWorkers(get, 0, workers);
   const read = own.read;
@@ -622,7 +652,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   const logs = useWorkerStream(slug ? [id] : [], Events);
   const log = logs[id];
   const base = ticketUrl(slug, ticket);
-  const label = log?.stage?.label ?? w?.stage?.label ?? null;
+  const label = stageLabel(w, log);
   const times = { ...(w?.stage?.label ? { [stageId(w.stage.label)]: w.stage.at } : {}), ...(log?.stages ?? {}) };
   const [thinking, setThinking] = useState(false);
   const [follow, setFollow] = useState(true);
@@ -675,36 +705,46 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
 
   return (
     <div className="flex min-h-full flex-col">
-      <header className="flex flex-col gap-2.5 border-b border-border px-5 pt-4 pb-3.5">
-        {!embedded && (
-          <>
-            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[12.5px] text-muted-fg">
-              <button type="button" className="hover:text-foreground" onClick={() => go('/workers')}>Workers</button><Icon name="chevron-right" size={12} /><b className="font-medium text-foreground">{ticket}</b>
-            </nav>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="font-mono text-xl font-semibold">{ticket}</span>
-              {held ? <span data-state-line="" className="text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></span>
-                : w?.usage_paused ? <span className="flex items-center gap-1 text-[13px] font-medium text-muted-fg"><Icon name="pause" size={12} />paused</span>
-                  : w ? <span className="text-[13px] font-medium text-run"><span aria-hidden="true">●</span> running</span> : read && <span className="text-[13px] text-muted-fg">not running</span>}
-              <span className="text-[13px] text-muted-fg">{[repo, w?.title ?? title].filter(Boolean).join(' · ')}</span>
+      {!embedded && <BoardHead title="Workers" line={null} url="/api/workers" retry={reload ?? own.reload} />}
+      <div className={`flex flex-col gap-3.5 pb-6 ${embedded ? 'pt-4' : ''} ${GUTTER}`}>
+        {!embedded && <nav aria-label="Breadcrumb" className="flex"><TextLink onClick={() => go(`/workers/${encodeURIComponent(repo)}`)}>← {repo} workers</TextLink></nav>}
+        <div className="flex flex-wrap items-start gap-x-2.5 gap-y-2">
+          {!embedded && (
+            <div className="flex min-h-7 flex-wrap items-center gap-2.5">
+              <h2 className="m-0 text-[13px] font-medium">{openTicket && !w?.base_fix ? <TextLink data-place="ticket" title={`Open ${ticket}'s page`} onClick={openTicket}>{ticket}</TextLink> : ticket}</h2>
+              {held ? <span data-state-line="" className="text-[13px]"><Tag tone="warn">◆ held</Tag> <span className="text-needs">{heldLine(held, label)}</span></span>
+                : w?.usage_paused ? <Tag data-worker-state="">Paused</Tag>
+                  : w ? <Tag data-worker-state="">Running</Tag> : read && <Tag data-worker-state="">{read.error ? 'Unknown' : 'Not running'}</Tag>}
             </div>
-          </>
-        )}
-        <Stages label={label} times={times} />
-        <p className="-mt-1 mb-0 text-xs text-muted-fg">{STAGE_NOTE}</p>
-        {w?.usage_paused && !held ? <p data-hero="" data-pause-note="" className="m-0 rounded-r-md border-l-3 border-l-border bg-subtle px-3.5 py-2 text-[15px] leading-6 text-muted-fg">{pauseNote(w, now)}</p>
-          : !err && log?.backfilled && !log.waiting && (
-            <p data-hero="" className="m-0 rounded-r-md border-l-3 border-l-run bg-run-bg px-3.5 py-2 text-[15px] leading-6"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
           )}
-      </header>
-      <div className="grid min-h-0 grow grid-cols-[1fr_340px]">
-        <section className="relative flex min-h-0 flex-col gap-3 border-r border-border px-5 py-4">
-          <div className="flex items-center gap-2">
+          {(w && !w.base_fix) || s.result || converse ? (
+            <section aria-label="Actions" className={`flex min-w-0 flex-col gap-2 ${embedded ? '' : 'ml-auto items-end'}`}>
+              {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
+              <div className="flex flex-wrap items-center gap-2">
+                {converse && <button type="button" className={OUTLINE} onClick={converse}>Open conversation about this worker</button>}
+                {w && !held && !w.base_fix && <StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} />}
+              </div>
+              <div className="max-w-[640px]"><StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} /></div>
+            </section>
+          ) : null}
+        </div>
+        <section aria-label="Stage" className="flex flex-col gap-3 rounded-lg border border-border bg-subtle px-4 py-3.5">
+          <h2 data-stage-title="" className="m-0 truncate text-[17px] leading-6 font-semibold tracking-tight" title={w?.title ?? title ?? undefined}>{[label ? stageName(label) : 'Stage not reported yet', w?.title ?? title].filter(Boolean).join(' · ')}</h2>
+          <Stages label={label} times={times} />
+          <p className="m-0 text-xs text-muted-fg">{STAGE_NOTE}</p>
+          {w?.usage_paused && !held ? <p data-hero="" data-pause-note="" className="m-0 rounded-md bg-needs-bg px-3.5 py-2 text-[13px] leading-5 text-needs">{pauseNote(w, now)}</p>
+            : !err && log?.backfilled && !log.waiting && (
+              <p data-hero="" className="m-0 text-[13px] leading-5 break-words"><b className="font-semibold">{hero.lead}:</b> {hero.rest}</p>
+            )}
+        </section>
+        <EventTable rows={eventsOf(w, label, times, now, held)} pending={!read && !log?.backfilled} />
+        <section aria-label="Live log" className="relative flex min-h-0 flex-col rounded-lg border border-border bg-card">
+          <div className="flex items-center gap-2 rounded-t-lg border-b border-border bg-subtle px-2.5 py-1.5">
             <button type="button" aria-pressed={follow} className={follow ? `${OUTLINE} bg-secondary` : OUTLINE} onClick={() => (follow ? stopFollowing() : setFollow(true))}><Icon name="arrow-down-to-line" size={14} />Follow</button>
-            <button type="button" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
+            <button type="button" data-place="thinking" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
           </div>
           <div aria-live="polite" className="sr-only">{label ? `Stage ${stageName(label)}. ` : ''}{verdict.text}</div>
-          <div ref={box} data-stream="" onScroll={onScroll} className="flex min-h-0 grow flex-col gap-3 overflow-y-auto" style={{ maxHeight: embedded ? '70vh' : undefined }}>
+          <div ref={box} data-stream="" onScroll={onScroll} className="flex min-h-0 flex-col gap-3 overflow-y-auto px-3.5 py-3.5" style={{ maxHeight: embedded ? '70vh' : '50vh' }}>
             {err ? (
               <div role="alert" className="flex items-start gap-2 rounded-lg border border-fail-bd bg-fail-bg px-3.5 py-3 text-[13px]">
                 <Icon name="file-x" size={14} className="mt-0.5" />
@@ -738,44 +778,37 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
               )}
           </div>
           {fresh > 0 && (
-            <button type="button" className={`${OUTLINE} absolute bottom-4 left-1/2 -translate-x-1/2 shadow-sm`} onClick={() => setFollow(true)}>Jump to latest ↓ ({fresh} new)</button>
+            <button type="button" data-place="latest" className={`${OUTLINE} absolute bottom-4 left-1/2 -translate-x-1/2 shadow-sm`} onClick={() => setFollow(true)}>Jump to latest ↓ ({fresh} new)</button>
           )}
         </section>
-        <aside className="flex flex-col gap-3.5 px-5 py-4">
-          <section className="rounded-lg border border-border bg-card">
-            <h2 className="m-0 border-b border-border px-4 py-2.5 text-[13px] font-semibold">Is it stuck?</h2>
-            <div className="flex flex-col gap-2 px-4 py-3">
-              <p data-verdict="" className={`m-0 flex items-center gap-1.5 text-[15px] font-semibold ${verdict.tone}`}><Icon name={verdict.icon} />{verdict.text}</p>
-              <Facts rows={[['Last activity', last != null ? ago(now - last) : 'none yet'], ['Idle passes', w ? String(w.idle_passes) : null]]} />
-            </div>
-          </section>
-          <section className="rounded-lg border border-border bg-card px-4 py-3">
+        <section aria-labelledby={`stuck-${id}`} className="flex flex-col gap-2.5 rounded-lg border border-border bg-subtle px-4 py-3.5">
+          <h3 id={`stuck-${id}`} className="m-0 text-sm font-semibold">Is it stuck?</h3>
+          <p data-verdict="" className={`m-0 flex items-center gap-1.5 text-[13px] font-medium ${verdict.tone}`}><Icon name={verdict.icon} size={14} />{verdict.text}</p>
+          {/* Fixed columns, so a fact that arrives late moves none beside it. */}
+          <div className="grid grid-cols-2 gap-x-8 gap-y-2">
             <Facts rows={[
-              ['Model', [modelWord(log?.model) ?? modelWord(w?.model), (log?.effort ?? w?.effort) && `effort ${log?.effort ?? w?.effort}`].filter(Boolean).join(' · ') || null],
-              ['Subscription', w?.subscription], ['Port', w?.port && <span className="font-mono">{w.port}</span>],
-              ['Session', log?.session && <span className="font-mono text-xs">{log.session}</span>],
-              ['Log', w?.log && <span className="font-mono text-xs" title={w.log}>{w.log}</span>],
+              ['Last activity', last != null ? ago(now - last) : 'None yet'], ['Idle passes', w ? String(w.idle_passes ?? 'Unknown') : null],
+              ['Model', [modelWord(log?.model) ?? modelWord(w?.model) ?? 'Unknown', `effort ${log?.effort ?? w?.effort ?? 'unknown'}`].join(' · ')],
+              ['Subscription', w ? w.subscription ?? 'Unknown' : null],
             ]} />
-          </section>
-          {(w && !w.base_fix) || s.result || converse ? (
-            <section aria-label="Actions" className="flex flex-col gap-2">
-              {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
-              {converse && <div><button type="button" className={OUTLINE} onClick={converse}>Open conversation about this worker</button></div>}
-              {w && !held && !w.base_fix && <div><StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} /></div>}
-              <StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} />
-            </section>
-          ) : null}
-        </aside>
+            <Facts rows={[
+              ['Port', w ? <span className="font-mono">{w.port ?? 'Unknown'}</span> : null],
+              ['Session', <span className="font-mono text-xs">{log?.session ?? 'Not reported yet'}</span>],
+              ['Log', w ? <span className="font-mono text-xs" title={w.log ?? undefined}>{w.log ?? 'Unknown'}</span> : null],
+            ]} />
+          </div>
+          {health && <div><TextLink data-place="health" onClick={health}>Check health →</TextLink></div>}
+        </section>
       </div>
     </div>
   );
 }
 
-// /workers and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name. A worker's view opens the
+// /workers, /workers/<repo> and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name. A worker's view opens the
 // Start sheet on its ticket beside it (Open conversation about this worker), once the Conversations
 // route exists; forking the worker's own session is the conversation transcript's to add.
 export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
-  const [, , name, key] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
+  const [, , name, key] = path.split('/').map(decoded);
   // Read again as a worker starts, ends, pauses at a usage limit or resumes from one.
   const { read, reload } = useWorkers(get, `${snapshot?.machine?.running ?? ''}/${snapshot?.machine?.paused ?? ''}`);
   const [starting, setStarting] = useState(null);
@@ -788,11 +821,11 @@ export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch
     return (
       <div className="flex min-h-full">
         <div className="flex min-w-0 grow flex-col">
-          <WorkerLive key={id} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} converse={converse} />
+          <WorkerLive key={id} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} converse={converse} openTicket={routes.ticket ? () => go(ticketPath(name, key)) : null} health={routes.health ? () => go('/health') : null} />
         </div>
         {converse && starting === id && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(null)} />}
       </div>
     );
   }
-  return <Grid read={read} snapshot={snapshot} go={go} get={get} reload={reload} Events={Events} />;
+  return <List read={read} repo={name || null} snapshot={snapshot} go={go} get={get} reload={reload} routes={routes} Events={Events} />;
 }

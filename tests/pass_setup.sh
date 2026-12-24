@@ -97,7 +97,7 @@ mkdir -p "$T/stub0"
 cat > "$T/stub0/gh" <<EOF
 #!/bin/sh
 case "\$*" in
-  "pr view "*" --json state,headRefOid,mergedAt")
+  "pr view "*" --json state,headRefOid,mergedAt"|"pr view "*" --json state,headRefOid,mergedAt,reviews")
     o=\$("$T/stub/gh" "\$@"); c=\$?
     [ "\$c" -ne 0 ] && { printf '%s\n' "\$o"; exit "\$c"; }
     [ -n "\$o" ] && { printf '%s\n' "\$o"; exit 0; }

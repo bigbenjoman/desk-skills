@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EVIDENCE_VERSION, MAX_LINE_BYTES, append, evidencePath, launchAttempt, launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
+import { EVIDENCE_VERSION, MAX_LINE_BYTES, append, attemptEvidence, evidencePath, launchAttempt, launchEvidence, launchLines } from '../desk/bin/model-router-evidence.mjs';
 import { PROJECTION_VERSION } from '../desk/bin/model-router-classify.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -96,6 +96,8 @@ e = launchEvidence(S, 'EV-1');
 t('AC3 a fix try and a round resumed at a later stage are recorded, and are not fresh local builds',
   e.launches.slice(-2).map((l) => [l.kind, l.fresh_local]), [['fix', false], ['resumed', false]]);
 t('AC3 only the fresh attempts read as fresh local builds', e.launches.filter((l) => l.fresh_local).length, 4);
+for (const kind of ['checks', 'rereview', 'capture']) launchAttempt(S, { key: 'EV-40', fix: { kind } }, { kind: 'fix', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: `fix-${kind}` });
+t('DS-1911 a fix try told to change no code is recorded apart from one that may', ev('EV-40').map((l) => l.kind), ['fix', 'no_code', 'no_code']);
 launchAttempt(S, { key: 'EV-1' }, { kind: 'restarted', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'rst-1' });
 t('AC3 a Stage 0 restart with a PR or session behind it is recorded as such, not as a fresh local build',
   launchEvidence(S, 'EV-1').launches.slice(-1).map((l) => [l.kind, l.fresh_local]), [['restarted', false]]);
@@ -130,6 +132,29 @@ t('DS-1831 only the spawn loop\'s fresh starts read as fresh local builds, whate
   [['handoff', false], ['hold_release', false], ['base_fix', false], ['cloud', false]]);
 writeFileSync(evidencePath(S, 'EV-13'), `${JSON.stringify({ type: 'launch', v: EVIDENCE_VERSION, attempt: 'old', kind: 'fresh', session: null, fallback: null })}\n`);
 t('DS-1831 a line from before every start named its fallback reads as unknown, and as the spawn loop\'s', launchEvidence(S, 'EV-13').launches.map((l) => [l.fallback, l.path, l.fresh_local]), [['unknown', 'main', true]]);
+
+// ---- DS-1874: attempts with their results, and the fence --------------------------------------------
+{
+  const at = (hm) => `2026-12-20T${hm}:00.000Z`;
+  const start = (session, hm, { outcome = 'spawned', reservation = null } = {}) => launchAttempt(S, { key: 'EV-20' }, { kind: 'fresh', configured: 'opus', drawn: 'opus', now: () => Date.parse(at(hm)) }).end(outcome, { preflight: 'opus', session, reservation });
+  start('f-1', '08:00', { reservation: 'lease-1' });
+  start('f-2', '09:00', { reservation: '../../a path with words' });
+  start(null, '09:30', { outcome: 'no_login' });
+  start('f-3', '10:00');
+  start('f-4', '11:00');
+  writeFileSync(join(S, 'logs', 'EV-20.log'), init('f-1', 'claude-opus-5-5'));
+  const stop = (session, at2, cls = 'done') => ({ session, class: cls, at: at2 });
+  writeFileSync(join(S, 'workers', 'EV-20.stops.jsonl'), [stop('f-1', at('08:20'), 'parked'), stop('f-1', at('08:30')), stop('f-2', at('10:30')), stop('f-4', at('11:30'))].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  // The first attempt's launch line written twice.
+  const file = evidencePath(S, 'EV-20');
+  writeFileSync(file, `${readFileSync(file, 'utf8').split('\n')[0]}\n${readFileSync(file, 'utf8')}`);
+  const got = attemptEvidence(S, 'EV-20');
+  t('DS-1874 AC1 each attempt is given once, with the last of its exits', got.map((a) => [a.session, a.result?.class ?? null, a.result?.at ?? null]),
+    [['f-1', 'done', at('08:30')], ['f-2', null, null], [null, null, null], ['f-3', null, null], ['f-4', 'done', at('11:30')]]);
+  t('DS-1874 AC2 a result after a later start is stale, a start that left none is superseded, and a refused start fences nothing', got.map((a) => a.fence), [null, 'stale_result', null, 'superseded', null]);
+  t('DS-1874 AC2 only an init event proves the actual model', got.map((a) => a.actual_model), ['claude-opus-5-5', null, null, null, null]);
+  t('DS-1874 the reservation is an id, and anything else is not recorded', got.map((a) => a.reservation), ['lease-1', null, null, null, null]);
+}
 
 // ---- AC4: capture off, and a sink that cannot be written --------------------------------------------
 process.env.DESK_LAUNCH_EVIDENCE = 'off';

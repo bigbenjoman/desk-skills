@@ -48,6 +48,9 @@ describe('the saved copy', () => {
     expect(saves('/api/repos/acme__web/tickets/SV-1/pr/jobs/77/log')).toBe(false);
     expect(saves('/api/costs/callers?days=7')).toBe(false);
     expect(saves('/api/costs?days=7')).toBe(true);
+    // Settings' repo list, so a cold Settings draws its rows on the first frame.
+    expect(saves('/api/settings/repos')).toBe(true);
+    expect(saves('/api/settings/repos/acme__web')).toBe(false);
   });
 
   it('drops the oldest saved reads once the copy passes its cap, so the total stays at or under it', async () => {
@@ -227,13 +230,13 @@ describe('a pane opened again', () => {
   it('draws the Queue as it was left, its rows and its view, on the first frame, and a read changes only the rows that changed', async () => {
     const first = vi.fn(async () => json(queue(ROWS)));
     render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ repos: [] }} get={first} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     cleanup();
     let reply;
     const again = vi.fn(() => new Promise((ok) => { reply = ok; }));
     render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ repos: [] }} get={again} />);
-    expect(screen.getByRole('heading', { name: 'desk-skills', level: 1 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'desk-skills · Queue', level: 1 })).toBeTruthy();
     expect(document.querySelector('[data-board]')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'List' }));
     const kept = document.querySelector('[data-row="DS-660"]');
@@ -286,11 +289,11 @@ describe('a pane whose path changes', () => {
     const get = vi.fn((url) => (url === '/api/repos/acme__desk-skills' ? Promise.resolve(json(queue(ROWS)))
       : new Promise((ok) => { reply = ok; })));
     const { rerender } = render(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ repos: [] }} get={get} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     rerender(<Queue path="/repos/acme__web" go={vi.fn()} snapshot={{ repos: [] }} get={get} />);
-    expect(screen.getByRole('heading', { name: 'desk-skills', level: 1 }).closest('[inert]')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'desk-skills · Queue', level: 1 }).closest('[inert]')).toBeTruthy();
     await act(async () => { reply(json({ ...queue(ROWS), id: 'acme__web', slug: 'acme__web', name: 'web', repo: 'web' })); });
-    const h = await screen.findByRole('heading', { name: 'web', level: 1 });
+    const h = await screen.findByRole('heading', { name: 'web · Queue', level: 1 });
     expect(h.closest('[inert]')).toBeNull();
   });
 });

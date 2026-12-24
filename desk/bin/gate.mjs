@@ -1256,8 +1256,9 @@ export const readRunJobs = (repo, id) => {
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,
 // naming the refresh asked: the PR is unread this loop. So does a copy that is GitHub saying it has no
 // such PR, as a live read would, with no live read. With the mirror down, the gate's every gh call
-// runs under DESK_GH_MIRROR=degraded, so the call log names them.
-async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
+// runs under DESK_GH_MIRROR=degraded, so the call log names them. `kept` (pass/pr-changes.mjs keptIn, or
+// null) answers a live read of an unchanged PR from what a pass keeps; that is not compared in shadow.
+async function prView(repo, n, fields, { shadowExtra = '', kept = null } = {}) {
   const RD = await import('./mirror/reads.mjs').catch(() => null);
   const m = RD ? RD.prRead(repo, n) : { source: 'live', mode: 'off' };
   if (m.source === 'unread') throw new Error(`PR #${n} is unread this loop: ${m.why}; a fresh copy was asked of the GitHub mirror`);
@@ -1265,8 +1266,9 @@ async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
   if (m.source === 'mirror') return { ...Object.fromEntries(fields.split(',').map((k) => [k, m.view[k]])), read: 'mirror', fingerprint: m.fingerprint };
   if (m.mode === 'degraded') Object.assign(process.env, RD.DEGRADED_ENV);
   const SH = await import('./mirror/shadow.mjs').catch(() => null);
-  const shadowing = !!SH?.shadowActive();
-  const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`]));
+  const shadowing = !kept && !!SH?.shadowActive();
+  const args = ['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`];
+  const pr = JSON.parse(kept ? kept.through(args, gh, { proven: true }) : gh(args));
   if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
   return { ...pr, read: 'live' };
 }
@@ -1431,8 +1433,11 @@ if (isMain) {
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
-      // From the mirror, or in shadow, as gate.mjs pr's read is.
-      const pr = await prView(repo, n, 'headRefOid,baseRefName');
+      // From the reads of the pass that started it (pass/pr-changes.mjs keptByPass), which asks again every pass while
+      // the PR's files cannot be read; run any other way, from the mirror or in shadow, as gate.mjs pr's is.
+      // Never by child-reads.mjs, which reaches this module.
+      const kept = process.env.DESK_PASS_READS ? (await import('./pass/pr-changes.mjs')).keptByPass(repo) : null;
+      const pr = await prView(repo, n, 'headRefOid,baseRefName', { kept });
       const defaultBranch = defaultOf(E);
       let held = [];
       if (pr.baseRefName === defaultBranch && holds.length) {

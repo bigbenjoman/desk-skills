@@ -6,6 +6,7 @@ import {
   baseFixTicket,
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   baseFixer,
@@ -54,11 +55,11 @@ const baseCtx = (state, extra = {}) => {
     baseOut: [], baseLines: [],
     BASE: 'feature/x', SOURCE: 'main', BASE_FIX_KEY: KEY,
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
-    BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
+    BORROW: { on: false }, COUNT_MACHINE: false, SIBLINGS: false,
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
     models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
-    memHeld: () => null,
+    memHeld: (key) => { memLeases.set(key, 'lease-basefix'); return null; },
     sayWait: (cause, line) => rec.waits.push([cause, line]),
     freePort: async () => 3240,
     shOut: (cmd, args, opts) => {
@@ -103,6 +104,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const lines = launchLines(state, KEY);
   t('DS-1831 AC1 a base-fix start records one launch line, naming the base-fix path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
     j([['base_fix', 'fix', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-basefix');
   t('DS-1831 AC1 and the worker is given its attempt', rec.calls[1].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 
@@ -309,6 +311,33 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   ctx.shOut = (cmd, args, opts) => { rec.calls.push({ cmd, args, env: opts?.env ?? {} }); return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' }; };
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('own login: its session resumes there, ending no try', j([rec.ended.length, ctx.report.spawned.length, rec.calls.at(-1)?.args.includes('sid-old')]), j([0, 1, true]));
+}
+// (d) A try on an OpenCode Go subscription refused at that subscription's limit: it waits while new work
+// has no Claude login, and ends, spending none, once new work starts on one. No Claude login is probed or
+// noted at a limit either way.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: '/keys/plus.key', model: 'stub', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: 'stub', go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  const held = [];
+  ctx.heldBy = (key, why) => held.push([key, why]);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t(`a Go try refused, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}`, j([rec.ended.map((e) => [/on #1 Go Plus \(.*weekly limit.*\), which new work has moved off/.test(e[0]), e[2]]), held.length, rec.waits.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 1]));
+  t(`a Go try refused, ${what}: no Claude login is probed, noted or holds the batch`, j([rec.probes, rec.notes, ctx.usageStop]), j([[], [], false]));
+}
+// The same on a real Go model, whose endpoint is asked before any preflight: no subscription reads this
+// key file, so the start is refused with no call to OpenCode.
+for (const [what, repoLogin, ends] of [['new work still on Go', null, false], ['new work on a Claude login', LOGIN5, true]]) {
+  const { state, wt } = dirs();
+  const go = { n: 1, name: 'plus', key_file: join(state, 'none.key'), model: 'opencode-go/kimi-k3.1-pro', label: '#1 Go Plus' };
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, model: go.model, go };
+  const { ctx, rec } = limitCtx(state, bf, repoLogin, { loginHeld: null });
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'was stopped for the maintenance window', clear: {} });
+  t(`a Go try its endpoint refuses, ${what}: ${ends ? 'it ends, spending none' : 'it waits, its try kept'}, with no preflight`,
+    j([rec.ended.map((e) => [/its resume was refused on #1 Go Plus \(.+\), which new work has moved off/.test(e[0]), e[2]]), rec.waits.length, rec.calls.length]),
+    j(ends ? [[[true, { usage_moved: true }]], 0, 0] : [[], 1, 0]));
 }
 // A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
 // end of a try records it, so the next conflict starts its tries afresh.

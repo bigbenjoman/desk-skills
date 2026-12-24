@@ -1,7 +1,7 @@
 // Only qualified local Claude, Codex and fixed-model Go routes may launch.
 // Unverified adapters, including cloud, remain held regardless of quota.
 import { readCatalog } from './codex-catalog.mjs';
-import { claudeModel } from './claude-policy.mjs';
+import { claudeModel, ownModelVar } from './claude-policy.mjs';
 import * as E from './desk-env.mjs';
 import * as L from './logins.mjs';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -12,6 +12,7 @@ import { isAbsolute, join } from 'node:path';
 export const FIXED_MODEL = 'gpt-6.1-sol';
 const nativeModelPattern = /^gpt-[0-9]+\.[0-9]+-(sol|astra|terra|luna)$/;
 export const isFixedNativeModel = (model) => nativeModelPattern.test(model ?? '');
+export const isFixedGoModel = (model) => /^opencode-go\/[a-z0-9.-]+$/i.test(model ?? '') && !/fable/i.test(model ?? '');
 export const HOLD = 'Worker held: a fixed non-Fable model cannot be verified';
 export const claudeHold = () => HOLD;
 
@@ -49,7 +50,7 @@ export const nativeModel = (home, cwd) => nativeConfig(home, cwd)?.model ?? null
 export function workerHold(env, route = configuredRoute(), modelOf = nativeModel) {
   if (env.AUTOPILOT_GO_KEY) {
     const go = route?.go;
-    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !/^opencode-go\/[a-z0-9.-]+$/i.test(go.model) || /fable/i.test(go.model)) return HOLD;
+    if (!go || go.dir !== env.AUTOPILOT_GO_KEY || go.model !== env.AUTOPILOT_MODEL || !isFixedGoModel(go.model)) return HOLD;
     if (['CODEX_HOME', 'RESUME', 'START_STAGE', 'TASK', 'MODEL_FALLBACK', 'FINDER_MODEL', 'FINDER_DRAWN', 'TEXT_MODEL'].some((k) => env['AUTOPILOT_' + k])) return HOLD;
     return inheritedHold(env);
   }
@@ -68,14 +69,15 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   return inheritedHold(env);
 }
 
+// A Claude worker's review call inherits the variables fixedClaude set on that worker, which name no other model.
 function inheritedHold(env) {
-  return Object.keys(env).some((k) => env[k] && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
+  return Object.keys(env).some((k) => env[k] && !ownModelVar(k, env[k]) && /^(?:ANTHROPIC_.*(?:MODEL|BASE_URL)|CLAUDE_CODE_.*MODEL|OPENAI_(?:BASE_URL|API_BASE|MODEL)|CODEX_.*(?:MODEL|PROVIDER|BASE_URL|CONFIG))$/i.test(k)) ? HOLD : null;
 }
 
 // The CLI reports its effective MCP configuration without starting a model or a server. A
 // root-table override would be merged with existing servers, so disable and verify each effective
 // server using the very same CLI and subscription that will run the requested model.
-const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins'];
+const disabledFeatures = ['--disable', 'multi_agent_v2', '--disable', 'multi_agent', '--disable', 'plugins', '--disable', 'hooks'];
 function mcpRestrictions(home, cwd, env) {
   const list = (overrides = []) => {
     const args = ['mcp', 'list', '--json', ...disabledFeatures, ...overrides.flatMap((value) => ['-c', value])];

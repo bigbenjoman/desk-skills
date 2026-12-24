@@ -108,7 +108,8 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const never = ticket('NS', { running_at: OLD, port: 47701 });
   const as = advance(locked(snap(never, null)), { 'session-procs': 0 });
   t('DS-1553 AC1 a start that never came up goes back to triaged with its slot freed', j(sets(as)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true']));
-  t('DS-1553 AC1 and the report says why', lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
+  t('DS-1911 a start that never came up names an outage for its stop row', as.find((a) => a.type === 'set')?.cause, 'outage');
+  t('DS-1553 AC1 and the report says why',lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
   t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
   const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
   t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
@@ -568,6 +569,7 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('and never reads as the worker\'s lane', /lane C/.test(q), false);
   const stopped = advance(snap(ticket('H-2'), logOf('H-2', '', [FULL, said('cannot go on'), RESULT])), { 'open-pr': '' });
   t('a stop with no marker after a host fault parks as environment, not failed', `${types(stopped).includes('fail')} ${stopped.find((a) => a.type === 'park')?.question.startsWith('environment: ')}`, 'false true');
+  t('DS-1911 each names the machine as what cut the session short, for its stop row', [lane, stopped].map((as) => as.find((a) => a.type === 'park')?.cause).join(' '), 'machine machine');
   t('a fault park is never read as a build-only park', types(advance(snap(ticket('H-4'), logOf('H-4', 'AUTOPILOT_PARK: waits only on the build check', [FULL, said('AUTOPILOT_PARK: waits only on the build check'), RESULT])), { 'build-park': { pr: 9, head: 'abcdef1234567', checks: ['build'], command: 'make' } })).filter((x) => ['build-park', 'done', 'park'].includes(x)).join(' '), 'park');
   const READ = { type: 'user', message: { content: [{ type: 'tool_result', content: [{ type: 'text', text: "const HOST_FAULT = /ENOSPC|No space left on device/;" }] }] } };
   t('a call that only prints the words, not one that failed on them, is no host fault: the park keeps its question', advance(snap(ticket('H-5'), logOf('H-5', 'AUTOPILOT_PARK: which colour?', [READ, said('No space left on device is what ENOSPC means'), said('AUTOPILOT_PARK: which colour?'), RESULT])), { 'clears-when': null }).find((a) => a.type === 'park')?.question, 'which colour?');
@@ -811,8 +813,9 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1856 AC6 a queued model-cap resume keeps its model label', modelWaiting.some((a) => a.type === 'set' && a.fields.includes('usage_paused=null')), false);
   const modelPre = us({ stored: { preflight: 'P', type: 'seven_day_fable', model: 'fable', resets_at: fable.resetsAt }, preLogin: repo });
   t('DS-1856 AC3 a stored Fable hold blocks no workers', types(modelPre).includes('usage-hold'), false);
-  const modelFull = us({ tickets, holds: [{ ...holds[0], limit: { ...fable, type: 'seven_day_opus' } }], modelLimits: [{ ...fable, type: 'seven_day_sonnet', login_dir: repo.dir }] });
-  t('DS-1856 all allowed model families capped holds starts', types(modelFull).includes('usage-hold'), true);
+  const modelFull = us({ tickets, holds: [{ ...holds[0], limit: { ...fable, type: 'seven_day_opus' } }] });
+  t('DS-1907 an Opus cap holds starts', types(modelFull).includes('usage-hold'), true);
+  t('DS-1907 and its worker waits, never moved to a smaller model', types(modelFull).includes('resume-model'), false);
   const held = us({ tickets, holds });
   t('a held worker no longer running drops its hold and its paused mark', j(held.filter((a) => ['set', 'keep-holds'].includes(a.type)).slice(0, 2)), j([{ type: 'set', key: 'B', fields: ['usage_paused=null'] }, { type: 'keep-holds', keys: ['A'] }]));
   t('one still running is reported paused, and holds the batch while its limit stands',
@@ -1062,6 +1065,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const fresh = advance(snap(ticket('DS-7', { log_bytes: pre.length }), refusedLog('DS-7')), { 'exit-code': 1, outage });
   t('DS-1427 AC1 a fresh start claude refused asks whether it is an outage, naming its line', j(asked), j(['DS-7', EIO, null]));
   t('DS-1427 AC1 held, it goes back to triaged with no session, not resumed or failed', j(finishes(fresh).filter((a) => a.type !== 'worker-head').map((a) => (a.type === 'set' ? a.fields : a.type))), j([['state=triaged', 'port=null', 'session_id=null']]));
+  t('DS-1911 and names the outage as what cut the session short, for its stop row', fresh.find((a) => a.type === 'set' && a.fields.includes('state=triaged'))?.cause, 'outage');
   asked = null;
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
@@ -1086,6 +1090,28 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   asked = null;
   advance(snap(ticket('DS-11', { log_bytes: pre.length }), refusedLog('DS-11')), { 'exit-code': null, outage });
   t('DS-1427 nor one with no exit recorded', asked, null);
+}
+
+// A start worker-endpoint.mjs refused for its Go subscription after the pass recorded it running: no
+// session was made, so nothing is there to resume. It goes back to where it stood and waits for Go.
+{
+  const pre = '[preflight] DS-7 cost=0.12\n';
+  const at = (key, why, x = {}, code = 1) => {
+    const text = `${pre}${JSON.stringify({ type: 'desk_launch' })}\nworker-endpoint: refusing to start ${key} on opencode-go/kimi-k3.1-pro: ${why}\n`;
+    const raw = Buffer.from(text);
+    let outageAsked = false;
+    const out = advance(snap(ticket(key, { log_bytes: pre.length, ...x }), { path: `/state/logs/${key}.log`, h: '', raw, text, size: raw.length, mtimeMs: NOW - HOUR }),
+      { 'exit-code': code, outage: () => { outageAsked = true; return false; } });
+    return { back: sets(out).filter((f) => /^(state|port|resume|resumes|resumed_as|session_id|handoff)=/.test(f)), outageAsked };
+  };
+  const FULL = 'usage_limit_reached: #4 Go is at its 7-day limit until 2026-12-25 13:54 UTC';
+  t('DS-1855 a fresh start Go refused at its limit goes back with no session, not queued to resume', j(at('DS-21', FULL)), j({ back: ['state=triaged', 'port=null', 'session_id=null'], outageAsked: false }));
+  t('DS-1855 so does one whose key Go refused', j(at('DS-22', 'key_unusable: #4 Go: OpenCode answered 401: the key is not valid').back), j(['state=triaged', 'port=null', 'session_id=null']));
+  t('DS-1855 a handoff goes back to its pending handoff', j(at('DS-23', FULL, { handoff_stage: 7, stage: '7' }).back), j(['state=triaged', 'port=null', 'session_id=null', 'handoff=pending']));
+  t('DS-1855 a resume keeps its session and its count', j(at('DS-24', FULL, { resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }).back),
+    j(['state=triaged', 'port=null', 'resume=pending', 'resumes=1', 'resumed_as=null']));
+  const other = at('DS-25', 'its config folder /x is gone, so its session cannot be resumed there');
+  t('DS-1855 any other refusal is handled as before', j([other.outageAsked, other.back.includes('resume=pending')]), j([true, true]));
 }
 
 // DS-1724 the fallback order at a real Claude limit: a worker paused on the repo's Claude login moves to

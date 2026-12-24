@@ -36,7 +36,7 @@ async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stde
   // Each draw carries a new ticket list for this repo, as a `tickets` event leaves the snapshot.
   const draw = (at) => <Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(at).toISOString(), repos: [], tickets: { [q.slug]: [] } }} get={get} />;
   const { rerender } = render(draw(NOW));
-  await screen.findByRole('heading', { name: q.name, level: 1 });
+  await screen.findByRole('heading', { name: `${q.name} · Queue`, level: 1 });
   // The queue read again, as a change to its repo on the stream makes it.
   let reads = 0;
   const reread = () => act(async () => { rerender(draw(NOW + ++reads)); });
@@ -361,12 +361,12 @@ describe('the supervisor', () => {
     const answer = deferred();
     const get = vi.fn(async (url, o) => (o?.method === 'POST' ? answer.p : json(url.includes('acme__studia-web') ? sw() : queue())));
     const { rerender } = render(<Queue path="/repos/acme__studia-web" go={vi.fn()} snapshot={{ at: new Date(NOW).toISOString(), repos: [] }} get={get} />);
-    await screen.findByRole('heading', { name: 'studia-web', level: 1 });
+    await screen.findByRole('heading', { name: 'studia-web · Queue', level: 1 });
     fireEvent.click(screen.getByRole('button', { name: 'Turn off…' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'studia-web' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Turn off supervisor' })); });
     rerender(<Queue path="/repos/acme__desk-skills" go={vi.fn()} snapshot={{ at: new Date(NOW).toISOString(), repos: [] }} get={get} />);
-    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    await screen.findByRole('heading', { name: 'desk-skills · Queue', level: 1 });
     await act(async () => { answer.resolve(json({ exit: 0, stdout: '', stderr: '' })); });
     expect(document.querySelector('[data-banner="supervisor-off"]')).toBeNull();
     expect(screen.getByRole('button', { name: 'Turn off…' })).toBeTruthy();

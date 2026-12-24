@@ -38,6 +38,9 @@ const SAVED = [
   /^\/api\/levers\/[^/]+$/,
   /^\/api\/costs\?[^/]*$/,
   /^\/api\/subscriptions$/,
+  /^\/api\/models\?[^/]*$/,
+  /^\/api\/sources(\?[^/]*)?$/,
+  /^\/api\/settings\/repos$/,
 ];
 export const saves = (key) => typeof key === 'string' && SAVED.some((re) => re.test(key));
 
@@ -61,8 +64,8 @@ let started = 0;
 export const readsStarted = () => started;
 
 // The header on an answer the window's fetch gave from its own kept copy because the server could not be
-// reached (App.jsx useKeptReads): drawn like any answer, but never saved, so the saved copy keeps the time
-// it was really read.
+// reached (App.jsx useKeptReads), holding when that was read in ms: drawn like any answer, but never saved, so
+// the saved copy keeps the time it was really read.
 export const KEPT_HEADER = 'X-Desk-Kept';
 
 // One read of `url`: the answer, or the server's refusal. With no answer it throws, so the read before it,
@@ -72,19 +75,61 @@ export async function readUrl(get, url) {
   const r = await get(url);
   const body = await r.json();
   if (!r.ok) return { ok: false, at, error: body?.error?.message ?? null, code: body?.error?.code ?? null };
-  return r.headers?.get?.(KEPT_HEADER) ? { ok: true, body, at, kept: true } : { ok: true, body, at };
+  const kept = r.headers?.get?.(KEPT_HEADER);
+  return kept ? { ok: true, body, at, kept: true, readAt: Number(kept) } : { ok: true, body, at };
 }
+
+// readUrl for a list the server gives a page at a time: the first page's answer, holding every page's items. A list
+// that changed between two pages is read from its start again, and a page refused for asking too fast is asked for
+// again after `waitMs`; either still refused after TRIES is the answer.
+const TRIES = 3;
+export async function readPages(get, url, { waitMs = 1000 } = {}) {
+  let first = null, items = [], cursor = null, tries = 0;
+  for (;;) {
+    const d = await readUrl(get, cursor ? `${url}${url.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : url);
+    if (!d.ok) {
+      if (!['cursor_stale', 'rate_limit'].includes(d.code) || ++tries >= TRIES) return d;
+      if (d.code === 'rate_limit') await new Promise((ok) => { setTimeout(ok, waitMs); });
+      else { first = null; items = []; cursor = null; }
+      continue;
+    }
+    first ??= d;
+    items = items.concat(d.body.items ?? []);
+    cursor = d.body.next ?? null;
+    if (!cursor) return { ...first, ...(d.kept ? { kept: true } : {}), body: { ...first.body, items, next: null } };
+  }
+}
+
+// `read` for a snapshot whose answer says whether it can be trusted (`state`). With one that cannot, or none, the last the
+// window holds that could stays, with when it was read: `url`'s own (this throws), else the newest of a url that is the
+// same to `plain`, given as a kept copy (`why` as useRead's `unanswered`).
+export const readTrusted = (read, plain) => async (get, url) => {
+  let d = null, error = null;
+  try { d = await read(get, url); } catch (e) { error = e; }
+  if (d && d.body?.state !== 'unreadable') return d;
+  error ??= Object.assign(new Error(`${url} cannot be trusted`), { code: 'unreadable' });
+  const at = (q) => q.state.data.readAt ?? q.state.dataUpdatedAt;
+  const held = client.getQueryCache().getAll().filter((q) => q.state.data?.body?.state === 'current' && plain(q.queryKey[0]) === plain(url));
+  if (held.some((q) => q.queryKey[0] === url)) throw error;
+  const other = held.sort((a, b) => at(b) - at(a))[0];
+  if (other) return { ...other.state.data, kept: true, why: d ? 'unreadable' : 'offline', readAt: at(other) };
+  if (d) return d;
+  throw error;
+};
+
+// Whether the last read of `url` gave no usable answer, whatever is still held for it.
+export const readFailed = (url) => { const q = client.getQueryState([url]); return !q || q.status === 'error' || !!q.data?.kept || q.data?.ok === false || q.data?.body?.state === 'unreadable'; };
 
 // The query for `url` (none while it is null): read when a screen shows it, an answer already held drawn
 // meanwhile, and read again whenever `again` or `get` moves. Two screens reading one url share the read.
 // With `keep`, the answer for the url before stays while the new url is read (isPlaceholderData); an
-// answer younger than `fresh` ms is not read again as a screen opens.
-export function useResource(get, url, again, { keep = false, fresh = 0 } = {}) {
+// answer younger than `fresh` ms is not read again as a screen opens. `read` is how it is read (readPages).
+export function useResource(get, url, again, { keep = false, fresh = 0, read = readUrl } = {}) {
   const now = useRef(get);
   now.current = get;
   const q = useQuery({
     queryKey: [url],
-    queryFn: url ? () => readUrl(now.current, url) : skipToken,
+    queryFn: url ? () => read(now.current, url) : skipToken,
     placeholderData: keep ? keepPreviousData : undefined,
     staleTime: fresh,
   }, client);

@@ -21,7 +21,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ORIGIN = 'http://127.0.0.1:4823';
 export const PARTITION = 'persist:desk';
@@ -127,14 +127,17 @@ export async function jiraSites(paths = deskPaths(), envFile = join(paths.deskHo
     return env.configuredRepos(paths.configRoot).map((r) => siteHost(env.repoConfigValue(r.slug, 'jira-site', paths.configRoot))).filter(Boolean);
   } catch { return []; }
 }
-// The URL the page may open in the Mac's browser: https on github.com or a configured Jira site, with
-// no credentials in it. Anything else is null.
+// The sites the Models screen credits with a link (desk/ui/src/models-catalogue.js CREDIT_SITES). A source's
+// address is imported data, so a site opens by being named here and never by being in a snapshot.
+export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+// The URL the page may open in the Mac's browser: https on github.com, a credited site or a configured Jira
+// site, with no credentials in it. Anything else is null.
 export async function externalUrl(raw, sites = async () => []) {
   if (typeof raw !== 'string') return null;
   let u;
   try { u = new URL(raw); } catch { return null; }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
-  if (u.host === 'github.com') return u.href;
+  if (u.host === 'github.com' || CREDIT_SITES.includes(u.host)) return u.href;
   return (await sites()).includes(u.host) ? u.href : null;
 }
 // The app's own display preferences (screen-spec §9.2), in Electron's userData folder: outside desk's
@@ -228,6 +231,7 @@ const ROUTE_TABLE = {
   workers: [[], [id, id]],
   usage: [[]], levers: [[]], health: [[]], decisions: [[]],
   conversations: [[], [id]],
+  models: [[], [oneOf('efforts', 'local', 'compare', 'performance', 'sources')]],
   // Settings' sections (desk/ui/src/settings.jsx sectionOf).
   settings: [[], [oneOf('app', 'subscriptions', 'install')], [oneOf('repos'), id]],
 };
@@ -490,7 +494,7 @@ export function createShell(electron, {
   watch(() => { if (view === 'signed-out') connect(); });
 
   const webPreferences = { partition: PARTITION, preload, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false };
-  // A page never leaves the server and opens no window; GitHub and Jira go through openExternal.
+  // A page never leaves the server and opens no window; the sites externalUrl allows go through openExternal.
   function harden(w) {
     const stay = (e, url) => { if (!fromServer(e?.url ?? url)) e.preventDefault(); };
     w.webContents.on('will-navigate', stay);
@@ -588,11 +592,12 @@ export function createShell(electron, {
   });
   ipcMain.handle('desk:tray-close', (e) => { if (!fromPop(e)) return false; pop.hide(); return true; });
 
-  // The menu-bar icon and ⌃⌥D both open the popover. The icon is the needs-you glyph, drawn as text.
+  // The menu-bar icon and ⌃⌥D both open the popover. macOS colours the template for the menu bar.
   let tray = null;
   if (electron.Tray && electron.nativeImage) {
-    tray = new electron.Tray(electron.nativeImage.createEmpty());
-    tray.setTitle?.('◆');
+    const image = electron.nativeImage.createFromPath(fileURLToPath(new URL('./brand/DeskTemplate.png', import.meta.url)));
+    image.setTemplateImage(true);
+    tray = new electron.Tray(image);
     tray.setToolTip?.('Desk');
     tray.on('click', togglePopover);
   }

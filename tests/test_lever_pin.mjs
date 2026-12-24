@@ -103,6 +103,7 @@ const SID = '11111111-2222-4333-8444-555555555555';
 const stub = join(T, 'stub', 'claude');
 writeFileSync(stub, `#!/usr/bin/env bash
 if [ "$1" = --version ]; then echo '2.0.0 (Claude Code)'; exit 0; fi
+if [ "$1" = --help ]; then exit 0; fi
 if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true,"email":"a@example.com"}'; exit 0; fi
 if [ "$1" = agents ]; then echo '[{"sessionId":"${SID}","pid":4242}]'; exit 0; fi
 printf '%s\\n' "\${DESK_LEVERS-unset}" >> "${T}/levers-env"

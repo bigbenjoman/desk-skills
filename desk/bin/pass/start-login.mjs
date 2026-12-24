@@ -91,7 +91,7 @@ function goPick(ctx, gate = ctx.repoGo) {
   }
   const email = sub.account ?? null;
   const go = { n: sub.n, name: sub.name, key_file: sub.dir, model: sub.model, label };
-  return { login: ctx.ownLogin, email, go, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
+  return { login: ctx.ownLogin, email, go, goCheck: gate.check, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email, go })}`, line: ` on ${label}` };
 }
 // A repo pinned to code on a Codex subscription: a fresh ticket's worker is `codex exec` on that
@@ -213,7 +213,7 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   workerEnv.AUTOPILOT_MODEL = safeWorkerModel(workerEnv.AUTOPILOT_MODEL);
   const login = Object.hasOwn(workerEnv, 'AUTOPILOT_LOGIN_DIR') ? { dir: workerEnv.AUTOPILOT_LOGIN_DIR || join(homedir(), '.claude') } : ctx.ownLogin;
   const model = workerModel(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login);
-  if (!model) return { failure: 'all allowed worker models are at their weekly limits', limit: true,
+  if (!model) return { failure: 'Opus is at its weekly limit', limit: true,
     limitDetails: modelCap(workerEnv.AUTOPILOT_MODEL, ctx.modelLimits, login),
     cost: { usd: null, turns: null, skipped: true } };
   workerEnv.AUTOPILOT_MODEL = model;
@@ -253,13 +253,29 @@ function preflightOnce(ctx, key, wt, workerEnv, drawnFinder) {
     said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null,
     haikuFallback: /^\[preflight\] haiku-fallback: (.*)$/m.exec(pre)?.[1].trim() ?? null };
 }
+// A resume its OpenCode Go subscription refused at its limit: that ticket waits, as a hold set on purpose
+// (start-local.mjs records the same wait where the limit shows before the preflight). Other new work may
+// run on another login, so `ctx.noLoginWhy` stays unset and a signed-out login is still said.
+export function goResumeHitLimit(ctx, t, cost, go, why = null) {
+  ctx.logPreflight(t.key, cost, { resume: true });
+  const wait = `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`;
+  ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: ${wait}`));
+  ctx.sayWait('usage-reset', wait);
+}
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
 // A resume refused on another login, the one its session started on, waits for that login alone.
-// Nothing moves to another Claude login.
-export function preflightHitLimit(ctx, t, cost, login, limit = null) {
+// Nothing moves to another Claude login. With `go`, a new session's own OpenCode Go subscription refused
+// it (`why`), and the pass's new work waits for that reset; a resume's refusal is goResumeHitLimit's.
+// `resume` is logPreflight's.
+export function preflightHitLimit(ctx, t, cost, login, limit = null, go = null, why = null, { resume = false } = {}) {
+  if (go) {
+    ctx.logPreflight(t.key, cost);
+    subscriptionWait(ctx, `${t.key}: waits for ${go.label}, whose preflight was refused at its usage limit (${why ?? 'no reason given'})`);
+    return;
+  }
   const { report } = ctx;
-  ctx.logPreflight(t.key, cost);
+  ctx.logPreflight(t.key, cost, { resume });
   if (!ctx.onRepoLogin(login)) {
     report.paused.push(`${t.key}: its preflight was refused at ${limitName(limit?.type)} on its own login ${login.name}, so it waits for that login; this repo's subscription is another, and the batch goes on`);
     return;
@@ -285,7 +301,7 @@ export function limitPreflight(ctx, key, pick, run) {
   // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
   // login's limit is probed, and new work never moves to another subscription.
   // So does a start the fallback order sent to OpenCode Go: its limit is Go's, never Claude's.
-  if (pre.limit && pick.chain && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); Claude is at its limit too`) };
+  if (pre.limit && pick.go) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.go.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
   if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
   // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
   if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
@@ -295,13 +311,13 @@ export function limitPreflight(ctx, key, pick, run) {
 }
 // A preflight not run, as preflight's result.
 const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });
-// A start on the repo's Go subscription checks its windows again just before its preflight: workers this
-// pass started may have filled one since goStartGate read them. At its limit the start waits for the
+// A start uses the gate's OpenCode check before its preflight, or the current ledger where that
+// check carries no usage. At its limit the start waits for the
 // reset, as goPick's would, with nothing failed, and the rest of the pass's new work waits too.
 //   -> why it waits, or null
 export function goWaitWhy(ctx, pick) {
   if (!pick?.go || !ctx.goFullWhy) return null;
-  const full = ctx.goFullWhy(pick.go);
+  const full = ctx.goFullWhy(pick.go, pick.goCheck);
   if (!full) return null;
   ctx.repoGo = { ...ctx.repoGo, why: full, kind: 'limit' };
   return subscriptionWait(ctx, `new work waits, as ${full}; it never moves to another subscription`);

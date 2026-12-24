@@ -1,17 +1,18 @@
 // suite: phase 0 baseline report and levers row (phase0-report.mjs, desk-env levers)
 // layer: L2
-// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs
+// covers: desk/bin/phase0-report.mjs desk/bin/desk-env.mjs desk/bin/spawn-worker.sh desk/bin/lever-registry.mjs desk/bin/rework.mjs desk/bin/launched-model.mjs desk/bin/host-eligibility.mjs
 // The report on fixture worker logs (stream-json), fix tries, digest answers, usage readings, spawn
 // records and a stub gh; a main checkout behind origin with uncommitted files that the report leaves
 // exactly as it found it; and the §3b Phase 0 levers row read through desk-env, with no row, known
 // names and a name desk does not know.
-import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, pinMismatches } from '../desk/bin/phase0-report.mjs';
-import { preflightLine } from '../desk/bin/worker-cost.mjs';
-import { parseLevers, LEVERS, HOME } from '../desk/bin/desk-env.mjs';
+import { logFacts, commandKey, report, spawnLine, spawnRecords, archivedBatches, claudeVersion, DAY_MS, perTicket, ticketRows, batchFigures, windowSpend, pinMismatches } from '../desk/bin/phase0-report.mjs';
+import { readTokenLog, roundLine, tokensView, totalOf as roundTotal } from '../desk/bin/token-log.mjs';
+import { logPreflight, preflightLine } from '../desk/bin/worker-cost.mjs';
+import { parseLevers, LEVERS, HOME, rotateRound } from '../desk/bin/desk-env.mjs';
 import { REGISTRY, leverFingerprints, installedPath, isValued } from '../desk/bin/lever-registry.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -66,7 +67,7 @@ const use = (id, name, input) => JSON.stringify({ type: 'assistant', message: { 
 const deniedEvent = (id, tool) => JSON.stringify({ type: 'system', subtype: 'permission_denied', tool_name: tool, tool_use_id: id, message: `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode.` });
 const deniedResult = (id, tool) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: `Permission to use ${tool} has been denied because Claude Code is running in don't ask mode.` }] } });
 const reading = (u, resetsAt) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day: { utilization: u, resetsAt } } } });
-const result = (cost, input, output) => JSON.stringify({ type: 'result', is_error: false, duration_ms: 1000, total_cost_usd: cost, modelUsage: { m: { inputTokens: input, outputTokens: output } } });
+const result = (cost, input, output) => JSON.stringify({ type: 'result', is_error: false, duration_ms: 1000, total_cost_usd: cost, session_id: `result-${Math.random()}`, modelUsage: { m: { inputTokens: input, outputTokens: output } } });
 const RESET = Math.floor(Date.now() / 1000) + 3 * 86400;
 
 const one = [
@@ -109,13 +110,17 @@ const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
 const S = join(T, 'state');
 mkdirSync(join(S, 'logs'), { recursive: true });
 mkdirSync(join(S, 'workers'), { recursive: true });
-const log = (name, ...lines) => writeFileSync(join(S, 'logs', name), `${lines.join('\n')}\n`);
+const log = (name, ...lines) => {
+  const path = join(S, 'logs', name);
+  writeFileSync(path, `${lines.join('\n')}\n`);
+  utimesSync(path, NOW / 1000, NOW / 1000);
+};
 const init = (sid) => JSON.stringify({ type: 'system', subtype: 'init', session_id: sid });
 log('A-1.log', init('s1'), say('AUTOPILOT_STAGE: 4b/9 self-review'), use('x', 'Bash', { command: 'git stash list' }), deniedEvent('x', 'Bash'),
   say('AUTOPILOT_PARK: what copy?'), reading(0.30, RESET), reading(0.42, RESET), result(2, 1000, 100));
 // A-2's log holds a start from before records existed (s0) and a recorded one after it (s2).
 log('A-2.log', init('s0'), say('AUTOPILOT_STAGE: 3/9 implement'), init('s2'), say('AUTOPILOT_DONE: pr=2'), result(1, 3000, 300));
-log('A-3.log', say('AUTOPILOT_STAGE: 3/9 implement'));
+log('A-3.log', JSON.stringify({ type: 'desk_spawn', session: 's3' }), say('AUTOPILOT_STAGE: 3/9 implement'));
 log('A-4.log', result(9, 9, 9));
 utimesSync(join(S, 'logs', 'A-4.log'), (NOW - 10 * DAY_MS) / 1000, (NOW - 10 * DAY_MS) / 1000);
 const queue = join(S, 'queue.json');
@@ -185,9 +190,9 @@ put('hooks/desk-worker-hints.py', fileOf('hooks/desk-worker-hints.py', { wrapper
 const second = fpLine();
 t('AC2: a changed wrappers part of the hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
 t('AC2: and no other lever\'s, the meter in the same file included',Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
-t('AC4: a failing claude --version is null', claudeVersion(() => ({ status: 1, stdout: '' })), null);
+t('AC4: a failing claude --version is null', claudeVersion(() => null), null);
 t('AC4: a claude that cannot be run is null', claudeVersion(() => { throw new Error('ENOENT'); }), null);
-t('AC4: the version is the first line, trimmed', claudeVersion(() => ({ status: 0, stdout: ' 2.1.0 (Claude Code)\n' })), '2.1.0 (Claude Code)');
+t('AC4: the version is the first line, trimmed', claudeVersion(() => ' 2.1.0 (Claude Code)\n'), '2.1.0 (Claude Code)');
 const noClaude = JSON.parse(execFileSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'F-2', '--session', 's'],
   { encoding: 'utf8', env: { ...env(noRow), PATH: join(T, 'no-bin'), DESK_HOME: join(T, 'no-desk') }, stdio: ['ignore', 'pipe', 'pipe'] }));
 t('AC4: with no claude on PATH the spawn line is still written, version null', `${noClaude.ticket} ${noClaude.claude_version}`, 'F-2 null');
@@ -218,6 +223,7 @@ const base = {
   slug: 'o__r', batches: [{ name: null, queue, state: S }], days: 7, now: NOW, gh, repo: 'o/r', root: null,
   installed: { commit: 'abcdef1234567890', at: '2026-11-06T00:00:00Z' }, levers: { on: [], unknown: ['turbo'] },
   answered: { 'o__r/A-1/aaa': iso(DAY_MS), 'o__r/A-1/bbb': iso(30 * DAY_MS), 'x__y/A-1/ccc': iso(DAY_MS) },
+  tokenLog: join(T, 'no-token-log.jsonl'),
   contract: join(ROOT, 'skills', 'desk-autopilot', 'references', 'autopilot-worker-contract.md'), memoryIndex: join(T, 'no-memory.md'),
 };
 const out = report(base);
@@ -244,6 +250,201 @@ has('AC7: the levers on for the batch', batch, /levers on: codex \(1 start\(s\)\
 has('AC6: the report names an unknown lever as off', out, /^levers row now: on none; unknown, read as off: turbo$/);
 t('the only gh calls are reads', ghCalls.every((c) => /^run (list|view) /.test(c)), true);
 
+// Logs without queue rows still belong to the batch and the repo's window spend.
+{
+  const state = join(T, 'batches', 'spend');
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  const queue = join(state, 'queue.json');
+  writeFileSync(queue, JSON.stringify({ tickets: {
+    'Q-1': { key: 'Q-1', added_at: iso(DAY_MS), merged_at: iso(DAY_MS / 2) },
+  } }));
+  const ledger = [];
+  for (const [key, cost] of [['Q-1', 1], ['base-feat-Q-2', 2], ['DROPPED-1', 3]]) {
+    const path = join(state, 'logs', `${key}.log`);
+    const text = result(cost, cost * 100, cost * 10);
+    writeFileSync(path, `${text}\n`);
+    if (key === 'DROPPED-1') ledger.push(roundLine({ text, repo: 'o__r', batch: 'spend',
+      ticket: key, session: JSON.parse(text).session_id, at: new Date(NOW) }));
+    utimesSync(path, NOW / 1000, NOW / 1000);
+  }
+  const tokenLog = join(state, 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const lines = report({ ...base, tokenLog, batches: [{ name: 'spend', state, queue }], ci: false });
+  t('DS-1859 AC1 AC2: batch and total include base-sync and dropped spend',
+    lines.filter((l) => /spent in the window: 600 input tokens · 60 output tokens · \$6.00/.test(l)).length, 2);
+  has('DS-1859 AC3: accepted average excludes spend without queue rows', lines,
+    /per accepted ticket: 100 input tokens · 10 output tokens · \$1.00/);
+  t('DS-1859 AC3: excluded amount is named in batch and total', lines.filter((l) =>
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 500 input tokens · 50 output tokens · \$5.00/.test(l)).length, 2);
+  has('DS-1859 AC4: token log agrees with window spend', lines,
+    /token log, rounds recorded in the window: 660 tokens .* · \$6.00 notional/);
+}
+
+// Reused batch names and moved tickets must not duplicate or lose queue attribution.
+{
+  const batches = [0, 1, 2].map((i) => {
+    const state = join(T, 'reused', String(i));
+    mkdirSync(state, { recursive: true });
+    const queue = join(state, 'queue.json');
+    writeFileSync(queue, JSON.stringify({ tickets: { [`R-${i}`]: { key: `R-${i}` } } }));
+    return { name: `reused-${i}`, archived: 'reused', state, queue, created: iso((3 - i) * DAY_MS) };
+  });
+  batches[2].created = new Date(NOW + DAY_MS).toISOString();
+  const ledger = batches.map((b, i) => roundLine({ text: result(i + 1, (i + 1) * 100, 10), repo: 'o__r',
+    batch: i === 2 ? 'before-move' : 'reused', ticket: `R-${i}`, session: `reused-${i}`, at: new Date(NOW) }));
+  ledger.push(roundLine({ text: result(4, 400, 10), repo: 'o__r', batch: 'reused',
+    ticket: 'DROPPED', session: 'dropped-reused', at: new Date(NOW - 1.5 * DAY_MS) }));
+  const tokenLog = join(T, 'reused', 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches, ci: false });
+  const spend = lines.filter((l) => /spent in the window:/.test(l));
+  t('reused names: each round belongs to one batch, including dropped spend by creation time',
+    spend.map((l) => l.match(/\$[\d.]+/)[0]).join(','), '$1.00,$6.00,$3.00,$10.00');
+  t('moved and reused-name tickets keep their queue attribution', lines.filter((l) => /no queue row or before current admission/.test(l)).length, 2);
+  has('only the dropped round is excluded from the total average', lines,
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 400 input tokens · 10 output tokens · \$4.00/);
+}
+
+// Recorded sessions retain their log's batch after a move or a ticket's readmission.
+{
+  const batches = ['moved', 'old', 'new'].map((name) => {
+    const state = join(T, 'attribution', 'batches', name);
+    mkdirSync(join(state, 'logs'), { recursive: true });
+    const queue = join(state, 'queue.json');
+    const tickets = name === 'moved' ? {} : { SAME: { key: 'SAME' } };
+    if (name === 'new') tickets.DROPPED = { key: 'DROPPED' };
+    writeFileSync(queue, JSON.stringify({ tickets }));
+    return { name, state, queue };
+  });
+  const ledger = [];
+  const add = (index, ticket, cost, batch, session) => {
+    const text = JSON.stringify({ ...JSON.parse(result(cost, cost * 100, 10)), session_id: session });
+    const path = join(batches[index].state, 'logs', `${ticket}.log`);
+    writeFileSync(path, `${text}\n`);
+    utimesSync(path, (NOW - DAY_MS) / 1000, (NOW - DAY_MS) / 1000);
+    ledger.push(roundLine({ text, repo: 'o__r', batch, ticket, session, at: new Date(NOW) }));
+  };
+  add(0, 'base-feat-test', 1, null, 'moved-base');
+  add(0, 'GONE', 2, null, 'moved-dropped');
+  add(1, 'SAME', 3, 'old', 'old-session');
+  add(2, 'SAME', 4, 'new', 'new-session');
+  add(1, 'DROPPED', 5, 'old', 'dropped-session');
+  const tokenLog = join(T, 'attribution', 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches, ci: false });
+  t('recorded moved sessions and readmitted tickets retain their source batch',
+    lines.filter((l) => /spent in the window:/.test(l)).map((l) => l.match(/\$[\d.]+/)[0]).join(','),
+    '$3.00,$8.00,$4.00,$15.00');
+  has('dropped spend remains excluded even with a row in another batch', lines,
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 800 input tokens · 30 output tokens · \$8.00/);
+  // Without surviving logs, the recorded batch still beats rows in other batches.
+  const withoutLogs = batches.map((b) => ({ ...b, state: join(T, 'missing', 'batches', b.name) }));
+  const recorded = report({ ...base, tokenLog, batches: withoutLogs, ci: false });
+  has('recorded batch excludes dropped spend despite readmission elsewhere', recorded,
+    /left out of per accepted ticket figures \(no queue row or before current admission\): 800 input tokens · 30 output tokens · \$8.00/);
+}
+
+// A refused preflight after readmission must not redate the previous worker's spend.
+{
+  const state = join(T, 'batches', 'readmitted-log');
+  mkdirSync(join(state, 'logs'), { recursive: true });
+  const queue = join(state, 'queue.json');
+  const run = (...args) => execFileSync(process.execPath, [join(ROOT, 'desk/bin/queue.mjs'), ...args], {
+    cwd: T, encoding: 'utf8', env: { ...env(noRow), DESK_QUEUE: queue, DESK_AUTOPILOT_STATE: state, DESK_REPO_ROOT: T },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  run('add', 'SAME');
+  const log = join(state, 'logs', 'SAME.log');
+  writeFileSync(log, `${result(2, 200, 20)}\n`);
+  const earlier = new Date(NOW - 2 * DAY_MS);
+  utimesSync(log, earlier, earlier);
+  run('drop', 'SAME');
+  run('add', 'SAME');
+  t('readmission leaves the log to a dropped worker that may still write it', readdirSync(join(state, 'logs')).join(), 'SAME.log');
+  const addedAt = JSON.parse(readFileSync(queue, 'utf8')).tickets.SAME.added_at;
+  logPreflight(state, 'SAME', { usd: 0.25, turns: 1 }, { addedAt });
+  const opts = { ...base, now: Date.now() + 1000,
+    batches: [{ name: 'readmitted-log', state, queue }], ci: false };
+  has('a preflight without a start leaves old spend excluded', report(opts),
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/);
+  // The next pass's start moves the refused preflight's log aside as a round of its own (pass.mjs).
+  rotateRound('SAME', { state });
+  logPreflight(state, 'SAME', { usd: 0.5, turns: 1 }, { addedAt });
+  appendFileSync(log, `${result(5, 500, 50)}\n`);
+  run('set', 'SAME', `merged_at=${new Date().toISOString()}`);
+  const lines = report({ ...opts, now: Date.now() + 1000 });
+  has('readmitted worker average includes its new session and both its preflights', lines,
+    /per accepted ticket: 500 input tokens · 50 output tokens · \$5.75/);
+  t('old worker spend stays excluded in batch and total after merge', lines.filter((l) =>
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
+  t('spend less what is left out is the accepted ticket\'s, a refused preflight included, in batch and total', lines.filter((l) =>
+    /spent in the window: 700 input tokens · 70 output tokens · \$7.75 API-equivalent$/.test(l)).length, 2);
+  has('the token log line agrees with the spend and names the refused preflight', lines,
+    /token log, rounds recorded in the window: 770 tokens .* · \$7.75 notional \(\$0.25 of it preflights that started no worker\), over 2 round\(s\)$/);
+
+  // A refused preflight is left out like a round: with no queue row, or from before the ticket joined.
+  run('drop', 'SAME');
+  t('a dropped ticket\'s refused preflight is left out with its rounds', report({ ...opts, now: Date.now() + 1000 }).filter((l) =>
+    /left out of per accepted ticket figures .* · \$7.75 API-equivalent$/.test(l)).length, 2);
+  const alone = join(T, 'batches', 'preflight-alone');
+  mkdirSync(join(alone, 'logs'), { recursive: true });
+  writeFileSync(join(alone, 'queue.json'), JSON.stringify({ tickets: { EARLY: { key: 'EARLY', added_at: iso(DAY_MS) } } }));
+  for (const [key, usd, at] of [['EARLY', 0.1, NOW - 2 * DAY_MS], ['GONE', 0.2, NOW - DAY_MS], ['OLD', 0.4, NOW - 8 * DAY_MS]]) {
+    logPreflight(alone, key, { usd, turns: 1 });
+    utimesSync(join(alone, 'logs', `${key}.log`), at / 1000, at / 1000);
+  }
+  const only = report({ ...base, batches: [{ name: 'preflight-alone', state: alone, queue: join(alone, 'queue.json') }], ci: false });
+  t('a batch of only refused preflights shows its spend, one from before the window not counted', only.filter((l) =>
+    /spent in the window: 0 input tokens · 0 output tokens · \$0.30 API-equivalent$/.test(l)).length, 2);
+  t('all of it is left out: one before its ticket joined, one with no queue row', only.filter((l) =>
+    /left out of per accepted ticket figures .*: 0 input tokens · 0 output tokens · \$0.30/.test(l)).length, 2);
+  has('and is on the token log line with no round', only, /token log, .* · \$0.30 notional \(\$0.30 of it preflights that started no worker\), over 0 round\(s\)$/);
+
+  // A log is moved aside only when it is an earlier admission's and nothing still writes it.
+  const rounds = (key, cost, opts) => {
+    const file = join(state, 'logs', `${key}.log`);
+    writeFileSync(file, `${result(1, 10, 10)}\n`);
+    utimesSync(file, earlier, earlier);
+    logPreflight(state, key, cost, opts);
+    return readdirSync(join(state, 'logs')).filter((n) => n.startsWith(key)).join();
+  };
+  const paid = { usd: 0.1, turns: 1 };
+  t('a dropped worker still running keeps its log', rounds('BUSY', paid, { addedAt, busy: () => true }), 'BUSY.log');
+  t('a log written since admission keeps its place', rounds('LATER', paid, { addedAt: new Date(NOW - 3 * DAY_MS).toISOString() }), 'LATER.log');
+  t('a key with no queue row keeps its log', rounds('base-x', paid), 'base-x.log');
+  t('a resumed session keeps the log it carries on', rounds('RESUMED', paid, { addedAt, resume: true }), 'RESUMED.log');
+  t('a skipped preflight moves nothing', rounds('SKIPPED', { skipped: true }, { addedAt }), 'SKIPPED.log');
+}
+
+// Readmission leaves earlier spend out; a resumed session's usage is cumulative across a move.
+{
+  const state = join(T, 'batches', 'readmitted');
+  mkdirSync(state, { recursive: true });
+  const queue = join(state, 'queue.json');
+  writeFileSync(queue, JSON.stringify({ tickets: {
+    SAME: { key: 'SAME', added_at: iso(DAY_MS), merged_at: iso(0) },
+  } }));
+  const ledger = [
+    ['readmitted', 'earlier', 2, NOW - 2 * DAY_MS],
+    ['old-name', 'resumed', 3, NOW - DAY_MS / 2],
+    ['readmitted', 'resumed', 5, NOW],
+  ].map(([batch, session, cost, at]) => roundLine({
+    text: result(cost, cost * 100, cost * 10), repo: 'o__r', batch,
+    ticket: 'SAME', session, at: new Date(at),
+  }));
+  const tokenLog = join(state, 'tokens.jsonl');
+  writeFileSync(tokenLog, ledger.map((r) => JSON.stringify(r)).join('\n'));
+  const lines = report({ ...base, tokenLog, batches: [{ name: 'readmitted', state, queue }], ci: false });
+  t('readmission names earlier excluded spend in batch and total', lines.filter((l) =>
+    /left out of per accepted ticket figures .*: 200 input tokens · 20 output tokens · \$2.00/.test(l)).length, 2);
+  t('resumed moved session counts cumulative spend once in batch and total', lines.filter((l) =>
+    /spent in the window: 700 input tokens · 70 output tokens · \$7.00/.test(l)).length, 2);
+  has('deduplicated token log agrees with spend', lines,
+    /token log, rounds recorded in the window: 770 tokens .* · \$7.00 notional, over 2 round/);
+  const usage = tokensView({ rounds: readTokenLog(tokenLog), repo: 'o__r', days: 7, now: NOW });
+  t('and Usage & costs counts the moved session once too', `${usage.total.total} ${usage.total.usd} ${usage.total.rounds}`, '770 7 2');
+}
+
 // AC4 / AC9: no readings anywhere: unreadable with the reason, never zero.
 const S2 = join(T, 'state2');
 mkdirSync(join(S2, 'logs'), { recursive: true });
@@ -251,11 +452,12 @@ writeFileSync(join(S2, 'logs', 'B-1.log'), `${result(1, 10, 10)}\n`);
 // B-2 merged after a finished run and a retry that left no result event: its finished run still
 // counts in the spend, and it is left out of the per-ticket figure, said so, never a zero.
 writeFileSync(join(S2, 'logs', 'B-2.log'), `${result(1, 10, 10)}\n`);
-writeFileSync(join(S2, 'logs', 'B-2.log.round1'), `${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
+writeFileSync(join(S2, 'logs', 'B-2.log.round1'), `${JSON.stringify({ type: 'desk_spawn', session: 'b2-unknown' })}\n${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
 writeFileSync(join(S2, 'queue.json'), JSON.stringify({ tickets: {
   'B-1': { key: 'B-1', state: 'running', added_at: iso(DAY_MS) },
   'B-2': { key: 'B-2', state: 'done', added_at: iso(DAY_MS), merged_at: iso(DAY_MS / 24) },
 } }));
+for (const name of readdirSync(join(S2, 'logs'))) utimesSync(join(S2, 'logs', name), NOW / 1000, NOW / 1000);
 const bare = report({ ...base, batches: [{ name: 'E-1', queue: join(S2, 'queue.json'), state: S2 }], ci: false });
 has('a ticket with one run unfinished keeps its finished run\'s spend', bare, /^ {2}spent in the window: 20 input tokens · 20 output tokens · \$2\.00 API-equivalent \(1 run\(s\) with no result event not counted\)$/);
 has('an accepted ticket with spend not fully recorded is left out, said so', bare, /^ {2}per accepted ticket: not recorded: no accepted ticket has its spend fully recorded; 1 accepted ticket\(s\) left out/);
@@ -353,6 +555,7 @@ for (let i = 1; i <= 36; i++) {
     say('AUTOPILOT_PARK: worktree setup failed'), use('pd', 'Bash', { command: 'gh api x' }), deniedEvent('pd', 'Bash'));
   if (i % 4 === 0) lines.unshift(preflightLine({ usd: 0.05 * i, turns: 1 }).trim());
   if (i !== 36) writeFileSync(join(s, 'logs', `${key}.log`), `${lines.join('\n')}\n`);
+  if (i !== 36) utimesSync(join(s, 'logs', `${key}.log`), NOW / 1000, NOW / 1000);
   // P-5's second run left no result event.
   if (i === 5) writeFileSync(join(s, 'logs', `${key}.log.round1`), `${init('ps-5b')}\n${say('AUTOPILOT_STAGE: 3/9 implement')}\n`);
   if (i === 1) writeFileSync(join(s, 'workers', `${key}.runs.jsonl`), `${spawnLine({ ticket: key, session: 'ps-1', installed: { commit: 'feedface00112233' }, levers: { on: ['codex'], unknown: [] }, claude: '2.1.0 (Claude Code)' })}\n`);
@@ -395,7 +598,11 @@ t('per-ticket AC1: every key once', new Set(pt.rows.map((r) => r.key)).size, 36)
   t('per-ticket: an archived ticket is never marked reworked', rw.rows.find((r) => r.key === 'RW-3')?.reworked, false);
 }
 t('per-ticket AC1: the archived batch\'s tickets are there', rowOf('P-30')?.batch, 'E-8 (archived)');
-const aggregateOf = () => ptBatches.map((b) => batchFigures({ queue: b.queue, state: b.state, slug: 'o__r', since: SINCE })).reduce((n, f) => n + f.cost, 0);
+const aggregateOf = () => {
+  const spend = windowSpend({ slug: 'o__r', batches: ptBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
+  return ptBatches.map((b) => batchFigures({ queue: b.queue, state: b.state, slug: 'o__r', since: SINCE, spend: spend.of(b) })).reduce((n, f) => n + f.cost, 0);
+};
+const noSpend = { spent: roundTotal([]), leftOut: roundTotal([]) };
 const printedTotal = () => {
   const printed = report({ ...base, batches: ptBatches, ci: false });
   return printed.slice(printed.findIndex((l) => l.startsWith('total'))).find((l) => /spent in the window/.test(l)).match(/\$([\d,.]+) API-equivalent/)?.[1];
@@ -493,7 +700,7 @@ t('DS-1453 AC4 a ticket once stuck reads stuck after the mark clears, and a spen
 const archRows = ticketRows({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('levers: an archived ticket has a per-ticket row, and a ticket in both is the live copy once',
   archRows.map((r) => `${r.key} ${r.state}`).sort().join(', '), 'A-1 done, L-1 parked');
-t('levers: an archived ticket counts in the batch figures', batchFigures({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).accepted, 1);
+t('levers: an archived ticket counts in the batch figures', batchFigures({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE, spend: noSpend }).accepted, 1);
 t('per-ticket: red CI not read is null, never zero', perTicket({ slug: 'o__r', batches: ptBatches, since: SINCE, until: NOW, ci: false }).rows[0].ci_reds, null);
 const nineIso = new Date(NOW - 5 * DAY_MS).toISOString();
 const twoIso = new Date(NOW - 2 * DAY_MS).toISOString();
@@ -513,7 +720,7 @@ const RW = join(T, 'rework');
 const rwQ = join(RW, 'queue.json');
 for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(RW, d), { recursive: true });
 const at = (h) => iso(DAY_MS * 2 - h * 3_600_000);
-const spawnAt = (h, stage = '0') => JSON.stringify({ type: 'desk_spawn', session: 'x', stage, model: 'default', effort: 'default', at: at(h) });
+const spawnAt = (h, stage = '0', session = 'x') => JSON.stringify({ type: 'desk_spawn', session, stage, model: 'default', effort: 'default', at: at(h) });
 const pre = (h, usd) => preflightLine({ usd, turns: 1 }, new Date(Date.parse(at(h)))).trim();
 const rejected = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: RESET } });
 const rwLog = (name, ...lines) => writeFileSync(join(RW, 'logs', name), `${lines.join('\n')}\n`);
@@ -571,6 +778,40 @@ t('rework: a usage limit that lifted before the worker was killed is a kill, as 
   JSON.stringify(kwRow('K-2').rework_starts.map((s) => [s.cause, s.class, s.cost])), '[["killed","runner or resource",1]]');
 t('rework: a handoff printed in the final result text is read as harvest reads it, so the next session is not rework',
   `${kwRow('K-3').rework_share} ${JSON.stringify(kwRow('K-3').rework_starts)}`, '0 []');
+
+// CX-1's two Codex rounds failed, CX-2's Codex fix-up failed after a Claude round, CX-3's failed on a model
+// with no known price, and CX-4's left a patch, so no result event. A failed round's result names no cost.
+const CX = join(T, 'rework-codex');
+const cxQ = join(CX, 'queue.json');
+for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(CX, d), { recursive: true });
+const cxLog = (name, ...lines) => { const p = join(CX, 'logs', name); writeFileSync(p, `${lines.join('\n')}\n`); utimesSync(p, NOW / 1000, NOW / 1000); };
+const cxUsed = (usd) => JSON.stringify({ type: 'desk_codex_usage', model: 'gpt-6.1-sol', tokens: null, usd, why: usd == null ? 'no API price is known' : null });
+const cxFailed = JSON.stringify({ type: 'result', subtype: 'codex_failed', is_error: true, result: 'codex build failed' });
+cxLog('CX-1.log.round1', spawnAt(0), cxUsed(0.5), cxFailed);
+cxLog('CX-1.log', pre(1, 0.1), spawnAt(1, '0', 'y'), cxUsed(0.25), cxFailed);
+cxLog('CX-2.log.round1', spawnAt(0), init('cx2'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+cxLog('CX-2.log', spawnAt(2, 'task', 'y'), cxUsed(0.5), cxFailed);
+cxLog('CX-3.log.round1', spawnAt(0), init('cx3'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+cxLog('CX-3.log', spawnAt(2, 'task', 'y'), cxUsed(null), cxFailed);
+cxLog('CX-4.log', spawnAt(0), cxUsed(0.75), say('AUTOPILOT_PARK: a Codex patch to publish'));
+writeFileSync(cxQ, JSON.stringify({ tickets: Object.fromEntries(['CX-1', 'CX-2', 'CX-3', 'CX-4'].map((k) => [k, { key: k, added_at: at(-1), merged_at: at(5), branch: `feat/${k}` }])) }));
+const cx = perTicket({ slug: 'o__r', batches: [{ name: 'CX', queue: cxQ, state: CX }], since: SINCE, until: NOW, ci: false });
+const cxRow = (k) => { const r = cx.rows.find((x) => x.key === k); return [+r.cost.toFixed(2), r.cost_complete, +r.rework_cost.toFixed(2), r.rework_share == null ? null : +r.rework_share.toFixed(2)]; };
+t('rework: two failed Codex rounds cost their sum, and the rework is the second\'s', JSON.stringify(cxRow('CX-1')), '[0.85,true,0.35,0.41]');
+t('rework: a failed Codex fix-up\'s dollars are in the row\'s cost its share divides by', JSON.stringify(cxRow('CX-2')), '[2.5,true,0.5,0.2]');
+t('rework: a Codex round with no known price leaves the cost incomplete and the share unknown', `${JSON.stringify(cxRow('CX-3'))} ${cx.rework.unknown.includes('CX-3')}`, '[2,false,0,null] true');
+t('rework: a Codex round that left a patch keeps its dollars, its row incomplete', JSON.stringify(cxRow('CX-4')), '[0.75,false,0,0]');
+const cxBatches = [{ name: 'CX', queue: cxQ, state: CX }];
+const cxSpend = windowSpend({ slug: 'o__r', batches: cxBatches, since: SINCE, now: NOW, tokenLog: base.tokenLog });
+const cxFig = batchFigures({ queue: cxQ, state: CX, slug: 'o__r', since: SINCE, spend: cxSpend.of(cxBatches[0]) });
+has('the report\'s token log line carries the same Codex dollars, and the run with no known cost', report({ ...base, batches: cxBatches, ci: false }),
+  /token log, .* · \$6\.10 notional, over 7 round\(s\), 1 with no result line not counted, except the cost of 1 Codex run\(s\), 1 Codex round\(s\) with no known cost$/);
+has('and so does its spend line', report({ ...base, batches: cxBatches, ci: false }),
+  /spent in the window: .* · \$6\.10 API-equivalent \(1 run\(s\) with no result event not counted, except the cost of 1 Codex run\(s\)\) \(1 Codex run\(s\) with no known cost\)$/);
+t('a ticket with a Codex round of no known cost has no notional in the top tickets, never a part sum',
+  JSON.stringify(tokensView({ rounds: [], repo: 'o__r', days: 7, now: NOW, statesOf: () => [CX] }).top.map((x) => [x.ticket, x.usd == null ? null : +x.usd.toFixed(2)]).sort()),
+  '[["CX-1",0.85],["CX-2",2.5],["CX-3",null],["CX-4",null]]');
+t('the batch\'s spend and its fully recorded tickets read a Codex run\'s dollars the same way', JSON.stringify([+cxFig.cost.toFixed(2), +cxFig.accCost.toFixed(2), cxFig.accKnown, cxFig.unpriced]), '[6.1,3.35,2,1]');
 
 // ---- DS-1551: a ticket's Stage 7 work, and the later starts that wrote its text again.
 // S-1 ran Stage 7 once. S-2's Stage 7 was resumed, then handed off and carried on; then one fix round
@@ -645,7 +886,7 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   const since = NOW - 7 * DAY_MS;
   const rowHours = ticketRows({ queue: q3, state: S3, slug: 'o__r', since }).rows.map((r) => (Date.parse(r.merged_at) - Date.parse(r.start_records[0].at)) / HOUR);
   t('time per ticket: the baseline reads the session-matched starts the rows read, as the rows do',
-    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
+    `${batchFigures({ queue: q3, state: S3, slug: 'o__r', since, spend: noSpend }).accHours.map((h) => h.toFixed(2))} ${rowHours.map((h) => h.toFixed(2))}`, '8.00 8.00');
 }
 
 // ---- DS-1634: the model each start's session named, beside the one its worker-model arm assigned ----
@@ -698,6 +939,124 @@ t('AC1: spawn-worker\'s line carries the claude version and a hash per declared 
   t('DS-1634 AC4 one off its pin for anything else does not',['finder', 'codex', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).worker_fallback_only}`).join(', '), 'true false, true false, false false');
   t('DS-1633 a ticket off its pin only for a model fallback says so, for the effort lever to keep, and one off it for a finder fallback does not',
     ['fallback', 'finder', 'proven'].map((k) => `${row(k).pin_mismatch} ${!!row(k).model_fallback_only}`).join(', '), 'true true, true false, false false');
+}
+
+// ---- DS-1866: each host's worker policy and native CLI eligibility ----------------------------------------
+{
+  const { hostEvidence, checkEligibility, recheck, readRights, rightsFile, historyFile, POLICY_FILES, POLICY_FLAGS } = await import('../desk/bin/host-eligibility.mjs');
+  const { hostname } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const H = join(T, 'hosts');
+  const dirOf = (...p) => { const d = join(H, ...p); mkdirSync(d, { recursive: true }); return d; };
+  // A release's policy files; one rolled back past a policy file lacks it.
+  const release = (name, v, skip = []) => { const d = dirOf(name); for (const f of POLICY_FILES) if (!skip.includes(f)) writeFileSync(join(d, f), `${f} ${v}\n`); return d; };
+  const login = dirOf('claude-login');
+  writeFileSync(join(login, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'worker@example.test' } }));
+  const keyed = dirOf('codex-key');
+  writeFileSync(join(keyed, 'auth.json'), JSON.stringify({ auth_mode: 'apikey' }));
+  const signedOut = dirOf('signed-out');
+  // A fake CLI: its help lists the policy's flags less `drop`, its version `version`.
+  const cli = (drop = [], version = '2.1.0 (Claude Code)') => (name, args) => (args.includes('--help')
+    ? POLICY_FLAGS[name].filter((f) => !drop.includes(f)).map((f) => `  ${f} <value>`).join('\n') : version);
+  const DOC = 'https://example.test/terms#unattended';
+  const ledger = [{ at: iso(30 * DAY_MS), kind: 'grant', runner: 'claude', sign_in: 'subscription', source: DOC, expires_at: iso(-365 * DAY_MS) }];
+  const claudeHost = (o = {}) => hostEvidence({ runner: 'claude', model: 'default', env: { CLAUDE_CONFIG_DIR: login }, run: cli(), dir: release('release-a', 'a'), rights: ledger, now: NOW, name: 'm5-pro', ...o });
+  const a = claudeHost();
+  const b = hostEvidence({ runner: 'codex', model: 'gpt-6.1-sol', env: { AUTOPILOT_CODEX_HOME: keyed }, run: cli(['--no-subagents'], null), dir: release('release-b', 'b'), rights: ledger, now: NOW, name: 'm4-pro' });
+  t('DS-1866 a host record names its host, policy revision, CLI, sign-in, model selection and dated rights',
+    JSON.stringify([a.name, /^[0-9a-f]{16}$/.test(a.policy_revision), a.cli, a.cli_version, a.flags_missing, a.sign_in, a.model_selection, a.rights.status, a.rights.since, a.rights.source, a.unverified]),
+    JSON.stringify(['m5-pro', true, 'claude', '2.1.0 (Claude Code)', [], 'subscription', 'fixed', 'granted', iso(30 * DAY_MS), DOC, []]));
+  t('DS-1866 what a host could not read is unverified, never a guess', JSON.stringify([b.cli_version, b.flags_missing, b.sign_in, b.rights.status, b.unverified]),
+    JSON.stringify([null, ['--no-subagents'], 'api_key', 'absent', ['cli_version', 'rights']]));
+
+  // AC1: two hosts on different releases, in the report.
+  const HS = join(T, 'host-state');
+  mkdirSync(join(HS, 'logs'), { recursive: true });
+  mkdirSync(join(HS, 'workers'), { recursive: true });
+  const hq = join(HS, 'queue.json');
+  writeFileSync(hq, JSON.stringify({ tickets: { 'H-1': { key: 'H-1', state: 'running', added_at: iso(DAY_MS) }, 'H-2': { key: 'H-2', state: 'running', added_at: iso(DAY_MS) } } }));
+  for (const [key, sid, commit, host] of [['H-1', 'h1', 'aaaa1111bbbb2222', a], ['H-2', 'h2', 'cccc3333dddd4444', b]]) {
+    writeFileSync(join(HS, 'logs', `${key}.log`), `${init(sid)}\n${result(1, 10, 10)}\n`);
+    writeFileSync(join(HS, 'workers', `${key}.runs.jsonl`), `${spawnLine({ ticket: key, session: sid, now: new Date(NOW - 3_600_000), installed: { commit }, levers: { on: [], unknown: [] }, claude: null, host })}\n`);
+  }
+  const hostReport = (rights) => report({ ...base, batches: [{ name: 'H', queue: hq, state: HS }], ci: false, rights });
+  const lineOf = (lines, name) => lines.find((l) => l.startsWith(`  ${name}: `)) ?? '';
+  const hr = hostReport(ledger);
+  console.log(hr.slice(hr.findIndex((l) => l.startsWith('hosts'))).map((l) => `      | ${l}`).join('\n'));
+  t('DS-1866 AC1 the two hosts are on different policy revisions', a.policy_revision !== b.policy_revision, true);
+  t('DS-1866 AC1 each host shows its own policy revision and release', [['m5-pro', a, 'aaaa1111bbbb'], ['m4-pro', b, 'cccc3333dddd']].every(([n, h, c]) => lineOf(hr, n).includes(`worker policy ${h.policy_revision} on desk ${c},`)), true);
+  t('DS-1866 AC1 and its own unverified fields', `${/unverified: none;/.test(lineOf(hr, 'm5-pro'))} ${/unverified: cli_version, rights;/.test(lineOf(hr, 'm4-pro'))}`, 'true true');
+  t('DS-1866 AC1 a host whose evidence passes is eligible now, the other held with its reasons',
+    `${/now eligible$/.test(lineOf(hr, 'm5-pro'))} ${/now held \(terms_missing, auth_invalid, flags_unsupported\)$/.test(lineOf(hr, 'm4-pro'))}`, 'true true');
+  const hrows = ticketRows({ queue: hq, state: HS, slug: 'o__r', since: NOW - 7 * DAY_MS }).rows;
+  t('DS-1866 each per-ticket start names its host and policy revision', JSON.stringify(hrows.map((r) => [r.key, r.start_records[0].host, r.start_records[0].policy_revision])),
+    JSON.stringify([['H-1', 'm5-pro', a.policy_revision], ['H-2', 'm4-pro', b.policy_revision]]));
+  has('DS-1866 a report with no host recorded says so', report({ ...base, ci: false, rights: [] }), /^hosts: not recorded \(no start recorded its host\)$/);
+
+  // AC2: each failing piece of evidence holds the route, with no probe and no other route.
+  const signedOutHost = claudeHost({ env: { CLAUDE_CONFIG_DIR: signedOut } });
+  const flagless = [claudeHost({ run: cli(['--strict-mcp-config']) }), claudeHost({ run: () => null })];
+  const mutable = ['claude-fable-5-2', 'sonnet[1m]', 'opencode-go/fable-x'].map((m) => claudeHost({ model: m }));
+  const held =(h, rights = ledger) => checkEligibility(h, { rights, now: NOW }).held.join(',');
+  t('DS-1866 AC2 the passing host is eligible', JSON.stringify(checkEligibility(a, { rights: ledger, now: NOW })),
+    JSON.stringify({ eligible: true, held: [], rights: a.rights, unverified: [] }));
+  t('DS-1866 AC2 missing terms hold the route', held(a, []), 'terms_missing');
+  t('DS-1866 AC2 expired terms hold it', held(a, [{ ...ledger[0], expires_at: iso(DAY_MS) }]), 'terms_expired');
+  t('DS-1866 AC2 a login with no sign-in is invalid auth, as is a Codex key billed per call',
+    `${held(signedOutHost)} | ${held(b)}`, 'terms_missing,auth_invalid | terms_missing,auth_invalid,flags_unsupported');
+  t('DS-1866 AC2 a CLI lacking a policy flag, or whose help cannot be read, holds it', flagless.map((h) => held(h)).join(' | '), 'flags_unsupported | flags_unsupported');
+  t('DS-1866 AC2 a model the CLI could choose holds it, Fable never fixed', mutable.map((h) => held(h)).join(' '), 'model_mutable model_mutable model_mutable');
+  // The check runs where a stub claude and codex on PATH record every call; reading evidence is the control.
+  const stubs = dirOf('stub-bin');
+  const marker = join(H, 'stub-calls');
+  for (const c of ['claude', 'codex']) writeFileSync(join(stubs, c), `#!/bin/sh\necho "${c} $*" >> '${marker}'\n`, { mode: 0o755 });
+  const inChild = (code, arg = '') => spawnSync(process.execPath, ['--input-type=module', '-e', `import * as M from 'file://${join(ROOT, 'desk', 'bin', 'host-eligibility.mjs')}'; ${code}`, arg],
+    { encoding: 'utf8', env: { ...env(noRow), PATH: stubs, DESK_HOME: join(T, 'stub-desk') } });
+  const probes = () => (existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n').length : 0);
+  const quiet = inChild('console.log(JSON.stringify(M.checkEligibility(JSON.parse(process.argv[1]), { rights: [], now: 0 })))', JSON.stringify(a));
+  const checked = probes();
+  inChild("M.hostEvidence({ runner: 'claude', rights: [] })");
+  t('DS-1866 AC2 the check calls no CLI and no probe, where a stub CLI records any', `${JSON.parse(quiet.stdout).held.join(',')} ${checked} ${probes() > 0}`, 'terms_missing 0 true');
+  t('DS-1866 AC2 a held route is given no other route to run on, paid or not', JSON.stringify(Object.keys(checkEligibility(b, { rights: ledger, now: NOW }))), '["eligible","held","rights","unverified"]');
+
+  // Rollback: a release that lacks a policy file has no revision, and its work stays held.
+  const rolled = claudeHost({ dir: release('release-old', 'old', ['native-worker-config.py']) });
+  t('DS-1866 a rolled-back release missing a policy file has no revision, unverified, and is held',
+    JSON.stringify([rolled.policy_revision, rolled.policy_missing, rolled.unverified, held(rolled)]), JSON.stringify([null, ['native-worker-config.py'], ['policy_revision'], 'policy_unverified']));
+
+  // AC3: a documented revocation withdraws eligibility on recheck; the history and the start record stay.
+  const REVOKED = 'https://example.test/terms/2026-12#revocation';
+  const revoked = [...ledger, { at: iso(60_000), kind: 'revoke', runner: 'claude', sign_in: 'subscription', source: REVOKED }];
+  const hist = join(H, 'm5-pro.eligibility.jsonl');
+  const first = recheck(a, { rights: revoked, now: NOW - DAY_MS, file: hist });
+  const after = recheck(a, { rights: revoked, now: NOW, file: hist });
+  t('DS-1866 AC3 a recheck before the revocation is eligible, after it withdrawn', `${first.eligible} ${after.eligible} ${after.held} ${after.rights.source}`, `true false terms_revoked ${REVOKED}`);
+  const rows = readFileSync(hist, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('DS-1866 AC3 the eligibility history keeps both rechecks, each dated, with the policy it judged',
+    JSON.stringify(rows.map((r) => [r.at, r.host, r.policy_revision, r.eligible, r.rights.status])),
+    JSON.stringify([[iso(DAY_MS), 'm5-pro', a.policy_revision, true, 'granted'], [iso(0), 'm5-pro', a.policy_revision, false, 'revoked']]));
+  t('DS-1866 AC3 the start\'s own record still shows the rights it started on', JSON.parse(readFileSync(join(HS, 'workers', 'H-1.runs.jsonl'), 'utf8')).host.rights.status, 'granted');
+  t('DS-1866 AC3 the report reads the revocation: the host is held now', /now held \(terms_revoked\)$/.test(lineOf(hostReport(revoked), 'm5-pro')), true);
+
+  // The CLI: the ledger only grows, and a recheck with no CLI to read is held and recorded.
+  const DH = join(T, 'host-desk-home');
+  const HBIN = join(ROOT, 'desk', 'bin', 'host-eligibility.mjs');
+  const cliEnv = { ...env(noRow), DESK_HOME: DH, PATH: join(T, 'no-bin'), CLAUDE_CONFIG_DIR: login };
+  const run = (...args) => spawnSync(process.execPath, [HBIN, ...args], { encoding: 'utf8', env: cliEnv });
+  const granted = run('rights', 'grant', '--runner', 'claude', '--sign-in', 'subscription', '--source', DOC, '--expires', iso(-30 * DAY_MS));
+  const pulled = run('rights', 'revoke', '--runner', 'claude', '--sign-in', 'subscription', '--source', REVOKED);
+  t('DS-1866 AC3 the rights command appends each grant and revocation, never rewriting one',
+    `${granted.status} ${pulled.status} ${readRights(rightsFile(DH)).map((r) => `${r.kind}:${r.source}`).join(' ')}`, `0 0 grant:${DOC} revoke:${REVOKED}`);
+  t('DS-1866 the rights command refuses a grant with no source', run('rights', 'grant', '--runner', 'claude', '--sign-in', 'subscription').status, 2);
+  // A Codex start records its own login's sign-in; with none named, ~/.codex (here on ChatGPT) is not read in its place.
+  const codexHome = dirOf('home-chatgpt', '.codex');
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt' }));
+  const codexStart = (...extra) => JSON.parse(spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'phase0-report.mjs'), 'spawn-line', '--ticket', 'H-3', '--session', 'h3', '--runner', 'codex', ...extra],
+    { encoding: 'utf8', env: { ...env(noRow), HOME: join(H, 'home-chatgpt'), PATH: join(T, 'no-bin'), DESK_HOME: DH } }).stdout).host.sign_in;
+  t('DS-1866 a Codex start records its own login\'s sign-in, never the default ~/.codex', `${codexStart('--codex-home', keyed)} ${codexStart()}`, 'api_key null');
+  const re = run('recheck');
+  t('DS-1866 AC2 a recheck with no CLI to read is held, exit 1, and recorded', `${re.status} ${JSON.parse(re.stdout).held.join(',')} ${readFileSync(historyFile(hostname(), DH), 'utf8').trim().split('\n').length}`,
+    '1 terms_revoked,flags_unsupported 1');
 }
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
