@@ -3,7 +3,7 @@
 // The CLI runs over fixture queues under a throwaway HOME, DESK_HOME and config root. Nothing touches your
 // real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -42,6 +42,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   t('two batches passed in one round are one pass', idlePasses([at(0), at(0)]), 1);
   t('passes made while another batch\'s worker ran do not count', idlePasses([[{ at: 1, running: 0 }, { at: 3, running: 0 }, { at: 5, running: 0 }], [{ at: 2, running: 1 }, { at: 4, running: 0 }]]), 1);
   t('nor do those before a batch\'s last pass, when it ran a worker then and has made none since', idlePasses([[{ at: 1, running: 0 }, { at: 3, running: 0 }], [{ at: 4, running: 1 }]]), 0);
+  t('nor those before a step last saw a worker', [idlePasses([[{ at: 1, running: 0 }, { at: 3, running: 0 }, { at: 5, running: 0 }]], 2), idlePasses([[{ at: 1, running: 0 }]], 2)], [2, 0]);
   t('no pass at all is none', [idlePasses([]), idlePasses([[]])], [0, 0]);
 
   const inputs = (r) => would([r]).entries[0].inputs, base = root('A', 1, 1);
@@ -94,6 +95,22 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   queue('Which colour, now the logo is blue?');
   const again = run('step', '--busy');
   t('DS-1810 AC2, AC5 a new question on that root is logged again, with a worker running', [again.lines?.[0], ledger().map((e) => e.trigger)], ['Q-1 has held 4 ticket(s) that could start for 5 h (report, nothing done)', ['idle', 'held']]);
+  // That step saw a worker, one a pass's own count may leave out (a cloud session, a base fix).
+  const busyFile = join(state, 'unblock-busy.json');
+  row('report', '| Unblock pass: tickets held | `3` | `9` |\n');
+  queue('Which font?');
+  t('DS-1810 AC1 passes made before a step last saw a worker do not count', run('step'), { lines: [] });
+  writeFileSync(busyFile, JSON.stringify({ at: ago(1) }));
+  t('DS-1810 AC1 and those made since do', run('step').lines?.[0], 'no worker for 2 pass(es), 4 ticket(s) blocked (report, nothing done)');
+  const broken = join(queueDir, 'batches', 'b2', 'queue.json'), kept = ledger().length;
+  mkdirSync(dirname(broken), { recursive: true });
+  writeFileSync(broken, '{');
+  queue('Which paper?');
+  const unread = run('step');
+  t('a queue of the repo\'s that cannot be read is named, and nothing is said of its roots', [unread.lines?.length, unread.lines?.[0].startsWith(`nothing said of the repo's roots, as a queue could not be read: ${broken}: `), ledger().length], [1, true, kept]);
+  t('and a worker may run there, so the passes are counted afresh', Date.parse(JSON.parse(readFileSync(busyFile, 'utf8')).at) >= now, true);
+  rmSync(dirname(broken), { recursive: true });
+  writeFileSync(busyFile, JSON.stringify({ at: ago(1) }));
   row('on');
   queue('Which size?');
   t('at on it logs as at report, and does nothing else', [run('step').lines?.[0], ledger().at(-1).mode, JSON.parse(readFileSync(join(queueDir, 'queue.json'), 'utf8')).tickets['Q-1'].state], ['no worker for 2 pass(es), 4 ticket(s) blocked (on, nothing done)', 'on', 'parked']);

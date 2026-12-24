@@ -11,7 +11,8 @@
 // A step runs where no worker has run for "Unblock pass: idle passes" of a batch's passes and a ticket is
 // blocked, or, whatever runs, where one root has stood for over "Unblock pass: hours held" holding
 // "Unblock pass: tickets held" or more that could start. It then takes every root of the repo but one put
-// off or never to clear (`dead`), and one a worker is on already.
+// off or never to clear (`dead`), and one a worker is on already. While one of the repo's queues cannot
+// be read it names that queue and says nothing of the roots.
 //
 // The ledger, <repo state>/unblock-ledger.jsonl, has one line per root and what it would do there: { at,
 // mode, trigger, root, kind, key, batch, action, act, who, authority, desk_may_act, frees: { startable,
@@ -19,12 +20,12 @@
 // question asked), so the same action on the same root is logged once, however often a tick finds it.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listBatches } from './batches.mjs';
 import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
-import { withDirLock } from './dir-lock.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { collect, forInfo } from './needs-you.mjs';
 import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
@@ -48,9 +49,10 @@ export const passLimits = (read) => Object.fromEntries(Object.entries(LIMITS).ma
 
 // How many passes in a row found no worker in the repo, given each batch's passes ([{ at, running }],
 // oldest first): the most any one batch has made since the last batch to run a worker was first seen
-// without one, so two batches passed in one round count once.
-export function idlePasses(batches) {
-  const from = Math.max(-Infinity, ...batches.map((passes) => {
+// without one, so two batches passed in one round count once. None made before `busyAt` (ms) counts: when
+// a step last found a worker of any kind, as a pass's `running` leaves out cloud sessions and base fixes.
+export function idlePasses(batches, busyAt = -Infinity) {
+  const from = Math.max(busyAt, ...batches.map((passes) => {
     const last = passes.findLastIndex((p) => p.running > 0);
     return last < 0 ? -Infinity : passes[last + 1]?.at ?? passes[last].at + 1;
   }));
@@ -70,10 +72,11 @@ function wouldLine(r, now) {
 }
 
 // What the pass would do for `repo` (an unblock-view.mjs repo): { why, entries }, `why` null where nothing
-// sets it off, and `entries` the ledger's lines without their time and mode. `busy`: a worker runs now.
-export function wouldDo({ repo, busy, passes, limits, now }) {
+// sets it off, and `entries` the ledger's lines without their time and mode. `busy`: a worker runs now;
+// `busyAt`: when a step last found one.
+export function wouldDo({ repo, busy, busyAt, passes, limits, now }) {
   const roots = repo.roots.filter((r) => !r.dead && r.state !== 'running');
-  const idle = busy ? 0 : idlePasses(passes);
+  const idle = busy ? 0 : idlePasses(passes, busyAt);
   const held = roots.find((r) => r.frees.startable.length >= limits.heldTickets && hoursOf(r, now) > limits.heldHours);
   const trigger = !busy && idle >= limits.idlePasses && repo.items.length ? 'idle' : held ? 'held' : null;
   if (!trigger) return { why: null, entries: [] };
@@ -102,18 +105,28 @@ export function logNew(file, entries, { mode, now }) {
   });
 }
 
+// When a step last found a worker running, in ms, from <repo state>/unblock-busy.json: { at }.
+function lastBusy(file) {
+  try { const at = Date.parse(JSON.parse(readFileSync(file, 'utf8')).at); return Number.isFinite(at) ? at : -Infinity; } catch { return -Infinity; }
+}
+
 // The passes a step counts over: a batch at rest still makes one every half hour while anything is parked.
 const PASS_WINDOW_MS = 24 * HOUR_MS;
 function step({ busy, now = Date.now() }) {
   const mode = passMode(E.configValue('unblock-pass'));
   if (mode == null || mode === 'off') return { lines: [] };
-  const slug = E.repoSlug(), repo = unblockView({ now }).repos.find((r) => r.slug === slug);
+  const slug = E.repoSlug(), view = unblockView({ now }), repo = view.repos.find((r) => r.slug === slug);
+  // A queue of this repo's the map could not read: its tickets are missing from the map, so a root may be
+  // wrong, and whether a worker runs there is not known.
+  const queues = `${dirname(E.batchPaths(slug).queue)}/`, unread = view.unread.filter((u) => u.startsWith(queues) || u.startsWith(`${slug}: `));
+  const dir = E.repoStateOf(E.stateDir()), busyFile = join(dir, 'unblock-busy.json');
+  mkdirSync(dir, { recursive: true });
+  if (busy || unread.length) writeJsonAtomic(busyFile, { at: new Date(now).toISOString() });
+  if (unread.length) return { lines: [`nothing said of the repo's roots, as a queue could not be read: ${unread.join('; ')}`] };
   if (!repo) return { lines: [] };
   const passes = busy ? [] : listBatches(slug).map((b) => runningSince(b.state, now - PASS_WINDOW_MS));
-  const { why, entries } = wouldDo({ repo, busy, passes, limits: passLimits(E.configValue), now });
+  const { why, entries } = wouldDo({ repo, busy, busyAt: lastBusy(busyFile), passes, limits: passLimits(E.configValue), now });
   if (!entries.length) return { lines: [] };
-  const dir = E.repoStateOf(E.stateDir());
-  mkdirSync(dir, { recursive: true });
   const fresh = logNew(join(dir, 'unblock-ledger.jsonl'), entries, { mode, now });
   const roots = new Map(repo.roots.map((r) => [r.id, r]));
   return { lines: fresh.length ? [`${why} (${mode}, nothing done)`, ...fresh.map((e) => wouldLine(roots.get(e.root), now))] : [] };
