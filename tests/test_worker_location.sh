@@ -101,6 +101,10 @@ printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
 check "DS-1480 AC3 two repos at cloud naming one environment id refuse the plan, naming both repos and the id" \
   '[ "$rc" != 0 ] && echo "$out" | grep -q "acme/widgets and acme/api both name environment env_01Widgets"'
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `%s` |\n| Cloud environment | `none` | `api (env_01ApiOther, env_01Widgets)` |\n' cloud > "$T/home/.config/desk/repos/acme__api/config.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "a repo at cloud whose row lists this repo's id among its per-login ids refuses the plan too" \
+  '[ "$rc" != 0 ] && echo "$out" | grep -q "acme/widgets and acme/api both name environment env_01Widgets"'
 printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `%s` |\n| Cloud environment | `none` | `api (env_01Widgets)` |\n' local > "$T/home/.config/desk/repos/acme__api/config.md"
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
 check "DS-1480 AC3 a repo at local naming the same id does not"               '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
