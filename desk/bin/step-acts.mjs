@@ -39,6 +39,7 @@ const ACTS = {
   worktree: 'one round of worktrees to free',
   design: 'one round of designs',
   land: 'one round of code to land',
+  links: 'one round of links to make',
   unlink: 'one round of links to remove',
   'jira-done': 'one round of tickets to mark Done',
   // what a question or a step asks for

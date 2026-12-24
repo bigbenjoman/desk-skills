@@ -204,7 +204,9 @@ const mine = (action) => [[action, 'Sam Person', 'no', ['H-1']]], desks = (actio
   t('AC3 (ticket 1) tickets desk parked to be requeued are one step, whatever stopped them', view(batch({ 'W-1': wedged, 'W-2': short, 'H-1': held('W-1'), 'H-2': held('W-2') })).path.map((s) => s.action), ['one round of requeues: W-1, W-2']);
   const ask = mergePark({ kind: 'pr-merged', pr: 5 }, () => ({ state: 'OPEN', number: 5, head: HEAD, checks: [check('tests')] }), { verdict: () => ({ clean: true }), ready: 'ask', merge: { by: 'config' } });
   t('AC3 (ticket 2) undrafting a parked ticket\'s PR is one step with a draft theirs to undraft', view(batch({ 'M-1': parked(ask.act, ask.question), 'D-1': pr(1, ...clean(1)), 'H-1': held('M-1'), 'H-2': held('D-1') })).path.map((s) => s.action), ['one round of undrafts: M-1, #1']);
-  t('and alone it says so', view(batch({ 'M-1': parked(ask.act, ask.question) })).path.map((s) => s.action), ['undraft and merge the PR of M-1']);
+  const others = { 'S-1': parked('spine', 'spine specs ready: approve it'), 'S-2': parked('spine', 'spine specs ready: approve it too'), 'L-1': parked('links', 'run desk-jira link A-1'), 'L-2': parked('links', 'run desk-jira link B-1') };
+  t('AC3 spines parked for approval are one step, and so are tickets parked on links to make', view(batch(others)).path.map((s) => s.action).sort(), ['one round of links to make: L-1, L-2', 'one round of specs to approve: S-1, S-2']);
+  t('and alone it says so',view(batch({ 'M-1': parked(ask.act, ask.question) })).path.map((s) => s.action), ['undraft and merge the PR of M-1']);
   const closed = pr(1, {}, { state: 'CLOSED' });
   t('AC3 a failed ticket and one whose PR was closed unmerged are one step', view(batch({ 'F-1': { state: 'failed' }, 'D-1': closed })).path.map((s) => [s.action.split(':')[0], [...s.items].sort()]), [['one round of requeue or drop', ['D-1', 'F-1']]]);
   const capacity = { state: 'parked', park: { kind: 'capacity', question: 'held for capacity', since: '2026-12-20T10:00:00.000Z' } };

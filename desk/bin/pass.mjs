@@ -2090,7 +2090,7 @@ function parkSpine(t, pr) {
   const why = c.ok
     ? `${SPINE_APPROVAL_PREFIX}: PR #${pr} has one strict expected-fail spec per criterion and stays draft. Check each spec means what its criterion says, then approve it (queue.mjs approve ${t.key}) or send it back with a note (queue.mjs reject ${t.key} "<note>")`
     : `${SPINE_SPECS_PREFIX}: ${c.problems.join('; ')}. No approval until they are fixed: send it back with a note (queue.mjs reject ${t.key} "<what to fix>")`;
-  q('park', t.key, why);
+  q('park', t.key, ...kindArgs({ act: c.ok ? 'spine' : null }), why);
   report.parked.push(`${t.key}: ${why}`);
 }
 
@@ -2261,7 +2261,7 @@ function parkLinks(t, needs, pr) {
   // recordDone's done line no longer holds: the ticket is parked, and its line below says why.
   const said = report.done.findLastIndex((l) => l.startsWith(`${t.key}: `));
   if (said >= 0) report.done.splice(said, 1);
-  q('park', t.key, question);
+  q('park', t.key, ...kindArgs({ act: auto ? 'links' : null }), question);
   q('set', t.key, `park.clears_when=${JSON.stringify(auto ? { kind: LINKS_MADE, links, pr: pr ? Number(pr) : null } : { kind: 'none' })}`);
   report.parked.push(`${t.key}: ${question}`);
 }
@@ -10128,7 +10128,7 @@ runPhase({
           `so it is neither parked nor requeued, and the next pass tries again; or stop it yourself: queue.mjs stop ${a.key}`);
         return;
       }
-      q('park', a.key, a.question);
+      q('park', a.key, ...kindArgs({ act: 'requeue' }), a.question);
       q('set', a.key, ...a.sets);
       recordStopRow(t, advanceLog(t), [{ type: 'kill', key: a.key }]);
       const rq = qRun(['requeue', a.key]);

@@ -117,7 +117,10 @@ function fixAction(fix) {
 const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority === 'desk-ask' ? 'ask' : 'no');
 
 // The step on ticket `key` whose park desk wrote with a code (`park.act`).
-const PARK_VERBS = { requeue: (key) => `requeue ${key}`, undraft: (key) => `undraft and merge the PR of ${key}`, merge: (key) => `merge the PR of ${key}`, conflict: (key) => `resolve the conflict on the PR of ${key}` };
+const PARK_VERBS = {
+  requeue: 'requeue', spine: 'approve the specs of', links: 'make the Jira links of',
+  undraft: 'undraft and merge the PR of', merge: 'merge the PR of', conflict: 'resolve the conflict on the PR of',
+};
 
 // Who clears root `n` and what they do: { who, authority, action, act, together }. `act` is the code of a
 // person's step (step-acts.mjs), which every one has and by which alone two of the same person's are one
@@ -152,7 +155,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
         : person(to.key, `requeue ${n.key}`, 'requeue');
     }
     const parked = e.why === 'parked' ? n.t?.park?.act : null;
-    if (Object.hasOwn(PARK_VERBS, parked ?? '')) return person(to.key, PARK_VERBS[parked](n.key), parked);
+    if (Object.hasOwn(PARK_VERBS, parked ?? '')) return person(to.key, `${PARK_VERBS[parked]} ${n.key}`, parked);
     return person(to.key, `${asked === 'step' ? 'take your step' : 'answer'} ${n.key}`, sharedAction(n, { step: asked === 'step', why: e.why }), asked === 'step' ? 'step' : 'answer');
   }
   if (asked === 'step') return person(me, `take your step ${n.key}`, sharedAction(n, { step: true }), 'step');
