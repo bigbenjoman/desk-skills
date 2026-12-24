@@ -88,27 +88,40 @@ const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && i.who !=
     members: [{ id, kind: 'follow', act, repo: i.r.slug, batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
 
-// The tickets needs-you lists together as item `i`, or null for an item of one.
-const foldedIn = (i) => i.parked?.map((p) => p.t.key) ?? i.planFirst ?? null;
+// The item of its batch or repo that a PR's ask of each code is, where it is not the PR's own.
+const BATCH_ITEM = { 'base-push': 'base-push', sync: 'base-sync', reviewer: 'reviewer' };
+// Ticket `key` out of an item that lists several (parks on one config row, plan-first work), as an item of its
+// own: record takes each by its own key too, which leaves the others alone. Null where `i` does not list it.
+function unfolded(i, key) {
+  const as = (r, t, kind, verbs) => ({ r, t, kind, actions: verbs.map((v) => [v]) });
+  const p = i.parked?.find((x) => x.t.key === key);
+  if (p) return as(p.r, p.t, 'parked', ['resume', 'drop', 'not-now']);
+  return i.planFirst?.includes(key) ? as(i.r, i.r.q.tickets[key], 'session', ['open', 'drop', 'done', 'not-now']) : null;
+}
 // needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
 // item about the same ticket or PR (a proposal, a link, a copy, a stuck PR's notice) is not it.
 function itemFor(m, items) {
-  const same = (i) => {
-    if (m.item) return i.t.key === m.item;
-    if (['follow', 'duplicate'].includes(i.kind) || i.t.key.startsWith('stuck-pr:')) return false;
-    if (m.pr) return itemPr(i) === m.pr;
-    if (m.kind === 'design') return i.kind === 'artifacts';
-    return i.t.key === m.key || i.step === m.key || i.finished === m.key || !!foldedIn(i)?.includes(m.key);
-  };
-  const found = items.filter((i) => i.r.slug === m.repo && same(i));
-  return found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
+  const here = items.filter((i) => i.r.slug === m.repo && (m.item || !(['follow', 'duplicate'].includes(i.kind) || i.t.key.startsWith('stuck-pr:'))));
+  const pick = (found) => found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
+  if (m.item) return pick(here.filter((i) => i.t.key === m.item));
+  if (m.kind === 'design') return pick(here.filter((i) => i.kind === 'artifacts'));
+  if (m.pr) {
+    const key = BATCH_ITEM[m.act.split(':')[0]];
+    return pick(here.filter((i) => [itemPr(i), Number(i.promotionOwner), Number(i.promotionApprove)].includes(m.pr)))
+      ?? (key ? here.find((i) => i.t.key === key && (key === 'reviewer' || (i.r.batch ?? null) === m.batch)) ?? null : null);
+  }
+  return pick(here.filter((i) => i.t.key === m.key || i.step === m.key || i.finished === m.key)) ?? pick(here.map((i) => unfolded(i, m.key)).filter(Boolean));
+}
+// The items of what waits on member `m`, a blocker in no batch or a link to remove, which has none of its own: a
+// not-now to it puts them off, and any other answer is about the blocker and never theirs. `keys`: the group's.
+function waitingOn(m, items, keys) {
+  if (!['outside', 'link'].includes(m.kind)) return [];
+  return items.filter((i) => i.r.slug === m.repo && (i.blocker === m.key || i.waitsOn === m.key || (i.outside?.includes(m.key) && i.outside.every((k) => keys.includes(k)))));
 }
 // Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since.
-function asksSame(m, i) {
-  if (m.item) return stepsText(i) === m.detail;
-  const t = i.parked?.find((p) => p.t.key === m.key)?.t ?? (i.t.key === m.key ? i.t : null);
-  return !t || (one(t.park?.question) || null) === m.detail;
-}
+const asksSame = (m, i) => (m.item ? stepsText(i) === m.detail : i.t.key !== m.key || (one(i.t.park?.question) || null) === m.detail);
+// Whether member `m` is one needs-you lists, so an answer with no item to record on is not recorded at all.
+const listed = (m) => ['ticket', 'pr', 'epic-pr'].includes(m.kind);
 
 // The action of item `i` that records answer `verb`, with `words` or none: its own, or for a parked question
 // the one its line takes in place of done, answer or approve. Null where it takes none: a check never reads as
@@ -147,7 +160,7 @@ const RECOMMENDED = {
   phone: { what: 'do them in one phone session', verb: 'done', words: SAW },
   staging: { what: 'check them in one session on staging', verb: 'done', words: SAW },
   production: { what: 'look at production once for all of them' },
-  approve: { what: 'approve them on GitHub in one go', verb: 'waiting' },
+  approve: { what: 'approve them on GitHub in one go', verb: 'waiting', words: '<who approves>' },
   merge: { what: 'merge them on GitHub in one go' },
   signin: { what: 'sign in to each in one sitting' },
   release: { what: 'let them all start', verb: 'start' },
@@ -163,15 +176,16 @@ function recommend(g, items) {
   if (g.sig === 'owner') return 'name who takes each one';
   if (g.who) return `send ${g.who} one message about all of it, then answer not-now`;
   if (g.act === 'priced') return g.costs.every(Boolean) ? 'say yes only if that price is fine, as nothing runs until you do' : 'ask for the price before you say yes';
-  const found = g.members.map((m) => itemFor(m, items)).filter(Boolean);
+  const own = g.members.map((m) => itemFor(m, items)), found = own.filter(Boolean);
   const said = g.members.length === 1 ? one(found[0]?.contract?.recommendation) : '';
   if (said) return said;
   const { what, verb = 'done', words = '' } = RECOMMENDED[g.act] ?? { what: g.members.length > 1 ? 'do them in one sitting' : 'do it' };
   if (!verb) return what;
   // An answer is named only where every member takes it.
   const takes = (i) => actionFor(i, verb, words) && !(verb === 'done' && i.kind === 'pr' && !DONE_ON_PR.includes(g.act));
-  if (found.every(takes)) return `${what}, then answer ${verb}${words ? ` "${words}"` : ''}`;
-  return `${what}; ${found.every((i) => i.kind === 'pr') ? 'desk takes each off the list once GitHub shows it' : 'then answer each on its own, as they take different answers'}`;
+  const all = !g.members.some((m, i) => !own[i] && listed(m));
+  if (all && found.every(takes)) return `${what}, then answer ${verb}${words ? ` "${words}"` : ''}`;
+  return `${what}; ${all && found.every((i) => i.kind === 'pr') ? 'desk takes each off the list once GitHub shows it' : 'then answer each on its own, as needs-you lists what it takes'}`;
 }
 
 function titleOf(g, label) {
@@ -256,40 +270,42 @@ const WORDS = { done: 'Done.', approve: 'Approved.' };
 
 // Records answer `verb` ("<text>") on every member of group `n` of the last list built, as needs-you's record
 // does each: { ok, lines }, ok false where any member refused it. An item several members share is recorded
-// once, and one that also holds tickets outside the group is not, as the answer was never about those. A
-// member no needs-you item stands for is recorded on the list alone, and its line says so, unless its ticket
-// still waits on an answer.
+// once. A member needs-you never lists (a blocker in no batch, a failing check) is recorded on the list alone,
+// and its line says so; one it does list, but not now, is refused.
 export function answerGroup({ n, verb, text = '', dir = digestDir(), now = Date.now() }) {
   const g = readAsks(dir)?.groups.find((x) => x.n === n);
   if (!g) return { ok: false, lines: [`No group ${n} is on the last list, so nothing was recorded. Run list again.`] };
   // Another person's asks are put off in their name, which an item with tickets behind it needs.
   const words = text || (verb === 'not-now' && g.who && g.sig !== 'owner' ? g.who : '');
-  const { items, repos } = collect({ now, reads: null });
-  const waits = (m) => m.kind === 'ticket' && ['parked', 'failed'].includes(repos.find((r) => r.slug === m.repo && (r.batch ?? null) === (m.batch ?? null))?.q?.tickets?.[m.key]?.state);
-  const lines = [], took = {}, recorded = new Map();
+  const { items } = collect({ now, reads: null });
+  const lines = [], took = {}, recorded = new Map(), keys = g.members.map((m) => m.key);
   let ok = true;
   const refuse = (m, why) => { ok = false; lines.push(`${m.label}: not recorded, as ${why}`); };
-  for (const m of g.members) {
-    const i = itemFor(m, items);
-    if (!i && waits(m)) { refuse(m, 'needs-you does not list it now, though its ticket still waits. Run list again.'); continue; }
-    if (!i) {
-      lines.push(`${m.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
-      took[m.id] = m;
-      continue;
-    }
-    if (recorded.has(i)) { if (recorded.get(i)) took[m.id] = m; continue; }
-    if (!asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); continue; }
-    const others = m.kind === 'design' ? [] : (foldedIn(i) ?? []).filter((k) => !g.members.some((x) => x.repo === m.repo && x.key === k));
-    if (others.length) { refuse(m, `needs-you lists it as one item with ${others.join(', ')}: answer ${i.t.key} there.`); continue; }
-    const action = actionFor(i, verb, words);
-    if (!action) { refuse(m, `${verb} is not an action for it (${i.actions.map(([a]) => a).join(', ')}).`); continue; }
+  // Records `action` on item `i`, once however many members share it. needs-you's own command catches what it
+  // throws, so one member's failure leaves the rest to be recorded.
+  const recordOn = (i, action) => {
+    if (recorded.has(i)) return recorded.get(i);
     const said = words || (action === verb ? '' : WORDS[verb] ?? ''), argv = ['record', i.r.word, i.t.key, action, ...(said ? [said] : [])];
-    // needs-you's own command, which catches what it throws, so one member's failure leaves the rest to be recorded.
     const { code, out, err } = run(argv);
     logRecordRun(argv, code, out);
     lines.push(...`${out}${err}`.trimEnd().split('\n'));
     recorded.set(i, code === 0);
-    if (code === 0) took[m.id] = m; else ok = false;
+    if (code !== 0) ok = false;
+    return code === 0;
+  };
+  for (const m of g.members) {
+    const i = itemFor(m, items);
+    if (!i && listed(m)) { refuse(m, 'needs-you has no item for it now. Run list again, and answer it there if it is still listed.'); continue; }
+    if (!i) {
+      const behind = verb === 'not-now' ? waitingOn(m, items, keys) : [];
+      if (behind.map((x) => recordOn(x, verb)).every(Boolean)) took[m.id] = m;
+      if (!behind.length) lines.push(`${m.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
+      continue;
+    }
+    if (!asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); continue; }
+    const action = actionFor(i, verb, words);
+    if (!action) { refuse(m, `${verb} is not an action for it (${i.actions.map(([a]) => a).join(', ')}).`); continue; }
+    if (recordOn(i, action)) took[m.id] = m;
   }
   withDirLock(lockIn(dir), () => {
     const kept = readAsks(dir) ?? {}, at = new Date(now).toISOString();

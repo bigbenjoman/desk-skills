@@ -71,7 +71,7 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
 
 // ---- AC2: numbered, most valuable first, each with a recommendation
 {
-  const l = list(batch({ 'A-1': asks('Which colour?', '2026-12-19T10:00:00.000Z'), 'A-2': asks('Check it on a real phone.'), 'A-3': asks('Needs a phone session.'), 'H-1': held('A-2'), 'H-2': held('A-3') }));
+  const l = list(batch({ 'A-1': asks('Which colour?', '2026-12-19T10:00:00.000Z'), 'A-2': asks('Check it on a real phone.'), 'A-3': asks('Needs a phone session.'), 'H-1': held('A-2'), 'H-2': held('A-3') }), { items: ['A-1', 'A-2', 'A-3'].map((key) => ({ r: { slug: 'acme__app', batch: null }, t: { key }, kind: 'parked', actions: [['resume'], ['not-now']] })) });
   t('AC2 the group that frees most is first, over an older one', l.groups.map((g) => [g.n, g.act.split(':')[0]]), [[1, 'phone'], [2, 'answer']]);
   t('AC2 every group has a recommendation', l.groups.every((g) => g.recommendation.length > 0), true);
   t('AC2 a group is one line, then what each member asks', askLines(l.groups[0]), [
@@ -85,7 +85,8 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   const both = (actions) => ['A-1', 'A-2'].map((k) => item(k, 'parked', actions));
   const said = (l) => l.groups[0].recommendation;
   t('AC2 done is named where parked asks and checks after merge both take it', said(list(batch(parked), { items: [...both(['resume', 'not-now']), follow('A-9', [{ step: 'it rings', needs: 'device' }])] })).endsWith('then answer done "<what you saw>"'), true);
-  t('AC2 no one answer is named where a member refuses it', said(list(batch(parked), { items: both(['drop', 'not-now']) })), 'do them in one phone session; then answer each on its own, as they take different answers');
+  t('AC2 no one answer is named where a member refuses it', said(list(batch(parked), { items: both(['drop', 'not-now']) })), 'do them in one phone session; then answer each on its own, as needs-you lists what it takes');
+  t('AC2 nor where one has no item to record it on', said(list(batch(parked), { items: both(['resume']).slice(1) })).includes('answer done'), false);
   // Another item about the same ticket is not the ticket's own.
   const one = { 'A-7': asks('Which colour?') };
   const own = item('A-7', 'parked', ['resume'], { contract: { recommendation: 'say blue' } });
@@ -103,7 +104,12 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
     const r = v.repos[0];
     for (const [i, x] of r.roots.entries()) Object.assign(x, { kind: 'pr', key: `PR #${7 + i}`, act: 'approve' });
     return buildAsks(v, [7, 8].map((n) => item(`B-${n}`, 'pr', ['waiting', 'done', 'resume', 'not-now'], { t: pr(n) })), { now: NOW }).groups.map((g) => g.recommendation);
-  })(), ['approve them on GitHub in one go, then answer waiting']);
+  })(), ['approve them on GitHub in one go, then answer waiting "<who approves>"']);
+  t('a base push a PR waits on is the batch\'s own item', (() => {
+    const v = structuredClone(map(batch({ 'A-5': asks('One?') })));
+    Object.assign(v.repos[0].roots[0], { kind: 'pr', key: 'PR #7', act: 'base-push:epic' });
+    return buildAsks(v, [item('base-push', 'base-push', ['approve', 'not-now'], { contract: { recommendation: 'approve the push' } })], { now: NOW }).groups.map((g) => g.recommendation);
+  })(), ['approve the push']);
 }
 
 // ---- AC4: a priced run's price
@@ -180,17 +186,19 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('an action it does not know is refused with the usage', [no.code, no.out.startsWith('usage: ')], [11, true]);
 }
 {
-  // What a group's answer is never recorded on: a question asked since, and an item other tickets share.
-  const tickets = { 'M-1': asks('Check the menu on staging.', ago, { lane: 'A' }), 'M-2': asks('Open staging and check the banner.', ago, { lane: 'A' }), 'M-3': asks('Open staging and check it: config §3 worker-web-read is unset.', ago, { lane: 'A' }), 'M-4': asks('Which size? config §3 worker-web-read is unset.', ago, { lane: 'A' }) };
+  // What a group's answer is never recorded on: a question asked since, and a ticket outside the group that
+  // needs-you lists in one item with a member.
+  const tickets = { 'M-5': asks('Open staging and check the logo: config §3 worker-web-read is unset.', ago, { lane: 'A' }),'M-1': asks('Check the menu on staging.', ago, { lane: 'A' }), 'M-2': asks('Open staging and check the banner.', ago, { lane: 'A' }), 'M-3': asks('Open staging and check it: config §3 worker-web-read is unset.', ago, { lane: 'A' }), 'M-4': asks('Which size? config §3 worker-web-read is unset.', ago, { lane: 'A' }) };
   place('acme__menu', tickets);
   const g = group(askList(), 'staging');
-  t('the staging group has its three', keys(g), ['M-1', 'M-2', 'M-3']);
+  t('the staging group has its four', keys(g).sort(), ['M-1', 'M-2', 'M-3', 'M-5']);
   tickets['M-2'].park = { question: 'May I spend $40 on it?', since: new Date().toISOString() };
+  tickets['M-5'].park = { question: 'May I spend $50 on it? config §3 worker-web-read is unset.', since: new Date().toISOString() };
   place('acme__menu', tickets);
   const res = cli('answer', String(g.n), 'done', 'The menu shows.');
   const state = JSON.parse(readFileSync(queueOf('acme__menu'), 'utf8')).tickets;
   t('AC3 a member that parked again on another question is refused, and the rest are still recorded', [res.code, /M-2[^\n]*: not recorded, as it asks something else/.test(res.out), ['M-1', 'M-2'].map((k) => state[k].state)], [11, true, ['triaged', 'parked']]);
-  t('AC3 a member listed as one item with tickets outside the group is refused, naming it', [/M-3[^\n]*: not recorded, as needs-you lists it as one item with M-4: answer unset:worker-web-read there/.test(res.out), state['M-3'].state], [true, 'parked']);
+  t('AC3 a member listed in one item with others is answered alone: not the one outside the group, nor the one that asks something new', [['M-3', 'M-4', 'M-5'].map((k) => state[k].state), /M-5[^\n]*: not recorded, as it asks something else/.test(res.out)], [['triaged', 'parked', 'parked'], true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
