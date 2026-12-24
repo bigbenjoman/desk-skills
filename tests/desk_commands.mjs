@@ -273,6 +273,7 @@ export const COMMANDS = Object.freeze({
   'worker-settings.mjs': { worker: W },
   'worker-stop.mjs': { exit: W },
   'worker-model.mjs': { '': R, safe: R },
+  'worker-policy.mjs': { '': R },
   'worker-tools.mjs': { worker: R, none: R },
   // A module, not a command: it names process's argv only to read the running script (launchRefusal),
   // and a direct run of it does nothing.
