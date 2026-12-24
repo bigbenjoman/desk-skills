@@ -92,7 +92,7 @@ async function handOver(textarea, files, how, wait) {
 
 // setFiles for a composer with neither a file input nor an add-files button: drop, else paste, the
 // first that the textarea answers kept for every later call, -> which one. Neither answering stops the run.
-function dropOrPaste(textarea, wait, tried) {
+function dropOrPaste(textarea, held, wait, tried) {
   let kept = null;
   return async (files) => {
     for (const how of kept ? [kept] : ['drop', 'paste']) {
@@ -100,7 +100,7 @@ function dropOrPaste(textarea, wait, tried) {
       if (!kept) tried.push({ looked: `a ${how} on the textarea`, found: took ? 'taken' : 'the textarea did not change' });
       if (took) { kept = how; return how; }
     }
-    throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
+    throw await noFileRoute(held, textarea);
   };
 }
 
@@ -135,6 +135,20 @@ async function wasReplaced(held, textarea, ms) {
   return fresh !== NO_ANSWER && fresh >= 1;
 }
 
+// -> the stop for a composer that took no file: a page change, or, where the textarea that was focused
+// (`held`) has been replaced since, a failure of this one upload, which a later pass tries again. That one
+// is an UploadStop too, as any other error from setFiles is logged as GitHub's throttle.
+async function noFileRoute(held, textarea) {
+  if (await wasReplaced(held, textarea, LAST_PROBE_MS)) return new UploadStop(1, 'Element is not attached to the DOM: the textarea was replaced after it was focused');
+  return new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
+}
+
+// -> { held, on }: the textarea as it stands, and whether it holds focus.
+async function focusedNow(textarea, timeout) {
+  const held = await textarea.elementHandle({ timeout });
+  return { held, on: await held.evaluate((el) => document.activeElement === el) };
+}
+
 // Runs act() again while the textarea it acts on is replaced under it, starting no new try once `wait`
 // has passed: the locator finds the fresh one each time. A try that times out after a replacement
 // throws the replacement's error, as that is what kept the textarea from settling.
@@ -157,8 +171,8 @@ async function whileReplaced(act, wait, textarea) {
 }
 
 // The textarea focused for an upload: a click, else (a click that cannot reach it) a direct focus.
-// -> 'click', 'focus', or null where neither took. Where neither took and it was being replaced, it
-// throws Playwright's error: a crash of this one upload, which a later pass tries again, never a page
+// -> { how, held }, `how` 'click' or 'focus' and `held` the textarea it was left on, or null where
+// neither took. Where neither took and it was being replaced, it throws Playwright's error: a crash of this one upload, which a later pass tries again, never a page
 // change, which pauses every repo's uploads until desk is installed again. A try can miss the
 // replacement (the page stalled past its check, or a direct focus met the fresh textarea and did not
 // hold), so the first textarea is kept and checked once both have failed.
@@ -175,27 +189,28 @@ async function focusOn(textarea, focus, tried) {
 async function focusFrom(first, textarea, focus, tried) {
   let replaced = null;
   try {
-    await whileReplaced(async () => {
+    const held = await whileReplaced(async () => {
       await textarea.scrollIntoViewIfNeeded({ timeout: focus });
       await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
       // A click can land on a textarea that is replaced at once: the fresh one was never focused.
-      const on = await textarea.evaluate((el) => document.activeElement === el, null, { timeout: focus });
-      if (!on && await wasReplaced(first, textarea, PROBE_MS)) throw new Error('Element is not attached to the DOM: the textarea was replaced as the click focused it');
+      const now = await focusedNow(textarea, focus);
+      if (!now.on && await wasReplaced(first, textarea, LAST_PROBE_MS)) throw new Error('Element is not attached to the DOM: the textarea was replaced as the click focused it');
+      return now.held;
     }, focus, textarea);
     tried.push({ looked: 'a click on the textarea', found: 'focused' });
-    return 'click';
+    return { how: 'click', held };
   } catch (e) {
     if (isReplaced(e)) replaced = e;
     else if (!isTimeout(e)) throw e;
     tried.push({ looked: 'a click on the textarea', found: `${replaced ? 'kept being replaced' : 'timed out'}: ${String(e.message).split('\n')[0]}` });
   }
   try {
-    const on = await whileReplaced(async () => {
+    const { held, on } = await whileReplaced(async () => {
       await textarea.focus({ timeout: focus });
-      return textarea.evaluate((el) => document.activeElement === el);
+      return focusedNow(textarea, focus);
     }, focus, textarea);
     tried.push({ looked: 'a direct focus on the textarea', found: on ? 'focused' : 'not focused' });
-    if (on) return 'focus';
+    if (on) return { how: 'focus', held };
   } catch (e) {
     if (isReplaced(e)) replaced = e;
     else if (!isTimeout(e)) throw e;
@@ -227,8 +242,9 @@ export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE
     if (n) textarea = l.last();
   }
   if (!textarea) return { textarea: null, tried };
-  const how = await focusOn(textarea, focus, tried);
-  if (!how) return { textarea, input: null, setFiles: null, route: null, tried };
+  const took = await focusOn(textarea, focus, tried);
+  if (!took) return { textarea, input: null, setFiles: null, route: null, tried };
+  const { how, held } = took;
   const input = textarea.locator(`xpath=${INPUT_XPATH}`).first();
   const button = textarea.locator(`xpath=${BUTTON_XPATH}`).first();
   try {
@@ -241,13 +257,13 @@ export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE
   if (inputs) return { textarea, input, setFiles: (paths) => input.setInputFiles(paths), route: 'input', tried };
   // The button needs a click, which whatever blocked the textarea's click blocks too.
   if (buttons && how === 'focus') tried.push({ looked: 'the add-files button by a click', found: 'skipped: a click cannot reach the composer' });
-  if (!buttons || how === 'focus') return { textarea, input: null, setFiles: dropOrPaste(textarea, focus, tried), route: 'drop', tried };
+  if (!buttons || how === 'focus') return { textarea, input: null, setFiles: dropOrPaste(textarea, held, focus, tried), route: 'drop', tried };
   const setFiles = async (paths) => {
     try {
       const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: focus }), button.click({ timeout: focus })]);
       await chooser.setFiles(paths);
     } catch (e) {
-      if (isTimeout(e)) throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
+      if (isTimeout(e)) throw await noFileRoute(held, textarea);
       throw e;
     }
   };

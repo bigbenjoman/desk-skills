@@ -293,6 +293,26 @@ if (!pw.entry) {
   c = null;
   try { c = await findComposer(page, opts); } catch (e) { thrown = e; }
   t('DS-1722: one replaced as each click lands throws its replacement, not a route', thrown ? `${/Element is not attached to the DOM/.test(thrown.message)} ${thrown.code ?? 'no code'}` : `gave route ${c?.route}`, 'true no code');
+  // Replaced after it was found focused, by either route that then takes no file: this one upload's
+  // failure (exit 1), never the page change that pauses every repo's uploads.
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => {
+    document.querySelector('.container__Sx9cv_').remove();
+    document.querySelector('#_r_24_').addEventListener('focus', (e) => setTimeout(() => e.target.replaceWith(e.target.cloneNode()), 500), { once: true });
+  });
+  c = await findComposer(page, opts);
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1722: one replaced once focused, then taking no drop or paste, stops as its replacement', `${c?.route} ${stop ? `${stop.code} ${/Element is not attached to the DOM/.test(stop.message)}` : 'no stop'}`, 'drop 1 true');
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  c = await findComposer(page, opts);
+  await cover();
+  await page.evaluate(() => { const ta = document.querySelector('#_r_24_'); ta.replaceWith(ta.cloneNode()); });
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1722: and so does one replaced before its add-files button opens no chooser', `${c?.route} ${stop ? `${stop.code} ${/Element is not attached to the DOM/.test(stop.message)}` : 'no stop'}`, 'chooser 1 true');
   // Replaced once while a covered click waits on it, the page then stalled past the check that follows
   // the click's timeout, as a loaded CI runner does, and the fresh one holding no focus: still a replacement.
   await open('react');
