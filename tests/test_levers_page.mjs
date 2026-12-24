@@ -223,7 +223,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
 {
   const h = mainOf(pLog['index.html']);
   t('AC3 the verdict first', h.indexOf('<section class="verdict"') >= 0 && h.indexOf('<section class="verdict"') < h.indexOf('<div class="tiles">'), true);
-  const tiles = [...h.split('<div class="tiles">')[1].split('<section')[0].matchAll(/<a class="card tile[^"]*" href="trends.html"><span class="lb">([^<]+)<\/span>/g)].map((m) => m[1]);
+  const tiles = [...h.split('<div class="tiles">')[1].split('<section')[0].matchAll(/<a class="card tile[^"]*" href="trends.html" data-place="tile-\w+"><span class="lb">([^<]+)<\/span>/g)].map((m) => m[1]);
   t('AC3 four tiles: cost, tokens, time and fix tries', j(tiles), j(['Cost per ticket', 'Tokens per ticket', 'Time per ticket', 'Fix tries per ticket']));
   t('AC3 no Needs you tile', /class="card tile[^"]*"[^>]*><span class="lb">Needs you/.test(h), false);
   t('AC3 one cost chart', count(h, /<section class="card chart"/g), 1);
@@ -249,7 +249,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const v = h.split('<section class="verdict"')[1].split('</section>')[0];
   t('AC4 the over-limit badge comes first', /^[^>]*><div class="top"><span class="badge b-fail"><span class="g">✕<\/span>Fix tries over their limit<\/span>/.test(v), true);
   t('AC4 the verdict names it', v.includes('fix tries have doubled to 0.30 a ticket, over the 0.16 limit'), true);
-  t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
+  t('AC4 its tile shows it over', /<a class="card tile bad" href="trends.html" data-place="tile-fixes"><span class="lb">Fix tries per ticket<\/span><span class="v s-fail">0.30<\/span><span class="st s-fail"><span class="g">✕<\/span>Over the 0.16 limit/.test(h), true);
 }
 
 // The Overview's headline, the verdict card's <h2>.
@@ -366,7 +366,7 @@ const headlineOf = (view) => mainOf(P.renderPages(view)['index.html']).split('<h
   t('AC7 failed: a build that could not read an input names it', run(P.withFailure(built['index.html'], broken, { now: m0 + 95 * MIN }), { now: m0 + 95 * MIN }).banner.includes('it couldn’t read studia-web lever-evals.jsonl line 3.'), true);
   t('fresh: no banner', P.bannerHtml(P.pageAge(at, ms + 2 * MIN), 'x', null, ms + 2 * MIN, [], '08:12'), '');
   // A number desk does not have: the dash and why.
-  const tile = /<a class="card tile" href="trends.html"><span class="lb">Cost per ticket<\/span>(.*?)<\/a>/.exec(pToday['index.html'])?.[1].replace(/<[^>]+>/g, '|').replace(/\|+/g, '|') ?? '';
+  const tile = /<a class="card tile" href="trends.html" data-place="tile-cost"><span class="lb">Cost per ticket<\/span>(.*?)<\/a>/.exec(pToday['index.html'])?.[1].replace(/<[^>]+>/g, '|').replace(/\|+/g, '|') ?? '';
   t('AC7 missing number: the tile shows the dash and the reason', /^\|—\|(No number yet|Not recorded)\|.+\.\|$/.test(tile), true);
   // Every repo set to none: nothing is tested anywhere.
   const none = V.buildView({ ...machine({ repos: REPOS.map((r) => ({ ...r, levers: '`none`' })), now: NOW1 }), now: NOW1, tz: 'UTC', generatedAt: NOW1 });
@@ -482,7 +482,7 @@ for (const f of ['index.html', 'trends.html']) {
 
 // AC12: Time per ticket is a tile beside cost and tokens, and the second chart on Trends.
 {
-  t('AC12 the Time per ticket tile', /<span class="lb">Tokens per ticket<\/span>.*?<\/a><a class="card tile[^"]*" href="trends.html"><span class="lb">Time per ticket<\/span>/.test(pSix['index.html']), true);
+  t('AC12 the Time per ticket tile', /<span class="lb">Tokens per ticket<\/span>.*?<\/a><a class="card tile[^"]*" href="trends.html" data-place="tile-time"><span class="lb">Time per ticket<\/span>/.test(pSix['index.html']), true);
   const cards = [...pSix['trends.html'].matchAll(/<h3 id="t-(\w+)">/g)].map((m) => m[1]);
   t('AC12 time is the second chart on Trends', cards.slice(0, 2).join(), 'cost,time');
   t('AC12 with its own measure', pSix['trends.html'].includes('<span class="sub end">median, first start to merge</span>'), true);
