@@ -5,6 +5,7 @@ import { Prefs, usePrefs } from './color-scheme.js';
 import { Conversation, Conversations, StartSheet, grouped } from './conversations.jsx';
 import FIXTURE from './fixtures/conversation-sv3844.jsonl?raw';
 import { framesOf } from '../../bin/desk-ui-frames.mjs';
+import { HistoryScreen } from './history.jsx';
 import { Settings } from './settings.jsx';
 import { stubServer, json } from './test-server.js';
 
@@ -90,6 +91,28 @@ describe('the Start sheet', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start on ops@studia.example' })); });
     expect(posts(get).map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([['/api/sessions', { purpose: 'ticket', repo: 'studia__desk-skills', ticket: 'DS-563', mode: 'chat', login: 'ops@studia.example' }]]);
     expect(get.mock.calls.every(([url]) => url.startsWith('/api/sessions'))).toBe(true);
+  });
+
+  it('DS-1879 AC2: back gives focus to the subscription or wait card left, though its usage or reset time moved', async () => {
+    const later = snapshot({ limited: true });
+    later.subscriptions.claude[0].limit.at = RESET + 3600000;
+    later.subscriptions.claude[1].reading = reading(57);
+    for (const name of ['work-2 · ops@studia.example', 'Wait for the reset']) {
+      const entry = { values: {} };
+      const at = async (snap) => {
+        render(<div><HistoryScreen entry={entry}><Sheet slug="studia__desk-skills" ticket="DS-563" snap={snap} get={api()} /></HistoryScreen></div>);
+        await act(async () => {});
+        return radio('Run this conversation on', name);
+      };
+      const left = await at(snapshot({ limited: true }));
+      const words = left.textContent;
+      act(() => left.focus());
+      cleanup();
+      const card = await at(later);
+      expect(card.textContent).not.toBe(words);
+      expect(document.activeElement).toBe(card);
+      cleanup();
+    }
   });
 
   it('AC3 waiting for the reset starts nothing', async () => {

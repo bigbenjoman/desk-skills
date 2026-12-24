@@ -491,7 +491,7 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
         </table>
       </div>
       {zero.length > 0 && (
-        <button type="button" aria-expanded={zeros} onClick={() => setZeros((z) => !z)} data-zeros=""
+        <button type="button" aria-expanded={zeros} onClick={() => setZeros((z) => !z)} data-zeros="" data-place="zeros"
           className="inline-flex items-center gap-1 self-start text-[12.5px] text-muted-fg hover:text-foreground">
           <Icon name={zeros ? 'chevron-down' : 'chevron-right'} size={13} />
           {`${zeros ? 'Hide' : 'Show'} ${plural(zero.length, 'project')} at $0.00`}

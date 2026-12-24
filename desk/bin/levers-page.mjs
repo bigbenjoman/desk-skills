@@ -285,7 +285,7 @@ function chartSvg(key, metric, range, { w = 968, h = 220, id = key } = {}) {
 function markList(marks, range, tz) {
   if (!marks.length) return '';
   const whenOf = (k) => (range === 'wbr' && /^\d{4}-\d{2}-\d{2}$/.test(k.point) ? `W${isoWeek(k.point)} · ${when(k.at, tz)}` : when(k.at, tz));
-  return `<div class="mkl">${marks.map((k) => `<a href="changes.html"><span class="mk${k.lever ? ' lev' : ''}">${esc(k.label)}</span><span>${esc(itemTitle(k.items[0]))}${k.items.length > 1 ? ` <span class="muted">and ${plural(k.items.length - 1, 'more change')}</span>` : ''}</span><span class="when">${esc(whenOf(k))}</span></a>`).join('')}</div>`;
+  return `<div class="mkl">${marks.map((k) => `<a href="changes.html" data-place="mark-${range}-${esc(k.point)}"><span class="mk${k.lever ? ' lev' : ''}">${esc(k.label)}</span><span>${esc(itemTitle(k.items[0]))}${k.items.length > 1 ? ` <span class="muted">and ${plural(k.items.length - 1, 'more change')}</span>` : ''}</span><span class="when">${esc(whenOf(k))}</span></a>`).join('')}</div>`;
 }
 
 // The range control every chart on a page follows.
@@ -420,18 +420,20 @@ function measuredNote(m) {
   return `<div class="inote">${INFO_ICON}<span>${esc(words.join(' '))}</span></div>`;
 }
 
+// data-place names a link or fold whose words carry a live figure, so the Desk window gives focus back to it
+// (desk/ui/src/history.jsx).
 function tileHtml(key, metric) {
   const m = MET[key];
   const c = metric?.callouts ?? {};
   if (!metric || c.to_date == null) {
     const [st, why] = missingWords(key, metric?.reasons?.to_date);
-    return `<a class="card tile" href="trends.html"><span class="lb">${esc(m.title)}</span><span class="v muted">${DASH}</span><span class="st s-grey">${esc(st)}</span><span class="cmp">${esc(why)}</span></a>`;
+    return `<a class="card tile" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v muted">${DASH}</span><span class="st s-grey">${esc(st)}</span><span class="cmp">${esc(why)}</span></a>`;
   }
   const s = standing(key, metric);
   const base = metric.baseline?.value;
   const parts = [`Before levers ${figure(key, base)}`, ...(c.last_week == null ? [] : [`last week ${figure(key, c.last_week)}`]),
     key === 'time' ? m.sub : metric.counts?.to_date != null && metric.first_recorded ? `${plural(metric.counts.to_date, 'ticket')} since ${dayLabel(metric.first_recorded)}` : null].filter(Boolean);
-  return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
+  return `<a class="card tile${s.over ? ' bad' : ''}" href="trends.html" data-place="tile-${key}"><span class="lb">${esc(m.title)}</span><span class="v${s.over ? ' s-fail' : ''}">${esc(figure(key, c.to_date))}</span>${statusHtml(s)}<span class="cmp">${esc(parts.join(' · '))}</span></a>`;
 }
 
 // One change as a row of the Overview's last five: its kind, when, title and before-and-after so far.
@@ -456,7 +458,7 @@ function lastChanges(pages, tz, nowMs) {
   const all = pages.flatMap((p) => p.days.flatMap((d) => d.entries.map((e) => ({ e, p }))));
   const five = all.slice(0, 5); // cut-ok: a list
   const list = five.length
-    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
+    ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}" data-place="change-${esc(e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
     : '<div class="card list"><p class="li-empty muted">Nothing has changed how desk works in the last 7 days.</p></div>';
   return `<section aria-labelledby="lc"><div class="sec-h"><h2 id="lc">Last 5 changes</h2><span class="sub">all kinds, newest first</span><a class="lnk end" href="changes.html">All changes in the last 7 days</a></div>${list}</section>`;
 }
@@ -1094,7 +1096,7 @@ function changesBody(page, pages, nowMs) {
     const shown = d.entries.slice(0, SHOWN_PER_DAY).map((e) => entryHtml(e, page, nowMs)).join('');
     const rest = d.entries.slice(SHOWN_PER_DAY);
     const restLabel = rest.every((e) => e.kind === 'pr') ? plural(rest.length, 'PR') : `${rest.length} more`;
-    const more = rest.length ? `<details class="more"><summary class="lnk">Show ${esc(restLabel)} from ${esc(dayLabel(d.day))}</summary>${rest.map((e) => entryHtml(e, page, nowMs)).join('')}</details>` : '';
+    const more = rest.length ? `<details class="more"><summary class="lnk" data-place="more-${esc(d.day)}">Show ${esc(restLabel)} from ${esc(dayLabel(d.day))}</summary>${rest.map((e) => entryHtml(e, page, nowMs)).join('')}</details>` : '';
     return `<section class="card day" aria-label="${esc(label)}"><h2 class="dh">${esc(label)}${sub}</h2>${shown}${more}</section>`;
   }).join('');
   const body = page.days.length ? `${days}<p class="empty note ch-none" hidden>No change on this page matches these filters.</p>` : `<div class="card day"><p class="empty note">Nothing changed how desk works between ${esc(range)}.</p></div>`;
