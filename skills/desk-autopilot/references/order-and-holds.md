@@ -231,8 +231,7 @@ with `status` `idle`: keep the loop going. Two states come to you as an exit 11,
 
 - **RELEASE DUE**: every blocker's PR has merged. The merge driver releases it on its next loop (it
   reads both `--deps` and the queue's `held_by`, so a blocker added mid-batch counts). Even with the
-  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`, a
-  capacity hold), and releases any other still held on the next pass (its `release_due` stamp
+  driver live, the pass releases at once a hold the driver's plan excludes (`held_outside`), and releases any other still held on the next pass (its `release_due` stamp
   records when it fell due), so a driver whose plan names a predecessor it cannot see merged
   never leaves a ticket held. **Where the
   driver is not running** (no merge grants), the pass releases it itself, as the driver would, and
@@ -301,6 +300,11 @@ was held from (a handed-off ticket resumes at its handoff stage). The pass shows
 `HELD FOR CAPACITY`, desk-q lists it under Held by the orchestrator, and needs-you lists it apart,
 never as the person's. Holding it again updates the reason. Never park a ticket only to free capacity
 (`queue.mjs park … "held for …"`): a park is counted as needing the person.
+
+**A ticket admitted with `--until-release` carries that hold from admission** (`intake.mjs admit`,
+`queue.mjs admit`), over its blockers: they are kept in the hold, not in `held_by`, until
+`queue.mjs release <TICKET>` puts back those still unmerged. A blocker merging never starts it. No
+`queue.mjs set` or `park` ends a capacity hold, and `transfer` moves the ticket with it.
 
 **A link to the ticket's own epic never holds it.** An epic is Done only once its children are, so a
 ticket linked "is blocked by" its Jira parent epic, or by the epic its batch runs, would wait for ever.
