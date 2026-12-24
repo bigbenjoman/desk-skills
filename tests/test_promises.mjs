@@ -250,6 +250,23 @@ t('the rerun is called for by merge-driver.sh\'s red line, not its update line',
 t('the close-out is called for by the last slice\'s gate passing', [matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 2: 3 of 3 children, the last): every acceptance spec', 'trigger'), matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 1: 2 of 3 children): every', 'trigger')], [true, false]);
 t('the handoff spawn reads the pass\'s spawned and advanced lines', [matches('handoff-spawn', 'spawned: DS-1 fresh session from Stage 4b (handed off) port=3101'), matches('handoff-spawn', 'spawned: DS-2 port=3100 | DS-1 fresh session from Stage 7 (handed off) port=3101'), matches('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7', 'trigger')], [true, true, true]);
 t('the release trip reads the watch\'s own lines', [matches('release-trip', 'release watch: desk abc -> def tripped: 10 ticket(s)', 'trigger'), matches('release-trip', 'release watch: desk abc -> def clean: 0 ticket(s)', 'trigger'), matches('release-trip', 'release watch: raised a needs-you item: desk release def rolled back')], [true, false, true]);
+// DS-1928: the release watch's check, over the lines maintenance.mjs startReleaseCheck and releaseCheckRun write.
+const MAINT = join(dirs.autopilot, 'maintenance'), WATCHED = join(dirs.autopilot, 'o__watch');
+for (const d of [MAINT, WATCHED]) mkdirSync(d, { recursive: true });
+const watchCheck = () => check([flow('release-watch-check')], ctx)[0];
+// A pass's report is headed with the time it ended, later than the check it started.
+const startedAt = (...times) => writeFileSync(join(WATCHED, 'supervisor.log'), times.map((x) => `== 2026-12-09T11:59:00Z pass: exit 0\nrelease watch: checking the releases not yet judged in the background (pid 12; /m/release-check.log), started 2026-12-09T${x}:00Z\n`).join(''));
+const ranAt = (...times) => writeFileSync(join(MAINT, 'release-check.log'), times.map((x) => `== 2026-12-09T${x}:00Z release check\n`).join(''));
+writeFileSync(join(MAINT, 'releases.jsonl'), '{}\n'); utimesSync(join(MAINT, 'releases.jsonl'), ...at('2026-12-09T08:00:00Z'));
+t('DS-1928 an install no pass started a check for (a release already judged) owes none', watchCheck().state, 'n/a');
+startedAt('08:30');
+ranAt('08:30');
+t('DS-1928 a check that ran keeps the promise, though the pass that started it ended later', [watchCheck().state, watchCheck().why], ['ok', null]);
+startedAt('08:30', '09:40', '10:45', '11:50');
+t('DS-1928 checks started each hour since, none of which ran, are broken', watchCheck().state, 'late');
+rmSync(join(MAINT, 'release-check.log'));
+t('DS-1928 as are ones with no check ever run', watchCheck().state, 'never');
+for (const d of [MAINT, WATCHED]) rmSync(d, { recursive: true });
 t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
 check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
 t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
