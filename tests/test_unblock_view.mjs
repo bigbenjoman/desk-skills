@@ -1,6 +1,6 @@
 // suite: unblock map (the roots that hold a repo's blocked tickets, ranked, with the path that clears them)
 // layer: L1
-// covers: desk/bin/unblock-view.mjs desk/bin/desk-q-json.mjs
+// covers: desk/bin/unblock-view.mjs desk/bin/merge-lifts.mjs desk/bin/desk-q-json.mjs
 // buildView over in-memory batches, and unblockView and desk-q over fixture queues under a throwaway HOME,
 // DESK_HOME and config root. Nothing touches your real ~/.claude or state.
 import { spawnSync } from 'node:child_process';
@@ -185,6 +185,23 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('one finished with no PR holds a PR that merges after it until it is Done', said(behind({ merge_after: 'C-1' }, { order: ['C-1'] }, { state: 'done' })), [['C-1', 'mark C-1 Done in Jira', 'no', ['H-1']]]);
   const promoted = view([batch({ 'C-1': merged }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z' } } }), batch({ 'D-1': { ...pr(7), merge_after: 'C-1' }, 'H-1': held('D-1') }, { q: { base: 'main' }, ...after({ 'D-1': { order: ['C-1'] } }) })]);
   t('one merged only into its epic\'s base holds it until the epic PR merges', promoted.roots.map((r) => r.label), ['epic #9']);
+  // Triage called the blocker needed only to merge, and it is Done: the pass lifts it once its code is on this base.
+  const doneRec = (key, extra = {}, call = { [key]: { needs: 'merge', why: 'its API' } }) => ({ triage: (k) => (k === 'D-1' ? { blockers: [{ key, category: 'done', resolution: 'Done', assignee: 'Dana Ops', ...extra }], blocker_needs: call } : null) });
+  const across = (c1, q, rec = doneRec('C-1')) => view([batch({ 'C-1': c1, ...q.more }, { name: 'F-1', q: { feature: true, base: 'feat/F-1', ...q } }), batch({ 'D-1': { ...pr(7), merge_after: 'C-1' }, 'H-1': held('D-1') }, { q: { base: 'main' }, ...after({ 'D-1': { order: ['C-1'] } }), ...rec })]);
+  const heldPr = (v) => [said(v), root(v, '#7') ?? null];
+  t('AC4 one Done and merged into a feature base holds it until the promotion PR merges', heldPr(across(merged, { promotion: { pr: 9 } })), [[['#9', 'merge #9', 'yes', ['H-1']]], null]);
+  t('and until that PR\'s own open child is through', heldPr(across(merged, { promotion: { pr: 9 }, more: { 'C-2': asks('Which name?') } })), [[['C-2', 'answer C-2', 'no', ['C-2', 'H-1']]], null]);
+  t('with no promotion PR open, on desk landing it', heldPr(across(merged, {})), [[['C-1', 'land the code of C-1', 'yes', ['H-1']]], null]);
+  t('negative control: once promoted, or where triage set no gate, the merge is desk\'s', [across(merged, { promotion: { pr: 9, merged: [{ pr: 9, merged_at: '2026-12-19T10:00:00.000Z' }] } }), across(merged, { promotion: { pr: 9 } }, doneRec('C-1', {}, {}))].map(said), Array(2).fill([['#7', 'merge #7', 'yes', ['H-1']]]));
+  const gate = (c1, extra) => behind({ merge_after: 'C-1' }, { order: ['C-1'] }, c1, doneRec('C-1', extra));
+  t('AC4 one moved to Done while its own PR is open holds it until that PR merges', heldPr(gate({ ...pr(3), merge_after: null })), [[['#3', 'merge #3', 'yes', ['H-1']]], null]);
+  const wontDo = gate(merged, { resolution: 'Won\'t Do' });
+  t('AC4 one closed without shipping holds it until the person removes the link, which settles the PR', [heldPr(wontDo), wontDo.path.map((s) => s.items)], [[[['C-1', 'remove the link to C-1, closed without landing its code', 'no', ['H-1']]], null], [['C-1', '#7']]]);
+  t('negative control: one Done and merged into this base holds nothing', said(gate(merged)), [['#7', 'merge #7', 'yes', ['H-1']]]);
+  t('AC4 one Done in no batch, its landing not known here, holds it on landing its code', heldPr(behind({ merge_after: 'G-1' }, { gate: ['G-1'] }, null, doneRec('G-1'))), [[['G-1', 'land the code of G-1, in no batch', 'no', ['H-1']]], null]);
+  // An epic PR no ticket waits on directly, first reached through a merge-after wait.
+  const viaAfter = view([batch({ 'C-1': merged, 'C-2': asks('Which name?') }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z' } } }), batch({ 'D-1': { ...pr(7), merge_after: 'C-1' }, 'H-1': held('D-1') }, { q: { base: 'main' }, ...after({ 'D-1': { order: ['C-1'] } }) })]);
+  t('AC4 an epic PR reached only through what merges after it waits on its open child too', [said(viaAfter), root(viaAfter, '#9') ?? null], [[['C-2', 'answer C-2', 'no', ['C-2', 'H-1']]], null]);
   const routed = behind({ merge_order: 'C-1', gap_step: { pr: 7, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } });
   t('a PR whose review gaps went to someone is theirs, beside what it merges after', routed.roots.map((r) => [r.key, r.who]).sort(), [['#7', 'Dana Ops'], ['C-1', 'Sam Person']]);
   // One action, by the words each kind of ask has.

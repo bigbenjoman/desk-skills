@@ -48,12 +48,10 @@ import {
   deferredChild,
   deferredMovable,
   doneOnPr,
-  holdThrough,
   holdsKept,
   inheritedBlockers,
   isHeld,
   leftPark,
-  mergedCurrent,
   mergedTailPr,
   needsSession,
   noDbPark,
@@ -64,7 +62,6 @@ import {
   stepLabel,
   stoppedHold,
   ticketDbs,
-  triageGate,
   untilHeld,
 } from '../batch-state.mjs';
 import {
@@ -91,6 +88,7 @@ import {
   untilMet,
 } from '../hold-until.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { mergeAfterState, mergeOrderLift } from '../merge-lifts.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { personMoves } from '../wait-graph.mjs';
 import { tryLabel } from './fix-tries.mjs';
@@ -804,29 +802,21 @@ const raiseOpenPrs = (t, open, s) => raiseRecord(t, 'open_blocker_pr', open, s,
 // merge it, in the order the batch's own holds give. A blocker in no batch that triage called needed only
 // to merge (triageGate) is another ticket's code, so it is lifted as an outside hold is: once Done and on
 // this batch's base, or Done alone where its Jira Repository is another configured repo, and never while
-// it is Done under a resolution that ships nothing (closedUnlanded), until its link is removed.
+// it is Done under a resolution that ships nothing (closedUnlanded), until its link is removed. How each
+// key stands is merge-lifts.mjs mergeAfterState, which the unblock map reads too.
 //
 // The snapshot: tickets, triage, stepLabels, inputLabels (as for person-step holds), dry.
 export function* decideMergeHolds(s) {
   const landed = new Map();
   for (const t of Object.values(s.tickets).filter(waitsOnStep)) {
     const steps = keysOf(t.merge_after);
-    const rec = s.triage[t.key] ?? null;
-    const blockers = rec?.blockers;
-    if (!Array.isArray(blockers)) continue;
-    const doneNow = [];
+    const doneNow = [], unlinked = [];
     for (const p of steps) {
-      for (const b of blockers) {
-        if (b?.key !== p || b.category !== 'done') continue;
-        let lifts = !triageGate(b, rec, s.stepLabels, s.inputLabels);
-        if (!lifts && !closedUnlanded(b)) {
-          if (!landed.has(p)) landed.set(p, yield { type: 'landed-here', key: p });
-          lifts = !!landed.get(p);
-        }
-        if (lifts) { doneNow.push(p); break; }
-      }
+      const state = mergeAfterState(p, s.triage[t.key], s);
+      if (state === 'landing' && !landed.has(p)) landed.set(p, yield { type: 'landed-here', key: p });
+      if (state === 'unlinked') unlinked.push(p);
+      else if (state === 'done' || (state === 'landing' && landed.get(p))) doneNow.push(p);
     }
-    const unlinked = steps.filter((p) => !blockers.some((b) => b?.key === p));
     const left = steps.filter((p) => !doneNow.includes(p) && !unlinked.includes(p));
     if (left.length === steps.length) continue;
     const what = [doneNow.length && `${doneNow.join(', ')} Done`, unlinked.length && `${unlinked.join(', ')} no longer linked as a blocker`].filter(Boolean).join('; ');
@@ -839,9 +829,10 @@ export function* decideMergeHolds(s) {
 // ---- merge-order holds -----------------------------------------------------
 // A ticket merge-ordered behind others in its batch (merge_order: plan-batch's merge chain, for shared
 // files or an in-batch blocker triage judged it needs only to merge after) starts as any other, and the
-// merge driver holds its PR. Each ticket named is lifted once its current PR has merged (mergedCurrent), once it is
-// done with no PR (holdThrough), which lands nothing to merge after, or once it is no longer in this
-// queue (dropped, or moved: queue.mjs transfer turns a Jira blocker's into a merge_after hold first).
+// merge driver holds its PR. Each ticket named is lifted once its current PR has merged, once it is done
+// with no PR, which lands nothing to merge after, or once it is no longer in this queue (dropped, or
+// moved: queue.mjs transfer turns a Jira blocker's into a merge_after hold first): merge-lifts.mjs
+// mergeOrderLift, which the unblock map reads too.
 // It runs after the pass reads PR status, so a PR merged by hand frees its successor that same pass.
 //
 // The snapshot: tickets, dry.
@@ -850,12 +841,7 @@ export function decideMergeOrder(s) {
   const outLine = (line) => ({ type: 'out', line });
   for (const t of Object.values(s.tickets).filter((x) => keysOf(x.merge_order).length)) {
     const firsts = keysOf(t.merge_order);
-    // merged_at keeps a ticket's first merge: one requeued since has not merged its current PR (mergedCurrent).
-    const merged = firsts.filter((p) => mergedCurrent(s.tickets, p));
-    // One done by another ticket's PR (done_by) lands with that PR, whose merge is its merged_at.
-    const noPr = firsts.filter((p) => !merged.includes(p) && !s.tickets[p]?.done_by && holdThrough(s.tickets, p));
-    const gone = firsts.filter((p) => !s.tickets[p]);
-    const left = firsts.filter((p) => ![merged, noPr, gone].some((l) => l.includes(p)));
+    const [merged, noPr, gone, left] = ['merged', 'no-pr', 'gone', null].map((why) => firsts.filter((p) => mergeOrderLift(s.tickets, p) === why));
     if (left.length === firsts.length) continue;
     const what = [merged.length && `${merged.join(', ')} merged`, noPr.length && `${noPr.join(', ')} done with no PR`,
       gone.length && `${gone.join(', ')} no longer in this batch`].filter(Boolean).join('; ');

@@ -126,7 +126,7 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     }
     n.conds = [...new Set(to)].filter((id) => id !== n.id && !blockerThrough(nodes.get(id).t));
   }
-  const { edges, standIn } = typedEdges(nodes, batches, { person, prWhy, rows });
+  const { edges, standIn, promotion } = typedEdges(nodes, batches, { person, prWhy, rows });
 
   const memo = new Map();
   // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
@@ -201,15 +201,16 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
       });
     },
     // What a wait of ticket node `n` on `key` ends at, as its holds are resolved: { to, kind: 'on-base' for
-    // the epic whose PR takes the key to `n`'s base, else 'blocks' for its own node }. The node is made where
+    // the epic, or the feature batch's open promotion PR, that takes the key to `n`'s base, else 'blocks' for
+    // its own node, blocker: that own node, whichever it ends at }. The node is made where
     // no hold named it, and `n` is kept on it as one that waits for it (`seenFrom`).
     waitOn: (n, key) => {
       const m = nodes.get(resolveKey(n.stateDir, key));
       m.kind ??= m.outside ? 'outside' : 'ticket';
       m.edges ??= [];
       if (!(m.seenFrom ??= []).includes(n)) m.seenFrom.push(n);
-      const { to, kind } = standIn(n, m);
-      return { to, kind };
+      const pr = promotion(n, m), { to, kind } = pr ? { to: pr.id, kind: 'on-base' } : standIn(n, m);
+      return { to, kind, blocker: m };
     },
     // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
     reaches: (q, from, key) => {
@@ -305,7 +306,8 @@ export function prStates(t, ps, gate = {}) {
 }
 
 // Adds the typed nodes to `nodes` and every node's `edges`; returns { edges: every edge, in a stable order,
-// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since? } }.
+// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since? }, promotion(n, m):
+// the feature batch's open promotion PR that takes `m` to `n`'s base, or null }.
 function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true } = {}) {
   const tickets = [...nodes.values()];
   for (const n of tickets) { n.kind = n.outside ? 'outside' : 'ticket'; n.edges = []; }
@@ -337,10 +339,16 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
   const epics = batches.filter((b) => epicBatch(b.q));
   // The epic batch whose epic key `key` is, as seen from a ticket of repo `repo`.
   const epicOfKey = (key, repo) => epics.find((b) => b.q.epic === key && (b.repo === repo || TRACKER_KEY.test(key)));
-  // Whether held ticket `n`'s blocker `m` is through in an epic batch whose epic PR has not yet taken it
-  // to the base `n` waits for it on.
-  const offBase = (n, m) => !m.outside && m.stateDir !== n.stateDir && epicBatch(m.b?.q) && childDone(m.t) && !!m.t.merged_at
-    && promotedAt(m.b.q, m.t) == null && m.b.q.base !== n.b?.q?.base;
+  // Whether held ticket `n`'s blocker `m` is through in another batch whose epic or promotion PR has not
+  // yet taken it to the base `n` waits for it on.
+  const unpromoted = (n, m) => !m.outside && m.stateDir !== n.stateDir && childDone(m.t) && !!m.t.merged_at
+    && promotedAt(m.b?.q, m.t) == null && m.b?.q?.base !== n.b?.q?.base;
+  const offBase = (n, m) => epicBatch(m.b?.q) && unpromoted(n, m);
+  // The open promotion PR's node that takes `m` there from a feature batch's base, or null.
+  const promotion = (n, m) => {
+    const p = m.b?.q?.feature === true && unpromoted(n, m) ? openPromotion(m.b.q) : null;
+    return p ? prNode(m.b, p.pr) : null;
+  };
   const standIn = (n, m) => {
     const e = epicOfKey(m.key, n.repo);
     if (e) return { to: epicNode(e).id, kind: 'on-base' };
@@ -379,7 +387,7 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
     for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
   }
   holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows });
-  return { edges: all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to)), standIn };
+  return { edges: all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to)), standIn, promotion };
 }
 
 // States a ticket waits for a worker in, and those that keep a repo's slot busy, unless its row says its

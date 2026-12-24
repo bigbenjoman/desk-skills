@@ -627,7 +627,13 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('and the gate not landed still holds the merge', j([sets(as), lines(as, 'epic-line')]), j([['merge_after=G-2'], ['merge hold: A: P-1 Done; still merges only after G-2']]));
   const free = drive(decideMergeHolds, s, { 'landed-here': true });
   t('both lifted frees the merge', lines(free, 'epic-line')[0], 'merge hold: A: P-1, G-2 Done; free to merge');
-  t('a merged ticket waits on nothing', j(drive(decideMergeHolds, { ...s, tickets: byKey({ ...tk, merged_at: 'x' }) })), '[]');
+  const closed = { ...rec, blockers: [rec.blockers[0], { ...rec.blockers[1], resolution: 'Won\'t Do' }] };
+  const never = drive(decideMergeHolds, { ...s, triage: { A: closed } }, { 'landed-here': () => { throw new Error('asked'); } });
+  t('a gate closed without shipping is not asked and still holds', j(sets(never)), '["merge_after=G-2"]');
+  const cut = drive(decideMergeHolds, { ...s, triage: { A: { ...rec, blockers: [] } } }, { 'landed-here': () => { throw new Error('asked'); } });
+  t('keys no longer linked are lifted with no read', j([sets(cut), lines(cut, 'epic-line')]), j([['merge_after=null'], ['merge hold: A: P-1, G-2 no longer linked as a blocker; free to merge']]));
+  t('a record whose blockers were not read lifts nothing', j(drive(decideMergeHolds, { ...s, triage: { A: {} } })), '[]');
+  t('a merged ticket waits on nothing',j(drive(decideMergeHolds, { ...s, tickets: byKey({ ...tk, merged_at: 'x' }) })), '[]');
 }
 
 // ---- merge-order holds ----

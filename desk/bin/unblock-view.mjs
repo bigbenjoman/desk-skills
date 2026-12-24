@@ -22,8 +22,8 @@
 //                  well. count is the tickets in startable or closes
 //   path         the steps in the order to take them, each { step, action, who, authority, desk_may_act,
 //                roots, items, holds_worker, frees, starts, then, after }. Person roots of one action are one
-//                step, `items` naming each ticket or PR it settles, a PR that merges after the person's step or
-//                an admit among them included. starts: what can start as soon as the step is done; then: [{ key, frees }], what each ticket it frees releases once it merges, in
+//                step, `items` naming each ticket or PR it settles, a PR that merges after the person's step,
+//                an admit or a link to remove among them included. starts: what can start as soon as the step is done; then: [{ key, frees }], what each ticket it frees releases once it merges, in
 //                order; after: the steps that must come first
 //   items        a row per blocked ticket: { key, batch, state, what, held_by, root, roots, who_acts }, root
 //                the highest-ranked of roots, and held_by null for one that waits on nothing itself
@@ -31,7 +31,7 @@
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { holdThrough, isHeld, mergedCurrent, openUnknowns, personStepPark, promotionHolds, promotionReadiness, routedOpen } from './batch-state.mjs';
+import { isHeld, openUnknowns, personStepPark, promotedAt, promotionHolds, promotionReadiness, routedOpen } from './batch-state.mjs';
 import { archiveMarker, listBatches } from './batches.mjs';
 import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
@@ -41,6 +41,7 @@ import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { healthFile } from './health.mjs';
 import { intakePath } from './intake.mjs';
 import { inputsPrint } from './log-fingerprints.mjs';
+import { mergeAfterState, mergeOrderLift } from './merge-lifts.mjs';
 import { notNowPath } from './not-now.mjs';
 import { metricsPath } from './pass-metrics.mjs';
 import { keysOf as keysIn } from './pass/shared.mjs';
@@ -157,6 +158,8 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
   }
   if (asked === 'step') return person(me, `take your step ${n.key}`, sharedAction(n, { step: true }));
   if (asked === 'admit') return person(me, `admit ${n.key}`, 'one admit');
+  // Done in Jira, its code not known to be on the base of a PR that merges after it (addAfter).
+  const lands = incoming.some((e) => e.done), onlyAfter = incoming.length > 0 && incoming.every((e) => e.kind === 'merge-after');
   switch (n.kind) {
     case 'pr': {
       const { routed, held, say } = prOf(n);
@@ -174,13 +177,16 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
     case 'backlog': return n.reasons?.length ? desk(`make one of ${n.reasons.length} refused candidate(s) ready to start`, 'desk-ask') : person(me, 'add work: no candidate was found');
     case 'outside': {
       const from = n.seenFrom?.[0], owner = from ? graph.ownerFrom(from.stateDir, n.key).owner : 'unknown';
-      if (owner === 'person') return person(me, `finish ${n.key}`, sharedAction(n));
-      return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `finish ${n.key}, in no batch`, together: null };
+      const does = lands ? `land the code of ${n.key}` : `finish ${n.key}`;
+      if (owner === 'person') return person(me, does, lands ? null : sharedAction(n));
+      return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `${does}, in no batch`, together: null };
     }
+    case 'link': return person(me, `remove the link to ${n.key}, closed without landing its code`);
     default:
+      if (lands && n.t?.state === 'done' && (n.t.result?.pr != null || onlyAfter)) return desk(`land the code of ${n.key}`);
       // Finished with no PR, nothing of it will merge: only the person lets what waits on it start. A PR that
       // merges after it is let go once Jira has it Done (pass/parks.mjs decideMergeHolds).
-      if (n.t?.state === 'done' && n.t.result?.pr == null && incoming.length && incoming.every((e) => e.kind === 'merge-after')) return person(me, `mark ${n.key} Done in Jira`, 'one round of tickets to mark Done');
+      if (n.t?.state === 'done' && n.t.result?.pr == null && onlyAfter) return person(me, `mark ${n.key} Done in Jira`, 'one round of tickets to mark Done');
       if (n.t?.state === 'done' && n.t.result?.pr == null) return person(me, `let the tickets behind ${n.key} start`, RELEASES);
       return graph.ownerFrom(n.stateDir, n.key).owner === 'person' ? person(me, `clear ${n.key}`, sharedAction(n)) : desk(`finish ${n.key}`);
   }
@@ -283,7 +289,7 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
     const k = r.together ? `${r.authority}\n${r.together}` : r.id;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
-  // A root's key, and the PRs that merge after it as the person's step or an admit.
+  // A root's key, and the PRs that merge after it as the person's step, an admit or a link to remove.
   const settles = (r) => [r.key, ...(incoming.get(r.id) ?? []).filter((e) => e.kind === 'merge-after' && e.ask).map((e) => nodes.get(e.from).key)];
   const steps = [...groups.values()].map((rs) => {
     const ids = rs.map((r) => r.id), f = freed(ids), set = new Set(ids);
@@ -371,50 +377,68 @@ export function mergeSay(b, pr) {
 // Has each open PR of `graph` wait on what the merge driver holds it for (merge-driver.sh queue_holds), so
 // what clears that is the root and not the merge: each merge_after key, by desk-q-model.mjs holdContext
 // afterKinds, which is the person's own step (`ask` step), a ticket in no batch to admit (`ask` admit), or
-// another ticket's code (order, gate: no `ask`), and each merge_order key. A PR with something of its own to
+// another ticket's code (order, gate: no `ask`), and each merge_order key. Which keys still hold is the pass's
+// own rule (merge-lifts.mjs): one Done but not known to be on this base waits on what lands it (`done`), and
+// one closed without landing on the person removing its link (`ask` link). A PR with something of its own to
 // clear first, or gaps routed to someone, is a root beside them (`clearFirst`).
 function addAfter(graph, batches, wait) {
   for (const b of batches) {
+    const labels = { stepLabels: E.personStepLabels(b.repo), inputLabels: E.personInputLabels(b.repo) };
     for (const [key, t] of Object.entries(b.q?.tickets ?? {})) {
       if (!keysIn(t?.merge_after).length && !keysIn(t?.merge_order).length) continue;
       const n = graph.nodes.get(`${b.stateDir}\t${key}`), state = n?.edges.find((e) => e.kind === 'pr-state');
       if (!state) continue;
-      const pr = graph.nodes.get(state.to), blockers = b.triage?.(key)?.blockers;
-      const after = (k, kind) => {
+      const pr = graph.nodes.get(state.to), rec = b.triage?.(key);
+      const waits = (k, e) => {
+        wait(pr, { kind: 'merge-after', source: b.queue ?? null, since: state.since, key: k, ...e });
+        pr.clearFirst = state.states.length > 0 || !!routedOpen(t);
+      };
+      const after = (k, kind, done = false) => {
         const { to, kind: how } = graph.waitOn(n, k), m = graph.nodes.get(to), by = m.t?.done_by?.pr;
         // One done by another ticket's PR lands with that PR. An epic is its own batch's, never one to admit.
         const lands = by != null && m.t.result?.pr == null ? `pr:${b.repo ?? ''}#${by}` : null;
         const ask = how === 'on-base' ? null : { steps: 'step', admit: 'admit' }[kind] ?? null;
-        wait(pr, { to: graph.nodes.has(lands) ? lands : to, kind: 'merge-after', source: b.queue ?? null, since: state.since, key: k, ask });
-        pr.clearFirst = state.states.length > 0 || !!routedOpen(t);
+        waits(k, { to: graph.nodes.has(lands) ? lands : to, ask, done });
+      };
+      const unlink = (k) => {
+        const id = `link:${b.repo ?? ''}:${k}`;
+        if (!graph.nodes.has(id)) graph.nodes.set(id, { id, kind: 'link', key: k, repo: b.repo ?? null, batch: null, waits: [], edges: [], condition: null });
+        waits(k, { to: id, ask: 'link' });
       };
       if (keysIn(t.merge_after).length) {
         for (const [kind, keys] of Object.entries(b.ctx?.afterKinds?.(t) ?? {})) {
-          for (const k of keys) if (stillAfter(blockers, k, kind, () => graph.waitOn(n, k).kind === 'on-base')) after(k, kind);
+          for (const k of keys) {
+            const how = mergeAfterState(k, rec, labels);
+            if (how === 'closed') unlink(k);
+            else if (how === 'open') after(k, kind);
+            else if (how === 'landing' && !onBase(b, graph.waitOn(n, k).blocker)) after(k, kind, true);
+          }
         }
       }
-      for (const k of keysIn(t.merge_order)) if (stillBehind(b.q.tickets, k)) after(k, 'order');
+      for (const k of keysIn(t.merge_order)) if (!mergeOrderLift(b.q.tickets, k)) after(k, 'order');
     }
   }
 }
-// Whether the merge_after key `k` still holds a PR once the next pass has run (pass/parks.mjs
-// decideMergeHolds), its ticket's triage record listing `blockers`: not one no longer linked, or Done, but
-// for another ticket's code, which must reach this base too.
-function stillAfter(blockers, k, kind, offBase) {
-  if (!Array.isArray(blockers)) return true;
-  const mine = blockers.filter((x) => x?.key === k);
-  if (!mine.length) return false;
-  return !mine.some((x) => x.category === 'done') || kind === 'gate' || (kind === 'order' && offBase());
+// Whether the queues show the code of Done blocker `m` (a wait-graph node) where a PR of batch `b` needs it:
+// merged into the base `b` merges into, promoted to the default branch where that is `b`'s base, or in
+// another repo, which lands nothing here. False is not known, as for a ticket in no batch: the pass, which
+// reads git, lifts the hold once it has landed, and the merge driver holds the PR until then.
+function onBase(b, m) {
+  if (!m.t) return false;
+  if (m.repo !== b.repo) return true;
+  let home = 'main';
+  try { home = E.repoConfigValue(b.repo, 'default-branch') || home; } catch { /* an unreadable row reads as main */ }
+  const into = b.q?.base || home;
+  return !!m.t.merged_at && ((m.b.q?.base || home) === into || (into === home && promotedAt(m.b.q, m.t) != null));
 }
-// The same of the merge_order key `k` in its batch's `tickets` (parks.mjs decideMergeOrder): not one merged,
-// done with no PR, or no longer there.
-const stillBehind = (tickets, k) => !!tickets[k] && !mergedCurrent(tickets, k) && (!!tickets[k].done_by || !holdThrough(tickets, k));
 
 // The view of every repo of `batches` (wait-graph.mjs loadBatches), and of each of `slugs`. `person` and
 // `prWhy` are buildGraph's; `mergeOf(batch, pr)` is mergeSay's answer.
 export function buildView(batches, { now = Date.now(), slugs = [], person = null, prWhy = null, mergeOf = mergeSay } = {}) {
   const graph = buildGraph(batches, { person, prWhy });
   const wait = (from, e) => { const edge = { from: from.id, ...e }; from.edges.push(edge); graph.edges.push(edge); };
+  // Before the loop below: it can add an epic or promotion PR that no hold had named.
+  addAfter(graph, batches, wait);
   // The graph has an open epic or promotion PR wait on nothing, but its merge driver holds it until every
   // child is through (batch-state.mjs promotionReadiness): one requeued or added since is what it waits on.
   for (const b of batches) {
@@ -425,7 +449,6 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
       wait(pr, { to: n.id, kind: 'epic-merge', source: b.queue ?? null, since: n.t.park?.since ?? n.t.updated_at ?? n.t.added_at ?? null, key });
     }
   }
-  addAfter(graph, batches, wait);
   const deadOf = new Map(graph.roots.filter((r) => r.dead).map((r) => [r.id, r.dead]));
   const dead = (id) => {
     const off = graph.nodes.get(id).edges?.find((e) => e.kind === 'put-off');
