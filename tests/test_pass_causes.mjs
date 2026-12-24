@@ -77,6 +77,8 @@ const src = passSource(join(dirname(fileURLToPath(import.meta.url)), '..'));
   t('DS-1861 AC2 another person\'s step is said under waiting, naming them, and kept by its cause', j([r.waiting, r.waits, r.causes[0].cause, r.unknownCauses]), j([[], ['A-3: READY TO MERGE (Chris Anthony\'s step, not yours)'], 'others-step', []]));
 }
 t('DS-1192 AC5 every phase\'s report action goes through the cause router', /report: reportAction\(report, \(key, mine\) => whoseKey\(key, mine\)\)/.test(src['pass.mjs']), true);
+t('DS-1861 AC1 the pass reads the batch PR\'s author and reviews, records them, and gives both of its lines whose step it is',
+  j([/--json', `state,isDraft,headRefOid,author,reviews,\$\{extra\}`\]/.test(src['pass.mjs']), /SO\.keepReview\(p, v, /.test(src['pass.mjs']), src['pass.mjs'].split('approval: SO.batchPrStep(REPO_SLUG, qx)').length - 1]), j([true, true, 2]));
 {
   const theirs = { 'A-1': { cause: 'others-step', who: 'Chris Anthony' } };
   const whose = (key, mine) => theirs[key] ?? mine;
