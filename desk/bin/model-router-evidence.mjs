@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTriage } from './batch-state.mjs';
 import { SAFE_ID, stateDir } from './desk-env.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 import { PROJECTION_VERSION, project, validProjection } from './model-router-classify.mjs';
 import { MODEL_ID, initModel } from './launched-model.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -175,9 +176,7 @@ export function launchEvidence(state, key) {
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
 // session left, however many it did.  -> Map session -> { class, at }
 function stopResults(state, key) {
-  let text = '';
-  try { text = readFileSync(stopsFile(join(state, 'workers', `${key}.exit.json`)), 'utf8'); } catch { return new Map(); }
-  return new Map(lines(text).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null }]));
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null }]));
 }
 
 // `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
