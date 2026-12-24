@@ -1,18 +1,20 @@
 // The machine's load record: each supervisor tick, at most every SAMPLE_EVERY_MS, appends one sample of
 // this computer to load.jsonl in the machine folder (leases.mjs leaseDir, shared by every repo's
-// supervisor): load (1 minute), cores, memory available, compressed memory, swap used, free disk and the
-// workers running here across every repo's batches. Each reading that cannot be taken (a command that
-// fails, times out or is missing) is null, and the rest are kept. The same tick rolls each finished UTC
-// hour up into load-hourly.jsonl, the median and maximum of every measure, then drops raw samples older
+// supervisor): load (1 minute), cores, memory available, compressed memory, swap used, free disk, the
+// workers running here across every repo's batches and the memory each worker's process tree holds. Each
+// reading that cannot be taken (a command that fails, times out or is missing) is null, and the rest are
+// kept. The same tick rolls each finished UTC hour up into load-hourly.jsonl, the median and maximum of every measure, then drops raw samples older
 // than RAW_KEEP_DAYS, never one in an hour not yet rolled up; hourly rows are kept HOURLY_KEEP_DAYS.
 // With the machine profile's load-limit-per-core row set, the pass reads the last samples to hold new
-// local workers while the processors are overloaded (loadReading, below); unset, nothing reads them.
+// local workers while the processors are overloaded (loadReading, below), and with host-reserve-gb set it
+// sizes the room for them from memory, swap and disk (host-pressure.mjs); unset, nothing reads them.
 import { otherQueues, runningIn } from './borrow.mjs';
 import { parseVmStat } from './desk-env.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { tailText } from './harvest.mjs';
 import { leaseDir, sampleLoad } from './leases.mjs';
 import { LOAD_LIMIT_KEY, loadLimitOf, parseMeminfo } from './machine.mjs';
+import { workerTrees } from './proc-tree.mjs';
 import { quantile } from './quantile.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -47,10 +49,10 @@ export function parseDf(text) {
 export const machineWorkers = (queues = otherQueues({ seen: true })) => queues.filter((o) => !o.error)
   .reduce((n, o) => n + runningIn(o.q, o.unstarted, { claim: false }), 0);
 
-// One sample of this computer now. `run`, `read`, `cores` and `workers` are tests'; each reading that
+// One sample of this computer now. `run`, `read`, `cores`, `workers` and `trees` are tests'; each reading that
 // throws or cannot be parsed is null.
 export function takeSample({ now = Date.now(), platform = process.platform, run = runQuiet, read = (p) => readFileSync(p, 'utf8'),
-  proc = '/proc', disk = homedir(), cores = availableParallelism, workers = machineWorkers } = {}) {
+  proc = '/proc', disk = homedir(), cores = availableParallelism, workers = machineWorkers, trees = workerTrees } = {}) {
   const tryOr = (fn) => { try { return fn(); } catch { return null; } };
   const load = sampleLoad({ platform, proc, run, read });
   const avail = platform === 'linux'
@@ -71,6 +73,7 @@ export function takeSample({ now = Date.now(), platform = process.platform, run 
     swap_used_gb: load.swap_used_gb,
     disk_free_gb: tryOr(() => parseDf(run('df', ['-Pk', disk]))),
     workers: tryOr(() => { const n = Number(workers()); return Number.isInteger(n) && n >= 0 ? n : null; }),
+    trees_gb: tryOr(() => trees()),
   };
 }
 
@@ -82,6 +85,8 @@ const readLines = (file, read) => {
   try { text = read(file); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
   return parseLines(text);
 };
+// Every raw sample kept in machine folder `dir`, oldest first.
+export const readSamples = (dir = leaseDir()) => readLines(sampleFile(dir), (f) => readFileSync(f, 'utf8'));
 const hourOf = (at) => String(at).slice(0, 13);
 
 // Each UTC hour of `samples` before `beforeHour` and after `afterHour` (hours as `YYYY-MM-DDTHH`, either

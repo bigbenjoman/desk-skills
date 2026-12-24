@@ -95,6 +95,7 @@ import {
   limitPreflight,
   loginVars,
   onSubscription,
+  poolWhy,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -117,6 +118,8 @@ const lastWriter = (ctx, t, opts = {}) => writerHeld(t.session_id, { pidFile: pi
 // kept where that start's session wrote over the file, and then the session the file names now.
 const checkpointWriter = (ctx, t, users) => lastWriter(ctx, t, { kept: t.checkpoint_from?.writer, strict: true, users })
   ?? lastWriterHeld(join(ctx.state, 'workers'), t.key, null, { bootMs: ctx.bootMs ?? null, rows: ctx.processRows });
+// Why killed worker `t`'s session may not resume here: another computer owns the account it started on.
+export const resumePool = (ctx, t) => poolWhy(ctx, { ...t.login, login: loginOf(ctx.loginDirOf(t)) });
 
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it

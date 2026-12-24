@@ -21,6 +21,8 @@
 //              `cloudHeld` a hold on every spawn (or the row unreadable) set cloudSlots to 0, not the limit
 //   rerun      t is named in AUTOPILOT_RERUN, so a PR shipped elsewhere does not count
 //   resume     t is a killed worker waiting to resume, and `handoff` a session handed off to its next stage
+//   pool       why a killed worker's session may not resume on the account it started on (pass/start-local.mjs
+//              resumePool), or null
 //   dbDown     a worktree setup earlier this pass found the local database down
 //   dbUp       the database health check answered on this pass
 //   fetchLimit the seconds a worktree setup's git fetch is given
@@ -210,6 +212,12 @@ export function* decideSpawn(s) {
     if (!s.dry && t.worktree_busy?.why !== busy.why) yield set(key, `worktree_busy=${JSON.stringify({ why: busy.why, at: s.at })}`);
     yield wait(busy.cause, `WORKTREE IN USE — ${busy.why}, so no worker was spawned. The next pass looks again`);
     return yield { ...skip, why: `its worktree is in use (${busy.why})` };
+  }
+  // Held without taking a slot: a ticket on an account this computer may use starts in its place.
+  // A checkpoint's new session leaves that account: its own is checked as it starts (start-login.mjs limitPreflight).
+  if (s.pool && !checkpoint) {
+    yield wait('rerun', `${s.pool}; its session is kept, and it waits to resume`);
+    return yield { ...skip, why: "another computer owns its session's shared account" };
   }
   // Held without taking a slot: a resume at a stage that runs no suite may still start in its place.
   // A ticket placed in the cloud runs no suite on this computer, so this computer's test lock never holds it.

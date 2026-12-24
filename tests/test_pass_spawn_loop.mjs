@@ -190,7 +190,9 @@ const { threw, calls } = withNoIo(() => {
       j([approved.verdict.how, !!approved.verdict.pick, approved.actions.filter((a) => a.type === 'login').map((a) => a.checkpoint)]), j(['checkpoint', true, [true]]));
     t('DS-1870 AC2 with no login to take it, it starts nothing', j([point(codex, { login: null }).verdict.type]), j(['skip']));
     t('DS-1870 AC1 a worktree in use holds it too', point(codex, { busy: { why: 'pid 9', cause: 'step' } }).verdict.type, 'skip');
-    t('DS-1870 a Claude worker keeps its own session, checkpoint or not', point({ login: { name: 'a' } }).verdict.how, 'resume');
+    const owned = (extra) => step(snap(ticket('A', { resume: 'pending', worktree: '/wt/A', checkpoint: { session: 's' }, ...extra }), { resume: true, pool: 'another computer owns it' }), { fresh: false }).verdict;
+    t('DS-1870 a checkpoint leaves the account its old session ran on, so that account\'s owner does not hold it; a resume is held', j([owned(codex).how ?? null, owned({ login: { name: 'a' } }).type]), j(['checkpoint', 'skip']));
+    t('DS-1870 a Claude worker keeps its own session, checkpoint or not',point({ login: { name: 'a' } }).verdict.how, 'resume');
     t('DS-1870 rollback: its checkpoint taken away, the build is held again', step(snap(ticket('A', { resume: 'pending', ...codex, checkpoint: null }), { resume: true }), { fresh: false }).verdict.type, 'park-ask');
     const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
     t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
