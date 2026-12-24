@@ -154,13 +154,16 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved?.to && chainTakes(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
 // The pick for a later session of ticket `t` (a handoff, a fix try, a round resumed at a later stage) that
 // started on another endpoint provider than the repo's Token Pass pin: that provider's, by its gate in `pin`
-// (pinBefore's `recorded`). Undefined for any other ticket, one that started on Codex included, and where
-// that provider is no longer set up or allowed: its next session is the pinned subscription's.
+// (pinBefore's `recorded`). So is one with a PR and its worktree kept, which may restart at Stage 3 for changed
+// Decisions (start-local.mjs decisionsRestart), known only after this pick: where it starts at Stage 0
+// instead, freshPick gives it the pin's again. Undefined for any other ticket, one that started on Codex
+// included, and where that provider is no longer set up or allowed: its next session is the pinned
+// subscription's.
 export function laterStart(ctx, pin, t, worktrees) {
   const gate = pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
   if (!gate) return undefined;
   const is = chainFacts(t, worktrees);
-  return is.handoff || is.fixing || is.later ? recordedPick(ctx, gate, t.key) : undefined;
+  return is.handoff || is.fixing || is.later || (is.pr && is.kept) ? recordedPick(ctx, gate, t.key) : undefined;
 }
 // The pick for ticket `t` of a pinned repo that does not start on its pin, or undefined where it does.
 export function offPinStart(ctx, pin, moved, t, worktrees) {
@@ -168,10 +171,13 @@ export function offPinStart(ctx, pin, moved, t, worktrees) {
   return later === undefined ? movedStart(ctx, moved, t, worktrees) : later;
 }
 
-// What chainTakes reads of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR open, or
-// resumes at a later stage in its kept worktree under `worktrees`.
-export const chainFacts = (t, worktrees) => ({ resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
-  pr: t.result?.pr != null || t.draft_pr != null, later: existsSync(join(worktrees, t.key)) && resumedStage(t) != null });
+// What chainTakes and laterStart read of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR
+// open, has its worktree kept under `worktrees`, or resumes at a later stage there.
+export function chainFacts(t, worktrees) {
+  const kept = existsSync(join(worktrees, t.key));
+  return { resume: toResume(t), handoff: toHandoff(t), fixing: !!(t.fix && !t.fix.finished),
+    pr: t.result?.pr != null || t.draft_pr != null, kept, later: kept && resumedStage(t) != null };
+}
 
 // The order's move marker (login_moved.to) is spent once the endpoint provider's start it was for is
 // running: a later handoff of that ticket waits for Claude. A start deferred or refused keeps it for the

@@ -313,6 +313,8 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const pick = of(M);
   t('AC4 a handoff takes the key and model of where its ticket started', j([pick?.vars, pick?.line]), j([{ AUTOPILOT_MODEL: goRow.model, AUTOPILOT_GO_KEY: goRow.dir }, ' on #3 Go (where its ticket started)']));
   t('AC4 so does a fix try', of({ ...M, handoff: null, fix: { pr: 1 } })?.go?.name, 'go1');
+  mkdirSync(join(dir, 'M-1'));
+  t('AC4 so does one with a PR and its worktree kept, which may restart at Stage 3 for changed Decisions', j([of({ ...M, handoff: null, draft_pr: 9 })?.go?.name, of({ ...M, handoff: null, result: { pr: 9 } })?.go?.name, of({ ...M, key: 'M-2', handoff: null, draft_pr: 9 }) === undefined]), j(['go1', 'go1', true]));
   t('AC4 new work, a ticket on the pin, one from Codex and one whose provider is gone do not',
     j([of({ ...M, handoff: null }), of({ ...M, login: { go: { model: pinned.model } } }), of({ ...M, login: { codex: { name: 'cx' } } }), laterStart(make(), { recorded: {} }, M, dir)].map((x) => x === undefined)), j([true, true, true, true]));
   t('a round sent back to Stage 0 is the pin\'s again', j([freshPick(make(), pick, { stage: null })?.go?.name, freshPick(make(), pick, { stage: '4' }) === pick, freshPick(make(), pick, { stage: null, fixing: true }) === pick]), j(['tp', true, true]));

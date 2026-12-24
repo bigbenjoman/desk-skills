@@ -185,7 +185,7 @@ stayed('P-3', 'triaged', /P-3: its session runs on #2 Token Pass .* is at its cr
 standard.push('pin');
 await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME] });
 for (const [k, what] of [['P-1', 'a handoff'], ['P-2', 'a fix try'], ['P-3', 'a resume']]) {
-  stayed(k, 'triaged', k === 'P-3' ? /P-3: its session runs on .*only a Token Pass-scoped key is accepted/ : /only a Token Pass-scoped key is accepted/,
+  stayed(k, 'triaged', k === 'P-3' ? /P-3: its session runs on .*only a Token Pass-scoped key is accepted/ : /codes on #\d+ Token Pass, which has .*only a Token Pass-scoped key is accepted.*so nothing new starts for/,
     `AC6 ${what} never starts on a key not scoped to Token Pass, and waits with the reason`);
 }
 standard.length = 0;

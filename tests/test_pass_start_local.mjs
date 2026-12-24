@@ -547,6 +547,14 @@ for (const [by, HOLD] of [['the start check', 'Worker held: a fixed non-Fable mo
   spawnFailed(e.ctx, 'DS-36', refused, { later: false, stage: null, tried: false });
   t(`DS-1932 AC9 a new start refused by ${by} at its spawn fails`, j([e.sets.map(([key, why, sets]) => [key, why === refused, sets]), e.rec.q]), j([[['DS-36', true, ['session_id=null', 'port=null', 'spawn_failed=true']]], []]));
 }
+// The key refused between the pass's check and the preflight: the endpoint refuses the preflight's own claude
+// (worker-endpoint.mjs runWorker), which spawn-worker.sh quotes on its MODEL line.
+{
+  const why = 'worker-endpoint: refusing to start DS-38 on opencode-go/x: key_unusable: #3 Go Plus: key refused (OpenCode answered 401)';
+  const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => { throw new Error('a refusal is no outage'); } });
+  const stopped = preflightFailed(ctx, 'DS-38', { failure: `  MODEL  FAIL     (no check answered on --model opencode-go/x — config §3b Worker models names "opencode-go/x"; the CLI said: ${why})\npreflight cost unknown`, cost: {} }, { later: true });
+  t('DS-1932 AC9 a later session whose preflight the endpoint refused parks with the reason', j([stopped, rec.failed.length, rec.q.map((a) => a[0]), rec.q[1]?.[4].includes(`: ${why}. Put right`)]), j([false, 0, ['set', 'park'], true]));
+}
 // Any other failed preflight of a later session is an outage, which stops the loop, or fails it.
 for (const outage of [true, false]) {
   const { ctx, rec } = spawnCtx(dirs().state, { envOutage: () => outage });
