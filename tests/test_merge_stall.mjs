@@ -1,5 +1,5 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
-// layer: L1
+// layer: L2
 import {
   STALL_LIMIT_MS,
   STALL_MS,
