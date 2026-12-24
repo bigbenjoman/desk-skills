@@ -327,7 +327,7 @@ beat; out=$(tick)
 check "DS-736 and not again while it stands" '[ "$(count "$OUTBOX")" = $((n0 + 1)) ]'
 rm -rf "$NDIR" "$HOME/Library/Application Support/Desk"
 
-# ---- DS-1828: a pass refused on the lock another took after the tick looked, and the exits it leaves ----
+# ---- A pass refused on the lock another took after the tick looked, and the exits it leaves ----
 verdict '{"status":"error","code":2,"message":"another orchestrator holds the lock","held":{"outcome":"pass_running","lock":"orchestrator.lock","pid":4242,"age_ms":7000}}'
 TICKS="$T/state/supervisor.ticks.jsonl"; rm -f "$WAKE" "$TICKS"; old A.30.json
 out=$(DESK_WAKE_GAP_MS=0 tick)
