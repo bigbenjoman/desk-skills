@@ -323,6 +323,9 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const moved = '#2594 green at 7835219c5, but main changed desk/bin/follow-steps.mjs, desk/bin/follow-tools.mjs, skills/desk-review/references/phase-3-find.md and 2 more since its checks ran at e79785b74';
   const run = (line) => mergeStalls({ tickets: [ready('DS-1604', 2594, { head })], seen: { 2594: { head, since: NOW - 3 * STALL_MS } }, log: [`${hhmm(NOW - 60_000)} ${line}`], now: NOW, green }).stalls.length;
   t('DS-1823 the recorded wait on an update that never landed reads as no hold', run(`${moved}; update already requested at 7835219c5 — waiting for it`), 1);
+  const pending = (at) => `${moved}; update already requested at ${at} (11:40Z) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more`;
+  t('DS-1903 as the driver says that wait now, HELD inside its limit, it is one', run(pending('7835219c5')), 0);
+  t('DS-1903 but not an update asked for at another head', run(pending('eeeeeeeee').replace('green at 7835219c5', 'green at eeeeeeeee')), 1);
   t('DS-1823 AC2 the driver\'s hold once the re-ask gave no new head either is one', run(`${moved}; gh pr update-branch was asked twice at 7835219c5 and GitHub gave no new head either time — HELD: the update never landed, so a person updates its branch`), 0);
   t('DS-1823 AC2 the driver\'s line for an update GitHub refused is one', run(`${moved} and update-branch refused: GraphQL: merge conflict between base and head (updatePullRequestBranch) — backed off, and asked again after it`), 0);
 }
@@ -358,6 +361,10 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
     `${main}; its sync try was already asked of the pass at 9a85735bc — waiting for it`,
     '#2677 green at 9a85735bc — confirming on the next loop before merging',
   ].map(fronts)), j([[], [], [], [], []]));
+  t('DS-1903 so does one that awaits its gh update, HELD, or a sync try, at the head it moved off', j([
+    '(14:40Z) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more',
+    '— waiting for it',
+  ].map((wait) => fronts(`#2677 BEHIND; update already requested at eeeeeeeee ${wait}`))), j([[], []]));
   const steps = [
     '#2677 its clean review at 1a2b3c4d5 holds at 9a85735bc: only clean merges of main and empty commits came since',
     '#2677 its clean review at 1a2b3c4d5 is carried to 9a85735bc, not reviewed there: its own diff is unchanged, and main\'s range a..b changed none of the files it rests on',

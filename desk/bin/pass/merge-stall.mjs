@@ -33,7 +33,7 @@
 // is not ready, so of two heads the older is known without their times: a status's is when the pass took it,
 // which can be after the read it came from (pr-read.mjs). An update of its branch the record says was asked
 // for in the driver's last loop on it accounts for it too; the next loop's line, that it still waits for one,
-// does not, nor does an ask made again because the first gave no new head.
+// does so only where the driver logs that wait HELD, as it does a gh update's and not a sync try's (behind).
 //
 // A line saying a PR waits behind the PR first in order ("not next in order (#<front> is first)") holds
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
@@ -76,7 +76,7 @@ const ACCOUNTED = /\bMERGED\b| — merging \(pinned to that commit\)$| — read 
 // The PR a line says this one waits behind.
 const FRONT = /\bnot next in order \(#([0-9]+) is first\)/;
 // A line of a PR past its wait behind another: its branch's update asked for or awaited, or its confirmation.
-const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|confirming\b|(?:looked at|tried) again next loop$)/;
+const TURN_TAKEN = / -> (?:sync try asked of the pass|gh pr update-branch)\b| — (?:waiting for it$|HELD for it to land\b|confirming\b|(?:looked at|tried) again next loop$)/;
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bthe open PRs are unread this (loop|sweep)\b|\bgh is signed out\b|Z held: |\bGitHub reads are held for the budget\b/;
 const LOOP_TAIL = 40;
