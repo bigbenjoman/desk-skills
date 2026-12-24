@@ -19,6 +19,7 @@
 // or writes anything, and runs git with --no-optional-locks so not even the index is refreshed. A
 // figure a run never recorded (a quota reading, a desk commit, the levers) is "not recorded", never a
 // zero or a guess.
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -28,7 +29,8 @@ import { batchIdentity } from './stuck-time.mjs';
 import { archivedBatches, allBatches } from './batches.mjs';
 import { readLogFile, saidIn, markersIn } from './harvest.mjs';
 import { workerLogs, ticketCost, codexUsage, logUsage, spawnEvent, startFields, noTokens, NO_RUN_WHY } from './worker-cost.mjs';
-import { ranInCloud } from './cloud-worker.mjs';
+import { ranInCloud, readEnded } from './cloud-worker.mjs';
+import { logsPrint } from './log-fingerprints.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
 import { digestDir } from './digest.mjs';
@@ -471,6 +473,27 @@ export function ticketSpend(state, t) {
   return { cost: x.cost, cost_complete: costComplete(x) };
 }
 
+// A ticket's queue entry and the names, sizes and times of its worker logs, hashed with `more` where
+// given: what its spend and row are read from.
+export function ticketSig(state, t, more = null) {
+  const h = createHash('sha256').update(JSON.stringify(t)).update(logsPrint(workerLogs(state, t.key, t.added_at)));
+  return (more == null ? h : h.update(JSON.stringify(more))).digest('hex').slice(0, 16);
+}
+// The modules that read a worker log into a row, or class what one says, hashed: a row read by one version
+// of these rules is never set beside rows read by another. A module that starts to do either is added here.
+const ROW_READERS = ['phase0-report', 'worker-cost', 'rework', 'harvest', 'marked-lines', 'log-tool-calls', 'jsonl-rows', 'failure-class', 'fix-tries', 'usage-limit', 'launched-model', 'lever-pin'];
+let rowCode = null;
+const rowReaders = () => (rowCode ??= ROW_READERS.reduce((h, m) => h.update(readFileSync(new URL(`./${m}.mjs`, import.meta.url))), createHash('sha256')).digest('hex').slice(0, 16));
+// The ticketRow of `x` ({ q, state, slug, batch, t, records }), its logs read only where `memo`
+// (log-fingerprints.mjs logMemo) keeps no row read from the same logs, queue entry and records.
+function keptRow(memo, x) {
+  const { q, state, slug, batch, t, records } = x;
+  const sig = ticketSig(state, t, [rowReaders(), Object.hasOwn(q.tickets ?? {}, t.key), sizeOf(state, t.key), records.filter((r) => r.ticket === t.key),
+    ranInCloud(t) ? readEnded(state).get(t.cloud?.session)?.usage ?? null : null]);
+  const id = `${slug}|${batch ?? ''}|${t.key}`;
+  return memo.get(id, sig) ?? memo.put(id, sig, ticketRow(x));
+}
+
 // One row per ticket in a batch whose `added_at` falls in [since, until) (epoch ms), with every run
 // it made since, runs after `until` included: a row is the ticket's whole outcome. `cost` is what its
 // runs recorded plus its preflights, never an estimate: `cost_complete` is false when a run left no
@@ -478,8 +501,9 @@ export function ticketSpend(state, t) {
 // read, which leaves `ci_reds` null. -> { rows, carriedIn }: `carriedIn` is each ticket admitted
 // before `since` (or with no readable `added_at`) that spent in the window, with that spend as
 // batchFigures() counts it, so the rows' costs plus these equal the batch's `cost` for a window
-// ending now. A queue that cannot be read is { unreadable }.
-export function ticketRows({ queue, state, slug, batch = null, since, until = Infinity, ciRuns = null }) {
+// ending now. A queue that cannot be read is { unreadable }. With `memo` (keptRow; red CI not read), a row
+// is read from its logs only once they change, and `carriedIn` is left empty, unread.
+export function ticketRows({ queue, state, slug, batch = null, since, until = Infinity, ciRuns = null, memo = null }) {
   let q;
   try { q = readQueueFile(queue); } catch (e) { return { unreadable: e.message }; }
   const records = spawnRecords(state);
@@ -490,12 +514,13 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
   for (const t of Object.values(everyTicket(q))) {
     const at = Date.parse(t.added_at);
     if (!(at >= since)) {
+      if (memo) continue;
       const x = ticketFacts(state, t, sinceIso, records);
       if (x.logs.length) carriedIn.push({ batch, key: t.key, cost: x.cost });
       continue;
     }
     if (!(at < until)) continue;
-    rows.push(ticketRow({ q, state, slug, batch, t, records, ciRuns }));
+    rows.push(memo ? keptRow(memo, { q, state, slug, batch, t, records }) : ticketRow({ q, state, slug, batch, t, records, ciRuns }));
   }
   return { rows, carriedIn };
 }
@@ -579,17 +604,17 @@ const pinMismatchLines = (batches, since) => {
 
 // Every batch's rows for the window, and how red CI was read: { slug, since, until, ci, rows,
 // carried_in: { cost, tickets: [{ batch, key, cost }] }, unreadable: [{ batch, why }] }. Each input
-// is a parameter so a test can point it at fixtures.
+// is a parameter so a test can point it at fixtures. `memo` is ticketRows', and reads no red CI.
 export function perTicket({
-  slug = E.repoSlug(), batches = allBatches(slug), since, until = Date.now(), ci = true, gh = runGh, repo = repoOrNull(),
+  slug = E.repoSlug(), batches = allBatches(slug), since, until = Date.now(), ci = true, gh = runGh, repo = repoOrNull(), memo = null,
 } = {}) {
-  const { ciRuns, ciNote } = readCi({ ci, repo, since, gh });
+  const { ciRuns, ciNote } = readCi({ ci: ci && !memo, repo, since, gh });
   const rows = [];
   const carried = [];
   const unreadable = [];
   for (const b of batches) {
     const got = existsSync(b.queue)
-      ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until, ciRuns })
+      ? ticketRows({ queue: b.queue, state: b.state, slug, batch: b.name ?? null, since, until, ciRuns, memo })
       : { unreadable: `no queue at ${b.queue}` };
     if (got.unreadable) unreadable.push({ batch: b.name ?? null, why: got.unreadable });
     else { rows.push(...got.rows); carried.push(...got.carriedIn); }

@@ -88,7 +88,9 @@ that same head: not reported, running or skipped holds the merge; failed is red,
 flaky.
 
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
-another session never race one PR and who merged it is on record. Before merging or arming:
+another session never race one PR and who merged it is on record. Before merging or arming, run the
+`merge-lease.mjs take` of `desk-ticket` Stage 7, in every lease mode: a non-zero exit stops the merge, as when
+a run's claim still holds the PR's branch. Then:
 `node ~/.claude/desk/bin/merge-log.mjs claim <n> <head> --by "session <your session name>"`. When
 it refuses (exit 11), do not merge or arm it, and report the line it printed. Where another desk
 path already merged, armed or claimed the PR, that line names who did it and at which head; any
