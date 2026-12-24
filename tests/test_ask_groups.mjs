@@ -110,6 +110,20 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
     Object.assign(v.repos[0].roots[0], { kind: 'pr', key: 'PR #7', act: 'base-push:epic' });
     return buildAsks(v, [item('base-push', 'base-push', ['approve', 'not-now'], { contract: { recommendation: 'approve the push' } })], { now: NOW }).groups.map((g) => g.recommendation);
   })(), ['approve the push']);
+  // A promotion PR's stale owner item stands beside what keeps it from moving, and asks for something else.
+  const owner = item('promotion-owner:7', 'pr', ['done', 'not-now'], { promotionOwner: 7, contract: { recommendation: 'find what holds it' } });
+  const saidOf = (act, items) => {
+    const v = structuredClone(map(batch({ 'A-5': asks('One?') })));
+    Object.assign(v.repos[0].roots[0], { kind: 'epic-pr', key: 'PR #7', act });
+    return buildAsks(v, items, { now: NOW }).groups[0].recommendation;
+  };
+  const push = item('base-push', 'base-push', ['approve', 'not-now'], { contract: { recommendation: 'approve the push' } });
+  const sync = item('base-sync', 'base-sync', ['done', 'not-now'], { contract: { recommendation: 'fix the sync' } });
+  const mine = item('B-7', 'pr', ['done', 'not-now'], { t: { result: { pr: 7 } }, contract: { recommendation: 'reopen it' } });
+  t('AC3 a promotion PR\'s base push and base sync are the batch\'s items, never its stale owner\'s', [saidOf('base-push:epic', [owner, push]), saidOf('sync:epic', [owner, sync])], ['approve the push', 'fix the sync']);
+  t('AC3 with that item gone, its owner\'s does not stand in for it', saidOf('base-push:epic', [owner]), 'do it; then answer each on its own, as needs-you lists what it takes');
+  t('AC3 its owner\'s is the item of a step that is its own', saidOf('look:7', [owner]), 'find what holds it');
+  t('AC3 a ticket\'s PR behind its base has an item of its own for the sync', saidOf('sync:epic', [sync, mine]), 'reopen it');
 }
 
 // ---- AC4: a priced run's price
@@ -199,6 +213,24 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   const state = JSON.parse(readFileSync(queueOf('acme__menu'), 'utf8')).tickets;
   t('AC3 a member that parked again on another question is refused, and the rest are still recorded', [res.code, /M-2[^\n]*: not recorded, as it asks something else/.test(res.out), ['M-1', 'M-2'].map((k) => state[k].state)], [11, true, ['triaged', 'parked']]);
   t('AC3 a member listed in one item with others is answered alone: not the one outside the group, nor the one that asks something new', [['M-3', 'M-4', 'M-5'].map((k) => state[k].state), /M-5[^\n]*: not recorded, as it asks something else/.test(res.out)], [['triaged', 'parked', 'parked'], true]);
+}
+{
+  // A link to remove and a failing health check are no ticket's row, and needs-you lists an item for each.
+  const pr = { pr: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: 'a'.repeat(40), base: 'main', checks: [] };
+  place('acme__link', { 'D-1': { state: 'done', lane: 'A', merge_after: 'G-1', wont_do_link: 'G-1', result: { pr: 7 }, pr_status: pr }, 'H-1': held('D-1', { lane: 'A' }) });
+  writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__link', 'triage', 'D-1.json'), JSON.stringify({ blockers: [{ key: 'G-1', category: 'done', resolution: 'Won\'t Do' }], blocker_needs: { 'G-1': { needs: 'merge', why: 'its API' } } }));
+  place('acme__sick', { 'Q-1': { state: 'triaged', lane: 'A' } });
+  const since = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  writeFileSync(join(process.env.HOME, '.desk-autopilot', 'acme__sick', 'health.json'), JSON.stringify({ at: new Date().toISOString(), failing: ['database'], holding: ['database'], since: { database: since }, results: { database: { ok: false, why: 'docker not found' } }, fixes: { database: 'start Docker' } }));
+  const l = askList(), of = (key) => l.groups.find((g) => keys(g).includes(key));
+  const link = of('G-1'), sick = of('health database');
+  t('a link to remove and a failing check are asks', [link?.act, sick?.members[0].kind], ['unlink', 'health']);
+  const no = [cli('answer', String(link.n), 'approve'), cli('answer', String(sick.n), 'approve')];
+  t('AC3 an action their items do not take is refused by name', no.map((r) => [r.code, /not recorded, as approve is not an action for it \(done, not-now\)/.test(r.out)]), [[11, true], [11, true]]);
+  const yes = [cli('answer', String(link.n), 'done'), cli('answer', String(sick.n), 'done')];
+  t('AC3 done is recorded on the item of each', [yes[0].code, /link:D-1:G-1: noted/.test(yes[0].out), yes[1].code, /repo-stalled: noted/.test(yes[1].out)], [0, true, 0, true]);
+  const off = cli('answer', String(sick.n), 'not-now');
+  t('AC3 not-now puts a failing check\'s item off', [off.code, /repo-stalled: put off/.test(off.out)], [0, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');

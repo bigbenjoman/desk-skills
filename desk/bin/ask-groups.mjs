@@ -105,17 +105,22 @@ function itemFor(m, items) {
   const pick = (found) => found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
   if (m.item) return pick(here.filter((i) => i.t.key === m.item));
   if (m.kind === 'design') return pick(here.filter((i) => i.kind === 'artifacts'));
+  // The repo's one stall item names the check that has held it longest; any other failing check has none.
+  if (m.kind === 'health') return pick(here.filter((i) => i.kind === 'repo-stalled' && (i.putOffNeed === m.id || i.putOffNeed?.startsWith(`${m.id}:held:`))));
   if (m.pr) {
-    const key = BATCH_ITEM[m.act.split(':')[0]];
-    return pick(here.filter((i) => [itemPr(i), Number(i.promotionOwner), Number(i.promotionApprove)].includes(m.pr)))
-      ?? (key ? here.find((i) => i.t.key === key && (key === 'reviewer' || (i.r.batch ?? null) === m.batch)) ?? null : null);
+    const key = BATCH_ITEM[m.act.split(':')[0]], own = pick(here.filter((i) => itemPr(i) === m.pr));
+    if (!key) return own ?? pick(here.filter((i) => [Number(i.promotionOwner), Number(i.promotionApprove)].includes(m.pr)));
+    // Never its owner's item, which asks for something else. A ticket's PR behind its base asks for the sync itself.
+    return (key === 'base-sync' ? own : null) ?? here.find((i) => i.t.key === key && (key === 'reviewer' || (i.r.batch ?? null) === m.batch)) ?? null;
   }
   return pick(here.filter((i) => i.t.key === m.key || i.step === m.key || i.finished === m.key)) ?? pick(here.map((i) => unfolded(i, m.key)).filter(Boolean));
 }
-// The items of what waits on member `m`, a blocker in no batch or a link to remove, which has none of its own: a
-// not-now to it puts them off, and any other answer is about the blocker and never theirs. `keys`: the group's.
-function waitingOn(m, items, keys) {
+// The items answer `verb` to member `m`, a blocker in no batch or a link to remove, is recorded on, as it has none
+// of its own: a not-now puts off all that waits on it. Any other answer to a link is for the items that ask for it
+// to be removed, and to a blocker is about the blocker and never theirs. `keys`: the group's.
+function waitingOn(m, items, keys, verb) {
   if (!['outside', 'link'].includes(m.kind)) return [];
+  if (verb !== 'not-now') return m.kind === 'link' ? items.filter((i) => i.r.slug === m.repo && i.blocker === m.key && !i.openPr) : [];
   return items.filter((i) => i.r.slug === m.repo && (i.blocker === m.key || i.waitsOn === m.key || (i.outside?.includes(m.key) && i.outside.every((k) => keys.includes(k)))));
 }
 // Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since.
@@ -297,7 +302,8 @@ export function answerGroup({ n, verb, text = '', dir = digestDir(), now = Date.
     const i = itemFor(m, items);
     if (!i && listed(m)) { refuse(m, 'needs-you has no item for it now. Run list again, and answer it there if it is still listed.'); continue; }
     if (!i) {
-      const behind = verb === 'not-now' ? waitingOn(m, items, keys) : [];
+      const behind = waitingOn(m, items, keys, verb), no = behind.find((x) => !actionFor(x, verb, words));
+      if (no) { refuse(m, `${verb} is not an action for it (${no.actions.map(([a]) => a).join(', ')}).`); continue; }
       if (behind.map((x) => recordOn(x, verb)).every(Boolean)) took[m.id] = m;
       if (!behind.length) lines.push(`${m.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
       continue;
