@@ -202,6 +202,7 @@ import {
 } from './handoff.mjs';
 import {
   followOnPending,
+  hostFault,
   lastStage,
   logStage,
   postMergeUnmade,
@@ -882,7 +883,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
       try { text = readFileSync(join(stateDir(), 'logs', `${key}.log`), 'utf8'); } catch { /* no log: no markers */ }
       // Ended here by --end-paused, or gone on its own: a died session reads as killed.
       const ended = endedLive?.key === key && endedLive.session === t.session_id;
-      pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
+      pausedStop = { sid: t.session_id, text, actions: [{ ...(ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }), cause: 'usage_limit' }] };
     } else if (!p && unstarted?.never && unstarted.key === key && unstarted.session === (t.session_id ?? null)) {
       // A start that never came up (neverCameUp) has no worker to stop. The pass lock keeps a pass from
       // starting it meanwhile; one running now may be, so the requeue waits for it to finish.
@@ -1020,7 +1021,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
   }
   save(q);
-  if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
+  // A park made because the computer could not run commands names that, as the pass's does (pass/advance.mjs hostPark).
+  if (parkedStop) stopRow(t, parkedStop.sid, p.text, hostFault(p.text) ? [{ type: 'park', key, cause: 'machine' }] : [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is

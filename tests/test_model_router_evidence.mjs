@@ -96,6 +96,8 @@ e = launchEvidence(S, 'EV-1');
 t('AC3 a fix try and a round resumed at a later stage are recorded, and are not fresh local builds',
   e.launches.slice(-2).map((l) => [l.kind, l.fresh_local]), [['fix', false], ['resumed', false]]);
 t('AC3 only the fresh attempts read as fresh local builds', e.launches.filter((l) => l.fresh_local).length, 4);
+for (const kind of ['checks', 'rereview', 'capture']) launchAttempt(S, { key: 'EV-40', fix: { kind } }, { kind: 'fix', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: `fix-${kind}` });
+t('DS-1911 a fix try told to change no code is recorded apart from one that may', ev('EV-40').map((l) => l.kind), ['fix', 'no_code', 'no_code']);
 launchAttempt(S, { key: 'EV-1' }, { kind: 'restarted', configured: '', drawn: '', now }).end('spawned', { preflight: '', session: 'rst-1' });
 t('AC3 a Stage 0 restart with a PR or session behind it is recorded as such, not as a fresh local build',
   launchEvidence(S, 'EV-1').launches.slice(-1).map((l) => [l.kind, l.fresh_local]), [['restarted', false]]);
