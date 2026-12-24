@@ -302,7 +302,8 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
     t('AC1 a merge ask under a hold that is no approval is the person\'s, also where the merge driver\'s note names the approval and only counts that hold',
       [listed(), listed({ merge_blocked: COUNTED })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
-    t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
+    t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED, { merge_blocked_head: 'c3' }), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
+    t('AC1 a note that counts a hold at a later commit than the pass read, or at one not recorded, stays the person\'s', [itself(COUNTED, { merge_blocked_head: 'd4' }), itself(COUNTED)], Array(2).fill([null, 0, null]));
     t('AC1 the review an ask says the next pass requests is requested, though the merge driver has written no note', itself(null), ['Chris Anthony', 1, 'Chris Anthony']);
     t('AC1 a note counting a hold no pass has read stays the person\'s', itself(COUNTED, { hold_read: null }), [null, 0, null]);
     t('AC1 on a PR put back to draft, the merge driver\'s old note keeps no ask on the person\'s list; out of draft its note counts', [listed(asDraft(WORKFLOW)), listed(asDraft(WORKFLOW, false))], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);

@@ -68,6 +68,7 @@ q add T-53 Bug A; q set T-53 branch=fix/T-52 state=done result.pr=152
 out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1)
 out=$(DESK_CONFIG="$T/config-holds2.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-53 2>&1)
 check "DS-657 a PR under two holds with no routine: the record quotes the first and counts the other" '[ "$(qf T-53 .merge_blocked)" = "merge hold: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf (and 1 more merge hold(s))" ]'
+check "DS-1861 AC1 and the commit it counted them at, which the pass's own read of the holds is matched to" '[ "$(qf T-53 .merge_blocked_head)" = "$(jq -r ".[\"152\"].sha" "$T/prs.json")" ]'
 
 # DS-1097 AC3: a file list neither gh (after its retries) nor git can give leaves the PR unmerged and
 # unevaluated, with no hold and nothing for the person, and its armed auto-merge disarmed.

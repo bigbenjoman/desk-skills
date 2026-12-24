@@ -135,10 +135,11 @@ const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
 // What ticket t's PR wants approving for where approvals are all that its merge holds want, or null. A note that
-// counts other holds, with no other read beside it, does not say what they want, so it is never that.
+// counts other holds does not say what they want, so it is that only where the pass read every hold at the
+// commit the driver counted them at (merge_blocked_head).
 function approvalHold(t) {
-  const held = [...new Set(holdsOn(t))];
-  return beyondApproval(t) || (held.length === 1 && parseHoldNote(held[0]).more) ? null : holdApproval(held[0]);
+  const held = holdsOn(t), read = !!t.merge_blocked_head && t.hold_read?.head === t.merge_blocked_head;
+  return beyondApproval(t) || (!read && held.some((n) => parseHoldNote(n).more)) ? null : holdApproval(held[0]);
 }
 // Ticket t with its PR under merge hold note `hold` alone.
 const underHold = (t, hold) => ({ ...t, merge_blocked: hold, hold_read: { pr: t.result?.pr, hold } });
