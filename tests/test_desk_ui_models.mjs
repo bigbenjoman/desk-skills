@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/bin/local-inference.mjs desk/ui/src/models-catalogue.js desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
