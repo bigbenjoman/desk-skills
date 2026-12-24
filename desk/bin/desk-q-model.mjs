@@ -420,6 +420,7 @@ import {
   parkClaim,
 } from './needs-you.mjs';
 import { withUnstarted } from './never-started.mjs';
+import { batchActivities } from './next-activity.mjs';
 import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
@@ -3575,7 +3576,7 @@ export function usageTable(repos, now, checked = null, keep = []) {
   const all = numberRows(repos, claude, codex, now);
   let roles = [];
   try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
-  return { claude, codex, all, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
+  return { claude, codex, all, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all, now) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
@@ -3695,15 +3696,14 @@ function waitingLines(waiting, now, w) {
   return [...waiting.flatMap(note), ...leadLines('  ', [['Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.', GREY]], w)];
 }
 
-// Every repo desk knows here, once each, by name: { slug, name, sub, workers, ready }. `sub` is its
-// repoSubscription (null when its row cannot be read); workers and ready tickets add up its batches.
+// Every repo desk knows here, once each, by name: { slug, name, sub, workers, ready, next }. `sub` is its
+// repoSubscription (null when its row cannot be read); workers, ready and `next` (next-activity.mjs) add up its batches.
 // `coding` and `reviews` are what each role resolves to for the repo, `{ pinned, n }` (n the subscription's
 // number, null with none), from `roles` (subscriptionRoles' repos); `same` when one subscription does both.
 // A pin no subscription here has by number (an email no login is signed in to) carries `label`, what it
 // names. A coding pin still in the repo's config row, not yet moved to the Repos table, is read from there.
-const repoUses = (repos, bySlug, roles = [], all = []) => byRepo(repos).map((r) => {
-  const at = roles.find((x) => x.slug === r.slug);
-  const sub = bySlug.get(r.slug) ?? null;
+const repoUses = (repos, bySlug, roles = [], all = [], now = Date.now()) => byRepo(repos).map((r) => {
+  const at = roles.find((x) => x.slug === r.slug), sub = bySlug.get(r.slug) ?? null;
   const role = (k) => {
     if (!at) return null;
     const c = at[k];
@@ -3717,7 +3717,7 @@ const repoUses = (repos, bySlug, roles = [], all = []) => byRepo(repos).map((r) 
   };
   const coding = role('coding'), reviews = role('reviews');
   return { slug: r.slug, name: r.repo, sub, coding, reviews, same: coding?.n != null && coding.n === reviews?.n,
-    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready') };
+    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready'), next: batchActivities(r.batches ?? [r], now) };
 }).sort((a, b) => a.name.localeCompare(b.name));
 
 // Coloured runs cut and padded to `w` columns, on the right when `right`.

@@ -120,8 +120,13 @@ export function decideChain({ applies, fallback, claude, walk, prev, now = Date.
 // Claude while paused (`login_moved.to` 'go'), which only OpenCode Go takes: a Codex worker only builds
 // from scratch.
 //   is   { resume, handoff, fixing, pr, later }: what pass.mjs read of the ticket
-export function chainTakes(chain, t, is) {
-  if (!chain || is.resume || is.fixing) return false;
-  if (t?.login_moved?.to === 'go') return chain.vendor === 'go';
-  return !is.handoff && !is.later && !is.pr;
+export const chainTakes = (chain, t, is) => !!chain && stageWait(chain.vendor, t, is) == null;
+// What of ticket `t`'s next start keeps it off `vendor`, one of STAGE_WAITS, or null where the order could
+// take it: chainTakes's rule, which the decision record names.
+export const STAGE_WAITS = ['resume', 'fix', 'go-only', 'handoff', 'later-stage', 'open-pr'];
+export function stageWait(vendor, t, is) {
+  if (is.resume) return 'resume';
+  if (is.fixing) return 'fix';
+  if (t?.login_moved?.to === 'go') return vendor !== 'go' ? 'go-only' : null;
+  return is.handoff ? 'handoff' : is.later ? 'later-stage' : is.pr ? 'open-pr' : null;
 }
