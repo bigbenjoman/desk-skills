@@ -14,7 +14,8 @@
 // input, output } | null, usd | null, preflight_usd, ms | null }. `input` is fresh input only;
 // worker-cost's input column is input plus both cache kinds. `usd` is the session's total_cost_usd
 // (notional on a subscription), `preflight_usd` the permissions preflights logged before it, which
-// worker-cost adds to its cost column.
+// worker-cost adds to its cost column. A Codex round's `usd` is its usage event's (worker-cost.mjs
+// codexUsage), null where the event knows none; the event's tokens are not read.
 //
 // A session whose exit wrapper never wrote its line (its release pruned while it ran, the machine
 // stopped) is still in its worker log: readers given the repo's batch state folders add it from there
@@ -26,7 +27,7 @@ import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
 import { markedLines } from './marked-lines.mjs';
-import { logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
+import { codexUsage, logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
@@ -68,12 +69,15 @@ export function roundLine({ text, repo, batch = null, ticket, session, round = n
   if (preflightUsage(text).n && preflightOnly(text)) return null;
   const u = logUsage(text);
   const t = u && logTokens(text);
-  const byModel = t && logTokenUse(text)?.models;
+  // A Codex run's dollars are its usage event's, as phase0-report's ticket rows count them; the event's
+  // tokens and models are not read here.
+  const codex = codexUsage(text);
+  const byModel = t && !codex && logTokenUse(text)?.models;
   return {
     v: 1, at: at.toISOString(), repo, batch, ticket, session, round, caller, model: modelOf(text),
     tokens: t ? { cache_read: t.cacheRead, cache_write: t.cacheWrite, input: t.uncached, output: t.output } : null,
     ...(byModel && Object.keys(byModel).length ? { models: byModel } : {}),
-    usd: u ? u.cost : null, preflight_usd: preflightUsage(text).cost, ms: u ? u.ms : null,
+    usd: (codex ? codex.usd : u?.cost) ?? null, preflight_usd: preflightUsage(text).cost, ms: u ? u.ms : null,
   };
 }
 
@@ -206,14 +210,17 @@ export const cacheHit = (t) => { const i = t.cache_read + t.cache_write + t.inpu
 // A round's notional: its session's cost plus its preflights, as worker-cost's cost column has it.
 export const notional = (r) => (r.usd == null ? null : r.usd + (Number(r.preflight_usd) || 0));
 
-// The known rounds added up, and how many were unknown: { tokens, total, usd, ms, rounds, unknown }.
-// An unknown round's preflights reported their cost, so `usd` has it, as phase0-report's spend does.
+// The known rounds added up, how many were unknown, and how many others have no known dollars (a Codex
+// run on a model with no price): { tokens, total, usd, ms, rounds, unknown, usd_only, unpriced }. `usd` has
+// every dollar known, as phase0-report's spend does: an unknown round's preflights, and what a Codex run
+// that left a patch cost, `usd_only` counting those of the unknown rounds.
 export function totalOf(rounds) {
-  const out = { tokens: noTokens(), total: 0, usd: 0, ms: 0, rounds: rounds.length, unknown: 0 };
+  const out = { tokens: noTokens(), total: 0, usd: 0, ms: 0, rounds: rounds.length, unknown: 0, usd_only: 0, unpriced: 0 };
   for (const r of rounds) {
-    if (!r.tokens) { out.unknown += 1; out.usd += Number(r.preflight_usd) || 0; continue; }
+    out.usd += notional(r) ?? (Number(r.preflight_usd) || 0);
+    if (!r.tokens) { out.unknown += 1; if (r.usd != null) out.usd_only += 1; continue; }
+    if (r.usd == null) out.unpriced += 1;
     for (const k of KINDS) out.tokens[k] += Number(r.tokens[k]) || 0;
-    out.usd += notional(r) ?? 0;
     out.ms += Number(r.ms) || 0;
   }
   out.total = tokenSum(out.tokens);
@@ -275,7 +282,8 @@ export function byDay(rounds, { since, now = Date.now() }) {
 }
 
 // Tickets by tokens, highest first, each with its notional and rounds; a ticket with an unknown round
-// has no tokens or notional (unknown, never a part sum) and comes after those that do.
+// has no tokens or notional (unknown, never a part sum) and comes after those that do; one with an
+// unpriced round has no notional.
 export function topTickets(rounds, { limit = 10 } = {}) {
   const by = new Map();
   for (const r of rounds) {
@@ -284,7 +292,7 @@ export function topTickets(rounds, { limit = 10 } = {}) {
   }
   return [...by.values()].map((rs) => {
     const t = totalOf(rs);
-    return { repo: rs[0].repo, ticket: rs[0].ticket, rounds: rs.length, unknown: t.unknown, total: t.unknown ? null : t.total, usd: t.unknown ? null : t.usd };
+    return { repo: rs[0].repo, ticket: rs[0].ticket, rounds: rs.length, unknown: t.unknown, total: t.unknown ? null : t.total, usd: t.unknown || t.unpriced ? null : t.usd };
   }).sort((a, b) => (b.total ?? -1) - (a.total ?? -1) || a.ticket.localeCompare(b.ticket)).slice(0, limit); // cut-ok: a list
 }
 
