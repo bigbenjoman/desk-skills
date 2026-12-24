@@ -44,6 +44,8 @@
 //   allowance      for a Codex review or start, the reading of the Codex login it ran on (every Codex
 //                  login's where its log names none); for an OpenCode Go start, its Go subscription's:
 //                  the share of each window its own reading shows used
+//   claude_reviews the Claude logins its review calls ran on, null for one its log does not name, absent
+//                  where none ran on one: no allowance is recorded for those
 // A session is ended once its log is moved aside as a round, or its ticket is no longer running.
 //
 // The same file holds a line for each headless call desk makes outside those sessions, and one for each
@@ -336,6 +338,7 @@ export function sessionLine({ repo, batch, t, f, file, round = null, rec, login,
   const start = startKind(startStage);
   const runner = runnerOf(rec);
   const arm = armOf(t, rec, { startStage });
+  const onLogins = [...new Set(f.reviews.filter((r) => r.vendor === 'claude').map((r) => readers.claude?.(r.n) ?? null))];
   return {
     v: 1, at: endedAt, repo, batch: batch === STANDING ? null : batch, ticket: t.key, round, pr: t.result?.pr ?? null, session, run: runId(f, file), started_at: f.started, ended_at: endedAt,
     caller: CALLER, start, launch: launchOf(start, start === 'task' ? triesOf() : [], f.started), start_stage: startStage, stage: f.stage, finders: f.finders,
@@ -347,6 +350,7 @@ export function sessionLine({ repo, batch, t, f, file, round = null, rec, login,
     arms: arm.arms, arm_applied: arm.applied, arm_why: arm.why,
     escalated: !!rec?.escalate, escalation: text(rec?.escalate), stopped_mid: f.stopped_mid,
     allowance: allowanceOf({ runner, subscription: text(rec?.subscription), reviews: f.reviews, goSub: text(t.login?.go?.name) }, readers),
+    ...(onLogins.length ? { claude_reviews: onLogins } : {}),
   };
 }
 
@@ -369,7 +373,10 @@ async function defaultReaders() {
   const once = (fn) => { let v; return () => (v ??= (() => { try { return fn(); } catch { return []; } })()); };
   const { codexUsageByLogin } = await import('./codex-usage.mjs');
   const { goUsageBySubscription } = await import('./go-usage.mjs');
-  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription()) };
+  const L = await import('./logins.mjs');
+  const { readSubs } = await import('./desk-env.mjs');
+  const subs = once(() => L.numbered(readSubs(L)));
+  return { codex: once(() => codexUsageByLogin()), go: once(() => goUsageBySubscription()), claude: (n) => subs().find((s) => s.n === n && s.tool === 'claude')?.name };
 }
 
 // What a run's line read from its log, which a later reading of the same run must match for the line
@@ -791,11 +798,13 @@ const sumOf = (list) => list.reduce((n, x) => n + x, 0);
 const reasons = (list) => [...new Set(list)].sort();
 const UNREAD_POINTS = Object.freeze({ five_hour: null, seven_day: null });
 // The subscriptions a run spent, as quota-snapshot.mjs keyOf names them (null for one its line does not name),
-// each with the points of its windows the run used: `points` of the one it ran on, and unread for one its line
-// names only in `allowance`, such as a Codex plan its review calls ran on.
+// each with the points of its windows the run used: `points` of the one it ran on, and unread for one only its
+// review calls ran on. A line that shows such a call and no plan for it was written before `claude_reviews` was.
 function spendsOf(l, points) {
   const runner = l.runner ?? 'claude', name = onClaude(l) ? l.login : l.subscription;
-  const others = Object.entries(l.allowance ?? {}).flatMap(([kind, rows]) => (rows.length ? rows : [{}]).map((r) => (r.name ? `${kind} ${r.name}` : null)));
+  const named = Object.entries(l.allowance ?? {}).flatMap(([kind, rows]) => (rows.length ? rows : [{}]).map((r) => (r.name ? `${kind} ${r.name}` : null)));
+  const reviewed = (l.claude_reviews ?? []).map((login) => (login ? `claude ${login}` : null));
+  const others = [...named, ...reviewed, ...(l.finders?.includes('codex') && !named.length && !reviewed.length ? [null] : [])];
   const own = name ? `${runner} ${name}` : null;
   const spends = new Map(others.map((pool) => [pool, UNREAD_POINTS]));
   // A run whose own subscription is named only in `allowance`, as an OpenCode Go one's is, is there already.

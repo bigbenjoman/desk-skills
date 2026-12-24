@@ -286,8 +286,9 @@ t('AC5: a Codex review whose log names no login records every Codex login\'s', j
   record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
   record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
   const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
-  await recordAll(b, { readers: { codex: codexReads, go: goSubs } });
+  await recordAll(b, { readers: { codex: codexReads, go: goSubs, claude: (n2) => ({ 4: 'spare' })[n2] } });
   const v = Object.fromEntries(lines(b).map((l) => [l.session, l.allowance]));
+  t('DS-1876: a review seat a Claude login ran records that login, and a Go one none', j(lines(b).map((l) => [l.session, l.claude_reviews ?? null])), j([['v-1', null], ['v-2', ['spare']]]));
   t('AC5: a review seat a Go subscription ran records that subscription\'s allowance, no Codex one', j(v['v-1']), j({ 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: null, at: 2 }] }));
   t('AC5: a review seat a Claude login ran records no other allowance', v['v-2'], null);
 }
@@ -635,6 +636,11 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   t('DS-1876 AC1: a task whose reviews ran on a second plan has no cost without that plan\'s part', j([reviewed.pools.map((p) => [p.pool, p.why, !!p.split]), reviewed.workloads[0].why, reviewed.workloads[0].per_task]),
     j([[['claude plan', [], true], ['codex work', ['run_use_unread'], false]], ['run_use_unread'], null]));
   t('DS-1876: a review whose plan has no reading at all is on no known plan', j(costs({ entries: [...entries, run('DS-41', '16', 5, { allowance: { codex: [] } })] }).workloads[0].why), j(['pool_unknown']));
+  const claudeReview = (more) => costs({ entries: [...entries, run('DS-41', '16', 5, more)] });
+  const spare = claudeReview({ claude_reviews: ['spare'] });
+  t('DS-1876 AC1: nor has one whose reviews ran on a second Claude login', j([spare.pools.find((p) => p.pool === 'claude spare').why.includes('run_use_unread'), spare.workloads[0].why.includes('run_use_unread'), spare.workloads[0].per_task]), j([true, true, null]));
+  t('DS-1876: a review on the run\'s own login is in its own reading', j(claudeReview({ claude_reviews: ['plan'] }).workloads[0].why), j([]));
+  t('DS-1876: a review whose line names no plan is on no known one', j([{ claude_reviews: [null] }, { finders: ['codex'], allowance: null }].map((x) => claudeReview(x).workloads[0].why)), j([['pool_unknown'], ['pool_unknown']]));
   const onGo = costs({ entries: [run('DS-41', '10', null, { runner: 'opencode-go', login: null, subscription: null, allowance: { 'opencode-go': [{ name: 'go-2', seven_day: 20 }] } })] });
   t('DS-1876: an OpenCode Go run is on the plan its allowance names', j([onGo.pools.find((p) => p.pool === 'opencode-go go-2').runs, onGo.workloads[0].why.includes('run_use_unread'), onGo.workloads[0].why.includes('pool_unknown')]), j([1, true, false]));
 
