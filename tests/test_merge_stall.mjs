@@ -4,10 +4,10 @@ import {
   STALL_MS,
   TURN_MS,
   mergeStalls,
-  turnMs,
   stallFinding,
   stallLine,
   syncWaits,
+  turnMs,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 import { readFileSync } from 'node:fs';
