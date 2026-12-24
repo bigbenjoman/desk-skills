@@ -131,7 +131,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const queueDir = join(process.env.DESK_HOME, 'repos', SLUG), state = join(process.env.HOME, '.desk-autopilot', SLUG), conf = join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG);
   const main = join(T, 'mill'), trees = join(T, 'mill-worktrees'), file = join(state, 'unblock-ledger.jsonl');
   for (const d of [queueDir, state, conf, main, trees]) mkdirSync(d, { recursive: true });
-  const row = (v) => writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/mill\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${main}\` |\n| Worktrees directory | \`${trees}\` |\n\n## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`yes\` |\n\n## 3b. Cost and autonomy\n\n| Field | Your setting |\n|---|---|\n| Unblock pass | \`${v}\` |\n\n## 4. Services\n\n| Field | Value |\n|---|---|\n| Env files | \`.env.local\` |\n| Health fixes | \`database: docker start mill-db\` |\n`);
+  const row = (v) => writeFileSync(join(conf, 'config.md'), `## 0. This repo\n\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/mill\` |\n\n## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${main}\` |\n| Worktrees directory | \`${trees}\` |\n\n## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`yes\` |\n| \`db-per-ticket\` | \`yes\` |\n\n## 3b. Cost and autonomy\n\n| Field | Your setting |\n|---|---|\n| Unblock pass | \`${v}\` |\n\n## 4. Services\n\n| Field | Value |\n|---|---|\n| Env files | \`.env.local\` |\n| Local database | \`postgres container mill-db\` |\n| Database URL variable | \`DATABASE_URL\` |\n| Health fixes | \`database: docker start mill-db\` |\n`);
   const queue = (tickets, batch = null) => {
     const dir = batch ? join(queueDir, 'batches', batch) : queueDir;
     mkdirSync(dir, { recursive: true });
@@ -197,6 +197,24 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   };
   t('DS-1812 AC2 a failing check no pass has read for 15 minutes has its fix run by the step', due(ago(1)), [[`health:${SLUG}:database H-1`]]);
   t('DS-1812 AC2 not while passes still read it, nor where its fix has run this streak', [due(ago(0.1)), due(ago(1), { fix_runs: { database: { ...fixed, passed: false } } })], [[], []]);
+
+  // The same through the CLI, with every tool the checks call faked: the database answers once it is started.
+  const fakes = join(T, 'fakes'), calls = join(T, 'docker.calls'), realPath = process.env.PATH;
+  mkdirSync(fakes, { recursive: true });
+  for (const c of ['gh', 'claude', 'codex', 'desk-jira']) writeFileSync(join(fakes, c), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(fakes, 'docker'), `#!/bin/sh\necho "$1" >> "${calls}"\ncase "$1" in start) touch "${T}/up" ;; exec) [ -f "${T}/up" ] ;; esac\n`, { mode: 0o755 });
+  Object.assign(process.env, { PATH: `${fakes}:${realPath}`, DESK_HEALTH_RETRY_MS: '0', DESK_FREE_DISK_GB: '500' });
+  const starts = () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter((l) => l === 'start').length : 0);
+  const resting = () => { rmSync(file, { force: true }); health({ at: ago(1), failing: ['database'], holding: ['database'], since: { database: ago(3) } }); };
+  row('report');
+  resting();
+  step();
+  t('DS-1812 AC5 at report the fix is not run', [starts(), did()], [0, []]);
+  row('on');
+  resting();
+  step(); step();
+  t('DS-1812 AC2 at on it is run once, the check passes, and the ticket it held is freed', [starts(), did(), cleared()[0]?.freed.startable], [1, ['cleared health:database'], ['H-1']]);
+  process.env.PATH = realPath;
 
   // A register with a duplicate, in four batches at once.
   reset();

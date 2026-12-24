@@ -169,7 +169,7 @@ export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatc
 }
 
 export async function takeActs({ records, todo }) {
-  const take = todo.slice(0, Math.max(0, MAX_ACTS - records.length)), entries = [...records];
+  const take = todo.slice(0, Math.max(0, MAX_ACTS - records.length)), entries = [...records]; // cut-ok: a list
   let driver = false;
   for (const a of take) {
     let r;
