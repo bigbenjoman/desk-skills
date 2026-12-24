@@ -37,15 +37,14 @@ export function nextCheck(prev, line, { now = Date.now(), retryAt = () => null, 
   if (at == null || !line.usage) return null;
   // Judged as the pass began: a reset that came while it ran is due at once.
   const held = nextActivities(line, { now: at }).activities.filter((a) => a.pool && ['usage', 'no-login'].includes(a.reason));
-  const resets = held.filter((a) => a.next?.event === 'usage-reset' && a.next.at != null).sort((a, b) => ms(a.next.at) - ms(b.next.at));
-  if (resets.length) {
-    const { pool: { vendor, login }, next } = resets[0];
-    const pool = { vendor, login };
-    if (prev?.event === 'reset' && prev.resets_at === next.at && samePool(prev.pool, pool) && stillWaiting(prev.set_at, prev.due_at, now)) return prev;
-    return { v: 1, event: 'reset', pool, resets_at: next.at, set_at: iso(now), due_at: iso(ms(next.at) + Math.round(random() * RESET_JITTER_MS)), tries: 0 };
+  // The limit the line names, which a ticket on another subscription can wait for too.
+  const pool = { vendor: line.usage.vendor, login: line.usage.login };
+  const reset = held.find((a) => a.next?.event === 'usage-reset' && a.next.at != null)?.next.at;
+  if (reset) {
+    if (prev?.event === 'reset' && prev.resets_at === reset && samePool(prev.pool, pool) && stillWaiting(prev.set_at, prev.due_at, now)) return prev;
+    return { v: 1, event: 'reset', pool, resets_at: reset, set_at: iso(now), due_at: iso(ms(reset) + Math.round(random() * RESET_JITTER_MS)), tries: 0 };
   }
-  if (!held.length || line.usage.vendor !== 'go') return null;
-  const pool = { vendor: 'go', login: line.usage.login };
+  if (!held.length || pool.vendor !== 'go') return null;
   const tried = prev?.event === 'retry' && samePool(prev.pool, pool) ? prev.tries : 0;
   return retryOf({ v: 1, event: 'retry', pool, resets_at: line.usage.resets_at ?? null, tries: tried }, { now, retryAt: retryAt(pool), random });
 }

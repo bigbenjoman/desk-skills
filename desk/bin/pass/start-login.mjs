@@ -136,7 +136,7 @@ export function chainPick() {
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
 // wait, not a stall. A wait at a usage limit is a hold set on purpose (`ctx.loginHeld`, below), and `hold`
-// (goHold's, codexHold's) is that limit for the pass's decision record (`ctx.subscriptionHold`).
+// (goHold's, codexHold's) is that limit for the pass's decision record (`ctx.subscriptionHolds`).
 //   -> the wait's line
 function subscriptionWait(ctx, why, hold) {
   if (!ctx.noLoginWhy) {
@@ -147,9 +147,13 @@ function subscriptionWait(ctx, why, hold) {
   }
   return ctx.noLoginWhy;
 }
-// The first limit this pass met that holds a start and is not the batch's own usage hold (`ctx.usageHold`),
-// for its decision record alone.
-function recordHold(ctx, hold) { ctx.subscriptionHold ??= { ...hold, seen: Date.now() }; }
+// The limits this pass met that hold a start and are not the batch's own usage hold (`ctx.usageHold`), the
+// first on each subscription, for its decision record alone (pass/soonest-limit.mjs picks the one it names).
+function recordHold(ctx, hold) {
+  const on = (h) => `${h.vendor ?? 'claude'} ${h.login?.name}`;
+  ctx.subscriptionHolds ??= [];
+  if (!ctx.subscriptionHolds.some((h) => on(h) === on(hold))) ctx.subscriptionHolds.push({ ...hold, seen: Date.now() });
+}
 // The hold of a Go or Codex subscription at its limit, in the shape pass/hold-reading.mjs holdUsage reads:
 // a Go one from how it stood when read (go-usage.mjs goStanding), a Codex one from codexReading's answer
 // (a refused preflight's is read then).

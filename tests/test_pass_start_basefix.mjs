@@ -303,7 +303,7 @@ for (const [ended, clear] of [['stopped for the maintenance window', { resume: n
   const { ctx, rec } = limitCtx(state, bf, null, { subs: { logins: [] }, sayWait: () => {},
     goStanding: () => ({ why: '#1 Go Plus is at its weekly limit', window: 'seven_day', resetsAt: WEEKLY.resetsAt, claude: { five_hour: null, seven_day: { utilization: 1, resetsAt: WEEKLY.resetsAt }, at: Date.now(), none: [] } }) });
   await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped for the maintenance window', clear: {} });
-  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHold);
+  const { login, vendor, window, pct } = holdUsage(ctx.subscriptionHolds[0]);
   t('DS-1829 AC1 a Go try held at its limit is recorded on its subscription, and ends no try', j([login, vendor, window, pct, rec.ended.length, rec.calls.length]), j(['plus', 'go', 'seven_day', 100, 0, 0]));
 }
 // (c) On the repo's own login the try resumes there: a refusal at the limit holds the batch, as before,

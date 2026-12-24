@@ -3665,8 +3665,7 @@ export const loginLimit = (repos, login, now = Date.now()) =>
 //   -> { type, at } (`at` epoch seconds, or null where its reset has passed and OpenCode has not confirmed it) | null
 function goLimit(x, now) {
   const k = goFullWindow(x.reading, now);
-  const at = k ? x.reading[k].resetsAt : null;
-  return k ? { type: k, at: at * 1000 > now ? at : null } : null;
+  return k ? { type: k, at: x.reading[k].resetsAt * 1000 > now ? x.reading[k].resetsAt : null } : null;
 }
 
 // Each subscription at its limit that repos run on, earliest reset first (the default first on a tie):
