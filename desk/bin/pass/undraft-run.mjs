@@ -8,7 +8,6 @@ import {
   prepareTree,
   startBuild,
 } from '../check-build.mjs';
-import { readTriage } from '../batch-state.mjs';
 import {
   evidenceRunArgs,
   fixTicket,
@@ -28,7 +27,7 @@ import {
   unlessFailed,
   unreadFailure,
 } from '../read-cache.mjs';
-import { prCause } from '../step-owner.mjs';
+import { whoseSteps } from '../step-owner.mjs';
 import {
   mergedOnly,
   movedByBase,
@@ -83,14 +82,8 @@ export function markGateHold(ctx, t, s, on) {
   if (t.stuck && !ctx.dry) ctx.q('set', t.key, 'stuck=null');
   ctx.sayWait('step', `${t.key}: GATE — PR #${s.pr} is red only on its review gate, held by ${h.key}: ${h.why}. No review or fix try goes to it until that check passes${h.kind === 'mismatch' ? MISMATCH_WORDS : ''}`);
 }
-// Whose step a line on ticket t's PR is (step-owner.mjs prCause), `stuck` its stuck fix call; the person's
-// outside a repo.
-export function stepCause(ctx, t, stuck = null) {
-  let slug = null, rec = null;
-  try { slug = ctx.E.repoSlug(); } catch { return 'step'; }
-  try { rec = readTriage(ctx.state, t.key); } catch { /* no record: no assignee read */ }
-  return prCause(slug, t, rec, stuck);
-}
+// Whose step a line on ticket t's PR is (step-owner.mjs whoseSteps), `stuck` its stuck fix call.
+export const stepCause = (ctx, t, stuck = null) => whoseSteps(() => ctx.E.repoSlug(), () => ctx.queue().tickets, (key) => ctx.triageRec(key)).whoseStep(t, 'step', stuck);
 // A PR's branch updated from its base (gh pr update-branch): a new head, so a new preview build, so it
 // takes the branch's preview-build unit first. -> { wait } while another build holds it, else shOut's answer.
 // Never where a base merge has fixes to run (formatOnMerge: §4 Format, or §4 Codegen for a check §4

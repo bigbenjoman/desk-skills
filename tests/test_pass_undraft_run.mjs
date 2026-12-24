@@ -32,6 +32,7 @@ const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes'
     out: [], report: { say: () => {} }, facts: { confirm: () => skip, wrote: (n) => { log.wrote.push(n); } },
     health: { reviewer: { key: 'reviewer-check', why: 'the reviewer cannot be read', kind: 'unread' } },
     E: { classPerm: () => perm, classKey: () => 'standing-ci-rerun' },
+    triageRec(key) { try { return JSON.parse(readFileSync(join(this.state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } },
     q: (...args) => { log.q.push(args); return ''; },
     shOut: (cmd, args, opts) => { log.sh.push([cmd, ...args, ...(opts?.env?.RERUN_PERM ? [`RERUN_PERM=${opts.env.RERUN_PERM}`] : [])]); return sh(cmd, args); },
     previewSlot: (tk, branch) => { log.slots.push(['take', branch]); return slot; },

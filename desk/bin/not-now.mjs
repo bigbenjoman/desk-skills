@@ -427,6 +427,12 @@ export function clearClaim(item, dir = stateDir(), at = new Date().toISOString()
   append(dir, { key: questionKey(claimQuestion(item)), cleared: at });
   return true;
 }
+const lapsedAt = (e, at) => ({ ...e, claim: { ...e.claim, lapsed: at } });
+// `register` as it would read once claim `c` had lapsed at `at`, for a dry run, which records nothing.
+export function withLapse(register, c, at) {
+  const key = questionKey(claimQuestion(c.item));
+  return { ...register, entries: new Map(register.entries).set(key, lapsedAt(register.entries.get(key), at)) };
+}
 // Records that claim `c` (as claimsIn gives it) lapsed unrun. Read again under the register's lock, so an
 // item claimed again or recorded done since `c` was read is left as it is. -> whether it was recorded.
 export function lapseClaim(c, dir = stateDir(), at = new Date().toISOString()) {
@@ -434,7 +440,7 @@ export function lapseClaim(c, dir = stateDir(), at = new Date().toISOString()) {
     const reg = readRegister(dir, { write: false });
     const cur = reg.ok ? reg.entries.get(questionKey(claimQuestion(c.item))) : null;
     if (!cur?.claim || cur.claim.lapsed || cur.at !== c.at || cur.claim.session !== c.session || cur.claim.person !== c.person) return false;
-    appendFileSync(notNowPath(dir), `${JSON.stringify({ ...cur, claim: { ...cur.claim, lapsed: at } })}\n`);
+    appendFileSync(notNowPath(dir), `${JSON.stringify(lapsedAt(cur, at))}\n`);
     return true;
   });
 }

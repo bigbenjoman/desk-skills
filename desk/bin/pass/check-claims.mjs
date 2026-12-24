@@ -17,6 +17,7 @@ import {
   claimsIn,
   clearClaim,
   lapseClaim,
+  withLapse,
 } from '../not-now.mjs';
 
 // `register` is the pass's not-now register, `q` its queue, `state` its state folder and `hours` the §3b
@@ -32,26 +33,28 @@ export function endCheckClaims({ register, q, slug, state, hours, dry, now = Dat
     return listed.has(key);
   };
   // Ends claim `c` with `write`, said in the report; one already ended since `register` was read says nothing.
-  // Whose the check is, is read once the claim has ended, as a lapse can change it. -> whether it is the person's again.
-  const end = (c, why, again, write) => {
+  // Whose the check is, is read once the claim has ended, as a lapse can change it: a dry run, which ends
+  // none, reads it from `after`, the register as it would then be. -> whether it is the person's again.
+  const end = (c, why, again, write, after) => {
     const who = `${claimerText(c)}'s claim`;
     try { if (!dry && !write()) return false; } catch (e) {
       clears.push(`${c.item}: ${who} ${why}, but it could not be released (${e.message}); the next pass tries again`);
       return false;
     }
-    const whose = again ? itemOwner({ slug, stateDir: state, q }, c.item) : null;
+    const whose = again ? itemOwner({ slug, stateDir: state, q }, c.item, dry ? after : undefined) : null;
     clears.push(`${c.item}: ${dry ? 'would release' : 'released'} ${who}: it ${why}${again ? `, so needs-you lists the check ${whose ? `as ${whose}'s` : 'for you'} again` : ''}`);
     return again && !dry && !whose;
   };
   for (const c of claimsIn(register)) {
     if (c.item.startsWith('follow:') && claimExpired(c, now)) {
-      if (end(c, `lapsed unrun after ${CLAIM_MAX_DAYS} days`, back(c.item), () => lapseClaim(c, state, new Date(now).toISOString()))) lapsed.push(c);
+      const at = new Date(now).toISOString();
+      if (end(c, `lapsed unrun after ${CLAIM_MAX_DAYS} days`, back(c.item), () => lapseClaim(c, state, at), withLapse(register, c, at))) lapsed.push(c);
       continue;
     }
     const holding = holdingOf(q, c.item);
     if (!heldPast(c, holding, hours, now)) continue;
     const why = `has held ${holding.flow} past ${hours}h (§3b ${CLAIM_ROW})`;
-    if (end(c, why, true, () => clearClaim(c.item, state))) push.push({ key: `claim:${slug}:${c.item}:${c.at}`, text: `desk ${slug}: ${c.item} is yours again: ${claimerText(c)}'s claim ${why}` });
+    if (end(c, why, true, () => clearClaim(c.item, state), register)) push.push({ key: `claim:${slug}:${c.item}:${c.at}`, text: `desk ${slug}: ${c.item} is yours again: ${claimerText(c)}'s claim ${why}` });
   }
   if (lapsed.length) {
     const one = lapsed.length === 1;

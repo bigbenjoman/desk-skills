@@ -31,6 +31,7 @@ import {
 } from './fix-tries.mjs';
 import { approvalFiles, holdWantsApproval } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
+import { one } from './needs-you-shared.mjs';
 import {
   ROLES,
   envRole,
@@ -41,7 +42,6 @@ import {
   unsetRow,
 } from './route-step.mjs';
 
-const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 const same = (a, b) => !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 // Repo `slug`'s config value `id`, or null where it names nothing or cannot be read.

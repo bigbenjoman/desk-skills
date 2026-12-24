@@ -63,7 +63,7 @@ const LINES = {
     [': LEVERS — ', MACHINE], ['not-now register: unreadable', MACHINE], ['unreadable ${u.what}', QUEUE], ['unreadable AUTOPILOT_DISPUTE', QUEUE], ["sayWait('step', unparsed)", MACHINE],
     ['host actions: none run this pass', MACHINE], ['waits on the person accepting review gaps', GAP], ['but the PR does not show it from', GAP],
     ['its push was refused at', HERE], ["cause: 'grant' };", HERE], ["return { why: r.why, cause: 'step' };", HERE],
-    ['queued beside its triage record and never admitted', QUEUE], ['no claim is released until it is fixed', MACHINE], ['cloud sessions: none starts this pass', MACHINE], ["wait: (l) => sayWait('step', l)", BASE],
+    ['queued beside its triage record and never admitted', QUEUE], ['no idle claim is released until it is fixed', MACHINE], ['cloud sessions: none starts this pass', MACHINE], ["wait: (l) => sayWait('step', l)", BASE],
     ['could not be put on watch for a push', QUEUE], ['after it was recorded abandoned could not be recorded', QUEUE], ['function holdForTalk(', QUEUE], ['const worktreeHold = ', QUEUE], ['const pushCause = ', QUEUE],
     ['so the pass does not push them', QUEUE], ['function scanTranscript(', MACHINE], ['cloud sessions: what was ended could not be recorded', MACHINE], ['was not pushed to the PR', QUEUE],
     ['HELD — ${badLabelText(', QUEUE], ['${admitWords(w.admit)}', QUEUE], ['${admitWords(admit)}', QUEUE], ['RELEASE DUE', QUEUE], ['HELD — ${bareHoldText(', QUEUE], ['stoppedHold(t)', QUEUE], [': CYCLE — ', QUEUE], [': FAILED (', QUEUE],
@@ -95,7 +95,7 @@ const LINES = {
   'pass/talk-holds.mjs': [["cause = 'step'", QUEUE], ['function claimCause(', QUEUE]],
   'pass/tracker-done.mjs': [['config §4 Done state is not set', MACHINE]],
   'pass/unblock.mjs': [['moving it there was refused', QUEUE]],
-  'pass/undraft-run.mjs': [[': GATE — ', MACHINE], ["catch { return 'step'; }", HERE]],
+  'pass/undraft-run.mjs': [[': GATE — ', MACHINE]],
   'pass/undraft.mjs': [['HELD — PR #${n} stays draft: ${hold.why}', QUEUE]],
 };
 const ADMIT = 'admitting a ticket to a batch, or starting its session, which only the person does';
@@ -120,11 +120,13 @@ const ASKS = {
   'roadmap-sync.mjs': [['Roadmap: ${words}', MACHINE], ['measures table', MACHINE]],
   'tmp-sweep.mjs': [["settles: 'tmpfs'", MACHINE]],
 };
+const ENDED = 'a check its `end` just read as the person\'s: one with another owner is pushed to nobody';
 const PUSHES = {
   'pass.mjs': [
     ['claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}', 'news that a worker has the ticket again, no step'], ['dbDown.push', MACHINE], ['push: (a) => push.push(a.push)', HERE], ['if (u) push.push(u.push)', 'promoting to production, which the person decides for the repo'],
-    ['...HEALTH.push, ...claimPush, ...uploadPush(', HERE], ['MAINT.push', MACHINE], ['ENV_PUSH', MACHINE], ['stall.push', MACHINE],
+    ['...HEALTH.push, ...claimPush, ...uploadPush(', HERE], ['...CHECK_CLAIMS.push', HERE], ['MAINT.push', MACHINE], ['ENV_PUSH', MACHINE], ['stall.push', MACHINE],
   ],
+  'pass/check-claims.mjs': [['key: `claim:${slug}:', ENDED], ['key: `claim-lapsed:${slug}:', ENDED]],
 };
 const REPO = 'the repo\'s default branch or its production, which no ticket\'s assignee has';
 const ITEMS = {
@@ -155,6 +157,7 @@ const WORDS = {
   'pass.mjs': [['Change no acceptance spec you do not own', WORKER], ["'leave the gap to the person'", GAP], ['waits on the person accepting review gaps', GAP], ['listed under Taken for you', TOTAL], ['PROMOTION PR: #${n} is red: ', BATCH_PR]],
   'pass/base-gate.mjs': [['Promotion PR #${g.pr} is ready for review', BATCH_PR]],
   'pass/causes.mjs': [['yoursText = ', HERE], ['(yours: its cause', HERE], ['a pass report line was said with the cause', HERE]],
+  'pass/check-claims.mjs': [['${c.item} is yours again: ', ENDED], ["'are'} yours again: ", ENDED]],
   'pass/promotion-pr.mjs': [['no merge driver merges it', BATCH_PR]],
   'pass/reconcile.mjs': [['|yours`, key: t.key', 'an id, which nothing shows']],
   'pass/report.mjs': [['WAITING ON YOU:', TOTAL], ['waiting, nothing for you to do', TOTAL], ['item(s) need you', TOTAL], ["const urgent = id !== 'epic'", BATCH_PR], ['NOTIFY: nothing needs you', TOTAL], ['to archive its cloud PR', MACHINE]],

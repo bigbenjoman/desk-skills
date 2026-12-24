@@ -2197,21 +2197,21 @@ function linkItem(r, t, b, kind = 'wontDo') {
   return !queued ? SO.handItem(item, o) : o ? { ...item, note: `Removing ${t.key}'s link in Jira is ${o.name}'s step, not yours: ${o.why}. The queue commands here are yours.` } : item;
 }
 // Who but the person takes the item keyed `key` of batch `r` ({ slug, stateDir, q }), by name, or null, from the
-// item's own handing: a ticket's, a step's, or one of a kind ownedItems makes. Any other key is the person's.
-export function itemOwner(r, key) {
+// item's own handing: a ticket's, a step's, or one of a kind ownedItems makes. Any other key is the person's. `register` is the claims a check is read by.
+export function itemOwner(r, key, register = undefined) {
   const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
   try {
     const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
     if (t) return OW.personsOwn(r, t) ? null : named(w ?SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
     if (key.startsWith(STEP)) return stepTaker(r, key.slice(STEP.length));
-    const item = ownedItems(r, key).find((x) => x.t.key === key)?.item;
+    const item = ownedItems(r, key, register).find((x) => x.t.key === key)?.item;
     // A stuck PR waiting on nothing but its approval has no item of its own: its ticket's says whose it is.
     return !item && key.startsWith(STUCK) ? itemOwner(r, key.slice(STUCK.length)) : named(item);
   } catch { return null; }
 }
 const STUCK = `${SP.STUCK_PR}:`;
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
-const ownedItems = (r, key) => [[FOLLOW, followItems], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])],
+const ownedItems = (r, key, register) => [[FOLLOW, (b) => followItems(b, null, register)], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])],
   [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
 // Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
 const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
