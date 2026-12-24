@@ -706,6 +706,8 @@ res(archive('X-4', { 9: 'MERGED' }));
 t('a later tick keeps the time it became ready', readFileSync(readyFile, 'utf8'), marked);
 res(run(`const b = B.listBatches().find((x) => x.name === 'X-4'); console.log(JSON.stringify(A.archiveCheck(b, { state: () => null, mergedAt: () => null })))`));
 t('an unread promotion PR keeps the mark', readyMark('X-4'), true);
+// The checks above recorded #9 merged, which never opens again: the open one is a batch of its own.
+writeQ('X-4', { epic: 'X-4', base: 'feat/x-4', promotion: { pr: 9 }, tickets: {} });
 res(archive('X-4', { 9: 'OPEN' }));
 t('a batch no longer ready loses the mark', readyMark('X-4'), false);
 rmSync(join(namedS('X-4'), 'orchestrator.lock'));

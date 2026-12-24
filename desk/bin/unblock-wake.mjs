@@ -14,7 +14,7 @@ export const lastMergedAt = (t) => [t?.merged_at, t?.merge?.at].filter(Boolean).
 
 // The merges a queue's `promotion` records, each named by its PR and time.
 const mergeId = (m) => `${m.pr}@${m.merged_at}`;
-const mergesOf = (p) => new Set([...(p?.merged ?? []), ...(p?.merged_at ? [p] : [])].map(mergeId));
+const mergesOf = (p) => new Set([...(Array.isArray(p?.merged) ? p.merged : []), ...(p?.merged_at ? [p] : [])].map(mergeId));
 
 // The keys that landed with the promotion or epic merges queue `q` records and `was`, its `promotion`
 // before, did not: its epic, and each child, archived ones included, whose last merge one of them carried.
@@ -51,10 +51,11 @@ export function wakeUnblocked(keys, file = null) {
 }
 
 // The same for the promotion or epic merges a write of queue `file` recorded, `was` being its `promotion`
-// before that write and `now` after it. Every writer of a batch's fields calls it once the write is made.
+// before that write and `now` after it. Every writer of a batch's fields calls it once the write is made,
+// so it never throws: the write stands, and a record it cannot read leaves the wake to the interval.
 export function wakePromoted(file, was, now) {
-  if ([...mergesOf(now)].every((id) => mergesOf(was).has(id))) return;
-  let q;
-  try { q = readQueue(file); } catch { return; }
-  wakeUnblocked(landedSince(was, q), file);
+  try {
+    const before = mergesOf(was);
+    if ([...mergesOf(now)].some((id) => !before.has(id))) wakeUnblocked(landedSince(was, readQueue(file)), file);
+  } catch { /* as above */ }
 }
