@@ -662,7 +662,7 @@ const slotWaitText = handoffWaitText;
 // Why no pass respawns a pending handoff, as { text, requeue }, or null when one will. Its worker
 // printed AUTOPILOT_DONE (pass.mjs alreadyFinished), which a requeue clears; or it is linked in Jira as
 // blocked by a ticket held behind it (pass/eligibility.mjs inCycle), which needs-you asks about.
-function stalledHandoff(t, ctx) {
+export function stalledHandoff(t, ctx) {
   if (t?.state !== 'triaged' || !toHandoff(t)) return null;
   const to = `handed off to Stage ${t.handoff_stage ?? '?'}`;
   if (ctx?.printedDone?.(t.key) === true) return { text: `stalled: its worker printed AUTOPILOT_DONE, then ${to}, and no pass respawns a ticket whose worker printed DONE`, requeue: true };

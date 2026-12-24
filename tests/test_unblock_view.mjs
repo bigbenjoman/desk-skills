@@ -147,7 +147,7 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const v = view(batch({ 'D-1': done(7, { hold_read: { pr: 7, files: ['infra/x.tf'] } }), 'H-1': held('D-1'), 'D-2': done(8, { merge_after: 'S-1' }), 'H-2': held('D-2'), 'D-3': done(9, { gap_step: { pr: 9, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } }) },
     { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } }));
   t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7']);
-  t('AC4 a PR that merges after the person\'s step names the step', who(v, '#8'), ['Sam Person', 'no', 'take your step S-1, which #8 merges after']);
+  t('AC4 a PR that merges after the person\'s step waits on the step, which is the root', [who(v, 'S-1'), root(v, 'S-1')?.frees, root(v, '#8') ?? null], [['Sam Person', 'no', 'take your step S-1'], { count: 1, startable: ['H-2'], closes: [], later: [] }, null]);
   t('AC4 a PR whose review gaps went to someone else is theirs, and its row is explained', [who(v, '#9'), v.items.find((i) => i.key === 'D-3')?.who_acts, v.unexplained], [['Dana Ops', 'no', 'settle the review gaps of #9'], 'Dana Ops', []]);
 }
 // An open epic PR waits on a child not through: the child's question is the root, not the merge.
@@ -159,7 +159,25 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('negative control: with every child through, its merge is the root', through.roots.map((r) => r.label), ['epic #9']);
   const step = { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } };
   const pr = (n) => ({ state: 'done', merge_after: 'S-1', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [] } });
-  t('AC3 two PRs that merge after the same step of the person are one step', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, step)).path.map((s) => [s.action, s.items]), [['take your step S-1: #7, #8', ['#7', '#8']]]);
+  t('AC3 two PRs that merge after the same step of the person are one step', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, step)).path.map((s) => [s.action, s.items, s.frees.startable]), [['take your step S-1', ['S-1', '#7', '#8'], ['H-1', 'H-2']]]);
+  // The step itself parked in the batch, and one of two PRs behind it needing a second step too.
+  const after = (kinds) => ({ ctx: { ...NOBODY, afterKinds: (x) => ({ steps: [], admit: [], order: [], gate: [], ...kinds[x.key] }) } });
+  const parked = view(batch({ 'S-1': asks('Set up the account'), 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, after({ 'D-1': { steps: ['S-1'] }, 'D-2': { steps: ['S-1', 'S-2'] } })));
+  t('AC3 a step parked in the batch and the PRs that merge after it are one step', parked.path.map((s) => [s.action, s.items, s.frees.startable, s.frees.later]), [['take your step S-1', ['S-1', '#7', '#8'], ['S-1', 'H-1'], ['H-2']], ['take your step S-2', ['S-2', '#8'], [], ['H-2']]]);
+  const admits = view(batch({ 'U-1': { state: 'queued' }, 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, { ctx: { ...after({ 'D-1': { admit: ['A-1'] }, 'D-2': { admit: ['A-2'] } }).ctx, unadmitted: () => true } }));
+  t('AC3 every ticket to admit is one step, whether queued here or in no batch with a PR behind it', admits.path.map((s) => [s.action.split(':')[0], [...s.items].sort(), s.who, [...s.frees.startable].sort()]), [['one admit', ['#7', '#8', 'A-1', 'A-2', 'U-1'], 'Sam Person', ['H-1', 'H-2', 'U-1']]]);
+  const outside = view(batch({ 'D-1': pr(7), 'H-1': held('S-1', { held_outside: 'S-1' }) }, after({ 'D-1': { steps: ['S-1'] } })));
+  t('AC3 a step that holds a ticket and that a PR merges after is one step', outside.path.map((s) => [s.action, s.items, s.frees.startable]), [['take your step S-1', ['S-1', '#7'], ['H-1']]]);
+  const draft = view(batch({ 'D-1': { ...pr(7), pr_status: { ...pr(7).pr_status, isDraft: true } }, 'H-1': held('D-1') }, after({ 'D-1': { steps: ['S-1'] } })));
+  t('negative control: a draft PR is cleared first, whatever it merges after', draft.roots.map((r) => [r.key, r.who]), [['#7', 'desk']]);
+  // Holds only the person lifts, and handoffs no pass respawns.
+  const stop = asks('held by orchestrator: let it start');
+  const rel = view(batch({ 'R-1': stop, 'R-2': stop, 'N-1': { state: 'done' }, 'H-1': held('N-1') }));
+  t('AC3 the tickets the person must let start are one step, one behind a ticket finished with no PR among them', rel.path.map((s) => [s.action.split(':')[0], [...s.items].sort(), [...s.frees.startable].sort()]), [['one round of releases', ['N-1', 'R-1', 'R-2'], ['H-1', 'R-1', 'R-2']]]);
+  t('each of them says it is to be let start', root(rel, 'R-1')?.action, 'let R-1 start');
+  const handed = { state: 'triaged', handoff: 'pending', handoff_stage: '4b', added_at: '2026-12-20T10:00:00.000Z' };
+  const stalled = view(batch({ 'W-1': handed, 'W-2': handed, 'W-3': { ...handed, cycle_link: 'W-9' } }, { ctx: { ...NOBODY, printedDone: (k) => k !== 'W-3' } }));
+  t('AC3 stalled handoffs to requeue are one step, and one asking which comes first is its own', stalled.path.map((s) => s.action), ['one round of requeues: W-1, W-2', 'say which comes first, W-3 or W-9']);
   const why = (r, x) => ({ code: 'behind', base: x.result.pr === 9 ? 'release' : 'main' });
   t('AC3 PRs needing the same thing are one step, and those on another base are not', view(batch({ 'D-1': pr(7), 'D-2': pr(8), 'D-3': pr(9), 'H-1': held('D-1'), 'H-2': held('D-2'), 'H-3': held('D-3') }), { prWhy: why }).path.map((s) => s.items).sort(), [['#7', '#8'], ['#9']]);
 }
