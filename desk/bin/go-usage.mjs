@@ -178,7 +178,7 @@ export function meterOf(c) {
 // ---- a limit OpenCode gave, kept until OpenCode says it is over ---------------------------------------
 // <usage dir>/go-hold.<hash of its key file's path>.json, one a subscription, shared by every repo here:
 //   { v, name, window, resetsAt (epoch seconds), seen_at, tries: failed reads since, tried_at, retry_at }
-// With `ledger`, desk's own ledger gave it while OpenCode could not be read (goStartGate): it ends once
+// With `ledger`, desk's own ledger gave it while OpenCode could not be read (readGoForStart): it ends once
 // OpenCode takes the key again, which leaves the limit to its figures, or to the ledger where it gives none.
 const holdPath = (sub) => join(usageDir(), `go-hold.${createHash('sha1').update(sub.dir).digest('hex')}.json`);
 // A file that is there but cannot be read holds too, with no reset known.
@@ -252,23 +252,30 @@ export function goFullWindow(reading, now = Date.now()) {
   return full.length ? full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a)) : null;
 }
 
-// The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):
-// that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
-// (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
-// (`resetsAt`, epoch seconds, or null) and which it is (`window`), and `claude` the reading it judged, in
-// a Claude reading's shape. A key that could not be checked stops nothing by itself, but leaves a kept hold
+// Subscription `sub`, its allowance `limit` (subscriptionLimit), read before a start or a resume on it, its
+// hold settled by the read. A key that could not be checked stops nothing by itself, but leaves a kept hold
 // standing, keeps a limit the ledger gives as one, and is not checked again before that hold's next read is due.
-//   -> { sub, check, why, kind, resetsAt, window, claude }
-export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now(), random = Math.random } = {}) {
-  const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
-  if (!sub.model) return { sub, why: null, kind: null };
+//   -> { check, reading }
+export async function readGoForStart(sub, limit, { check = checkGoKey, ledger = ledgerPath(), now = Date.now(), random = Math.random } = {}) {
   const kept = readGoHold(sub);
   const wait = kept && stillWaiting(kept.tried_at, kept.retry_at, now);
   const c = wait ? { state: 'error', why: `its last ${kept.tries} read(s) failed, and it is read again from ${kept.retry_at}` } : await check(sub);
   const hold = wait ? kept : settleGoHold(sub, c, { now, random });
-  const reading = goReading({ sub, entries: readLedger(ledger), limit: subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), check: c, hold, now });
+  const reading = goReading({ sub, entries: readLedger(ledger), limit, check: c, hold, now });
   const full = !hold && c.state === 'error' ? goFullWindow(reading, now) : null;
   if (full) putOff(sub, { v: 1, name: sub.name, window: full, resetsAt: reading[full].resetsAt, seen_at: null, ledger: true, tries: 0 }, { now, random });
+  return { check: c, reading };
+}
+// The start gate for a repo that codes on Go subscription `row` (logins.mjs repoSubscription's `go`):
+// that subscription numbered, and why no worker may start on it now, its key checked with OpenCode
+// (`kind` 'key') or a window of its own at its limit ('limit'), with when that window resets
+// (`resetsAt`, epoch seconds, or null) and which it is (`window`), and `claude` the reading it judged
+// (readGoForStart), in a Claude reading's shape.
+//   -> { sub, check, why, kind, resetsAt, window, claude }
+export async function goStartGate(row, { subs = goSubscriptions(), check = checkGoKey, ledger = ledgerPath(), rows = null, plansOf = loadPlans, now = Date.now(), random = Math.random } = {}) {
+  const sub = subs.find((s) => s.dir === row.dir) ?? { ...row, n: '?' };
+  if (!sub.model) return { sub, why: null, kind: null };
+  const { check: c, reading } = await readGoForStart(sub, subscriptionLimit(sub, { rows: rows ?? readResults(), plansOf }), { check, ledger, now, random });
   const { why, ...standing } = goStanding(reading, now);
   return { sub, check: c, why, kind: !why ? null : reading.key === 'refused' || reading.key === 'missing' ? 'key' : 'limit', ...standing };
 }

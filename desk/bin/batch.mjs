@@ -32,7 +32,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { capacityHold, readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, leftPark, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
+import { capacityHold, readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, leftPark, promotedAt, sliceMerged, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, prMergeCommit, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
@@ -475,7 +475,7 @@ function recordIn(b, q, at, { oid = null, slice = false } = {}) {
   const p = q.promotion;
   const merge = slice ? [`promotion.landed=${JSON.stringify({ pr: p.pr, merged_at: at })}`]
     : epicBatch(q) ? [`promotion.merged_at=${at}`, ...(oid ? [`promotion.merge_commit=${oid}`] : [])]
-      : [`promotion.merged=${JSON.stringify([...(p.merged ?? []), { pr: p.pr, slice: p.slice ?? 1, merged_at: at, ...(oid ? { merge_commit: oid } : {}) }])}`];
+      : [`promotion.merged=${JSON.stringify(sliceMerged(p, at, oid))}`];
   return queueIn(b, ['set-batch', '--if-promotion-pr', String(p.pr), ...merge]);
 }
 // Batch `b`'s promotion PR where its merge is recorded with no merge commit, else null. No pass reads a

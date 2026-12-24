@@ -32,7 +32,7 @@ import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
-import { checkGoKey, goReading, goStanding, goSubscriptions, readGoHold, subscriptionLimit } from './go-usage.mjs';
+import { checkGoKey, goReading, goStanding, goSubscriptions, readGoForStart, readGoHold, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -105,11 +105,12 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
 }
 
-// Resumes read the current subscription meter before the synchronous endpoint guard.
+// Resumes read the current subscription meter before the synchronous endpoint guard, settling its hold as
+// the start gate does: a session's subscription need not be the one the repo's gate reads.
 export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
-  const { keyFile, rows, results, plansOf, subs } = options;
+  const { keyFile, rows, results, plansOf, subs, ledger, now } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
-  const checked = a && !a.why ? await check(a.sub) : null;
+  const checked = a && !a.why ? (await readGoForStart(a.sub, { limit: a.limit }, { check, ledger, now })).check : null;
   options.onCheck?.(checked);
   return endpointStartWhy(model, { ...options, check: checked });
 }
@@ -161,7 +162,7 @@ export async function runWorker({ ticket, session, model, configDir, resume = fa
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const checked = keyFile ? await check(a.sub) : null;
+  const checked = keyFile ? (await readGoForStart(a.sub, { limit: a.limit }, { check, ledger, now: now() })).check : null;
   if (checked && ['refused', 'missing'].includes(checked.state)) return refuse(`key_unusable: ${subTitle(a.sub)}: ${checked.why ?? checked.state}`);
   const full = keyFile ? subscriptionStanding(a.sub, a.limit, { ledger, now: now(), check: checked }).why : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(keyFile ? `usage_limit_reached: ${full}` : full);
