@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HistoryScreen } from './history.jsx';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
-import { INBOX_KEY, remember } from './resources.js';
+import { client, INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
 
 // Half a minute more, so a waited time read a moment later still rounds down to the same minute.
@@ -1283,6 +1284,45 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     const { go } = mount({ list: listOf([]), snap: snapshot({ decisions: { count: 12 } }) });
     fireEvent.click(await screen.findByRole('button', { name: 'See decisions taken (12)' }));
     expect(go).toHaveBeenCalledWith('/decisions');
+  });
+
+  it('DS-1879 AC2: back from Decisions gives focus to See decisions taken, whose count moved while away', async () => {
+    const entry = { values: {} };
+    const at = async (count) => {
+      const s = server(listOf([]));
+      render(<div><HistoryScreen entry={entry}><Inbox get={withPlan(s)} snapshot={snapshot({ decisions: { count } })} go={() => {}} path="/inbox" routes={ROUTES} /></HistoryScreen></div>);
+      return screen.findByRole('button', { name: `See decisions taken (${count})` });
+    };
+    (await at(12)).focus();
+    cleanup();
+    const link = await at(15);
+    await waitFor(() => expect(document.activeElement).toBe(link));
+  });
+
+  it('DS-1879 AC2: back gives focus to the Repo filter and the Decisions tab, whose counts moved while away', async () => {
+    const more = structuredClone(ITEMS);
+    more[0].actions.push({ action: 'override d-13', recommended: false, why: null, note: 'took "copy" on "Which text?"', needs_text: true });
+    more.push(item('SV-4999', 'studia-web', 1));
+    const tab = () => within(detail()).getByRole('tab', { name: /^Decisions/ });
+    for (const find of [() => screen.getByLabelText('Repo'), tab]) {
+      const entry = { values: {} };
+      const at = async (items) => {
+        client.clear();
+        const s = server(listOf(items));
+        window.innerWidth = 1440;
+        render(<div><HistoryScreen entry={entry}><Inbox get={withPlan(s)} snapshot={snapshot()} go={() => {}} path="/inbox" routes={ROUTES} /></HistoryScreen></div>);
+        await waitFor(() => expect(row('SV-3844')).toBeTruthy());
+      };
+      await at(ITEMS);
+      fireEvent.click(row('SV-3844'));
+      const words = find().textContent;
+      act(() => find().focus());
+      cleanup();
+      await at(more);
+      await waitFor(() => expect(document.activeElement).toBe(find()));
+      expect(find().textContent).not.toBe(words);
+      cleanup();
+    }
   });
 
   it('the empty state draws neither link until Workers and Decisions exist', async () => {
