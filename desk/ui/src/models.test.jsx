@@ -474,7 +474,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     rerender(at('/models', null));
     await waitFor(() => expect(notices().kept).toMatch(/^Refresh failed/));
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
-    await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0].includes('order=speed') && q.state.data?.kept)).toBe(true));
+    await waitFor(() => expect(client.getQueryCache().getAll().some((q) => q.queryKey[0]?.includes('order=speed') && q.state.data?.kept)).toBe(true));
     expect(names()).toHaveLength(3);
     // The rows are the balance's, and are said to be.
     expect(screen.getByRole('button', { name: 'Balanced' }).getAttribute('aria-pressed')).toBe('true');
@@ -498,7 +498,7 @@ describe('DS-1890 AC1 the last good copy', () => {
     await waitFor(() => expect(names()).toHaveLength(3));
     fireEvent.click(screen.getByRole('button', { name: 'Fastest' }));
     await waitFor(() => expect(document.querySelector('[data-weights]').textContent).toContain('time 60%'));
-    client.removeQueries({ predicate: (q) => q.queryKey[0].includes('order=balance') });
+    client.removeQueries({ predicate: (q) => q.queryKey[0]?.includes('order=balance') });
     down = true;
     rerender(at('/models/efforts'));
     await screen.findByText(/This copy was ranked another way/);
