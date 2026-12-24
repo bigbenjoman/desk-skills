@@ -250,6 +250,7 @@ import {
   spinePark,
   targetsText,
   triagePark as parkedAtTriage,
+  unfinishedPark,
   unpromotedHolds,
 } from './batch-state.mjs';
 import {
@@ -3036,11 +3037,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     const said = String(t.failed?.why ?? '').trim() ? '' : parkNeed(parkText(r, t));
     return shipped({ kind: 'stopped', need: said ? `worker stopped: ${said}` : needText(r, x), rawNeed: said ? `worker stopped: ${one(parkText(r, t))}` : needText(r, x), actions: [...(noWorkerWork(parkText(r, t)) ? withDrop(r, t, actions) : actions), ...moveAction(r)] });
   }
-  // Held by open tickets outside the batch, held inside it or not, with its question on them open. A
-  // blocker no batch holds is worked by nobody, so admitting it comes first when every such blocker is
-  // the person's to queue (notAdmittable); when one is not, it is its owner's or already under way, so
-  // nothing is recommended, admit is only offered and not-now says why. Answering says whether this one can
-  // start without them.
+  // Held by open tickets outside the batch, its question on them open. Admitting comes first when every
+  // blocker no batch holds is the person's to queue (notAdmittable); when one is its owner's or under way,
+  // nothing is recommended and not-now says why. Answering says whether this one can start without them.
   if (x.k === 'stuck') {
     const outside = outsideHolds(r, t), freeHolds = outside.filter((o) => !o.batch), free = freeHolds.map((o) => o.key);
     const single = free.length === 1;
@@ -3088,6 +3087,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     const sp = spinePark(t);
     if (sp === 'approval') return { kind: 'spine', need, note, actions: [['approve', 'its acceptance specs passed the spec check: approve records the spine done on its PR, and the tickets held behind it are released once that PR merges'], ['reject'], ['not-now']] };
     if (sp === 'specs') return { kind: 'spine', need, note, actions: [['reject', 'its acceptance specs failed the spec check, so it goes back with what to fix'], ['not-now']] };
+    if (unfinishedPark(t)) return { kind: 'session', need, note, actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh, and admits it only once that triage finishes`], ['not-now']] };
     if (t.park?.session_step) return { kind: 'session', need: `you approved a step no worker can run: ${one(t.park.session_step.step)}`, note, actions: withDrop(r, t, [['open', STEP_WHY], STEP_DONE, STEP_ANSWER, ['not-now']]) };
     // A session park that is a browser read or design snapshot (a lane D canvas not yet saved) is queued
     // as well, since the digest and pushes skip it.

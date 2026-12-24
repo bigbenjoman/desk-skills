@@ -1,11 +1,11 @@
-// The Claude login a pass's own model call runs on: the decider, triage and its lane challenge, epic
-// planning's headless calls, and the finders' and follow-steps' model calls. Each runs on the login the
+// The Claude login a pass's own model call runs on: the decider, epic planning's headless calls, and
+// the finders' and follow-steps' model calls. Each runs on the login the
 // repo's new workers start on: its subscription (desk-env.mjs thisRepoSubscription). Never on another
 // Claude login for its room: at its limit the call waits for that login's reset.
 //
 // With no subscriptions file and the repo following the default, or the subscription the caller's own
 // login, the call keeps the caller's environment. At the subscription's usage limit (a batch of this
-// repo holds on it) the decider waits for the next one; triage and epic planning still run on it. With
+// repo holds on it) the decider waits for the next one; epic planning still runs on it. With
 // the subscription naming an account no login here is signed in to, there is no login to run on: no
 // call runs (`refuse` says why), and none falls back to the caller's login.
 import { claudeHold } from './worker-policy.mjs';
@@ -28,9 +28,7 @@ import {
   limitName,
   resetText,
 } from './usage-limit.mjs';
-import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 // The first usage limit among `queues` (queue objects) holding work on `login` whose reset has not
 // passed at `now`, or null. A pass records a hold only for a limit on the repo's subscription, its
@@ -103,26 +101,4 @@ export function callLogin({ env = process.env, now = Date.now(), fixed = false }
   if (refuse) return { login: null, env, wait: wait ?? refuse, refuse };
   if (login.dir === own.dir) return { login: null, env, wait, refuse: null };
   return { login, env: loginEnv(login, env), wait, refuse: null };
-}
-
-// For a call a usage limit stopped on the login of `env`: the login it ran on, as one clause. The call
-// waits for that login's reset, never moving to another Claude login.
-export function limitNote({ env = process.env } = {}) {
-  return `on login ${loginOf(env.CLAUDE_CONFIG_DIR).name}`;
-}
-
-// ---- CLI ---------------------------------------------------------------------------------------
-//   dir    for a shell caller: `keep` (run as the caller is), `default` (unset CLAUDE_CONFIG_DIR),
-//          the config folder to point it at, or `none: <why>` when no call may run
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-if (isMain) {
-  if (process.argv[2] !== 'dir') {
-    console.error('usage: call-login.mjs dir');
-    process.exit(2);
-  }
-  const c = callLogin({ fixed: process.argv[3] === '--fixed' });
-  console.log(c.refuse ? `none: ${c.refuse}` : !c.login ? 'keep' : c.login.configDir ?? 'default');
 }

@@ -321,8 +321,11 @@ export function lockRunsByRepo(repos, { procs, holders, cwds, held = [], locks =
 }
 
 // ps's elapsed time, [[dd-]hh:]mm:ss, in whole seconds; null when it does not read as one.
+// Linux's ps can print a process just started as aged -1 s unsigned (441077234-00:18:40): that is 0.
+const MAX_AGE_DAYS = 36_500;
 export function etimeSeconds(etime) {
   const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(etime ?? '').trim());
+  if (Number(m?.[1] ?? 0) > MAX_AGE_DAYS) return 0;
   return m ? ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]) : null;
 }
 // Every process's age in seconds, as a Map by pid, read once. Null when ps cannot be read.
