@@ -106,7 +106,8 @@ import {
   baseMergesOnly,
   batchConcurrency,
   batchSettled,
-  behindRelease, blockerThrough,
+  behindRelease,
+  blockerThrough,
   capacityHold,
   childDone,
   codexPatchOf,
@@ -4747,10 +4748,9 @@ const linkLines = [];
         linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
-      const { question } = heldPark(all);
-      q('park', key, '--kind', 'hold', question);
+      q('park', key, '--kind', 'hold', heldPark(all).question);
       q('set', key, `held_by=${all.join('|')}`, ...outsideSet, ...(dateHeld(t) ? ['held_label=null'] : []));
-      Object.assign(t, { state: 'parked', park: { question, kind: 'hold' }, held_by: all.join('|') });
+      Object.assign(t, { state: 'parked', park: heldPark(all), held_by: all.join('|') });
       linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: HELD behind ${all.join(', ')}`);
     };
     for (const { key } of due) {
