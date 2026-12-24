@@ -153,6 +153,29 @@ the cloud still start there. The report and desk-q give the load, the cores and 
 usable sample in the last 15 minutes nothing is held, and the report says the load is unknown. A value
 that is not a number over 0 reads as unset, and `desk-env machine detect` and the report name it.
 
+**A computer can hold new local workers to the room it measures: the profile's `host-reserve-gb` row**,
+unset unless you set it (`desk-env machine set host-reserve-gb=<GB>`; `host-reserve-gb=` with no value
+takes it off). The GB are kept for you: a pass starts a local worker only where available memory, less
+the reserve and what the running workers may still grow to, holds one more (host-pressure.mjs). A worker
+is sized at the 95th percentile of the worker process trees the supervisor sampled in the last 7 days, or
+3 GB while under 20 are sampled. Nothing starts, whatever is running, in three cases: a figure (memory,
+swap, disk or the workers' trees) cannot be read or the last sample is over 15 minutes old; swap in use
+grew over 0.5 GB within 15 minutes; or memory is under the reserve, or free disk under §3b "Free disk
+floor". Growing swap also lowers the most workers the computer runs to one under those running, and
+memory or disk running short lowers it to those running. That number, shared by every repo, comes back
+by one after each 15 minutes of clear readings. Running workers and every other process are never
+touched, and tickets that can run in the cloud still start there. The report, desk-q and the pass's
+recorded hold name the reading (`host pressure: …`). Processor load stays `load-limit-per-core`'s.
+
+**An account several computers share can have one owner: `owner <computer>` in the profile's
+`shared-accounts` row** (`desk-env machine set "shared-accounts=<account> until <day> owner <computer>"`,
+the computer's name as `hostname` prints it, domain and case aside). Set the same row on each computer
+that shares the account. Until that day only the owner starts work on it. The others start nothing on
+it, here or in the cloud, and the report says who owns it (pool-owner.mjs); running workers carry on.
+Nothing checks one computer against another, so a row that differs between them is not caught. An entry
+with no owner holds nothing. A row that names an owner but does not read, or an account that cannot be
+read while another computer owns one, holds.
+
 **The machine budget weighs workers by their repo's memory, not only counts them.** Where the
 machine profile sets `memory-ceiling-gb` beside its `autopilot-concurrency` cap, each running worker
 in every queue counts its repo's config §3b "Worker memory weight (GB)" (`desk-env get

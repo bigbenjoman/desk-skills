@@ -6,6 +6,8 @@ import {
   decideSlots,
   expediteLine,
   machineWait,
+  runningHereOf,
+  strainHeld,
   ticketSlotsOf,
   toHandoff,
   toResume,
@@ -349,6 +351,36 @@ function slots(s) {
   t('DS-1914 AC1 a red base\'s repair gets no slot of its own past the hold', j([at(null, repair).slots, at(held, repair).slots]), j([1, 0]));
   const cloud = spawnPass(byKey(triaged('A', { cloud_ok: true }), triaged('B')), { ticketSlots: on.slots, cloudSlots: 1 });
   t('DS-1914 AC7 a cloud-able ticket still starts in the cloud while a local one waits', j(cloud.started), j(['A']));
+}
+
+// DS-1894: the room measured on the computer holds local starts only, and a shared account another
+// computer owns holds cloud ones too.
+{
+  const e = eligibility(snap(byKey(triaged('A'), triaged('B'), triaged('C'))));
+  const at = (pressure, more = {}) => slots(slotsSnap(e, { machineCap: 9, machineProfiled: true, running: 2, concurrency: 6, cap: 9, pressure, ...more }));
+  const line = 'host pressure: unknown, no sample in the last 15 minutes: no new local worker starts until it is read; the 2 running carry on';
+  const frozen = { room: 0, held: true, line, state: 'unknown' };
+  const off = at(null);
+  const on = at(frozen);
+  t('DS-1894 AC2 unknown pressure: no slot, and the reason a waiting start is told', j([off.slots, on.slots, on.machine.room, machineWait(on)]), j([4, 0, 0, line]));
+  t('DS-1894 AC2 with none running too', at(frozen, { running: 0 }).slots, 0);
+  t('DS-1894 AC2 the pass\'s hold is the pressure, and a base fix\'s recorded reason reads as it', j([holdOf({ spawned: 0, eligible: 3, machine: on.machine, repo: on.repo, concurrency: 6, slotted: ['A'] }), heldHoldOf(line).cause]),
+    j([{ cause: 'pressure', scope: 'machine', numbers: null, holders: [], tickets: ['A'], action: null, detail: line }, 'pressure']));
+  t('DS-1894 AC2 a base fix resume and a red base\'s repair are held as well', j([strainHeld(on), strainHeld(off), at(frozen, { expedite: { key: 'A', paced: false, repair: true }, running: 0, concurrency: 1, cap: 9 }).slots]), j([line, null, 0]));
+  const one = { room: 1, held: false, line: 'host pressure: room for 1 more', state: 'clear' };
+  t('DS-1894 AC3 a recovering computer starts one, though the batch and the machine have room for more', j([at(one).slots, at(one).machine.line]), j([1, one.line]));
+  t('DS-1894 AC3 room over the budgets changes nothing', j([at({ ...one, room: 50 }).slots, at({ ...one, room: 50 }).machine]), j([off.slots, off.machine]));
+  const cloud = spawnPass(byKey(triaged('A', { cloud_ok: true }), triaged('B')), { ticketSlots: on.slots, cloudSlots: 1 });
+  t('DS-1894 a cloud-able ticket still starts in the cloud while the computer is held', j(cloud.started), j(['A']));
+  const other = { slug: 'o__r', batch: null, q: { tickets: { 'R-1': { key: 'R-1', state: 'running' } } } };
+  t('DS-1894 every repo\'s workers on the computer are counted', runningHereOf(slotsSnap(e, { running: 2, ownBaseFix: 1, otherRepos: [other] })), 4);
+
+  const why = 'the shared account rule holds every spawn on this computer: shared-accounts gives a@example.test to studio, and this computer is laptop';
+  const held = eligibility(snap(byKey(triaged('A')), { poolHold: why }));
+  t('DS-1894 AC1 an account another computer owns holds local and cloud starts, and says so', j([held.held, held.spawnHeld, held.cloudHeld, held.lines]), j([why, why, why, [`${why} (0 running carry on)`]]));
+  t('DS-1894 AC1 the hold reads as the shared account\'s', heldHoldOf(why).cause, 'pool');
+  const chained = (more) => eligibility(snap(byKey(triaged('A')), { poolHold: why, chain: true, ...more })).spawnHeld;
+  t('DS-1894 AC1 work moved to another vendor is held by that vendor\'s account alone', j([chained({ chainPoolHold: null }), chained({ chainPoolHold: 'x' })]), j([null, 'x']));
 }
 
 // DS-916: the memory reservations sit beside the machine's worker count, and the stricter decides.

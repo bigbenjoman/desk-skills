@@ -79,6 +79,21 @@ const procsOf = (rows) => rows.map((r) => ({ pid: r.pid, ppid: r.ppid, kb: r.rss
 // `ps -ww -axo pid=,ppid=,rss=,pcpu=,args=` output (or its fixture) -> [{ pid, ppid, kb, cpu, cmd }].
 export const parsePs = (text) => procsOf(parsePsRows(String(text ?? ''), COLUMNS));
 
+// The shell spawn-worker.sh runs a worker's session under.
+const WORKER = /(^|[\s/])desk-worker(\s|$)/;
+// The GB each running worker's process tree holds, one figure a tree, two decimals.
+export function workerTrees(procs) {
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
+  const kb = new Map(procs.filter((p) => WORKER.test(p.cmd)).map((p) => [p.pid, 0]));
+  for (const p of procs) {
+    // The topmost worker shell above it, so a worker's own child naming one is not a second tree.
+    let root = null;
+    for (let x = p, n = 0; x && n < 64; x = byPid.get(x.ppid), n += 1) if (kb.has(x.pid)) root = x.pid;
+    if (root != null) kb.set(root, kb.get(root) + p.kb);
+  }
+  return [...kb.values()].filter((n) => n > 0).map((n) => Math.round(n / 1024 / 1024 * 100) / 100);
+}
+
 // What processes other than desk's hold: -> { gb, cpu, procs } (cpu in cores, procs counted).
 // `marks` are substrings that make a process desk's (desk's bin directory, the worktrees directories);
 // `self` the pid asking, whose ancestors and descendants are desk's too.
@@ -97,7 +112,7 @@ export function othersHold(procs, { marks = [], self = null } = {}) {
     }
   };
   const marked = marks.filter(Boolean);
-  for (const p of procs) if (/(^|[\s/])desk-worker(\s|$)/.test(p.cmd) || marked.some((m) => p.cmd.includes(m))) mark(p.pid);
+  for (const p of procs) if (WORKER.test(p.cmd) || marked.some((m) => p.cmd.includes(m))) mark(p.pid);
   if (self != null) {
     mark(self);
     for (let p = byPid.get(self), n = 0; p && n < 64; p = byPid.get(p.ppid), n += 1) desk.add(p.pid);

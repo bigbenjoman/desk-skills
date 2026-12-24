@@ -19,7 +19,8 @@
 //                      repairThrough a red base's repair takes its own slot past the GitHub budget hold
 //   slots {plan, machine, repo, repoUnlocked, slots, machineLine, repoLine, memLine}
 //                      what decideSlots decided; machine is the strictest of the worker count
-//                      (machineLine), the memory reservations (memLine, null where none are read) and
+//                      (machineLine), the memory reservations (memLine, null where none are read),
+//                      pressure, the room measured on the computer (null where it is not limited), and
 //                      load, the load limit's room (null while it holds nothing)
 import {
   borrowPlan,
@@ -103,6 +104,9 @@ function budgetOf(budget) {
 //   maintHold     whether the maintenance window holds
 //   timedHold     a timed spawn hold's words (spawn-hold.mjs holdStep), or null: it holds every spawn on
 //                 this computer, never a cloud session
+//   poolHold      why this computer may start nothing on the account new work spends (pool-owner.mjs), or
+//                 null: it holds a cloud session too, as that spends the same account. chainPoolHold is
+//                 the same for the vendor `chain` moves new coding work to
 //   usageHold    the usage limit holding the batch, or null, and probes each probe call's why
 //   pacingRow     config §3b's usage-pacing row name
 export function* decideEligibility(s) {
@@ -165,10 +169,11 @@ export function* decideEligibility(s) {
   if (budgetWaits.length) {
     yield say(null, 'stalled', `waiting on the batch budget ($${spent.toFixed(2)} of $${cap}) to resume after a per-worker budget stop: ${budgetWaits.map((r) => r.key).join(', ')}`);
   }
+  for (const line of new Set([s.poolHold, s.chain ? s.chainPoolHold : null])) if (line) yield say(null, 'stalled', `${line} (${running} running carry on)`);
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
   // What holds every spawn, the first that applies. `harm` false leaves out a timed spawn hold, memory
   // harm and the GitHub budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
-  const holdOf = (harm, usage = true, budget = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
+  const holdOf = (harm, usage = true, budget = true) => s.maintHold ? 'the maintenance window holds every spawn' : usage && s.poolHold ? s.poolHold : usage && s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
@@ -186,7 +191,7 @@ export function* decideEligibility(s) {
   const spawnable = paced ? eligible.filter((r) => r.fix && !r.fix.finished) : eligible;
   // While the fallback order takes new coding work (`chain`, pass/limit-chain.mjs), Claude's usage hold
   // still holds everything else (`held`), but not the slots the chain's starts take.
-  const spawnHeld = s.chain ? holdOf(true, false) : held === PACE_HELD && spawnable.length ? null : held;
+  const spawnHeld = s.chain ? s.chainPoolHold ?? holdOf(true, false) : held === PACE_HELD && spawnable.length ? null : held;
   const cloudHeld = cloudHold === PACE_HELD && spawnable.length ? null : cloudHold;
   // The GitHub budget, where it alone holds every spawn, still lets a red base's repair take its own slot
   // (decideSlots repairSlotDue): the merge driver merges nothing until the repair lands. Every other
@@ -264,6 +269,7 @@ const planOf =(s, workers, on = s.borrowOn, baseFix = 0) => borrowPlan({
 //   memPool       the memory reservations (mem-lease.mjs memPool), or null where they are not read
 //   load          the load against the machine profile's limit (machine-load.mjs loadReading), and paused
 //                 how many of this batch's running workers are paused (borrow.mjs pausedIn)
+//   pressure      the room measured on the computer (host-pressure.mjs pressureNow), or null where unlimited
 export function decideSlots(s) {
   // The batch's own workers, its base conflict fix and the repo's blind audits, as other batches count them.
   const busy = s.running + s.ownBaseFix + (s.auditWorkers ?? 0);
@@ -290,8 +296,11 @@ export function decideSlots(s) {
   const budget = mem.room < workers.room ? mem : workers;
   // A held load reading leaves one worker's room with none running on the computer, else none. It is the
   // hold said wherever it leaves no more room than the budgets do.
-  const load = s.load?.state === 'held' ? loadBudget(s, busy, workers.all) : null;
-  const machine = load && load.room <= budget.room ? load : budget;
+  const load = s.load?.state === 'held' ? loadBudget(s, workers.all) : null;
+  // Measured pressure binds where it leaves less room than the budgets, or itself holds every start.
+  const pressure = s.pressure ? { room: s.pressure.room, line: s.pressure.line, pressure: s.pressure.state } : null;
+  const measured = pressure && (pressure.room < budget.room || s.pressure.held) ? pressure : budget;
+  const machine = load && load.room <= measured.room ? load : measured;
   const repoOf = (n) => repoBudget({
     batch: s.batch, running: busy, wanted: n, last: s.lastStart, urgent: s.urgent ?? 0, cap: s.cap, batches: s.repoBatches,
   });
@@ -308,18 +317,18 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room, capRoom);
   // A pass the machine budget leaves waiting names the repo the next free slot is held for (borrowPlan next).
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '')
-    + (wanted > 0 && !machine.load && machine.room < wanted && plan.next ? `; ${plan.next}` : '');
+    + (wanted > 0 && !machine.load && !machine.pressure && machine.room < wanted && plan.next ? `; ${plan.next}` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
   // `capRoom` goes out too: the pass holds the starts no ticket slot counts (a shadow review past its
   // hold limit) to it, as no machine profile or sibling batch may bound them.
-  if (repairSlotDue(s, slots, repoUnlocked, Math.min(mem.room, load?.room ?? Infinity))) {
-    return [{ type: 'slots', plan, machine, load, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  if (repairSlotDue(s, slots, repoUnlocked, Math.min(mem.room, load?.room ?? Infinity, pressure?.room ?? Infinity))) {
+    return [{ type: 'slots', plan, machine, load, pressure, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
       priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
   }
   const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
-  return [{ type: 'slots', plan, machine, load, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+  return [{ type: 'slots', plan, machine, load, pressure, repo, baseRepo, repoUnlocked, slots, plainSlots, capRoom, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
 }
 
@@ -327,18 +336,26 @@ export function decideSlots(s) {
 // its kind: -> { room, line, load: the reading }. `all` is machineBudget's count of the workers running on
 // the computer, counted here where there is no machine total. A paused worker (borrow.mjs pausedIn) keeps
 // its slot in that count but puts no load on the computer, so it is left out here.
-function loadBudget(s, busy, all) {
-  const counted = all ?? machineBudget({
-    running: busy, machine: Infinity, queues: s.otherRepos, capOf: (slug) => s.repoCaps[slug], sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
-  }).all;
+function loadBudget(s, all) {
+  const counted = all ?? runningHereOf(s);
   const running = Math.max(0, counted - (s.paused ?? 0) - s.otherRepos.reduce((n, o) => n + (o.q ? pausedIn(o.q) : 0), 0));
   return { room: loadRoom(running), line: loadHeldLine(s.load, running), load: s.load };
 }
 
+// The local workers running on the computer across every repo, by decideSlots's snapshot: paused ones
+// included, as each still holds its memory.
+export const runningHereOf = (s) => machineBudget({
+  running: s.running + s.ownBaseFix + (s.auditWorkers ?? 0), machine: Infinity, queues: s.otherRepos, capOf: (slug) => s.repoCaps[slug], sideOf: (slug) => s.repoSides?.[slug] ?? 0, slug: s.slug ?? null,
+}).all;
+
+// Why the computer itself lets no local worker start, from decideSlots's `d`: a load over its limit with
+// one running, or measured pressure with no room left; null where it lets one.
+export const strainHeld = (d) => [d.load, d.pressure].find((x) => x && x.room <= 0)?.line ?? null;
+
 // Why a worker waits on the machine budget, for a caller that found it full: the budget that binds (the
-// worker count's, the memory ceiling's or the load limit's) and the repo the next free slot is held for
-// (borrowPlan next), which no slot waits on under the load limit.
-export const machineWait = (d) => (d.plan?.next && !d.machine.load ? `${d.machine.line}; ${d.plan.next}` : d.machine.line);
+// worker count's, the memory ceiling's, the load limit's or measured pressure) and the repo the next free
+// slot is held for (borrowPlan next), which no slot waits on under the last two.
+export const machineWait = (d) => (d.plan?.next && !d.machine.load && !d.machine.pressure ? `${d.machine.line}; ${d.plan.next}` : d.machine.line);
 
 // A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
 // none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's

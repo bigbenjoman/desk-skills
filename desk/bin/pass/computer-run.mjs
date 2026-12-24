@@ -1,10 +1,21 @@
 // What the pass reads of the computer it runs on before it counts local slots: whether the person is
-// using it (person-use.mjs), with the batch's record of that, and its processors' load against the
-// machine profile's limit (machine-load.mjs). Each takes the pass context (pass/ctx.mjs) first.
+// using it (person-use.mjs), with the batch's record of that, its processors' load against the machine
+// profile's limit (machine-load.mjs), the room its memory, swap and disk leave (host-pressure.mjs), and
+// whether it may start work on a shared account (pool-owner.mjs). Each takes the pass context
+// (pass/ctx.mjs) first.
+import {
+  DEFAULT_DISK_FLOOR_GB,
+  diskFloor,
+} from '../health.mjs';
+import {
+  hostReserve,
+  pressureNow,
+} from '../host-pressure.mjs';
 import {
   loadReading,
   loadUnknownLine,
 } from '../machine-load.mjs';
+import { SHARED_ACCOUNTS_KEY } from '../machine.mjs';
 import {
   baselineFormulaLine,
   modeHolds,
@@ -15,6 +26,7 @@ import {
   readProcs,
   useCap,
 } from '../person-use.mjs';
+import { poolHold } from '../pool-owner.mjs';
 
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
 // person-idle-min, or, where no idle time can be read, while processes that are not desk's hold more
@@ -75,6 +87,29 @@ function recordPerson({ dry, q, report }, person) {
   // While on, the mode's line is said with the workers holding the floor (pass.mjs PERSON_ROOM).
   if (!on && was?.on && person.next) report.recovered.push(`person in use: off, ${person.next.why}; the local cap is back`);
   else if (lifted && !was?.lifted) report.recovered.push(`person in use: on since ${since}, past person-use-max-h ${person.rows.maxH}, so the local cap is back; /desk-needs-you says why`);
+}
+
+// Whether the machine profile sets host-reserve-gb, so new local workers are held to the room measured on
+// the computer (host-pressure.mjs) and the pass counts every worker on it. A row that does not read is
+// said, and reads as unset.
+export function reserveSet({ E, sayWait }) {
+  if (E.machineProfile() == null) return false;
+  const { gb, problem } = hostReserve((k) => E.machineValue(k));
+  if (problem) sayWait('rerun', `host pressure: ${problem} (machine profile)`);
+  return gb != null;
+}
+
+// The room measured on the computer (host-pressure.mjs pressureNow) with `running` local workers on it
+// and the machine's worker `cap` (null: none), or null where it is not limited. A room of none is said.
+export function pressureRead({ E, sayWait, PASS_AT, dry }, { running, cap }) {
+  const p = pressureNow({ get: (k) => E.machineValue(k), running, cap: cap ?? Infinity, diskFloorGb: diskFloor().gb ?? DEFAULT_DISK_FLOOR_GB, now: Date.parse(PASS_AT), dry });
+  if (p && p.room <= 0) sayWait('slot', p.line);
+  return p;
+}
+
+// Why this computer may start nothing on the account `sub` spends (pool-owner.mjs), or null.
+export function poolNow({ E, PASS_AT }, sub) {
+  return E.machineProfile() == null ? null : poolHold(E.machineValue(SHARED_ACCOUNTS_KEY), sub, { now: Date.parse(PASS_AT) });
 }
 
 // The computer's load against the machine profile's load-limit-per-core (machine-load.mjs loadReading):
