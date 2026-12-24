@@ -1,14 +1,14 @@
 // suite: pass-pr-reads-default (the reads of a pass's steps that ask for nothing: kept while a PR is unchanged)
 // layer: L3
-// budget: 60 DS-1915 (two whole passes of the real pass.mjs, each running a real admit; 23 CPU s on an M5 Pro, 2026-12-24)
-// covers: desk/bin/pass.mjs desk/bin/gate.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs desk/bin/pass/undraft-run.mjs
+// budget: 60 DS-1915 (three whole passes of the real pass.mjs, two running a real admit; 20 CPU s on an M5 Pro, 2026-12-24)
+// covers: desk/bin/pass.mjs desk/bin/gate.mjs desk/bin/pass/liveness.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs desk/bin/pass/undraft-run.mjs
 // DS-1915: a step has to ask for a live read, not for a kept one. Two steps that ask for neither, each tried
 // again every pass: a fix ticket for a failed evidence run whose admit, in a script, a usage limit cuts off;
 // and a finished worker's screenshots its log does not name, while the session registry cannot be read, so
 // its PR's body is asked for each time. Then gate.mjs held, which a pass asks again while a PR's files
-// cannot be read. The world is pass_reads_setup.mjs's: nothing touches GitHub.
+// cannot be read. And one read that must be live: a PR's body after an upload crashed. The world is pass_reads_setup.mjs's: nothing touches GitHub.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIN, NOW, T, W, batchAt, envSays, gitEnv, iso, jiraBug, jiraConfig, pass, prReads, repo, stub, triageLimited, view, views } from './pass_reads_setup.mjs';
 
@@ -16,6 +16,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const E = await import('../desk/bin/evidence.mjs');
 const { childEnv } = await import('../desk/bin/pass/child-reads.mjs');
+const { PROVEN_MS } = await import('../desk/bin/pass/pr-changes.mjs');
 
 const CLEAN = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0', WF = 'pr-evidence.yml', AT = iso(NOW - 86400000);
 const cfg = jiraConfig('config-defaults.md', `| Evidence workflow | \`${WF}\` |\n| Clean review verdict | \`${CLEAN}\` |\n`);
@@ -64,6 +65,33 @@ const held = (env) => {
 const asPass = childEnv(envSays(cfg, 'E.cacheDir()'), { written: () => ({ all: false, prs: [], branches: [] }) });
 t('AC1 gate.mjs held, started by a pass, views an unchanged PR once however often it is asked, and run by hand reads GitHub',
   [held(asPass), held(asPass), held({})], [['h54', 1], ['h54', 0], ['h54', 1]]);
+
+// J-52's upload crashed once, and the one tried again fills a cell and crashes, all within one pass. The
+// uploader edits the body in a process of its own, which the pass is not told of: read from the copy kept
+// moments before, the cell it filled would not show, and the run would spend the last try.
+{
+  const up = { ...batchAt('crashed', ['images/J-52']), config: cfg }, file = join(views, '55.json');
+  writeFileSync(join(up.state, 'images', 'J-52', 'a.png'), 'x');
+  writeFileSync(file, JSON.stringify({ ...view(55, { draft: true }), body: '| before | after |\n|---|---|\n| _drag a.png_ | _drag b.png_ |\n' }));
+  gitEnv.DESK_BROWSER_PROFILE = join(T, 'profile');
+  writeFileSync(`${gitEnv.DESK_BROWSER_PROFILE}.github-session.json`, JSON.stringify({ user: 't', cookies: [{ name: 'user_session', domain: 'github.com', expires: Math.floor(NOW / 1000) + 86400 }], origins: [] }));
+  const uploader = join(T, 'uploader.cjs'), ran = join(T, 'uploaded');
+  writeFileSync(uploader, `const fs = require('fs');
+if (process.argv.includes('--selftest')) { console.log('[upload] selftest: ok'); process.exit(0); }
+const v = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
+fs.writeFileSync(${JSON.stringify(file)}, JSON.stringify({ ...v, body: v.body.replace('_drag a.png_', '![a](u)'), updatedAt: new Date().toISOString() }));
+fs.appendFileSync(${JSON.stringify(ran)}, 'x');
+console.error('Error: page closed');
+process.exit(1);
+`);
+  writeFileSync(join(stub, 'node'), `#!/bin/sh\ncase "$1" in */upload-images.mjs) shift; exec '${process.execPath}' '${uploader}' "$@" ;; esac\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(up.q, JSON.stringify({ version: 1, batch: 'crashed', supervised: true, tickets: {
+    'J-52': { key: 'J-52', state: 'done', branch: 'b55', result: { pr: 55 }, upload_crash: { pr: 55, dir: join(up.state, 'images', 'J-52'), tries: 1, log: 'x' } } } }));
+  const began = Date.now(), r = pass(up), took = Date.now() - began;
+  const { tries, filled } = JSON.parse(readFileSync(up.q, 'utf8')).tickets['J-52'].upload_crash ?? {};
+  t('an upload that fills a cell and crashes, its PR read moments before, spends no try',
+    [r.ended, existsSync(ran) && readFileSync(ran, 'utf8'), took < PROVEN_MS, { tries, filled }], [true, 'x', true, { tries: 1, filled: 1 }]);
+}
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

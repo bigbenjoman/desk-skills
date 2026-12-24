@@ -341,7 +341,7 @@ export function recordUpload(ctx, t, prNo, imgDir, run, before) {
     report.advanced.push(`${t.key} images → #${prNo} wait: GitHub's rate limit throttled the upload, so it is tried again ${until ? `after ${until}` : 'by the next pass'} without counting a try`);
   } else {
     save();
-    const after = cellsIn(ctx, prNo);
+    const after = cellsIn(ctx, prNo, { fresh: true });
     const filled = before != null && after != null && after < before ? before - after : 0;
     const tries = (was?.tries ?? 0) + (filled ? 0 : 1);
     q('set', t.key, `upload_crash=${JSON.stringify({ pr: Number(prNo), dir: imgDir, tries, log: saved, ...(filled ? { filled } : {}) })}`);
