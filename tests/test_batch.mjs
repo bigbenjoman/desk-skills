@@ -845,7 +845,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     `${r.code} ${t17.state} ${t17.park?.kind} ${t17.park?.holder} ${t17.park?.held_for} ${t17.park?.held_by} ${t17.park?.held_outside} ${t17.held_by}`, '0 parked capacity ben later B-1|OUT-1 B-1|OUT-1 null');
 
   r = moveTo('T-2');
-  const t2 =sq()['T-2'] ?? {};
+  const t2 = sq()['T-2'] ?? {};
   t('DS-665 AC4 a ticket with no holds and no briefing arrives as before', `${r.code} ${t2.state} ${t2.held_by} ${'held_outside' in t2} ${existsSync(join(standingS, 'briefings', 'T-2.md'))}`, '0 triaged null false false');
 
   r = moveTo('P-1');

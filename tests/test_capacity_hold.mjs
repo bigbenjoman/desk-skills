@@ -1,6 +1,6 @@
 // suite: capacity holds (queue.mjs hold --for and release; desk-q and needs-you list them as held, never as the person's)
 // layer: L2
-// covers: desk/bin/queue.mjs desk/bin/queue-writer.mjs desk/bin/batch-state.mjs desk/bin/pass/release-due.mjsdesk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
+// covers: desk/bin/queue.mjs desk/bin/queue-writer.mjs desk/bin/batch-state.mjs desk/bin/pass/release-due.mjs desk/bin/desk-q-model.mjs desk/bin/needs-you.mjs
 // Scratch directories only.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';

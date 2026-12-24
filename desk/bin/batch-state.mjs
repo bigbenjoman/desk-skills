@@ -486,7 +486,7 @@ export const promotionWords = (u) => (u.pr == null ? 'no promotion PR' : `promot
 // that puts `key` behind it would wait on a merge that waits on `key`, so the cycle checks pass it. A ticket
 // held until its release waits behind the blockers that release puts back (behindRelease).
 export function heldBehindOf(q, key, { merges = false } = {}) {
-  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o),...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
+  const waits = (o) => [...(holdsKept(o) ? blockersOf(o) : []), ...behindRelease(o), ...(merges ? String(o.merge_order ?? '').split('|').filter(Boolean) : [])];
   const held = Object.values(q?.tickets ?? {}).filter((o) => o.key !== key && waits(o).length);
   const behind = new Set();
   for (let edge = new Set([key]); edge.size;) {
