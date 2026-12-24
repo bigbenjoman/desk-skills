@@ -98,6 +98,264 @@ describe('the Inbox opened from the menu-bar popover (DS-734)', () => {
   });
 });
 
+describe('viewing put-off items (DS-1847)', () => {
+  const off = Array.from({ length: 3 }, (_, n) => item(`DS-${800 + n}`, 'desk-skills', 1, {
+    put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-23T17:00:00Z', entry_key: `off-${n}`,
+  }));
+  const list = () => listOf([], { put_off: 3, put_off_items: off });
+
+  it('AC1–3,9 folds by default, reports its state and toggles all three rows', async () => {
+    await open({ list: list() });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(rows()).toHaveLength(0);
+    expect(toggle.querySelector('svg').classList.contains('rotate-90')).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.querySelector('svg').classList.contains('rotate-90')).toBe(true);
+    expect(rows()).toHaveLength(3);
+    for (const i of off) {
+      expect(row(i.key).textContent).toContain('◇');
+      expect(row(i.key).textContent).toContain(i.kind);
+      expect(row(i.key).textContent).toContain(i.question);
+      expect(row(i.key).textContent).toContain(i.repo);
+      expect(row(i.key).textContent).toContain('23 Dec');
+    }
+    fireEvent.click(toggle);
+    expect(rows()).toHaveLength(0);
+  });
+
+  for (const keyboard of [false, true]) it(`AC4–6 brings back via ${keyboard ? 'E' : 'button'} and refreshes both lists`, async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    expect(detail().textContent).toContain(off[0].question);
+    expect(detail().textContent).toContain('21 Dec');
+    expect(detail().textContent).toContain('23 Dec');
+    expect(detail().textContent).toContain('sooner if its inputs change');
+    s.list = listOf([off[0]], { put_off: 2, put_off_items: off.slice(1) });
+    if (keyboard) key('e');
+    else fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await screen.findByRole('button', { name: 'Put off · 2' });
+    expect(s.posts[0].url).toBe('/api/repos/acme__desk-skills/tickets/DS-800/bring-back');
+    expect(within(screen.getByRole('list', { name: 'Needs you' })).getByRole('button', { name: /DS-800:/ })).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Put off items' })).queryByRole('button', { name: /DS-800:/ })).toBeNull();
+  });
+
+  it('AC7 keeps a refused item and shows the server sentence', async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    s.answer = { exit: 11, stderr: 'The question has changed. Read it again.' };
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await screen.findByRole('alert');
+    expect(detail().textContent).toContain(s.answer.stderr);
+    expect(rows()).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Put off · 3' })).toBeTruthy();
+  });
+
+  it('AC7 a bring-back refused once another item is open is a notice whose Review opens the item with the server sentence', async () => {
+    const s = await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row(off[0].key));
+    let answer;
+    s.write = new Promise((r) => { answer = r; });
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    fireEvent.click(row(off[1].key));
+    await act(async () => { answer(json({ error: { code: 'bring-back', message: 'Nothing is put off for DS-800.' } }, 400)); });
+    expect(screen.getByRole('article', { name: 'DS-801 detail' }).querySelector('[role="alert"]')).toBeNull();
+    fireEvent.click(within(document.querySelector('[data-late-failure]')).getByRole('button', { name: 'Review' }));
+    expect(within(screen.getByRole('article', { name: 'DS-800 detail' })).getByRole('alert').textContent).toContain('Nothing is put off for DS-800.');
+    // Asked again by itself since, its own detail says nothing of the refused bring-back.
+    s.list = listOf([off[0]], { put_off: 2, put_off_items: off.slice(1) });
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 2' });
+    expect(screen.getByRole('article', { name: 'DS-800 detail' }).querySelector('[data-outcome]')).toBeNull();
+  });
+
+  describe('a failed bring-back whose item is then in neither list', () => {
+    // As the server sends them (needs-you-put-off.mjs's offJson): no `actions`, nor the rest of an Inbox item.
+    const sent = off.map(({ id, kind, repo, batch, key, ticket, question, put_off_at, until, entry_key }) => ({ id, kind, repo, batch, key, ticket, question, by: 'ben', put_off_at, until, entry_key }));
+    const without = () => listOf([], { put_off: 2, put_off_items: sent.slice(1) });
+    const refusal = () => json({ error: { code: 'bring-back', message: 'Nothing is put off for DS-800.' } }, 400);
+    const start = async () => {
+      const s = await open({ list: listOf([], { put_off: 3, put_off_items: sent }) });
+      fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+      fireEvent.click(row('DS-800'));
+      return s;
+    };
+
+    it('closes the open item, and the Inbox still draws', async () => {
+      const s = await start();
+      s.answerFor = () => Promise.resolve(refusal());
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('Nothing is put off for DS-800.');
+      s.list = without();
+      key('r');
+      await screen.findByRole('button', { name: 'Put off · 2' });
+      expect(screen.queryByRole('article')).toBeNull();
+      fireEvent.click(row('DS-801'));
+      expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+      expect(document.querySelector('[data-late-failure]')).toBeNull();
+    });
+
+    for (const first of ['refusal', 'read']) it(`takes the late notice and its Review away, the ${first} coming first`, async () => {
+      const s = await start();
+      let answer;
+      s.write = new Promise((r) => { answer = r; });
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+      fireEvent.click(row('DS-801'));
+      const refuse = () => act(async () => { answer(refusal()); });
+      const read = async () => { s.list = without(); key('r'); await screen.findByRole('button', { name: 'Put off · 2' }); };
+      if (first === 'refusal') {
+        await refuse();
+        expect(within(document.querySelector('[data-late-failure]')).getByRole('button', { name: 'Review' })).toBeTruthy();
+        await read();
+      } else {
+        await read();
+        await refuse();
+      }
+      expect(document.querySelector('[data-late-failure]')).toBeNull();
+      expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+    });
+  });
+
+  it('bringing back an item just put off with E takes its toast and Undo away', async () => {
+    const live = item('DS-700', 'desk-skills', 1);
+    const s = await open({ list: listOf([live], { put_off: 3, put_off_items: off }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([], { put_off: 4, put_off_items: [{ ...live, put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-28T17:00:00Z', entry_key: 'live' }, ...off] });
+    key('e');
+    await waitFor(() => expect(document.querySelector('[data-toast]')).toBeTruthy());
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 4' });
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([live], { put_off: 3, put_off_items: off });
+    key('e');
+    await screen.findByRole('button', { name: 'Put off · 3' });
+    expect(s.posts.map((p) => p.url.split('/').at(-1))).toEqual(['record', 'bring-back']);
+    expect(document.querySelector('[data-toast]')).toBeNull();
+  });
+
+  it('AC5 of two batches\' items put off under one key, brings back the one selected', async () => {
+    const push = (batch, n) => item('base-push', 'desk-skills', 1, { id: `${batch}:base-push:base-push`, ticket: null, kind: 'base-push', batch,
+      question: `${batch} is behind main`, put_off_at: `2026-12-2${n}T10:00:00Z`, until: '2026-12-28T17:00:00Z', entry_key: 'same' });
+    const older = push('desk-skills:E-1', 0), newer = push('desk-skills', 1);
+    const s = await open({ list: listOf([], { put_off: 2, put_off_items: [newer, older] }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 2' }));
+    fireEvent.click(rows().find((r) => r.dataset.item === older.id));
+    fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+    await waitFor(() => expect(s.posts).toEqual([{ url: '/api/repos/acme__desk-skills/tickets/base-push/bring-back', body: { batch: 'desk-skills:E-1', entry_key: 'same' } }]));
+    await act(async () => {});
+  });
+
+  it('AC4, AC6 with the keyboard alone, j and k walk from the list into the open put-off items, and E brings one back', async () => {
+    const live = item('DS-700', 'desk-skills', 1);
+    const s = await open({ list: listOf([live], { put_off: 3, put_off_items: off }) });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    key('j');
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-700 detail' })).toBeTruthy(); // folded: nothing past the list
+    fireEvent.click(toggle);
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-800')));
+    key('j');
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-801')));
+    key('k');
+    key('k');
+    await waitFor(() => expect(document.activeElement).toBe(row('DS-700')));
+    key('j');
+    key('e');
+    await waitFor(() => expect(s.posts.map((p) => p.url)).toEqual(['/api/repos/acme__desk-skills/tickets/DS-800/bring-back']));
+    await act(async () => {});
+  });
+
+  it('AC4 with nothing else listed, j opens the first put-off item, and Tab reaches it from the line', async () => {
+    await open({ list: list() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    expect(rows().map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    fireEvent.keyDown(row('DS-800'), { key: 'Enter' });
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+    expect(rows().map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('an item put off with E while the line is open is stepped past from its new place once opened again', async () => {
+    const [a, b] = [item('DS-700', 'desk-skills', 2), item('DS-701', 'desk-skills', 1)];
+    const s = await open({ list: listOf([a, b], { put_off: 3, put_off_items: off }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row('DS-700'));
+    s.list = listOf([b], { put_off: 4, put_off_items: [{ ...a, put_off_at: '2026-12-21T10:00:00Z', until: '2026-12-28T17:00:00Z', entry_key: 'a' }, ...off] });
+    key('e');
+    await waitFor(() => expect(s.posts).toHaveLength(1));
+    await act(async () => {});
+    key('r');
+    await screen.findByRole('button', { name: 'Put off · 4' });
+    key('j'); // on through the list, from where it was put off
+    expect(screen.getByRole('article', { name: 'DS-701 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-700 detail' })).toBeTruthy();
+    key('j');
+    expect(screen.getByRole('article', { name: 'DS-800 detail' })).toBeTruthy();
+  });
+
+  it('AC2 a put-off item is a 36 px row under the cards, and in a compact window still shows its kind and repo', async () => {
+    const both = () => listOf([item('DS-700', 'desk-skills', 1)], { put_off: 3, put_off_items: off });
+    const texts = (r) => [...r.children].map((c) => c.textContent);
+    await open({ list: both() });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    expect(row('DS-700').closest('[data-card]')).toBeTruthy();
+    expect(row('DS-800').closest('[data-card]')).toBeNull();
+    expect(texts(row('DS-800'))).toEqual(['◇', 'DS-800', 'parked', 'DS-800 needs an answer', 'desk-skills', '23 Dec']);
+    expect(row('DS-800').className).toContain('h-9');
+    cleanup();
+    await open({ list: both(), width: 1024 });
+    fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+    const r = row('DS-800');
+    expect(r.className).toContain('h-9');
+    expect(r.querySelector('[data-kind-repo]').textContent).toBe('parked · desk-skills');
+    expect(texts(r)).toEqual(['◇', 'DS-800', 'DS-800 needs an answerparked · desk-skills', '23 Dec']);
+  });
+
+  it('AC7 while writes are off, E on a put-off item sends nothing and its detail says why', async () => {
+    const WHY = "Desk's own scripts are older than this app.";
+    const s = server(list());
+    window.innerWidth = 1440;
+    render(<Writes.Provider value={WHY}><Inbox get={s.get} snapshot={snapshot()} /></Writes.Provider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Put off · 3' }));
+    fireEvent.click(row('DS-800'));
+    key('e');
+    expect((await screen.findByRole('alert')).textContent).toContain(WHY);
+    expect([s.posts, rows().length]).toEqual([[], 3]);
+  });
+
+  it('draws the detail, the ◇ and the chevron as the approved board does', async () => {
+    await open({ list: list() });
+    const toggle = screen.getByRole('button', { name: 'Put off · 3' });
+    fireEvent.click(toggle);
+    for (const c of ['[stroke-width:2.25]', 'ease-[cubic-bezier(.2,0,0,1)]', 'motion-reduce:transition-none']) expect(toggle.querySelector('svg').classList.contains(c)).toBe(true);
+    const mark = [...row('DS-800').querySelectorAll('span')].find((x) => x.textContent === '◇');
+    expect([mark.classList.contains('text-muted-fg'), mark.classList.contains('text-needs')]).toEqual([true, false]);
+    fireEvent.click(row('DS-800'));
+    const pane = screen.getByRole('article', { name: 'DS-800 detail' });
+    expect([...pane.querySelector('[data-off-head]').children].map((x) => x.textContent)).toEqual(['◇', 'DS-800', 'parked', 'desk-skills']);
+    const panel = within(pane.querySelector('[data-off-panel]'));
+    expect(panel.getByText(/^Put off 21 Dec.*Comes back 23 Dec.*or sooner if its inputs change\.$/)).toBeTruthy();
+    const back = panel.getByRole('button', { name: 'Bring back' });
+    expect(back.classList.contains('bg-primary')).toBe(true);
+    expect(back.querySelector('kbd').textContent).toBe('E');
+    expect(back.getAttribute('aria-keyshortcuts')).toBe('e');
+  });
+
+  it('AC8 omits the line when none are put off', async () => {
+    await open({ list: listOf([]) });
+    expect(screen.queryByRole('button', { name: /Put off ·/ })).toBeNull();
+  });
+});
+
 describe('the Inbox list', () => {
   it('AC1 lists the 25 items in needs-you\'s order, each with its key, kind tag, repo chip and waited time', async () => {
     const s = await open();
@@ -1090,10 +1348,10 @@ describe('items that answer differently', () => {
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'], 'dead-root': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
       'approve-batch': ['approve'], 'others-prs': ['done', 'not-now'], unadmitted: ['drop', 'not-now'], 'repo-stalled': ['done', 'not-now'] };
-    // Every kind needs-you.mjs and needs-you-uploads.mjs set, as a literal or through its named constant,
-    // has a fixture here, except a usage hold's: the list carries it as a `usage` note, never an item.
+    // Every kind needs-you.mjs, needs-you-logins.mjs and needs-you-uploads.mjs set, as a literal or through
+    // its named constant, has a fixture here, except a usage hold's: the list carries it as a `usage` note, never an item.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
-    const src = ['needs-you.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
+    const src = ['needs-you.mjs', 'needs-you-logins.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
     const named = Object.fromEntries([...src.matchAll(/^(?:export )?const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
     const emitted = new Set([...src.matchAll(/\bkind: (?:'([a-z-]+)'|([A-Z_]+)\b)/g)].map((m) => m[1] ?? named[m[2]]).filter(Boolean));
     expect(emitted.size).toBeGreaterThan(25);
