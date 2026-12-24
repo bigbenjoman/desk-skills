@@ -3760,7 +3760,7 @@ if (anyRule(RECONCILE_MODES)) {
       const putOffs = putOffsHere();
       const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
-        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
+        base: DEFAULT_BRANCH, ownerOf: (key) => ownedCause(key, null)?.who ?? null, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },

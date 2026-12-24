@@ -376,6 +376,7 @@ import {
   worktreeBusy,
   worktreeBusyText,
 } from './desk-q-model.mjs';
+import { personsOwn } from './desk-q-owner.mjs';
 import {
   PRODUCTION_BROKEN,
   answer,
@@ -2187,14 +2188,13 @@ function linkItem(r, t, b, kind = 'wontDo') {
   const o = kind === 'dropped' ? null : SO.ownerOfStep(r.slug, { key: t.key, assignee: triageOf(r, t.key)?.assignee });
   return !queued ? SO.handItem(item, o) : o ? { ...item, note: `Removing ${t.key}'s link in Jira is ${o.name}'s step, not yours: ${o.why}. The queue commands here are yours.` } : item;
 }
-// Who but the person takes the item keyed `key` of batch `r` ({ slug, stateDir, q }), by name, or null, for a
-// pass's line or push about it: a ticket's PR, park or question, a step, or an item of a kind ownedItems
-// makes, from the item's own handing. Any other key, or one that cannot be read, is the person's.
+// Who but the person takes the item keyed `key` of batch `r` ({ slug, stateDir, q }), by name, or null, from the
+// item's own handing: a ticket's, a step's, or one of a kind ownedItems makes. Any other key is the person's.
 export function itemOwner(r, key) {
   const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
   try {
     const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
-    if (t) return heldDraft(t) || worktreeBusy(t) || (isHeld(t) && !heldAsks(t)) ? null : named(w ? SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
+    if (t) return personsOwn(t) ? null : named(w ?SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
     if (key.startsWith(STEP)) return stepTaker(r, key.slice(STEP.length));
     const item = ownedItems(r, key).find((x) => x.t.key === key)?.item;
     // A stuck PR waiting on nothing but its approval has no item of its own: its ticket's says whose it is.
@@ -2922,7 +2922,7 @@ const stuckItems = (batches, now) => stuckPrItems(batches, triageOf, now).flatMa
 });
 const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
-const handedPark = (r, t) => SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) });
+const handedPark = (r, t) => (personsOwn(t) ? {} : SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
 // Who takes the step of row x, where it is another person's, and its need, for desk-q-owner.mjs, or null.
 export const handedTo = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? { who: i.owner ?? 'someone else', need: i.need } : null; };
@@ -4548,7 +4548,7 @@ export function claim({ word = null, item, session = null, person = null, now = 
   // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
   // a claim does not settle (a stalled handoff, a busy worktree) would stay in Needs you.
   if (i.parked && (isHeld(i.t) || spinePark(i.t) || shownState(i.q, i.t, { ...i.ctx, handledBy: () => session }) !== 'waiting')) {
-    return { ok: false, line: `${i.r.repo} ${i.t.key} needs you for a reason a claim does not settle (${isHeld(i.t) || spinePark(i.t) ? 'only its release or approval settles it' : 'it would stay in Needs you'}), so nothing was claimed.` };
+    return { ok: false, line: `${i.r.repo} ${i.t.key} needs ${handedTo(i.r, { t: i.t, k: 'needs' })?.who ?? 'you'} for a reason a claim does not settle (${isHeld(i.t) || spinePark(i.t) ? 'only its release or approval settles it' : 'it would stay listed as it is'}), so nothing was claimed.` };
   }
   if (!transcriptOf(session)) return { ok: false, line: `no transcript for session ${session} on this computer, so nothing was claimed: --by wants the id of a session here.` };
   addClaim({ item: i.t.key, session, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);

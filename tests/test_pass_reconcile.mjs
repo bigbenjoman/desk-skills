@@ -270,6 +270,10 @@ const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, qu
   const gate = run(asked, { landed: { landed: true, onBase: true, open: [] } });
   t('DS-1109 AC2 a park the ask gate put to the person is handed to them, not requeued', yours(gate), handed);
   t('DS-1109 AC2 saying the ask gate put it to them', /the ask gate put it to you/.test(gate.settles[0]?.fields?.[1] ?? ''), true);
+  // Another person's ticket is handed to them by name, on the pass's line, in the note needs-you shows and in the decision.
+  const chris = run({ ...asked, ownerOf: (key) => (key === 'AB-1' ? 'Chris Anthony' : null) }, { landed: { landed: true, onBase: true, open: [] } }).settles[0];
+  t('DS-1861 AC2 one on someone else\'s ticket is handed to them, and nothing about it says it is the person\'s',
+    j([chris.did.startsWith('park handed to Chris Anthony: '), chris.fields[1].endsWith("the ask gate put it to Chris Anthony: it is Chris Anthony's to take on"), chris.option, /\byou\b|\byours\b/.test(j([chris.did, chris.would, chris.question, chris.fields]))]), j([true, true, 'hand it to Chris Anthony', false]));
   t('DS-1109 AC2 neither before that ticket merged', verbs(run(asked)), '[]');
   const shLane = run({ ...snap(byKey(parked('AB-1', 'AB-9', { lane: 'D' }))), modes: modes('on', { 'reconcile-keyed-waits': 'shadow' }) }, { landed: { landed: true, onBase: true, open: [] } });
   t('DS-1109 AC2 at shadow a hand-off changes nothing', j([shLane.settles.length, shLane.settles[0]?.shadow]), j([1, true]));

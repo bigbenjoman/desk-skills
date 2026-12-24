@@ -4,6 +4,7 @@
 // One repo with passes stopped, so every dated view lists each ticket with its state. It holds the same step
 // twice: on a ticket assigned to Chris Anthony, and on one of the person's own, which must still say it needs
 // them. desk/ui's own tests draw the desk app's screens from the JSON checked here.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -25,6 +26,7 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none',
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SKILLS_DIR: join(T, 'skills'), NO_COLOR: '1' });
 
+const { SPINE_APPROVAL_PREFIX } = await import(join(BIN, 'batch-state.mjs'));
 const SLUG = 'acme__own';
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const table = (rows) => `| Field | Value |\n|---|---|\n${Object.entries(rows).map(([k, v]) => `| ${k} | \`${v}\` |\n`).join('')}\n`;
@@ -60,9 +62,15 @@ Object.assign(tickets, {
   'W-1': { state: 'triaged', lane: 'A', open_questions: 0, worktree_busy: { why: 'its worktree has uncommitted changes' } }, 'H-5': heldBy('W-1'),
   'C-4': parked('Which plan does the config § of the pricing page name?'), 'H-6': heldBy('C-4'),
   'L-1': claimed('sess-1', { lane: 'D' }), 'L-2': claimed('sess-2', { lane: 'D' }),
+  // Two parks a session handles from the needs-you list, and two spines waiting on their approval.
+  'L-3': parked('Which month does the invoice start in?'), 'L-4': parked('Which month does the receipt start in?'),
+  'P-1': parked(`${SPINE_APPROVAL_PREFIX}: PR #51`), 'P-2': parked(`${SPINE_APPROVAL_PREFIX}: PR #52`),
+  // On Chris's tickets, but the person's: a stopped worker, and a hold on a ticket outside the batch.
+  'F-1': { state: 'failed', lane: 'A', failed: { why: 'its worker gave up' } },
+  'O-1': { state: 'triaged', lane: 'A', open_questions: 1, outside_blockers: [{ key: 'EXT-1', category: 'new' }] },
 });
 tickets['D-1'].pr_status.isDraft = true;
-const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'H-2'], assigned = [...theirs, 'D-1', 'W-1', 'L-1'];
+const theirs = ['C-1', 'C-2', 'C-3', 'C-4', 'H-2', 'P-1'], assigned = [...theirs, 'D-1', 'W-1', 'L-1', 'L-3', 'F-1', 'O-1'];
 const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
 write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
 write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
@@ -73,6 +81,10 @@ for (const k of Object.keys(tickets)) {
 // Merges enough for the dated views to list tickets at all.
 write(join(STATE, 'eta-history.jsonl'), Array.from({ length: 12 }, (_, i) => `${JSON.stringify({ key: `D-${i}`, size: 'M', spawned_at: minsAgo((i + 1) * 60 + 180), merged_at: minsAgo((i + 1) * 60), hours: 3 })}\n`).join(''));
 for (const k of ['C-1', 'M-1']) write(join(STATE, 'logs', `${k}.log`), 'one line\n');
+
+write(join(HOME, '.claude', 'projects', 'own', 'sess-3.jsonl'), '{}\n');
+const { addClaim } = await import(join(BIN, 'not-now.mjs'));
+for (const k of ['L-3', 'L-4']) addClaim({ item: k, session: 'sess-3', ticket: k, at: minsAgo(5) }, STATE);
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const J = await import(join(BIN, 'desk-q-json.mjs'));
@@ -129,9 +141,25 @@ t('DS-1861 AC2 a claimed ticket needs its assignee again once the claim ends', [
   const only = (keys) => ({ ...r, batches: undefined, prs: [], rows: r.rows.filter((x) => keys.includes(x.t.key)) });
   t('DS-1861 AC2 home\'s note on what every waiting ticket waits on names them too', [Q.waitCause(only(['H-6']), { stepRows: [] }), Q.waitCause(only(['H-5']), { stepRows: [] })], ['1 waits on C-4 (needs Chris Anthony)', '1 waits on W-1 (needs you)']);
 }
-// The owner a pass gives an expired put-off's line is the item's as well (itemOwner).
-const { itemOwner } = await import(join(BIN, 'needs-you.mjs'));
-t('DS-1861 AC2 a pass names no one for a step that is the person\'s on another\'s ticket', ['C-1', 'H-2', 'D-1', 'W-1'].map((k) => itemOwner({ slug: SLUG, stateDir: STATE, q: r.q }, k)), ['Chris Anthony', 'Chris Anthony', null, null]);
+t('DS-1861 AC2 and so does one a session handles, once its claim lapses', ['L-3', 'L-4'].map((k) => /it needs (.+?) again\./.exec(screenOf(k).replace(/\n▌ /g, ' '))?.[1]), ['Chris Anthony', 'you']);
+// The owner a pass gives a line (itemOwner), and what it and the digest leave out of the person's parks and
+// questions (theirTicket), are the item's own, for every ticket here that needs someone.
+const N = await import(join(BIN, 'needs-you.mjs'));
+const { takerOf } = await import(join(BIN, 'desk-q-owner.mjs'));
+const batch = { slug: SLUG, stateDir: STATE, q: r.q };
+const needy = [...r.rows, ...r.prs].filter((x) => Q.groupOf(x.k) === 'needs');
+t('DS-1861 AC2 a pass\'s line about a ticket names the owner its item has', needy.map((x) => [x.t.key, N.itemOwner(batch, x.t.key)]).filter(([, who]) => who).map(([k]) => k).sort(), needy.filter((x) => takerOf(r, x)).map((x) => x.t.key).sort());
+t('DS-1861 AC2 and leaves out of the person\'s parks and questions those alone', needy.filter((x) => !x.pr && N.theirTicket(batch, x.t)).map((x) => x.t.key).sort(), needy.filter((x) => !x.pr && takerOf(r, x)).map((x) => x.t.key).sort());
+t('DS-1861 AC2 a stopped worker, a hold on outside tickets, a worktree in use and a draft put back are the person\'s on anyone\'s ticket', ['F-1', 'O-1', 'W-1', 'D-1'].map((k) => [needy.some((x) => x.t.key === k), N.itemOwner(batch, k)]), Array(4).fill([true, null]));
+t('DS-1861 AC2 refusing a claim says whom the ticket needs', ['P-1', 'P-2'].map((k) => / needs (.+?) for a reason a claim does not settle/.exec(N.claim({ word: 'own', item: k, session: 'sess-3' }).line)?.[1]), ['Chris Anthony', 'you']);
+{
+  // The orchestrator's status table, which each pass report ends with.
+  spawnSync('git', ['init', '-q', join(T, 'checkout')]);
+  spawnSync('git', ['-C', join(T, 'checkout'), 'remote', 'add', 'origin', 'https://github.com/acme/own.git']);
+  const table = spawnSync(process.execPath, [join(BIN, 'queue.mjs'), 'render'], { cwd: join(T, 'checkout'), encoding: 'utf8', env: { ...process.env, DESK_QUEUE: QUEUE, DESK_AUTOPILOT_STATE: STATE } }).stdout;
+  const parks = Object.keys(r.q.tickets).filter((k) => r.q.tickets[k].state === 'parked' && N.itemOwner(batch, k));
+  t('DS-1861 AC2 the status table counts another\'s parks as theirs, not among the person\'s', [parks.length, /(\d+) ticket\(s\) waiting on Chris Anthony\./.exec(table)?.[1], /(\d+) ticket\(s\) waiting on you\./.test(table)], [6, '5', true]);
+}
 
 // ---- the ships list and the dated views
 const lineOf = (text, key) => plain(text).split('\n').find((l) => new RegExp(`(^| )${key} `).test(l)) ?? '';

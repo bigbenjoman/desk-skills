@@ -2745,7 +2745,7 @@ switch (cmd) {
     break;
 
   case 'render':
-    console.log(render(q));
+    console.log(render(q, { theirs: await parkTakers(q) }));
     break;
 
   // rebuild [<batch | standing>]: the batch's queue rebuilt from the ticket ledger, written to
@@ -2802,11 +2802,11 @@ switch (cmd) {
     let good = null;
     for (;;) {
       const { q: now, err } = read();
-      const opts = err ? null : { stages, asks: asks(now) };
+      const opts = err ? null : { stages, asks: asks(now), theirs: await parkTakers(now) };
       const table = err ?? render(now, opts);
       if (table !== last) {
         const changes = err || !good || mode.value !== 'quiet' ? null : tableChanges(good, tableRows(now, opts));
-        const text = changes ? changes.join('\n') : err ?? render(now, { asks: opts.asks });
+        const text = changes ? changes.join('\n') : err ?? render(now, { asks: opts.asks, theirs: opts.theirs });
         if (text) console.log(`${text}\n${memStatusLine()}\n`);
       }
       last = table;
@@ -2823,12 +2823,26 @@ switch (cmd) {
   process.exit(e.exit ?? EXIT.SHOW_PERSON);
 }
 
+// Who but the person takes each ticket parked on a question, { KEY: name }, so the table counts it apart
+// (needs-you.mjs itemOwner, loaded only for a queue with such a park). One whose owner cannot be read, or a
+// queue in no repo, leaves its parks the person's.
+async function parkTakers(q) {
+  const keys = Object.values(q.tickets).filter((t) => t.state === 'parked' && !isHeld(t)).map((t) => t.key);
+  if (!keys.length) return {};
+  try {
+    const { itemOwner } = await import('./needs-you.mjs');
+    const r = { slug: repoSlug(), stateDir: stateDir(), q };
+    return Object.fromEntries(keys.map((k) => [k, itemOwner(r, k)]).filter(([, who]) => who));
+  } catch { return {}; }
+}
+
 // The status table, as one string.
 function render(q, opts) {
-  const { head, rows, parked } = tableRows(q, opts);
+  const { head, rows, parked, others } = tableRows(q, opts);
   if (!rows.length) return 'queue is empty';
   const out = [`${head}\n`, ...rows.map((r) => `  ${r.label.padEnd(8)} ${r.key.padEnd(9)} ${r.tail}`)];
-  if (parked) out.push(`\n${parked} ticket(s) waiting on you.`);
+  const counts = [...(parked ? [['you', parked]] : []), ...others].map(([who, n]) => `${n} ticket(s) waiting on ${who}.`);
+  if (counts.length) out.push(`\n${counts.join('\n')}`);
   return out.join('\n');
 }
 
@@ -2865,10 +2879,11 @@ function doneLabel(t) {
   return ps === 'MERGED' ? 'DONE' : ps === 'CLOSED' ? 'CLOSED' : checksRerun(t) ? 'ON CHECKS' : 'PR OPEN';
 }
 
-// The table's parts: the batch heading, one row per ticket in shown order, and how many wait on you.
-// `stages: false` leaves a running ticket's stage out, so a stage step alone changes nothing;
-// `asks` maps a running ticket to the question it is waiting on, shown on its row.
-function tableRows(q, { stages = true, asks = {} } = {}) {
+// The table's parts: the batch heading, one row per ticket in shown order, how many wait on you, and how
+// many on each other person ([[name, n]]). `stages: false` leaves a running ticket's stage out, so a stage
+// step alone changes nothing; `asks` maps a running ticket to the question it is waiting on, shown on its
+// row; `theirs` a parked one to who else takes it (parkTakers).
+function tableRows(q, { stages = true, asks = {}, theirs = {} } = {}) {
   const rows = Object.values(q.tickets);
   const order = { parked: 0, running: 1, triaged: 2, queued: 3, failed: 4, done: 5 };
   // A ticket handed off between sessions (handoff pending, pass.mjs) is triaged until its next session
@@ -2916,6 +2931,8 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     const expediteNote = t.expedited && !FINISHED.includes(t.state) ? '  expedited' : '';
     out.push({ key: t.key, label, tail: `${tail}${expediteNote}${modelNote}${followNote}` });
   }
-  const parked = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
-  return { head, rows: out, parked };
+  const waits = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t))));
+  const others = new Map();
+  for (const t of waits) if (theirs[t.key]) others.set(theirs[t.key], (others.get(theirs[t.key]) ?? 0) + 1);
+  return { head, rows: out, parked: waits.filter((t) => !theirs[t.key]).length, others: [...others] };
 }

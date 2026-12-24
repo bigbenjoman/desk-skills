@@ -291,23 +291,25 @@ function* subjectLanded(p, s, truths) {
 // A park waiting on `ticket <KEY> done` is settled once KEY's PR has merged into the base, whatever KEY's
 // Jira says: requeued with the condition for its worker, its not-now lifted. A lane left for a person,
 // or a park the ask gate put to the person, is never requeued for a worker: its wait is settled by
-// handing it to the person, its clears-when recorded none with why (park.stale, which needs-you shows)
-// and its not-now lifted, so it is no longer shown as waiting on finished work.
+// handing it to the person, or to whoever else takes the ticket's step (`s.ownerOf`, by name), its
+// clears-when recorded none with why (park.stale, which needs-you shows) and its not-now lifted, so it is no
+// longer shown as waiting on finished work.
 function* keyedPark(t, s, truths) {
   const c = t.park?.clears_when;
   if (!ownPark(t) || isHeld(t) || c?.kind !== 'ticket-done' || !c.ticket) return false;
   const p = String(c.ticket).toUpperCase();
   if (p === t.key.toUpperCase() || !(yield* subjectLanded(p, s, truths))) return false;
   const what = `${p} merged into ${s.base}`;
-  const theirs = t.park?.gate?.asked ? 'the ask gate put it to you' : needsSession(t) ? `it is lane ${t.lane ?? 'C or D'}, which no worker resumes` : null;
+  const other = s.ownerOf?.(t.key) ?? null, who = other ?? 'you';
+  const theirs = t.park?.gate?.asked ? `the ask gate put it to ${who}` : needsSession(t) ? `it is lane ${t.lane ?? 'C or D'}, which no worker resumes` : null;
   if (theirs) {
-    const stale = `its wait on ${p} is over (${what}), and ${theirs}: it is yours to take on`;
+    const stale = `its wait on ${p} is over (${what}), and ${theirs}: it is ${other ? `${other}'s` : 'yours'} to take on`;
     const handed = yield* settle(s, KEYED_WAITS, {
       id: `${t.key}|park|${p}|yours`, key: t.key, verb: 'set', category: 'engineering',
       fields: [`park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${stale}`],
-      would: `would hand its park to you: it waits on ${p} done, and ${what}, but ${theirs}`,
-      did: `park handed to you: it waited on ${p} done, and ${what}, but ${theirs}`,
-      question: `${t.key} is parked until ${p} is done, and ${what}, but ${theirs}: hand it to the person?`, option: 'hand it to the person',
+      would: `would hand its park to ${who}: it waits on ${p} done, and ${what}, but ${theirs}`,
+      did: `park handed to ${who}: it waited on ${p} done, and ${what}, but ${theirs}`,
+      question: `${t.key} is parked until ${p} is done, and ${what}, but ${theirs}: hand it to ${other ?? 'the person'}?`, option: `hand it to ${other ?? 'the person'}`,
     });
     if (handed) yield* liftPutOffs(s, t.key, 'park');
     return handed;
