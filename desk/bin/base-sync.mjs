@@ -326,6 +326,18 @@ export function prStalePaths({ repo, base, pr, head, paths = rowItems('stale-che
   return { result: files.length ? 'stale' : 'current', merge_base: mb.out, files };
 }
 
+// How far PR <pr>'s <head> is behind origin's <base>: the base's first-parent commits it lacks, and
+// `since` when the oldest of them was made (ms), which is how long the head has gone without the base.
+//   -> { result: 'current' } | { result: 'behind', commits, since } | { result: 'error', why }
+export function prBaseLag({ repo, base, pr, head }) {
+  const fetched = fetchBaseAndHead({ repo, base, pr, head });
+  if (fetched) return fetched;
+  const r = git(repo, ['log', '--first-parent', '--format=%ct', `${head}..origin/${base}`]);
+  if (!r.ok) return { result: 'error', why: `could not read ${base} since its head ${String(head).slice(0, 9)}: ${firstLine(r.out)}` };
+  const times = r.out.split('\n').filter(Boolean).map(Number);
+  return times.length ? { result: 'behind', commits: times.length, since: Math.min(...times) * 1000 } : { result: 'current' };
+}
+
 // §4 Re-check on a newer base: 'any' (unset, TODO or `any`: any change to the base re-checks a PR), null
 // for `none` (a green PR merges as it stands), else the scope command as { dir, cmd }.
 export function recheckRow() {

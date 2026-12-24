@@ -163,6 +163,13 @@
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
+// Models (desk-ui-models.mjs, which gives each one's parameters and answer), a page at a time, running nothing:
+//   GET /api/models, /api/models/<id>, /api/compare?ids=, /api/performance, /api/policy and
+//   /api/decisions?of=routing: { v, rev, asOf, stale, state, items, next, total }. A parameter a read does not
+//   take is 400, another owner or an unknown id 404, a cursor the list has moved past 409. A session is
+//   answered MODELS_PER_S of them in any second and 429 past it. `models.changed` on the change stream says
+//   a new revision is in force.
+//
 // Levers (desk-ui-levers.mjs), read from the slices the Levers build writes, running nothing:
 //   GET /api/levers/<page>          one Levers page (overview, levers, trends, changes, changes-<n>,
 //                                   lever-<name>): its slice, the parts the static page draws from it and
@@ -287,6 +294,8 @@ const LOAD_HEADER = 'x-desk-load';
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const MAX_BODY = 4096;
+const MODELS_READ = /^\/api\/(?:models(?:\/[^/]+)?|compare|performance|policy)$/;
+const MODELS_PER_S = 30;
 // The longest /api/snapshot waits on a rebuild of a model it already holds, leaving room under 2 s to answer.
 const SNAPSHOT_WAIT_MS = 1500;
 const MEMORY_SAMPLE_MS = 30 * 1000;
@@ -1823,6 +1832,22 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
+  // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
+  // every other request.
+  const modelsRead = offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead');
+  async function modelsAnswer(res, path, query) {
+    try {
+      const { body, refuse: no } = await modelsRead(path, query, clock());
+      return no ? refuse(res, ...no) : send(res, 200, body);
+    } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+  // Whether session `s` has had MODELS_PER_S reads in the last second. One refused is not counted.
+  function tooMany(s) {
+    const now = clock();
+    s.reads = (s.reads ?? []).filter((at) => at > now - 1000 && at <= now);
+    return s.reads.length >= MODELS_PER_S || !s.reads.push(now);
+  }
+
   // A JSON object body with no query, holding only the fields `allowed` names (any, with `allowed`
   // null): -> the object, or null once refused.
   async function jsonOnly(req, res, query, allowed, max = MAX_BODY) {
@@ -2650,6 +2675,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
       if (path === '/api/inbox') return charged(inbox(res, new URLSearchParams(query), { preload: pre }));
+      if (MODELS_READ.test(path) || (path === '/api/decisions' && new URLSearchParams(query).has('of'))) {
+        if (tooMany(s)) return send(res, 429, { error: { code: 'rate_limit', message: `At most ${MODELS_PER_S} Models reads a second. Try again in a second.` } }, undefined, { 'Retry-After': '1' });
+        return pane((out) => modelsAnswer(out, path, query), null, TICK_TTL_MS); // the subscriptions file is outside the watched roots
+      }
       // Health's desk row asks git for the source checkout's main and reads installed.json, outside the
       // watched roots; Decisions reads only the state roots.
       if (path === '/api/health' || path === '/api/decisions') return pane((out) => healthRead(out, path, new URLSearchParams(query)), null, path === '/api/health' ? TICK_TTL_MS : PANE_TTL_MS);

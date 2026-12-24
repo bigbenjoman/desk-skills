@@ -240,7 +240,7 @@ function Board({ q, open, known, page }) {
                 <span className={TEXT[tone]} aria-hidden="true">{glyph}</span>{label}<span className="font-normal text-muted-fg tabular-nums" data-count="">{rows.length}</span>
               </h2>
               {rows.map((x, i) => (
-                <article key={rowKey(x, i)} data-kind={x.kind} className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
+                <article key={rowKey(x, i)} data-card={x.key} data-kind={x.kind}className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
                   <span className="flex items-center gap-2">
                     <Key x={x} browse={q.jira_browse} open={pageOf(x, page)} />
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}

@@ -657,6 +657,7 @@ import {
 import {
   handToWorker as handMemToWorker,
   memBudget,
+  memLeases,
   memPool,
   reserveForWorker,
 } from './mem-lease.mjs';
@@ -834,10 +835,9 @@ import {
 } from './pass/liveness.mjs';
 import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
+import { runStalls } from './pass/merge-stall-run.mjs';
 import {
   mergeStalls,
-  stallFinding,
-  stallLine,
   syncWaits,
 } from './pass/merge-stall.mjs';
 import { requeueMoved } from './pass/move-login-run.mjs';
@@ -6782,7 +6782,6 @@ function otherQueuePorts() {
 // kind is off, the port is leased to this pass, and leaseToWorker hands it to the worker it spawns.
 const portLeaseLines = new Set();
 const portLeases = new Map();
-const memLeases = new Map();
 let leaseBatch;
 try { leaseBatch = E.batchName(); } catch { leaseBatch = null; }
 async function freePort(own = null, key = own?.key ?? BASE_FIX_KEY) {
@@ -7701,7 +7700,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const { pre } = started;
   // The model the start runs on: the drawn one, or `base` where the CLI could not start on it.
   const model = workerEnv.AUTOPILOT_MODEL;
-  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session });
+  const ended = (outcome, session = null) => launch.end(outcome, { preflight: model, pre, pick, session, reservation: memLeases.get(t.key) });
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
@@ -10414,7 +10413,7 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
   if (l) lines.push(l);
 }
 // A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
-// desk finding, naming what the driver last said of it, and the driver is woken to look again.
+// desk finding. Three wakes that move nothing give way to a live read, then a worker or a Needs-you root.
 if (!DRY) {
   const seenFile = join(DRIVER_DIR, 'ready-seen.json');
   let seen = {};
@@ -10443,9 +10442,6 @@ if (!DRY) {
     }
   } catch { /* what was read stands */ }
   let r = { seen, stalls: [] };
-  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
-  catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
-  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
     // The hold kept on the ticket, re-checked this pass even where the full slots kept the loop from it.
@@ -10453,15 +10449,15 @@ if (!DRY) {
     // the repo's cap can keep the spawn loop from reaching the sync try, which then has no hold kept.
     heldBy: (t) => handoffHoldOf(t.key), busyBy: (t) => t.worktree_busy?.why ?? busyWorktree(t)?.why ?? null });
   for (const w of waits) lines.push(w.line);
-  for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
-    const mins = Math.floor((Date.now() - x.since) / 60000);
-    let logged = 'logged as a desk finding already';
-    try {
-      if (addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE).length) logged = 'logged as a serious desk finding';
-    } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
-    E.wakeMergeDriver(STATE);
-    lines.push(stallLine(x, mins, logged));
-  }
+  try {
+    const now = Date.now();
+    r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now, green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
+    const stalls = r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr));
+    lines.push(...runStalls(CTX, { stalls, seen: r.seen, wake: () => E.wakeMergeDriver(STATE), now }));
+  } catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
+  // runStalls adds each wake and outcome to what mergeStalls kept, so the next pass continues that head's
+  // settlement rather than waking forever or listing a PR whose worker is already queued.
+  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
 }
 
 PASS_CLOCK.mark('ledger difference'); // ---------------------------------------------------------
