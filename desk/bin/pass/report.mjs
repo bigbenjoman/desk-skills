@@ -176,11 +176,12 @@ export function decideReportLines(s) {
   // when it runs, and listed below by that cause.
   const said = [], others = [];
   const wait = (l, key) => { const a = waitOn(key ?? null, 'step', l); said.push(a); acts.push(a); };
-  const hold = promotionHoldLine(s);
-  if (hold && s.approval) {
-    acts.push(waitOn(null, s.approval, `${hold}. ${s.approval.said}`));
-    others.push(saidLine(s.approval, `${hold}. ${s.approval.said}`));
-  } else if (hold) wait(hold);
+  const hold = promotionHoldLine(s), held = hold && s.approval ? `${hold}. ${s.approval.said}` : hold;
+  // The reviewers' only once their review is, or is about to be, requested: until then asking them is the person's.
+  if (hold && listOf(s.approval?.cause) === 'waits') {
+    acts.push(waitOn(null, s.approval, held));
+    others.push(saidLine(s.approval, held));
+  } else if (hold) wait(held);
   const fresh = [];
   for (const e of s.overrides) {
     // A lever's override is applied by the override itself (lever-changes.mjs): no ticket waits on it.

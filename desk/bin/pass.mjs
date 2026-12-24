@@ -665,6 +665,7 @@ import {
   followGateHeld,
   heldPast,
   holdingOf,
+  itemOwner,
   keptBySession,
   outAt,
   pushClaim,
@@ -1767,6 +1768,7 @@ const PHASE_HANDLERS = {
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
 const { whoseStep, whoseKey } = SO.whoseSteps(() => E.repoSlug(), () => queue().tickets, triageRec); // whose step a line on a ticket is: `mine`, the person's cause, or another's
+const ownedCause = (key, mine) => { const who = itemOwner({ get slug() { return E.repoSlug(); }, stateDir: STATE, q: queue() }, key ?? ''); return who ? { cause: 'others-step', who } : mine; }; // the same for a needs-you item, by its key
 // One line said by two steps (clears and reconcile, of a ticket Done in Jira with its PR open) is said once.
 const saidWaits = new Set();
 const sayWaitOnce = (a) => { if (!saidWaits.has(a.line)) { saidWaits.add(a.line); sayWait(saidCause(a, whoseKey), a.line); } };
@@ -1826,7 +1828,7 @@ if (!DRY) {
   const clearing = ruleModes((id) => E.configValue(id))['reconcile-put-off-cleared'] === 'on';
   for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x) && !(clearing && putOffCleared(x, tickets)))) {
     try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
-    sayWait(tickets[e.ticket] && theirTicket({ slug: E.repoSlug(), stateDir: STATE }, tickets[e.ticket]) ? whoseStep(tickets[e.ticket], 'answer') : 'answer', `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, heldCount(e.ticket), Date.parse(PASS_AT))} It is no longer put off.`);
+    sayWait(ownedCause(e.ticket, 'answer'), `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, heldCount(e.ticket), Date.parse(PASS_AT))} It is no longer put off.`);
   }
 }
 // A park the person put off with the same inputs: it stays parked, and is not asked again.
@@ -4562,11 +4564,10 @@ for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
   if (!heldPast(c, holding, CLAIMS.hours)) continue;
   const who = c.session ? `session ${c.session}'s` : `${c.person}'s`;
   const why = `has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW})`;
-  if (!DRY) {
-    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
-  }
-  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check for you again`);
-  if (!DRY) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
+  if (!DRY) try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
+  const whose = ownedCause(c.item, null); // another person's check is not the person's again
+  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check ${whose ? `as ${whose.who}'s` : 'for you'} again`);
+  if (!DRY && !whose) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
 }
 
 PASS_CLOCK.mark('maintenance window'); // ------------------------------------------------------

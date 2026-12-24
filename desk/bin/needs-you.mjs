@@ -1578,11 +1578,12 @@ function startNoPr(i, say) {
 // "Plan-first wait before needs-you (hours)" (desk-q's shownState). Those of one batch, one or more, are
 // one item, `plan-first`, naming the count and recommending the first be started in the batch's session,
 // which claims it. Not-now puts it off until the tickets it names change, unless HOLDS_BACK or more held
-// tickets wait behind them, as for any park (judged): then it is still listed, saying so.
+// tickets wait behind them, as for any park (judged): then it is still listed, saying so. One assigned to
+// someone else is no part of it: it is listed as any other park of theirs is, for information.
 const PLAN_FIRST = 'plan-first';
-const planFirstHeld = (x) => !x.pr && planFirst(x.t);
+const planFirstHeld = (r, x) => !x.pr && planFirst(x.t) && !theirTicket(r, x.t);
 function planFirstItems(r) {
-  const ts = needsRows(r).filter(planFirstHeld).map((x) => x.t);
+  const ts = needsRows(r).filter((x) => planFirstHeld(r, x)).map((x) => x.t);
   if (!ts.length) return [];
   const keys = ts.map((t) => t.key), first = keys[0];
   const w = runner(r);
@@ -1843,17 +1844,20 @@ function promotionItems(r) {
 // step is the owner's to take and has not moved (owner, step and head unchanged) for OWNER_STALE_H hours,
 // under §3b "Promotion owner" on, is one `pr` item, `promotion-owner:<n>`, naming the owner and the
 // step. done records nothing: the item goes once the driver records the state moving. A PR that already
-// has a `promotion:<n>` item (red, its check tries spent) gets no second one.
+// has a `promotion:<n>` item (red, its check tries spent) gets no second one. One held by an approval the
+// person cannot give, as their account opened it, is the reviewers' once they are asked, and until then the
+// person's to ask them (step-owner.mjs batchPrStep).
 const PROMOTION_OWNER = 'promotion-owner:';
 function ownerItems(r) {
   const o = staleOwner(r.q);
   if (!o || promotionItems(r).length) return [];
-  const base = r.q.base ?? 'the base';
+  const base = r.q.base ?? 'the base', s = SO.batchPrStep(r.slug, r.q);
+  const next = s?.sent ? '' : ` ${s ? `${s.said} Then` : 'Take that step, or find what holds it, then'} say done`;
   return [{ r, t: { key: `${PROMOTION_OWNER}${o.pr}` }, behind: 0,
-    item: { kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
-      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}. Take that step, or find what holds it, then say done`,
+    item: SO.handItem({ kind: 'pr', promotionOwner: o.pr, head: o.head ?? '', owner: o.owner, next: o.next,
+      need: `promotion PR #${o.pr} (${base} into the default branch) has not moved for ${o.hours} hours. Its owner is ${ownerWords(o.owner)}, and its next step is: ${o.next}.${next}`,
       actions: [['done', 'once its state moves, the merge driver records it and this item goes'], ['not-now']],
-      since: timeOf(o.since) } }];
+      since: timeOf(o.since) }, s?.sent ? { name: s.who, said: s.said } : null) }];
 }
 
 // ---- a green promotion PR waiting on the person's approval (promotion-owner.mjs prodGateOf) ----------
@@ -2130,7 +2134,8 @@ function linkItem(r, t, b, kind = 'wontDo') {
   const rec = (triageOf(r, t.key)?.blockers ?? []).find((x) => x?.key === b);
   const about = `${b}${rec?.summary ? ` ("${one(rec.summary)}")` : ''}`;
   const fixed = 'If not, remove it in Jira; the next pass that reads it lifts any hold and clears this';
-  let need;
+  // `queued`: settling it may take a command on the person's own queue, beside the link.
+  let need, queued = kind !== 'wontDo';
   if (kind === 'openPr') {
     const prs = (t.open_blocker_pr?.[b] ?? []).map((n) => `PR #${n}`);
     const base = r.q?.base ?? defaultOf(r);
@@ -2169,12 +2174,30 @@ function linkItem(r, t, b, kind = 'wontDo') {
     const held = blockersOf(t).includes(b);
     // A hold on a ticket in this batch outlives its link, so removing the link alone leaves it held.
     const waits = !held ? 'still links it as a blocker' : inBatch ? 'is held behind it, and nothing releases it' : 'is held behind it, and stays held until the link goes';
-    const settle = held && inBatch ? `If not, remove it in Jira, then release ${t.key} from it (${freeCommand(t, b)}), as its hold outlives the link; the next pass that reads it clears this` : fixed;
+    queued = held && inBatch;
+    const settle = queued ? `If not, remove it in Jira, then release ${t.key} from it (${freeCommand(t, b)}), as its hold outlives the link; the next pass that reads it clears this` : fixed;
     need = `${t.key} is blocked by ${about}, which ${where} and was ${closed} without landing, so ${t.key} ${waits}. Is the link still right? ${settle}. If ${t.key} still needs that work, link the ticket that does it instead`;
   }
-  return { kind: 'triage', ticket: t.key, blocker: b, need,
+  const item = { kind: 'triage', ticket: t.key, blocker: b, need,
     actions: [['done', kind === 'dropped' ? `once ${t.key} is released or ${b} is back in the batch, the next pass clears this item` : `once the link is fixed in Jira, the next pass that reads ${t.key}'s blockers clears this item`], ['not-now']],
     since: timeOf(t.added_at) };
+  // The link is on t, so it is t's assignee who removes it. An item that may also take a queue command stays
+  // the person's, as nobody else runs one, and says whose the link is.
+  const o = kind === 'dropped' ? null : SO.ownerOfStep(r.slug, { key: t.key, assignee: triageOf(r, t.key)?.assignee });
+  return !queued ? SO.handItem(item, o) : o ? { ...item, note: `Removing ${t.key}'s link in Jira is ${o.name}'s step, not yours: ${o.why}. The queue commands here are yours.` } : item;
+}
+// Who but the person takes the item keyed `key` of batch `r` ({ slug, stateDir, q }), by name, or null, for a
+// pass's line or push about it: a ticket's PR, park or question, a step, a check after merge, a link or an
+// ask, from the item's own handing. Any other key, or one that cannot be read, is the person's.
+export function itemOwner(r, key) {
+  const named = (i) => (i && forInfo(i) ? i.owner ?? 'someone else' : null);
+  try {
+    const t = r.q?.tickets?.[key], w = t && prWhy(r, t);
+    if (t) return named(w ? SO.handed(r, t, { need: '', actions: [] }, { w, assignee: triageOf(r, key)?.assignee }) : handedPark(r, t));
+    if (key.startsWith(STEP)) return SO.stepOwner(r.slug, Object.values(r.q?.tickets ?? {}).map((t) => [r, t]), key.slice(STEP.length), triageOf)?.name ?? null;
+    const items = key.startsWith(FOLLOW) ? followItems(r) : key.startsWith(LINK) ? linkItems(r) : key.startsWith(ASK) ? askItems([{ ...r, asks: readAsks(r.stateDir) }]) : [];
+    return named(items.find((x) => x.t.key === key)?.item);
+  } catch { return null; }
 }
 
 // ---- a blocker Done with its code on another branch (pass.mjs unpromoted) -------------------------
@@ -2885,7 +2908,8 @@ const stuckItems = (batches, now) => stuckPrItems(batches, triageOf, now).flatMa
 });
 const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t.park?.question, (k) => repoPermission(r.slug, k)) || designParkUrls(t.park?.question)?.length);
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
-export const theirTicket = (r, t) => forInfo(SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) }));
+const handedPark = (r, t) => SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) });
+export const theirTicket = (r, t) => forInfo(handedPark(r, t));
 // The need of row x where its step is another person's, for desk-q's ticket page, or null.
 export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
 function itemFor(r, x, reads, finds) {
@@ -3261,7 +3285,7 @@ export function needsCount(r) {
   }
   for (const x of needsRows(r)) {
     const b = x.b ?? r;
-    if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(x)) { held.push(x); continue; }
+    if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(b, x)) { held.push(x); continue; }
     const j = judged(b, x, register(b));
     if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else if (forInfo(j.item)) fyiRows.set(x, j.item); else rows.push(x);
   }
@@ -3280,7 +3304,7 @@ export function needsCount(r) {
   const stepRows = held.filter((x) => {
     const b = x.b ?? r;
     return startSteps(b.q, x.t, b.ctx?.stepOf).some((k) => live.has(k)) || unmergedBlockers(b.q, x.t).some((k) => liveNoPr.has(`${b.stateDir}\t${k}`))
-      || (planFirstHeld(x) && livePlanFirst.has(b.stateDir));
+      || (planFirstHeld(b, x) && livePlanFirst.has(b.stateDir));
   });
   // A follow item a session can do (forSession) is counted apart from what needs the person: `follows`
   // those nobody has taken on, `checking` those a session has a live claim on (item.claim), neither in
@@ -3381,7 +3405,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const r of scope.filter((x) => !x.error && x.q)) {
     const register = readRegister(r.stateDir);
     for (const x of [...batchRows(r), ...needsRows(r)]) {
-      if ((rows && x.t.key !== rows) || stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(x)) continue;
+      if ((rows && x.t.key !== rows) || stepHeld(r, x) || noPrHeld(r, x) || planFirstHeld(r, x)) continue;
       if (x.usage) {
         const l = lookupItem(register, putOffKey(r, x.t, itemOf(r, x)));
         if (!['put_off', 'dismissed'].includes(l.status)) usage.push({ r, text: usageHoldOf(r) });

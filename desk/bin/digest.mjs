@@ -352,9 +352,10 @@ export function jiraLine(slug, j) {
 // The key the one plan-first question of a batch is answered under: it names no single ticket.
 const PLAN_FIRST_KEY = 'plan-first';
 // One repo's plan-first tickets waiting unclaimed past their wait, as needs-you's one item: their keys,
-// its lead words, and whether the person put it off there (planFirstPutOff). Null with none.
+// its lead words, and whether the person put it off there (planFirstPutOff). Null with none. One assigned to
+// someone else is theirs to plan (theirTicket), so it is left out.
 function planFirstAsk(r, q, register) {
-  const keys = Object.values(q?.tickets ?? {}).filter((t) => planFirstDue(t, planFirstWaitMs(r.slug))).map((t) => t.key);
+  const keys = Object.values(q?.tickets ?? {}).filter((t) => planFirstDue(t, planFirstWaitMs(r.slug)) && !theirTicket({ slug: r.slug, stateDir: r.state }, t)).map((t) => t.key);
   return keys.length ? { keys, lead: planFirstWaits(keys), l: lookup(register, planFirstPutOff(keys)) } : null;
 }
 // One repo's parked tickets a live interactive session has claimed, in any lane: [{ ticket, session }].

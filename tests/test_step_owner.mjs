@@ -61,9 +61,14 @@ t('AC2 steps by their owner', [stepWords(['A-1', 'A-2']), stepWords(['A-1', 'A-2
 // ---- the pass's lines: whose the steps holding a merge are, and whose a stuck PR is
 process.env.DESK_CONFIG_ROOT = scratch('desk-step-owner-');
 const SLUG = 'acme__owner';
-mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG), { recursive: true });
-writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n| Jira display name | `Avery Dev` |\n\n'
-  + '## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | `Avery Dev (@acme-dev), Chris Anthony (@mousedown)` | `yes` |\n');
+// SLUG's §3 pr-request-review is unset, so desk asks no reviewer; ASKING's is yes; ALONE's too, with no reviewer but the person.
+const ASKING = 'acme__asking', ALONE = 'acme__alone';
+for (const [slug, reviewers, may] of [[SLUG, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', null], [ASKING, 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)', 'yes'], [ALONE, 'Avery Dev (@acme-dev)', 'yes']]) {
+  mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
+  writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| GitHub handle | `acme-dev` |\n| Jira display name | `Avery Dev` |\n\n'
+    + (may ? `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`pr-request-review\` | Request a review | \`ask\` | \`${may}\` |\n\n` : '')
+    + `## 4. Repo\n\n| Field | Value |\n|---|---|\n| Environments you cannot reach | \`staging\` |\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n| Code reviewer | \`${reviewers}\` | \`yes\` |\n| Staging owner | \`Sam Ops\` | \`yes\` |\n`);
+}
 const rec = { blockers: [{ key: 'A-1', assignee: 'Chris Anthony' }, { key: 'B-1', assignee: 'Avery Dev' }, { key: 'B-2', assignee: null }, { key: 'A-2', assignee: 'Jo Park' }] };
 const merge = (m) => { const { steps, admit, words, cause } = mergeSteps(SLUG, {}, rec, { steps: [], admit: [], order: [], gate: [], ...m }); return [steps, admit, words, cause]; };
 t('AC2 a merge held only by other people\'s steps, admitted or not, is not the person\'s', [merge({ steps: ['A-1'] }), merge({ steps: ['A-1'], admit: ['A-2'] })],
@@ -121,14 +126,33 @@ const batchOf = (v, promotion = {}, tickets = {}) => { const q = { tickets, prom
     [[`promotion.review=${JSON.stringify(p.review)}`], { pr: 70, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: ['mousedown'] }]);
   t('AC1 one read with no author records nothing', [keepReview({ pr: 70 }, { state: 'OPEN' }, (f) => wrote.push(f)), wrote.length], [{ pr: 70 }, 1]);
 }
-const stepOfBatch = (...a) => { const s = batchPrStep(SLUG, batchOf(...a)); return s && [s.cause, s.who, s.sent]; };
+const stepOfBatch = (...a) => { const s = batchPrStep(ASKING, batchOf(...a)); return s && [s.cause, s.who ?? null, s.sent]; };
 t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; another\'s, an approved one, one held for another step and one unread are not',
   [stepOfBatch(read('acme-dev')), stepOfBatch(read('other')), stepOfBatch(read('acme-dev', ['mousedown'])), stepOfBatch(read('acme-dev'), { merge_blocked: APPLY }), stepOfBatch(null)],
-  [['others-step', 'Chris Anthony', false], null, null, null, null]);
+  [['others-step', 'Chris Anthony', true], null, null, null, null]);
 const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
 t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
   [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],
-  [['others-step', 'Chris Anthony', false], null]);
+  [['others-step', 'Chris Anthony', true], null]);
+// F1 of PR #2924's review: whenever the line is the reviewers', a request for their review stands or the very next
+// pass makes one; whenever nobody is asked it is the person's, saying what to do.
+{
+  const draft = (v) => ({ ...v, isDraft: true }), ASKED = { approval_asked: { pr: 70, head: 'e1', to: ['mousedown'] } };
+  const later = { ...read('acme-dev'), headRefOid: 'e2', reviews: read('x', ['mousedown']).reviews };
+  const cases = { ready: [ASKING, read('acme-dev')], draft: [ASKING, draft(read('acme-dev'))], 'not granted': [SLUG, read('acme-dev')], 'draft, not granted': [SLUG, draft(read('acme-dev'))], 'no other reviewer': [ALONE, read('acme-dev')],
+    asked: [ASKING, read('acme-dev'), ASKED], 'asked, now a draft': [ASKING, draft(read('acme-dev')), ASKED], refused: [ASKING, read('acme-dev'), { approval_asked: { ...ASKED.approval_asked, why: 'not a collaborator' } }],
+    'approved, then pushed to': [ASKING, later, ASKED], 'the same, a draft': [ASKING, draft(later), ASKED] };
+  const requests = ([slug, v, more]) => asked(drive([], { batchPr: batchPr(batchOf(v, more)), perm: slug === SLUG ? 'ask' : 'yes', reviewers: slug === ALONE ? [] : [{ name: 'Chris', login: 'mousedown' }] })).length;
+  const got = Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, [batchPrStep(c[0], batchOf(c[1], c[2])).cause, requests(c)]]));
+  t('AC1 the batch PR is the reviewers\' only where a review stands requested or the next pass requests it, a draft and no grant included', got,
+    { ready: ['others-step', 1], draft: ['step', 0], 'not granted': ['step', 0], 'draft, not granted': ['step', 0], 'no other reviewer': ['step', 0], asked: ['others-step', 0], 'asked, now a draft': ['others-step', 0], refused: ['step', 0], 'approved, then pushed to': ['others-step', 1], 'the same, a draft': ['step', 0] });
+  const said = (k) => batchPrStep(cases[k][0], batchOf(cases[k][1], cases[k][2])).said;
+  t('AC1 and where nobody is asked it says what the person does', ['draft', 'not granted', 'no other reviewer', 'refused'].map(said), [
+    'Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it, then mark it ready.',
+    'Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it.',
+    'Your account opened it, so its approval is not yours to give: name another reviewer in config §4 Code reviewer with /desk-setup and ask them.',
+    "Your account opened it, so its approval is not yours to give: desk's review request was refused (not a collaborator), so ask Chris Anthony to review it."]);
+}
 t('AC1 a promotion PR already merged is no one\'s step', [batchPr(batchOf(read('acme-dev'), { merged_at: 'x' })), batchPr(batchOf(read('acme-dev'), { merged: [{ pr: 70 }] })), batchPr({ tickets: {} })], [null, null, null]);
 t('AC1 desk pushes it as asking the reviewer until a review is asked for, then not at all, and pushes another hold as before',
   [heldWait(SLUG, { hold: APPROVE, batch: batchOf(read('acme-dev')) }), heldWait(SLUG, { hold: APPROVE, batch: batchOf(read('acme-dev'), { approval_asked: { pr: 70, to: ['mousedown'] } }) }), heldWait(SLUG, { hold: APPLY, batch: batchOf(read('acme-dev'), { merge_blocked: APPLY }) })],
@@ -155,6 +179,11 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('AC2 an ask for a step on another person\'s ticket is listed as theirs', ask({ on: 'A-1' }), [true, 'Chris Anthony', "Move it to Done. This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira."]);
   t('AC2 one on the person\'s ticket, one of no queue and one naming none stay theirs', [ask({ on: 'B-1' }), ask({ on: 'Z-1' }), ask({})].map((x) => x[0]), [false, false, false]);
   t('AC2 a merge ask is too, under its hold', ask({ on: 'A-1', hold: APPLY }).slice(0, 2), [true, 'Chris Anthony']);
+  // `on` or not, an ask's own words say whether it needs credentials the person lacks; a choice, and one desk settles, stay theirs.
+  const DRY_RUN = { text: 'run the staging dry run and paste its output' };
+  t('AC3 an ask needing credentials the person lacks is their owner\'s, naming a ticket or not; a choice and desk\'s own are not',
+    [ask(DRY_RUN), ask({ ...DRY_RUN, on: 'B-1' }), ask({ ...DRY_RUN, on: 'A-1' }), ask({ ...DRY_RUN, options: ['now', 'later'] }), ask({ ...DRY_RUN, settles: 'promise' }), ask({ text: 'reply to the invoice email' })].map((x) => x[1]),
+    ['Sam Ops', 'Sam Ops', 'Chris Anthony', null, null, null]);
   const parkedOn = (key, question) => ({ key, state: 'parked', park: { question } });
   t('AC2 desk-q names who a park waits on, but not on the person\'s own config, a hold or their own ticket',
     [ticketOwner(SLUG, parkedOn('A-1', 'Which name?'), recs['A-1']), ticketOwner(SLUG, parkedOn('A-1', 'config §3 pr-edit is "no"'), recs['A-1']), ticketOwner(SLUG, { ...tickets['A-1'], state: 'running' }, recs['A-1']), ticketOwner(SLUG, parkedOn('B-1', 'Which name?'), recs['B-1']), ticketOwner(SLUG, tickets['A-1'], recs['A-1'], { code: 'hold' })],

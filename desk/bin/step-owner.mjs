@@ -110,17 +110,41 @@ export const handOptions = (slug, t) => (ownPr(slug, t) ? reviewersOf(slug).flat
 
 // Config §3 pr-request-review, 'unread' where it cannot be read, which grants nothing.
 const mayAsk = (slug) => { try { return repoPermission(slug, 'pr-request-review'); } catch { return 'unread'; } };
+// What desk recorded when it asked for a review of ticket t's PR (approval_asked), or null.
+const askedOf = (t) => (t.approval_asked?.pr === t.result?.pr ? t.approval_asked ?? null : null);
+// What a PR's approval is asked for, or null: a red check's error line, else the merge driver's note, GitHub's
+// review decision or, with no check failing (`red`), a merge hold that wants the PR approved. `then` is set
+// where an approval of an earlier commit no longer counts.
+function wanted(t, red) {
+  const cause = (t.pr_status.checks ?? []).map((c) => approvalCause(c.error)).find(Boolean);
+  return cause ?? (/^approval: /.test(String(t.merge_blocked ?? '')) || (!red && holdApproval(t.merge_blocked)) ? { then: t.pr_status.stale ? 'stale' : '' } : null);
+}
+// Whether a review of ticket t's PR is due from the logins `to`, under §3 pr-request-review `yes`: the one
+// rule for the pass step that requests it (pass/ask-approvals.mjs) and for every line saying it will, so
+// none promises a review nobody requests. The PR is open, out of draft and unapproved by them, and either
+// never asked about, or at a new head since the request was refused or an approval went stale.
+export function reviewDue(t, to, red = false) {
+  const ps = t.pr_status, pr = t.result?.pr;
+  if (!to.length || t.state !== 'done' || pr == null || t.merged_at || ps?.pr !== pr || ps.state !== 'OPEN' || ps.isDraft !== false) return false;
+  const ask = wanted(t, red);
+  if (!ask || (ps.approvals ?? []).some((a) => to.includes(a))) return false;
+  const was = askedOf(t);
+  return !was || (was.head !== ps.head && !!(was.why || ask.then));
+}
 // Whether desk asked the reviewers of the person's own PR on GitHub (pass/ask-approvals.mjs approval_asked).
 function askedText(slug, t) {
   const who = reviewersOf(slug), logins = who.filter((p) => p.login);
   if (!who.length) return 'Config §4 Code reviewer names no one but you, so no one is asked: name another reviewer there with /desk-setup.';
   if (!logins.length) return `§4 Code reviewer gives no GitHub login for ${andList(who.map((p) => p.name))}, so desk cannot ask them: add it with /desk-setup.`;
-  const a = t.approval_asked?.pr === t.result?.pr ? t.approval_asked : null;
+  const a = askedOf(t);
   if (a && !a.why) return `Desk requested a review from ${andList(a.to.map((l) => `@${l}`))} on GitHub.`;
   if (a) return `Desk's review request was refused (${one(a.why)}): hand asks again.`;
   const perm = mayAsk(slug);
-  return perm === 'yes' ? 'The next pass requests their review on GitHub.' : `Desk has not asked them, as config §3 pr-request-review is "${perm}": hand asks them.`;
+  if (perm !== 'yes') return `Desk has not asked them, as config §3 pr-request-review is "${perm}": hand asks them.`;
+  return t.pr_status?.isDraft === true ? 'Desk requests their review only once the PR is out of draft: hand asks them now.' : 'The next pass requests their review on GitHub.';
 }
+// What the person does where nobody is asked for the approval they cannot give.
+const askThem = (slug) => { const who = reviewersOf(slug).map((p) => p.name); return who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'; };
 
 // ---- who takes a step ------------------------------------------------------------------------------
 // Whether `key` is a GitHub issue's, whose assignee is a login and not a name.
@@ -248,12 +272,14 @@ export function whoseSteps(slugOf, tickets, recOf) {
 
 // ---- the batch's own PR: its epic or promotion PR ---------------------------------------------------
 // The pass opens it under the person's account, and no ticket owns it, so what its approval is judged by is
-// kept on the queue's promotion record as `review`: { pr, state, draft, head, author, approvals }, `approvals`
-// those of its head. `v` is gh pr view's answer; `write(field)` records it, only when it changed. -> `p`, with it.
+// kept on the queue's promotion record as `review`: { pr, state, draft, head, author, approvals, stale }, `approvals`
+// those of its head, and `stale` set where only an earlier commit has one, which ended the review request.
+// `v` is gh pr view's answer; `write(field)` records it, only when it changed. -> `p`, with it.
 export function keepReview(p, v, write) {
   if (!v?.author?.login) return p;
-  const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
-  const review = JSON.stringify({ pr: p.pr, state: v.state ?? null, draft: v.isDraft === true, head: v.headRefOid ?? null, author: v.author.login, approvals });
+  const given = (v.reviews ?? []).filter((r) => r?.state === 'APPROVED');
+  const approvals = [...new Set(given.filter((r) => r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
+  const review = JSON.stringify({ pr: p.pr, state: v.state ?? null, draft: v.isDraft === true, head: v.headRefOid ?? null, author: v.author.login, approvals, ...(given.length && !approvals.length ? { stale: true } : {}) });
   if (JSON.stringify(p.review ?? null) !== review) write(`promotion.review=${review}`);
   return Object.assign(p, { review: JSON.parse(review) });
 }
@@ -271,20 +297,25 @@ export function batchPr(q) {
   const p = q?.promotion, v = p?.review;
   if (p?.pr == null || p.merged_at || (p.merged ?? []).some((m) => m.pr === p.pr) || v?.pr !== p.pr) return null;
   return { key: BATCH_PR, state: 'done', result: { pr: p.pr }, merge_blocked: batchHold(q), approval_asked: p.approval_asked,
-    pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], checks: [] } };
+    pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], stale: v.stale === true, checks: [] } };
 }
 // Whose step queue `q`'s promotion or epic PR is where an approval holds it and the person's account opened
-// it: { cause, who, said, sent }, `said` what desk did to ask for it and `sent` whether desk asked, or will at
-// the next pass. null where it is the person's: another hold, another author, or approved, its merge theirs.
+// it: { cause, who, said, sent }. `sent`, a request for the reviewers' review stands or the next pass makes one
+// (reviewDue), so it is theirs, and `said` says which. Otherwise nobody is asked, no needs-you item offers to,
+// and it is the person's step (`cause` 'step') to ask them, and to take a draft out of draft after.
+// null where the approval is not what it waits on: another hold, another author, or approved, its merge theirs.
 export function batchPrStep(slug, q) {
   const t = batchPr(q);
   if (!t?.merge_blocked) return null;
   const note = t.merge_blocked;
   if (!ownApproval(slug, t, /^approval: /.test(note) ? { code: 'approval', text: note } : { code: 'hold' })) return null;
-  const who = reviewersOf(slug);
-  const asked = t.approval_asked?.pr === t.result.pr ? t.approval_asked : null;
-  return { cause: 'others-step', who: who.length ? andList(who.map((p) => p.name)) : 'someone else', said: `Your account opened it, so its approval is not yours to give. ${askedText(slug, t)}`,
-    sent: who.some((p) => p.login) && (asked ? !asked.why : mayAsk(slug) === 'yes') };
+  const who = reviewersOf(slug), to = who.map((p) => p.login).filter(Boolean), asked = askedOf(t), ps = t.pr_status;
+  const stands = !!asked && !asked.why && !(ps.stale && asked.head !== ps.head), due = mayAsk(slug) === 'yes' && reviewDue(t, to);
+  const own = 'Your account opened it, so its approval is not yours to give';
+  if (!to.length || !(stands || due)) {
+    return { cause: 'step', said: `${own}: ${asked?.why ? `desk's review request was refused (${one(asked.why)}), so ` : ''}${askThem(slug)}${ps.isDraft ? ', then mark it ready' : ''}.`, sent: false };
+  }
+  return { cause: 'others-step', who: andList(who.map((p) => p.name)), said: `${own}. ${stands ? askedText(slug, t) : 'The next pass requests their review on GitHub.'}`, sent: true };
 }
 
 // What a green PR under merge hold note `hold` waits on, where it is not the person's merge: { theirs, who }
@@ -300,19 +331,21 @@ export function heldWait(slug, { hold, t = null, rec = null, ticketless = null, 
   const step = batch && batchPrStep(slug, batch);
   if (batch ? !step : !ticketless || !holdApproval(hold)) return null;
   if (step?.sent || ticketless?.waiting_on?.length) return { theirs: true };
-  const who = reviewersOf(slug).map((p) => p.name);
-  return { ask: `its approval, which you cannot give, as your account opened it: ${who.length ? `ask ${who.join(' or ')} to review it` : 'name another reviewer in config §4 Code reviewer with /desk-setup and ask them'}` };
+  return { ask: `its approval, which you cannot give, as your account opened it: ${askThem(slug)}` };
 }
-// Ask item `item` of `a` (asks.mjs), which asks for a step on ticket `a.on` (under merge hold `a.hold`, where
-// it is a merge): handed to whoever takes that step, read afresh from the repo's `batches` so an ask follows
-// its ticket's assignee. One naming no ticket is the person's.
+// Ask item `item` of `a` (asks.mjs): handed to whoever takes its step, by its words where it needs credentials
+// the person lacks, and, where it asks for a step on ticket `a.on` (under merge hold `a.hold`, where it is a
+// merge), by that ticket's assignee first, read afresh from the repo's `batches` so an ask follows them. A
+// choice is the person's answer, and one desk settles itself (`kind`, `settles`) is about this machine, its
+// config or its queue: the words of neither hand it on.
 export function handAsk(slug, a, item, batches, triageOf) {
-  if (!a.on) return item;
+  const text = a.kind || a.settles || a.options?.length ? '' : a.text;
+  if (!a.on) return text ? handItem(item, ownerOfStep(slug, { text })) : item;
   const own = batches.filter((b) => b.slug === slug && !b.error);
   const at = own.find((b) => b.q?.tickets?.[a.on]);
   const rec = (at ? [at] : own).map((b) => triageOf(b, a.on)).find(Boolean);
   const t = { key: a.on, ...at?.q.tickets[a.on], park: null, merge_blocked: a.hold ?? null };
-  return handed({ slug }, t, item, { w: a.hold ? { code: 'hold', why: parseHoldNote(a.hold)?.why } : {}, assignee: rec?.assignee });
+  return handed({ slug }, t, item, { w: a.hold ? { code: 'hold', why: parseHoldNote(a.hold)?.why } : null, assignee: rec?.assignee, text });
 }
 // The keys of the parks among `tickets` that are another person's step (`isTheirs(t)`), less those answered
 // since they parked (`answered(t)`): an answer is acted on whoever's step it was.

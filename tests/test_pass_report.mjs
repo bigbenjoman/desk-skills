@@ -681,6 +681,16 @@ const vsnap = (tickets, fields = {}) => {
     j([epicPush(batch('acme-dev', approve)), epicPush(batch('acme-dev', approve, { approval_asked: { pr: 70, to: ['mousedown'] } }))]),
     j([[`The epic PR: PR #70 is green at e1e1e1e1e and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`], []]));
   t('DS-1861 AC1 one another account opened, or held for another step, is still the person\'s to merge', j([batch('other', approve), batch('acme-dev', hold)].map((q) => epicPush(q)[0].includes('waits on you to merge it'))), '[true,true]');
+  // The line in the report, from batchPrStep's own answer: a draft nobody will be asked about stays the person's.
+  const reported = (draft, asked) => {
+    const q = batch('acme-dev', approve, asked ? { approval_asked: { pr: 70, to: ['mousedown'] } } : {});
+    q.promotion.review.draft = draft;
+    q.tickets = { A: { key: 'A', merged_at: '2026-12-02T00:00:00Z', promotion_hold: 'a code owner must approve it — `db/**`' } };
+    delete q.promotion.merge_blocked;
+    const out = decideReportLines(after({ tickets: q.tickets, base: 'feat/x', promotion: q.promotion, approval: SO.batchPrStep('acme__w', q) })).filter((a) => a.type === 'out').map((a) => a.line);
+    return [out.some((l) => l.startsWith('WAITING ON YOU:') && l.includes('ask Chris Anthony to review it')), out.some((l) => l.startsWith('waiting, nothing for you to do:'))];
+  };
+  t('DS-1861 AC1 the epic PR\'s hold is under WAITING ON YOU, saying whom to ask, until its review is requested, a draft too', j([reported(true, false), reported(false, false), reported(true, true)]), '[[true,false],[true,false],[false,true]]');
   config('you');
   t('DS-1861 AC1 or as naming a reviewer where config names no other', free(approve)[0].includes('name another reviewer in config §4 Code reviewer with /desk-setup and ask them, then merge it'), true);
   t('DS-1861 one held for another step is pushed as before', free(hold)[0].includes('waits on you to merge it, under its'), true);

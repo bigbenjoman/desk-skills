@@ -166,16 +166,22 @@ const fs = require("fs"); const p = process.argv[1]; const q = JSON.parse(fs.rea
 const at = "2026-01-01T00:00:00Z";
 const merged = (key, pr) => ({ key, story: "Story", lane: "A", state: "done", added_at: at, result: { pr }, merged_at: at, promoted_at: at,
   pr_status: { pr, state: "MERGED", merged_at: at }, follow_on: [{ step: "check the invoice totals look right", row: null }] });
-q.tickets["K-13"] = merged("K-13", 13); q.tickets["K-14"] = merged("K-14", 14);
+q.tickets["K-13"] = merged("K-13", 13); q.tickets["K-14"] = merged("K-14", 14); q.tickets["K-15"] = merged("K-15", 15);
 fs.writeFileSync(p, JSON.stringify(q));' "$DESK_QUEUE"
+# K-15's ticket is assigned to someone else (DS-1861), read against the person's name in the repo's own config.
+own="$HOME/.config/desk/repos/$(node --input-type=module -e 'console.log((await import(process.argv[1])).repoSlug())' "$B/desk-env.mjs")"
+mkdir -p "$T/state/triage" "$own"; echo '{"ticket":"K-15","assignee":"Chris Anthony"}' > "$T/state/triage/K-15.json"
+{ cat "$T/config.md"; printf '\n## 1. Who you are\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n'; } > "$own/config.md"
 node --input-type=module -e '
 const { addClaim } = await import(process.argv[1]);
 addClaim({ item: "follow:K-13", session: "sid-orch", ticket: "K-13", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
+addClaim({ item: "follow:K-15", session: "sid-orch", ticket: "K-15", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
 addClaim({ item: "follow:K-14", session: "sid-orch", ticket: "K-14" }, process.argv[2]);' "$B/not-now.mjs" "$T/state"
 claim_of(){ node --input-type=module -e 'const N = await import(process.argv[1]); console.log(N.claimOf(N.readRegister(process.argv[2]), process.argv[3])?.session ?? "none")' "$B/not-now.mjs" "$T/state" "$1"; }
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1552 AC2 a claim holding the archive past 12h is released though its session is active, the reason stated" '[ "$(claim_of follow:K-13)" = none ] && grep -q "follow:K-13: released session sid-orch.s claim: it has held batch claims.s archive past 12h (§3b Release idle claims after (hours)), so needs-you lists the check for you again" <<< "$out"'
 check "DS-1552 AC2 the person is told once, with the reason" '[ "$(grep -c "^PUSH: .*follow:K-13 is yours again: session sid-orch.s claim has held batch claims.s archive past 12h" <<< "$out")" = 1 ]'
+check "DS-1861 AC2 one on someone else's ticket is released as theirs again, and not pushed to the person" '[ "$(claim_of follow:K-15)" = none ] && grep -q "follow:K-15: released .*, so needs-you lists the check as Chris Anthony.s again" <<< "$out" && ! grep -q "^PUSH: .*follow:K-15" <<< "$out"'
 check "DS-1552 AC2 a claim made since the wait began, inside the hours, stays" '[ "$(claim_of follow:K-14)" = sid-orch ] && ! grep -q "follow:K-14: " <<< "$out"'
 
 echo "claims: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

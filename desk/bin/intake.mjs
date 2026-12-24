@@ -1463,7 +1463,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       rec = f.rec;
     } catch (e) { say(`fill: ${key} not filled: ${e.message}`); }
     if (noTestableOutcome(rec)) {
-      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit' });
+      const { added } = addAsk(state, `write acceptance criteria for ${key}: its text states no testable outcome, so desk drafted none and /desk-admit admitted nothing`, now.getTime(), { until: [key], settles: 'admit', on: key });
       say(`needs-you: ${added ? 'recorded' : 'already records'} writing acceptance criteria for ${key}`);
     }
     const covered = coveredRefusal(rec, state);

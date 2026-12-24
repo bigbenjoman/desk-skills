@@ -15,15 +15,8 @@
 //   request-review {key, pr, to}   -> {ok, out} (gh pr edit --add-reviewer)
 //   set-batch {fields}             queue fields to set on the batch
 import { evaluateGate } from '../gate.mjs';
-import { approvalCause, batchPr, holdApproval, ownPr, reviewersOf } from '../step-owner.mjs';
+import { batchPr, ownPr, reviewDue, reviewersOf } from '../step-owner.mjs';
 import { set, say } from './shared.mjs';
-
-// What a ready PR's approval is asked for, or null: a red check's error line, else the merge driver's note,
-// GitHub's review decision or, with no check failing (`red`), a merge hold that wants the PR approved.
-function wanted(t, red) {
-  const cause = (t.pr_status.checks ?? []).map((c) => approvalCause(c.error)).find(Boolean);
-  return cause ?? (/^approval: /.test(String(t.merge_blocked ?? '')) || (!red(t) && holdApproval(t.merge_blocked)) ? { then: '' } : null);
-}
 
 // The snapshot: tickets, batchPr (the batch's own PR as a ticket, or null), own (whether the person's account opened a ticket's PR), red (whether a check of a
 // ticket's PR failed), reviewers ({name, login}s), perm (§3 pr-request-review), passAt (ISO), dry.
@@ -31,12 +24,8 @@ export function* decideAskApprovals(s) {
   const to = s.reviewers.map((p) => p.login).filter(Boolean);
   if (s.perm !== 'yes' || !to.length) return;
   for (const t of [...Object.values(s.tickets), ...(s.batchPr ? [s.batchPr] : [])]) {
-    const ps = t.pr_status, pr = t.result?.pr;
-    if (t.state !== 'done' || pr == null || t.merged_at || ps?.pr !== pr || ps.state !== 'OPEN' || ps.isDraft !== false || !s.own(t)) continue;
-    const ask = wanted(t, s.red);
-    if (!ask || (ps.approvals ?? []).some((a) => to.includes(a))) continue;
-    const was = t.approval_asked?.pr === pr ? t.approval_asked : null;
-    if (was && (was.head === ps.head || (!was.why && !ask.then))) continue;
+    if (!s.own(t) || !reviewDue(t, to, s.red(t))) continue;
+    const ps = t.pr_status, { pr } = t.result;
     const who = to.map((l) => `@${l}`).join(' and ');
     if (s.dry) { yield say(t.key, 'advanced', `${t.key}: would request a review of PR #${pr} from ${who}, as your account opened it (dry run)`); continue; }
     const r = yield { type: 'request-review', key: t.key, pr, to };

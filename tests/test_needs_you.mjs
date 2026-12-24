@@ -5223,6 +5223,35 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const row6 = strip(repoScreen(world('asks1861'))).split('\n').find((l) => /\bK-6 /.test(l)) ?? '';
   t('DS-1861 AC2 desk-q names whose step a ticket waits behind', row6.includes('behind K-5, which needs Chris Anthony'), true);
 
+  // A Jira link to remove is on its ticket, so its assignee's; where settling it may take a queue command too, the
+  // item stays the person's and says whose the link is. Plan-first work of someone else's is not in the person's item.
+  const wont = (key) => ({ blockers: [{ key, category: 'done', status: "Won't Do", resolution: "Won't Do", assignee: null }] });
+  const outside = (b) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, wont_do_link: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) } });
+  put('links1861', { port: 4870, beat: 1, supervised: true, owner: 'Avery Dev', tickets: {
+    'L-1': outside('X-1'), 'L-2': outside('X-2'), 'L-3': { state: 'triaged', lane: 'A', cycle_link: 'L-4' }, 'L-4': { state: 'parked', lane: 'A', held_by: 'L-3', park: { question: 'held by orchestrator: blocked by L-3', since: minsAgo(30) } },
+    'P-1': parked('C', 600, 'lane C: the plan needs agreeing'), 'P-2': parked('C', 600, 'lane C: the plan needs agreeing'),
+  }, triage: { 'L-1': { assignee: 'Chris Anthony', ...wont('X-1') }, 'L-2': { assignee: 'Avery Dev', ...wont('X-2') }, 'L-3': { assignee: 'Chris Anthony' }, 'P-1': { assignee: 'Chris Anthony' }, 'P-2': { assignee: 'Avery Dev' } } });
+  const l = split('links1861');
+  t('DS-1861 AC2 a link to remove on someone else\'s ticket is theirs, and one on the person\'s is the person\'s', `${has(l.fyi, 'link:L-1:X-1')} ${l.of('link:L-1:X-1')?.owner} ${has(l.mine, 'link:L-2:X-2')} ${has(l.counted, 'link:L-1:X-1')}`, 'true Chris Anthony true false');
+  t('DS-1861 AC2 a cycle, which may take a queue command, stays the person\'s and says whose the link is', `${has(l.mine, 'link:L-3:L-4')} ${l.of('link:L-3:L-4')?.note}`,
+    "true Removing L-3's link in Jira is Chris Anthony's step, not yours: its ticket is assigned to them in Jira. The queue commands here are yours.");
+  t('DS-1861 AC2 plan-first work assigned to someone else is theirs, and left out of the person\'s plan-first item', `${l.of('plan-first')?.planFirst.join()} ${has(l.fyi, 'P-1')} ${l.of('P-1')?.owner} ${has(l.theirs, 'P-1')}`, 'P-2 true Chris Anthony true');
+  const asDigest = (name) => ({ slug: `acme__${name}`, state: join(env.HOME, '.desk-autopilot', `acme__${name}`), queue: join(env.DESK_HOME, 'repos', `acme__${name}`, 'queue.json') });
+  t('DS-1861 AC2 and the digest asks the person about theirs alone', digestQuestions(asDigest('links1861')).filter((x) => x.kind === 'plan-first').map((x) => /: (.*?)\. Start/.exec(x.text)?.[1]).join(), 'P-2');
+
+  // AC1: a promotion PR of the person's own, held for an approval for a day, is its reviewers' once they are asked,
+  // and until then the person's, saying whom to ask.
+  const stale = (more) => put('stale1861', { port: 4871, beat: 1, supervised: true, handle: 'acme-dev', people: { 'Code reviewer': 'Avery Dev (@acme-dev), Chris Anthony (@mousedown)' }, tickets: {}, batch: { base: 'feat/x', feature: true, epic: 'VPL-9', promotion: {
+    pr: 1861, merge_blocked: 'merge hold: a code owner must approve it — `db/**`', owner: { pr: 1861, owner: 'driver', next: 'a person merges it', owned: true, head: 'e1', since: minsAgo(25 * 60), mode: 'on' },
+    review: { pr: 1861, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: [] }, ...more } } });
+  const staleItem = () => { const s = split('stale1861'), i = s.of('promotion-owner:1861'); return [has(s.mine, 'promotion-owner:1861'), has(s.counted, 'promotion-owner:1861'), i?.owner ?? null, i?.need.split('its next step is: ')[1]]; };
+  stale({});
+  t('DS-1861 AC1 a promotion PR stale on an approval nobody was asked for is the person\'s, to ask', JSON.stringify(staleItem()),
+    JSON.stringify([true, true, 'driver', 'a person merges it. Your account opened it, so its approval is not yours to give: ask Chris Anthony to review it. Then say done']));
+  stale({ approval_asked: { pr: 1861, head: 'e1', to: ['mousedown'] } });
+  t('DS-1861 AC1 and once they are asked it is the reviewer\'s, in no count', JSON.stringify(staleItem()),
+    JSON.stringify([false, false, 'Chris Anthony', 'a person merges it. Your account opened it, so its approval is not yours to give. Desk requested a review from @mousedown on GitHub.']));
+
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
   const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });
   const env3 = (more = {}) => put('env1861', { port: 4863, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging', 'production'], people: { 'Infra and security owner': 'Sam Ops', 'Production owner': 'Pat Prod (pat-prod)', 'Staging owner': 'none' }, tickets: {
@@ -5235,6 +5264,11 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1861 AC3 none is the person\'s, and the rest of the same ticket\'s checks and an unrelated question are', `${e.mine} | ${e.fyi === `E-2,${access},step:OPS-6`}`, 'E-4,follow:E-1 | true');
   t('DS-1861 AC3 and desk-q counts the same', `${e.shown} ${e.counted} | ${e.theirs === e.fyi}`, '2 E-4,follow:E-1 | true');
   t('DS-1861 AC3 its line says whose it is and why', e.of('E-2')?.need.endsWith("This is Sam Ops's step, not yours: it needs staging credentials, which config §4 says you do not have, and gives to them as Infra and security owner."), true);
+  // What a pass says and pushes about one item by its key (a put-off that expired, a check's claim that lapsed).
+  const itemOwners = (name, ...ks) => ks.map((key) => N.itemOwner({ slug: `acme__${name}`, stateDir: world(name).stateDir, q: world(name).q }, key));
+  t('DS-1861 AC3 a pass\'s line about an item names the same owner as the item', JSON.stringify(itemOwners('env1861', 'E-2', 'E-4', access, 'follow:E-1', 'step:OPS-6', 'gone:1')), JSON.stringify(['Sam Ops', null, 'Pat Prod', null, 'Pat Prod', null]));
+  t('DS-1861 AC2 a link, an ask and a park by their assignee too', JSON.stringify([...itemOwners('links1861', 'link:L-1:X-1', 'link:L-2:X-2'), ...itemOwners('asks1861', `ask:${theirAsk}`, `ask:${myAsk}`, 'K-5')]), JSON.stringify(['Chris Anthony', null, 'Chris Anthony', null, 'Chris Anthony']));
+  t('DS-1861 AC1 and a PR of the person\'s own waiting on an approval, by its reviewers', JSON.stringify(itemOwners('stuck1861', 'U-1', 'U-3')), JSON.stringify(['Chris Anthony', null]));
   env3({ lacks: ['none'] });
   t('DS-1861 AC3 with no environment recorded as out of reach every step is the person\'s, as before', `${split('env1861').mine} | ${split('env1861').fyi}`, 'E-2,E-4,follow:E-1,step:OPS-6 | ');
   env3({ people: { 'Infra and security owner': 'you' } });

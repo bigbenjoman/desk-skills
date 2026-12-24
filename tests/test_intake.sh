@@ -769,7 +769,7 @@ rec issue-73 A '"renders":true,"drafted_criteria":[],"lint":['"$LINT_AC"']'
 out=$(admit issue-73 --session); rc=$?
 out2=$(admit issue-73 --session)
 check "#1383 AC3 a text with no testable outcome drafts no criteria, writes nothing and is refused" '[ $rc -eq 11 ] && [ "$(count "$T/issue-edit.calls")" = 0 ] && grep -qF "not admitted issue-73: lint (blocking): no acceptance criteria" <<< "$out" && grep -qF "its text states no testable outcome, so desk drafted none" <<< "$out"'
-check "#1383 AC3 and raises one needs-you ask for that ticket, however often it is admitted" '[ "$(node -e "const a=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).asks.filter((x)=>x.text.includes(\"acceptance criteria for issue-73\")); console.log(a.length+\" \"+a[0].until.join())" "$T/state/asks.json")" = "1 issue-73" ] && grep -q "^needs-you: already records writing acceptance criteria for issue-73$" <<< "$out2"'
+check "#1383 AC3 and raises one needs-you ask for that ticket, however often it is admitted" '[ "$(node -e "const a=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).asks.filter((x)=>x.text.includes(\"acceptance criteria for issue-73\")); console.log(a.length+\" \"+a[0].until.join()+\" \"+a[0].on)" "$T/state/asks.json")" = "1 issue-73 issue-73" ] && grep -q "^needs-you: already records writing acceptance criteria for issue-73$" <<< "$out2"'
 # A ticket file (a slug, with no tracker) is written in place, with no grant needed.
 mkdir -p "$T/state/tickets"; printf '# fix-ledger-rows\n\nSource: the user\n\nRefunds show in the ledger.\n\n## Acceptance criteria\n- AC1: Given a refund, when it is issued, then the ledger has a row\n' > "$T/state/tickets/fix-ledger-rows.md"
 rec fix-ledger-rows A "\"renders\":false,\"lint\":[$LINT_UI]"
