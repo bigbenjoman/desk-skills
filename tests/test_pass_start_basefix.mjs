@@ -8,6 +8,7 @@ import {
   baseFixTicket,
 } from '../desk/bin/base-fix.mjs';
 import { handoffPath } from '../desk/bin/handoff.mjs';
+import { memLeases } from '../desk/bin/mem-lease.mjs';
 import { launchLines } from '../desk/bin/model-router-evidence.mjs';
 import {
   baseFixer,
@@ -61,7 +62,7 @@ const baseCtx = (state, extra = {}) => {
     LOCK_QUEUE: { line: 'the test lock is busy' }, takeLockRoom: () => false,
     models: { standard: 'sonnet', high: 'opus', deep: 'opus', finder: null, text: null }, tierFor: () => 'deep',
     logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
-    memHeld: () => null,
+    memHeld: (key) => { memLeases.set(key, 'lease-basefix'); return null; },
     sayWait: (cause, line) => rec.waits.push([cause, line]),
     freePort: async () => 3240,
     shOut: (cmd, args, opts) => {
@@ -106,6 +107,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const lines = launchLines(state, KEY);
   t('DS-1831 AC1 a base-fix start records one launch line, naming the base-fix path', j(lines.map((l) => [l.path, l.kind, l.outcome, l.session, l.routes, l.fallback])),
     j([['base_fix', 'fix', 'spawned', 'sid-new', { configured: 'opus', drawn: 'opus', preflight: 'opus' }, 'none']]));
+  t('DS-1874 its launch line names the memory lease reserved for it', lines[0]?.reservation, 'lease-basefix');
   t('DS-1831 AC1 and the worker is given its attempt', rec.calls[1].env.AUTOPILOT_ATTEMPT, lines[0]?.attempt);
 }
 

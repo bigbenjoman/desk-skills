@@ -260,7 +260,7 @@ export const COMMANDS = Object.freeze({
   'trial-proxy.mjs': { '': W },
   'unblock-push.mjs': { step: R },
   'upload-images.mjs': { '': W },
-  'usage-ledger.mjs': { record: W, rollup: R, reconcile: R },
+  'usage-ledger.mjs': { record: W, rollup: R, reconcile: R, outcomes: R },
   'usage-probe.mjs': { readings: R },
   'vendor-prs.sh': { free: R, same: R, open: W },
   'with-lock.sh': { test: W, tsc: W, browser: W, light: W, install: W, nolock: W },
