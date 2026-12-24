@@ -81,7 +81,7 @@ function wouldLine(r, now) {
   const frees = freesWords(r, now);
   return `would do: ${does}${frees ? `: ${frees}` : ''}`;
 }
-const DID = { asked: 'asked for',cleared: 'cleared', failed: 'failed' };
+const DID = { asked: 'asked for', cleared: 'cleared', failed: 'failed' };
 function didLine(e, now) {
   const frees = e.result === 'cleared' ? freesWords(e, NaN) : freesWords(e, now);
   return `${DID[e.result]}: ${e.action}${e.detail ? ` (${e.detail})` : ''}${frees ? `: ${frees}` : ''}`;

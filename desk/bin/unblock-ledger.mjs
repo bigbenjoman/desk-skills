@@ -8,6 +8,7 @@
 //                                     freed and `freed` which: { startable, closes }
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { jsonEvents } from './jsonl-rows.mjs';
 
 export const CLEARED_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,7 +18,7 @@ export const ledgerFile = (repoState) => join(repoState, 'unblock-ledger.jsonl')
 export function ledgerLines(file) {
   let raw = '';
   try { raw = readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  return raw.split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; /* a torn or empty line */ } });
+  return jsonEvents(raw);
 }
 
 export function clearedRoots(lines, { now = Date.now() } = {}) {

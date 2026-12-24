@@ -11,8 +11,11 @@
 //
 //   tierOne({ slug, view, past, now })  -> { records, todo }, reading only:
 //     records  ledger lines for what desk's own repairs have already done and the ledger does not hold
-//     todo     what is left to do, [{ entries, run }]: `entries` the ledger's lines without time, mode or
-//              result, one per root it clears, and `run()` -> { result, detail, inputs?, driver? }
+//     todo     what is left to do, [{ entries, run, split?, driver? }]: `entries` the ledger's lines without
+//              time, mode or result, and `run(entries)` -> those lines with theirs ([] where nothing is left
+//              to do), or null where a pass holds the batch and it waits. It is one repair however many roots
+//              it clears, but with `split` one for each line, and may be given only the first of them.
+//              `driver`: it asks for the merge driver
 //   takeActs({ records, todo })         -> { entries, driver, left }: takes them, at most MAX_ACTS with
 //              what is already done, and gives the lines with their results. `driver`: start the driver;
 //              `left`: how many wait for the next tick
@@ -20,18 +23,19 @@
 // while its `inputs` stand.
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { join, sep } from 'node:path';
+import { readQueue } from './batch-state.mjs';
+import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
-import { writeTextAtomic } from './dir-lock.mjs';
-import { PLACEHOLDER_PREFIXES, restorePlaceholders } from './env-secrets.mjs';
-import { HEALTH_TTL_MS, health, healthFixes, readRecord } from './health.mjs';
+import { envFileRels } from './desk-lines.mjs';
+import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
+import { restorePlaceholders } from './env-secrets.mjs';
+import { HEALTH_TTL_MS, health, healthFixes, readRecord, standingFix } from './health.mjs';
 import { notNowPath, readRegister, registerMerges } from './not-now.mjs';
 import { buildView } from './unblock-view.mjs';
 import { graphOptions, loadBatches } from './wait-graph.mjs';
 
 export const MAX_ACTS = 3;
-// Asks for the driver in a row, none of which was seen to bring it up, before the pass stops asking for a day.
-const DRIVER_TRIES = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const print = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16); // cut-ok: a hash
@@ -40,88 +44,122 @@ const entry = (e) => ({ trigger: 'tick', batch: null, act: null, who: 'desk', au
 const freesOf = (r) => (r ? { startable: r.frees.startable, closes: r.frees.closes } : NONE);
 const nameOf = (b) => b.batch ?? 'standing';
 
+// `fn` with the batch at `stateDir` held as a pass holds it, so none starts a worker or runs its checks
+// meanwhile. -> null where a pass holds it already.
+async function heldAsPass(stateDir, fn) {
+  const file = join(stateDir, 'orchestrator.lock');
+  if (tryLockFile(file, { by: 'unblock-pass.mjs' }) !== true) return null;
+  try { return await fn(); } finally { unlockFile(file); }
+}
+
 // ---- the merge driver --------------------------------------------------------------------------
 
 const live = (slug, b) => E.mergeDriverHolder(b.stateDir) != null || E.mergeDriverHolder(E.batchPaths(slug).state, E.REPO_DRIVER_LOCK) != null;
 
 function drivers({ slug, mine, rootOf, past, now }) {
-  const of = (b) => past.filter((e) => e.result && e.root === `driver:${slug}:${nameOf(b)}`);
-  // The asks since the last one seen to work.
-  const asks = (b) => { const l = of(b); return l.slice(l.findLastIndex((e) => e.result === 'cleared') + 1).filter((e) => e.result === 'asked' && now - Date.parse(e.at) < DAY_MS); };
-  const records = mine.filter((b) => asks(b).length && live(slug, b)).map((b) => {
-    const { at: _, mode: _m, ...e } = asks(b).at(-1);
+  // The last ask since one was seen to work.
+  const asked = (b) => {
+    const last = past.findLast((e) => e.result && e.root === `driver:${slug}:${nameOf(b)}`);
+    return last?.result === 'asked' && now - Date.parse(last.at) < DAY_MS ? last : null;
+  };
+  const records = mine.filter((b) => asked(b) && live(slug, b)).map((b) => {
+    const { at: _, mode: _m, ...e } = asked(b);
     return { ...e, result: 'cleared', detail: 'the merge driver is running' };
   });
-  const entries = mine.filter((b) => b.driver?.state === 'dead' && asks(b).length < DRIVER_TRIES).flatMap((b) => {
+  const entries = mine.filter((b) => b.driver?.state === 'dead').flatMap((b) => {
     const r = rootOf(`driver:${slug}:${nameOf(b)}`);
     return r ? [entry({ root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, frees: freesOf(r), since: r.since, inputs: print('driver', r.action) })] : [];
   });
-  return { records, todo: entries.length ? [{ entries, run: () => ({ result: 'asked', detail: 'asked the supervisor to start it', driver: true }) }] : [] };
+  return { records, todo: entries.length ? [{ entries, driver: true, run: (es) => es.map((e) => ({ ...e, result: 'asked', detail: 'asked the supervisor to start it' })) }] : [] };
 }
 
 // ---- failing checks ----------------------------------------------------------------------------
 
+// How long after a fix the pass that ran it may still be starting tickets.
+const FIX_PASS_MS = 20 * 60 * 1000;
+
 function checks({ slug, batches, mine, rootOf, now, fixes }) {
-  // The repo's newest record, the one the map reads its health roots from.
-  const b = mine.filter((x) => Number.isFinite(Date.parse(x.health?.at ?? ''))).sort((x, y) => Date.parse(y.health.at) - Date.parse(x.health.at))[0];
+  // Each batch's pass keeps its own record. The newest is the one the map reads its health roots from.
+  const read = mine.filter((x) => Number.isFinite(Date.parse(x.health?.at ?? ''))).sort((x, y) => Date.parse(y.health.at) - Date.parse(x.health.at));
+  const [b] = read;
   if (!b) return { records: [], todo: [] };
-  const rec = b.health, runs = rec.fix_runs ?? {}, holding = Array.isArray(rec.holding) ? rec.holding : [];
-  const line = (id, command, since, frees) => entry({ root: `health:${slug}:${id}`, kind: 'health', key: `health ${id}`, action: `run the configured fix for the ${id} check (${command})`, frees, since, inputs: print('health', id, since) });
-  // What a check that has passed since was holding: the map as it would be with that check still failing.
-  const heldBy = (id, since) => {
-    const failing = Object.create(b, { health: { value: { ...rec, holding: [...new Set([...holding, id])], since: { ...rec.since, [id]: since } } } });
-    return freesOf(viewOf(batches.map((x) => (x === b ? failing : x)), slug, now).roots.find((r) => r.id === `health:${slug}:${id}`));
+  const rec = b.health, holding = Array.isArray(rec.holding) ? rec.holding : [];
+  const rootId = (id) => `health:${slug}:${id}`;
+  const line = (id, command, since, frees) => entry({ root: rootId(id), kind: 'health', key: `health ${id}`, action: `run the configured fix for the ${id} check (${command})`, frees, since, inputs: print('health', id, since) });
+  // What a check that its fix `f` cleared was holding: the map as it would be with that check still failing,
+  // and the tickets started since, as the check held every start until then.
+  const heldBy = (id, f) => {
+    const failing = Object.create(b, { health: { value: { ...rec, holding: [...new Set([...holding, id])], since: { ...rec.since, [id]: f.since } } } });
+    const held = freesOf(viewOf(batches.map((x) => (x === b ? failing : x)), slug, now).roots.find((r) => r.id === rootId(id)));
+    const after = (t) => Date.parse(t?.running_at ?? '') - Date.parse(f.at);
+    const started = mine.flatMap((x) => Object.values(x.q?.tickets ?? {})).filter((t) => t?.state === 'running' && after(t) >= 0 && after(t) < FIX_PASS_MS).map((t) => t.key);
+    return { ...held, startable: [...new Set([...held.startable, ...started])] };
   };
   const outcome = (f) => ({ result: f.passed ? 'cleared' : 'failed', detail: f.tried });
-  const records = Object.entries(runs).filter(([, f]) => now - Date.parse(f.at) < DAY_MS)
-    .map(([id, f]) => ({ line: () => ({ ...line(id, f.command, f.since, f.passed ? heldBy(id, f.since) : freesOf(rootOf(`health:${slug}:${id}`))), ...outcome(f) }), root: `health:${slug}:${id}`, inputs: print('health', id, f.since) }));
-  const stale = now - Date.parse(rec.at) >= HEALTH_TTL_MS;
-  const todo = fixes.filter(({ check }) => stale && holding.includes(check) && !runs[check]).map(({ check, command }) => ({
-    entries: [line(check, command, rec.since?.[check] ?? rec.at, freesOf(rootOf(`health:${slug}:${check}`)))],
-    run: async () => {
-      const r = await health({ state: b.stateDir, slug, now });
-      const f = readRecord(b.stateDir)?.fix_runs?.[check];
-      if (f) return outcome(f);
-      return r.off || r.failing.includes(check) ? { result: 'failed', detail: `its fix was not run: ${r.line}` } : { result: 'cleared', detail: 'the check passed when it was run again' };
-    },
+  // One batch's run stands in every batch's record while its streak lasts, so it is taken once.
+  const runs = new Map(read.flatMap((x) => Object.entries(x.health.fix_runs ?? {})).filter(([, f]) => now - Date.parse(f.at) < DAY_MS).map(([id, f]) => [`${id}\n${f.since}`, { id, f }]));
+  const records = [...runs.values()].map(({ id, f }) => ({
+    root: rootId(id), inputs: print('health', id, f.since),
+    line: () => ({ ...line(id, f.command, f.since, f.passed ? heldBy(id, f) : freesOf(rootOf(rootId(id)))), ...outcome(f) }),
   }));
+  const stale = now - Date.parse(rec.at) >= HEALTH_TTL_MS;
+  const due = stale ? fixes.filter(({ check }) => holding.includes(check) && !standingFix(read.map((x) => x.health), check)) : [];
+  const idOf = new Map(due.map(({ check }) => [rootId(check), check]));
+  const todo = due.length ? [{
+    split: true,
+    entries: due.map(({ check, command }) => line(check, command, rec.since?.[check] ?? rec.at, freesOf(rootOf(rootId(check))))),
+    run: (es) => heldAsPass(b.stateDir, async () => {
+      if (readRecord(b.stateDir)?.at !== rec.at) return []; // a pass has read them since
+      const r = await health({ state: b.stateDir, slug, now, mayFix: es.map((e) => idOf.get(e.root)) });
+      const ran = readRecord(b.stateDir)?.fix_runs ?? {};
+      return es.map((e) => {
+        const id = idOf.get(e.root);
+        if (ran[id]) return { ...e, ...outcome(ran[id]) };
+        return { ...e, ...(r.off || r.failing.includes(id) ? { result: 'failed', detail: `its fix was not run: ${r.line}` } : { result: 'cleared', detail: 'the check passed when it was run again' }) };
+      });
+    }),
+  }] : [];
   return { records, todo };
 }
 
 // ---- placeholders in a worktree's env files ----------------------------------------------------
 
-// §4 Env files and Env placeholder prefixes, as copy-env.sh reads them.
-function envRows() {
-  const list = (id) => { const v = E.configValues(id); return v == null ? null : [].concat(v).filter((x) => !E.isNone(x)); };
-  try {
-    const files = (list('env-files') ?? []).filter((f) => !f.startsWith('/') && !f.split('/').includes('..'));
-    return { files, placeholders: list('env-placeholders') ?? PLACEHOLDER_PREFIXES, main: files.length ? E.repoRoot() : null };
-  } catch { return { files: [], placeholders: [], main: null }; }
+// §4 Env files and Env placeholder prefixes, and the main checkout they are copied from.
+function envSource() {
+  const { envFiles, placeholders } = envRows(E), files = envFileRels(envFiles);
+  let main = null;
+  try { main = files.length ? E.repoRoot() : null; } catch { /* no main checkout to copy from */ }
+  return { files, placeholders, main };
 }
-const read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
+const text = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 // The env file `rel` of worktree `wt`, or null where it is missing, or resolves outside the worktree.
 function envFile(wt, rel) {
   try { const f = realpathSync(join(wt, rel)); return f.startsWith(`${realpathSync(wt)}${sep}`) ? f : null; } catch { return null; }
 }
+// The env files of worktree `wt` that lack a placeholder, each { file, rel, names, text } with it put back.
+const lostIn = (wt, { files, placeholders, main }) => files.flatMap((rel) => {
+  const file = envFile(wt, rel), has = file && text(file), source = text(join(main, rel));
+  if (has == null || source == null || file === envFile(main, rel)) return [];
+  const r = restorePlaceholders(has, source, placeholders);
+  return r.names.length ? [{ file, rel, ...r }] : [];
+});
 const RESTING = new Set(['queued', 'triaged', 'parked', 'failed']);
 
 function envs({ slug, mine, rows }) {
   if (!rows.files.length || !rows.main) return { records: [], todo: [] };
+  const named = (lost) => lost.map((l) => `${l.names.join(', ')} in ${l.rel}`).join('; ');
   const todo = mine.flatMap((b) => Object.values(b.q?.tickets ?? {}).filter((t) => RESTING.has(t?.state) && t.worktree && existsSync(t.worktree)).flatMap((t) => {
-    const lost = rows.files.flatMap((rel) => {
-      const file = envFile(t.worktree, rel), text = file && read(file), source = read(join(rows.main, rel));
-      if (text == null || source == null || file === envFile(rows.main, rel)) return [];
-      const r = restorePlaceholders(text, source, rows.placeholders);
-      return r.names.length ? [{ file, rel, ...r }] : [];
-    });
-    if (!lost.length) return [];
-    const names = lost.map((l) => `${l.names.join(', ')} in ${l.rel}`).join('; ');
+    const found = lostIn(t.worktree, rows);
+    if (!found.length) return [];
     return [{
-      entries: [entry({ root: `env:${slug}:${t.key}`, kind: 'env', key: t.key, batch: b.batch, action: `put the placeholder values back in ${t.key}'s worktree`, inputs: print('env', t.worktree, names) })],
-      run: () => {
+      entries: [entry({ root: `env:${slug}:${t.key}`, kind: 'env', key: t.key, batch: b.batch, action: `put the placeholder values back in ${t.key}'s worktree`, inputs: print('env', t.worktree, named(found)) })],
+      // Read again once no pass can start a worker there: one may have since, and stripped the file anew.
+      run: (es) => heldAsPass(b.stateDir, () => {
+        const is = readQueue(b.queue).tickets?.[t.key];
+        const lost = RESTING.has(is?.state) && is.worktree === t.worktree ? lostIn(t.worktree, rows) : [];
         for (const l of lost) writeTextAtomic(l.file, l.text, { mode: statSync(l.file).mode & 0o777 });
-        return { result: 'cleared', detail: `put back ${names}` };
-      },
+        return lost.length ? es.map((e) => ({ ...e, result: 'cleared', detail: `put back ${named(lost)}` })) : [];
+      }),
     }];
   }));
   return { records: [], todo };
@@ -138,10 +176,11 @@ function registers({ slug, mine, now }) {
     if (!reg.ok || !reg.merged) return [];
     return [{
       entries: [line(b, print('register', reg.merged, statSync(notNowPath(b.stateDir)).mtimeMs))],
-      run: () => {
+      run: (es) => {
         const r = readRegister(b.stateDir, { now });
         // Keyed as its merge line in the register is, so a later step does not record it a second time.
-        return r.ok && r.written ? { ...done(r.merged), inputs: print('register', new Date(now).toISOString()) } : { result: 'failed', detail: r.why ?? 'the register could not be written' };
+        const did = r.ok && r.written ? { ...done(r.merged), inputs: print('register', new Date(now).toISOString()) } : { result: 'failed', detail: r.why ?? 'the register could not be written' };
+        return es.map((e) => ({ ...e, ...did }));
       },
     }];
   });
@@ -154,29 +193,35 @@ const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], 
 
 // `view` is the repo's map, and `past` the ledger's lines. A driver that ended since the map was built is
 // not in it yet, so a root it lacks is looked for in one built now.
-export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envRows() }) {
+export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource() }) {
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
   const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows };
-  const parts = [drivers(at), checks(at), envs(at), registers(at)];
   const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map((e) => `${e.root}\n${e.inputs}`));
   const isNew = (e) => !had.has(`${e.root}\n${e.inputs}`);
+  // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.
+  const driver = drivers(at), rest = [checks(at), envs(at), registers(at)];
   return {
-    // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.
-    records: parts.flatMap((p, i) => (i === 0 ? p.records : p.records.filter(isNew).map((r) => (r.line ? r.line() : r)))),
-    todo: parts.flatMap((p, i) => (i === 0 ? p.todo : p.todo.filter((a) => a.entries.some(isNew)))),
+    records: [...driver.records, ...rest.flatMap((p) => p.records).filter(isNew).map((r) => (r.line ? r.line() : r))],
+    todo: [...driver.todo, ...rest.flatMap((p) => p.todo).map((a) => ({ ...a, entries: a.entries.filter(isNew) })).filter((a) => a.entries.length)],
   };
 }
 
 export async function takeActs({ records, todo }) {
-  const take = todo.slice(0, Math.max(0, MAX_ACTS - records.length)), entries = [...records]; // cut-ok: a list
-  let driver = false;
-  for (const a of take) {
-    let r;
-    try { r = await a.run(); } catch (e) { r = { result: 'failed', detail: String(e?.message ?? e).split('\n')[0] }; }
-    const { driver: asked, ...said } = r;
-    driver ||= asked === true;
-    entries.push(...a.entries.map((e) => ({ ...e, ...said })));
+  const entries = [...records];
+  let room = Math.max(0, MAX_ACTS - records.length), left = 0, driver = false;
+  for (const a of todo) {
+    const wants = a.split ? a.entries.length : 1, take = Math.min(wants, room);
+    if (!take) { left += wants; continue; }
+    const mine = a.split ? a.entries.slice(0, take) : a.entries; // cut-ok: a list
+    let done;
+    try { done = await a.run(mine); } catch (e) { done = mine.map((x) => ({ ...x, result: 'failed', detail: String(e?.message ?? e).split('\n')[0] })); }
+    if (!done) { left += wants; continue; }
+    left += wants - take;
+    if (!done.length) continue;
+    room -= take;
+    driver ||= a.driver === true;
+    entries.push(...done);
   }
-  return { entries, driver, left: todo.length - take.length };
+  return { entries, driver, left };
 }

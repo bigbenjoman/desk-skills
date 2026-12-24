@@ -1719,8 +1719,8 @@ function idleCheckin(state, s, log, stamp, { maintenance = true } = {}) {
 }
 
 // One command of the unblock pass (unblock-pass.mjs): its JSON, or null once its failure is logged as `what`.
-function unblockRun(log, what, args) {
-  const r = spawnSync(process.execPath, [join(HERE, 'unblock-pass.mjs'), ...args], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CHECKIN_TIMEOUT_MS, killSignal: 'SIGKILL' });
+function unblockRun(log, what, args, timeout = CHECKIN_TIMEOUT_MS) {
+  const r = spawnSync(process.execPath, [join(HERE, 'unblock-pass.mjs'), ...args], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
   try { return JSON.parse(String(r.stdout ?? '').trim()); } catch {
     log([`== ${stamp()} ${what}: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`]);
     return null;
@@ -1728,10 +1728,11 @@ function unblockRun(log, what, args) {
 }
 // What the unblock pass did and would do about the repo's roots, once a tick and after its passes, so it
 // counts this tick's own. What it says for the first time goes in the standing batch's log.
+// It may run the machine's checks and their fixes, as a pass does, so it has a pass's time.
 // -> whether it asks for the repo's merge driver, which this process starts and watches.
 function unblockPass(standing) {
   if (!firstTime('unblock-pass')) return false;
-  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])]), lines = r?.lines;
+  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])], PASS_TIMEOUT_MS), lines = r?.lines;
   if (lines?.length) logTo(standing)([`== ${stamp()} unblock pass: ${lines[0]}`, ...lines.slice(1)]);
   return r?.driver === true;
 }
