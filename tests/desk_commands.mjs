@@ -172,6 +172,7 @@ export const COMMANDS = Object.freeze({
   'mirror/mirror.mjs': { run: R, read: R, touch: R, refresh: R, status: R, wait: R, install: W, shadow: R },
   'mirror/reads.mjs': { mode: R, list: R, view: R, threads: R },
   'model-list.mjs': { '': R },
+  'model-router-chance.mjs': { '': R },
   'model-router-classify.mjs': { '': W },
   'model-router-evidence.mjs': { '': R },
   'model-router-observe.mjs': { '': W },
