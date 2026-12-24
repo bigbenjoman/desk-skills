@@ -16,7 +16,8 @@ import { readFileSync, existsSync, renameSync } from 'node:fs';
 import { cutText } from './cut-text.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, triageAsidePath, unfinishedParkText, inheritedBlockers, containerSubtasks, ticketFinished, capacityHold, HELD_PREFIX } from './batch-state.mjs';
+import { newPark } from './queue-writer.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
   cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
@@ -801,8 +802,8 @@ const collidesWith = (t) => collisions.flatMap((c) => (c.a === t ? [c.b] : c.b =
 // desk-jira lint's blocking findings (ticket-facts.mjs): each is something a worker would park on.
 const lintBlocking = (r) => (r.lint ?? []).filter((f) => f.severity === 'blocking');
 
-// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo).
-const handOver = (r) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch' });
+// Admits `r` into the repo its Jira Repository names (desk-env.mjs admitInRepo), with `untilRelease` held there too.
+const handOver = (r, untilRelease) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch', untilRelease });
 
 // Config §3b "Worker location". At cloud, each admitted ticket that needs nothing on this computer can
 // run in a cloud session (cloud-worker.mjs placement), and the plan says which can, and why a ticket
@@ -1095,6 +1096,17 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     : onCycle.has(r.ticket) ? `dependency cycle: ${onCycle.get(r.ticket)} — ${cycleFix(onCycle.get(r.ticket))}`
     : held(r.ticket) ? `held by orchestrator: blocked by ${heldBy(r.ticket)} — starts once ${heldUntil(r.ticket)}`
     : null);
+  // A ticket on a capacity hold (queue.mjs hold --for, admit --until-release) stays on it, as only its
+  // release starts it: what the plan holds or parks it on goes into that hold's park, for its release to put back.
+  // One held while still queued is released to triaged too: from queued, a pass admits it again, dropping the plan's fields.
+  const onHold = (t) => capacityHold(queued[t]);
+  // A refused move's question is kept first: another ticket's refused move can write this one again.
+  const refusedMove = {};  // ticket -> the question its refused move asks
+  const inHold = (r) => {
+    const park = refusedMove[r.ticket] ?? parkOf(r);
+    return ['park.until_release=true', 'park.from=triaged', `park.own=${park && !park.startsWith(HELD_PREFIX) ? JSON.stringify(newPark(park)) : 'null'}`,
+      ...holdSetsOf(r).map((s) => s.replace(/^held_(by|outside)=/, 'park.held_$1='))];
+  };
   const seeded = new Set();
   for (const r of order) {
     const t = r.ticket;
@@ -1114,8 +1126,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     const runnable = admitted.includes(r) && !held(t) && !untriaged(r) && !designParked(r) && !coveredParked(r);
     const sets = [
       `lane=${r.lane}`, `branch=${r.branch}`,
-      `state=${runnable ? 'triaged' : 'parked'}`,
-      ...holdSetsOf(r),
+      ...(onHold(t) ? inHold(r) : [`state=${runnable ? 'triaged' : 'parked'}`, ...holdSetsOf(r)]),
       // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs
       // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
       // One in the local share is pinned here as queue.mjs admit pins it.
@@ -1124,7 +1135,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
     const park = parkOf(r);
-    if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
+    if (onHold(t)) say(`  ${t} stays on hold until queue.mjs release ${t}`);
+    else if (park) execFileSync('node', [QUEUE, 'park', t, park], { stdio: 'ignore' });
     seeded.add(t);
     // Moved now, before anything it blocks here is seeded behind it (topo), so the move finds nothing
     // held on it. Refused, it stays held as at no on its blockers, and asks whether to move it by hand.
@@ -1137,12 +1149,15 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       // Each ticket seeded already whose holds that changed is written again, and parked if now held.
       for (const k of stayAtSeed(t, `the move into ${batchName(to)} was refused (${why})`)) {
         if (!seeded.has(k)) continue;
+        if (onHold(k)) { execFileSync('node', [QUEUE, 'set', k, ...inHold(byKey[k])], { stdio: 'ignore' }); continue; }
         const nowHeld = k !== t && parkOf(byKey[k])?.startsWith('held by orchestrator');
         execFileSync('node', [QUEUE, 'set', k, ...holdSetsOf(byKey[k]), ...(nowHeld ? ['state=parked'] : [])], { stdio: 'ignore' });
         if (nowHeld) execFileSync('node', [QUEUE, 'park', k, parkOf(byKey[k])], { stdio: 'ignore' });
       }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
-      execFileSync('node', [QUEUE, 'park', t, `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`], { stdio: 'ignore' });
+      const question = `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`;
+      refusedMove[t] = question;
+      execFileSync('node', [QUEUE, ...(onHold(t) ? ['set', t, ...inHold(r)] : ['park', t, question])], { stdio: 'ignore' });
       handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here` });
     }
   }
@@ -1160,7 +1175,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   if (takenOut.length) say(`taken out of this queue, since each runs in another repo: ${takenOut.join(', ')}`);
   if (handed.length) say(`\nELSEWHERE — ${handed.length} ticket(s) admitted into the repo their Jira Repository names, not this queue:`);
   for (const r of handed) {
-    const h = handOver(r);
+    const h = handOver(r, onHold(r.ticket));
     if (h.ok) say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: ${h.line}`);
     else {
       say(`  ${r.ticket} → ${elsewhere(r).ghRepo}: NOT ADMITTED (${h.why}). Admit it there: ${h.cmd}`);
