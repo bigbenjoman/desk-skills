@@ -57,8 +57,12 @@ export const linkTarget = (route, routes) => (typeof route === 'string' && scree
 // palette's Go to commands list.
 export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings');
 
-// Where one conversation is.
-export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
+// Where one conversation is, and, where it was opened from an Inbox item, that item's id: in the path, so
+// going back and a reload both keep it.
+export const conversationPath = (id, item = null) => `/conversations/${encodeURIComponent(id)}${item ? `/from/${encodeURIComponent(item)}` : ''}`;
+
+// Where one Inbox item opens, by its id.
+export const itemPath = (id) => `/inbox/${encodeURIComponent(id)}`;
 
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
