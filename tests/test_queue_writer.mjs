@@ -514,12 +514,13 @@ for (const state of ['MERGED', 'CLOSED']) {
 // holds behind the epic or behind a child that merge carried, and only then.
 {
   const { existsSync: there, readdirSync } = await import('node:fs');
-  const repoState = join(T, 'home', '.desk-autopilot', 'acme__widgets');
+  // The scratch repo has no origin, so its slug is the local one desk gives it.
+  const { batchPaths, repoSlug } = await import('../desk/bin/desk-env.mjs');
+  const { queue: waits, state: repoState } = batchPaths(repoSlug());
   const exits = join(repoState, 'exits');
   mkdirSync(repoState, { recursive: true });
   const woken = () => { const got = there(exits) ? readdirSync(exits).map((f) => f.split('.')[0]).sort().join(' ') : ''; rmSync(exits, { recursive: true, force: true }); return got; };
   const behind = (key, by) => tk(key, { state: 'parked', held_by: by, held_outside: by, park: { kind: 'hold', question: `held by orchestrator: blocked by ${by}` } });
-  const waits = join(T, 'desk', 'repos', 'acme__widgets', 'queue.json');
   mkdirSync(dirname(waits), { recursive: true });
   write(waits, { version: 1, batch: 's', tickets: Object.fromEntries([['W1', 'C1'], ['W2', 'C2'], ['W3', 'C3'], ['W4', 'C4'], ['W5', 'C5'], ['WE', 'EP']].map(([k, by]) => [k, behind(k, by)])) });
   const done = (key, merged_at, more = {}) => tk(key, { state: 'done', result: { pr: 1 }, merged_at, ...more });
