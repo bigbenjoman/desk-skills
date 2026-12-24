@@ -582,7 +582,7 @@ config('acme__web', 'work@example.test');
 // at 96% of its week: desk never moves work to a second Claude login, so the headline is the usual one
 // and no fallback is named anywhere.
 const subsBefore = subsText();
-subscriptions([ROWS[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...ROWS.slice(2)]);
+subscriptions([PINNED[0], ['claude', 'work', '~/.claude-logins/work', 'fallback'], ...PINNED.slice(2)]);
 const switchAt95 = (slug) => { const p = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'); writeFileSync(p, `${readFileSync(p, 'utf8')}| Switch to the fallback login at % | \`95\` | \`95\` |\n`); };
 switchAt95('acme__solo');
 switchAt95('acme__api');
@@ -592,12 +592,14 @@ claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
 // The headline, from the line under the tabs to the blank line after it, its wrapped lines joined.
 const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 L = await usage();
-t('DS-1724 the default past an old switch share: the usual headline, no fallback', headline(L.frame()),
-  'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
+t('DS-1724 the default past an old switch share: the usual headline, no fallback', headline(L.frame()), USUAL);
 // The one line that may say the word is view 6's own migration of the row: `fallback -> unused`.
 t('DS-1724 no line names a fallback, beyond migrating the row to unused', L.frame().filter((l) => /fallback/i.test(l) && !/fallback -> unused/.test(l)).join(' / '), '');
 // web is pinned to work, so its CODING reads as any pinned row's.
 t('DS-1280 the retired fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
+// desk-q writes the row as unused in the background: wait for that write, or it lands on the file put back below.
+await L.until(() => ruleIn('claude', 'work') === 'unused');
+t('DS-1724 the stored fallback row is migrated to unused', ruleIn('claude', 'work'), 'unused');
 L.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
 repo();
