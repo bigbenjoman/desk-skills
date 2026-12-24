@@ -13,9 +13,10 @@ import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
 import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
-import { openFindings } from '../fix-tries.mjs';
+import { openFindings, otherTries } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
 import { syncTryNext } from '../spawn-order.mjs';
+import { verdictReadAt } from '../undraft.mjs';
 import { parseVerdict } from '../../templates/scripts/desk/review-gate.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
@@ -329,11 +330,12 @@ export const cloudPrHere = (t) => t?.location === 'cloud' && (t.result?.pr != nu
 // desk-review posted the verdict; null for a local ticket, for one recorded before the head was kept, and
 // once a local try of any kind has started at that head: a review try reviews it, and a gaps or
 // instruction try may post the verdict again there, so a verdict at it may then be the local worker's.
-// (A try that fixes something pushes a new head, which this one never is.)
+// (A try that fixes something pushes a new head, which this one never is, and one the pass ended before
+// any worker ran it, `no_worker`, posted nothing.)
 export const cloudHead = (t) => {
   const head = t?.location === 'cloud' ? t.cloud?.head : null;
   if (typeof head !== 'string' || !head) return null;
-  const tries = [...(t.fix_tries ?? []), ...(t.fix ? [t.fix] : [])];
+  const tries = [...(t.fix_tries ?? []), ...(t.fix && !t.fix.no_worker ? [t.fix] : [])];
   return tries.some((f) => f?.head === head) ? null : head;
 };
 // Review authors GitHub ties to the repo. Anyone can post a review on a public repo, so a verdict
@@ -364,6 +366,14 @@ export const verdictHandle = (t, pr, handle, reviews = null) => {
   const extra = [...new Set([opener, reviews ? cloudPoster(t, pr, reviews) : null].filter((l) => l && !loginIn(l, handle)))];
   if (!extra.length) return handle;
   return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), ...extra];
+};
+// Whether ticket t's review try `f` has its verdict already: a desk-format one, clean or not, at the head
+// `v` (a live gh pr view) gives. A try no worker `ran` does not count as one made at that head, so the
+// login a cloud session posted its verdict as is still read (cloudPoster).
+export const verdictPosted = (t, f, v, handle, ran = false) => {
+  if (f?.kind !== 'rereview') return false;
+  const before = ran ? t : { ...t, fix: null, fix_tries: otherTries(t, f) };
+  return verdictReadAt(v?.reviews, verdictHandle(before, f.pr, handle, v?.reviews), v?.headRefOid) !== null;
 };
 // The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
 // so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a
