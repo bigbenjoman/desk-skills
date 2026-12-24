@@ -25,29 +25,37 @@ import * as E from './desk-env.mjs';
 import { dollars, readLedger, repoName, reservations, utcDay } from './desk-spend.mjs';
 import { digestDir, markPage } from './digest.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { collect, record } from './needs-you.mjs';
+import { collect, run } from './needs-you.mjs';
 import { logRecordRun } from './needs-you-records.mjs';
+import { itemPr, one } from './needs-you-shared.mjs';
 import { actName } from './step-acts.mjs';
 import { actionOf, byRank, unblockView } from './unblock-view.mjs';
 
 const VERSION = 1;
 const KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 const ANSWERS = ['answer', 'resume', 'done', 'approve', 'reject', 'not-now', 'waiting', 'start', 'requeue', 'drop'];
-const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const isoOf = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 // ---- the asks ----------------------------------------------------------------------------------
 
-const RENDER = 'session:an interactive session'; // a design to render: the person's to open a session for
+// Whoever is to open an interactive session, which is the person: designs to render, and tickets no worker
+// takes. Any other `session:` is one already working the root.
+const OPEN_SESSION = 'session:an interactive session';
 const NO_OWNER = ['unassigned', 'owner unknown'];
 
 // What a review said a check after merge needs, as an action code.
-const NEEDS = { device: 'phone', staging: 'staging', production: 'production' };
+const NEEDS = { device: 'phone', staging: 'staging' };
+const stepsText = (i) => i.steps.map((s) => one(s.step)).join('; ') || null;
 // The one code every step of check `i` has, or null.
 function checkAct(i) {
-  const acts = new Set((i.steps ?? []).map((s) => NEEDS[s.needs] ?? actionOf(s.step) ?? (s.after === 'production' ? 'production' : null)));
+  const acts = new Set(i.steps.map((s) => NEEDS[s.needs] ?? (s.after === 'production' ? 'production' : actionOf(s.step))));
   return acts.size === 1 ? [...acts][0] : null;
+}
+// The code of map root `x`: a ticket for an interactive session has none there, so what its question asks for.
+function rootAct(x) {
+  if (x.authority !== OPEN_SESSION) return x.act ?? x.id;
+  return x.kind === 'design' ? 'design' : actionOf(x.question) ?? 'session';
 }
 
 // Each ask of the map `view`, one per path step of a repo: { sig, act, who, authority, holds_worker,
@@ -55,10 +63,10 @@ function checkAct(i) {
 function mapAsks(view) {
   return view.repos.flatMap((r) => r.path.flatMap((s) => {
     const all = s.roots.map((id) => r.roots.find((x) => x.id === id));
-    const roots = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === RENDER));
+    const roots = all.filter((x) => x.desk_may_act === 'no' && !x.dead && (!x.authority.startsWith('session:') || x.authority === OPEN_SESSION));
     if (!roots.length) return [];
-    const [first] = roots, mine = first.who === r.me || first.authority === RENDER;
-    const act = first.authority === RENDER ? 'design' : first.act ?? first.id;
+    const [first] = roots, mine = first.who === r.me || first.authority === OPEN_SESSION;
+    const act = rootAct(first);
     // A step with a put-off root left out frees what its other roots free alone.
     const from = roots.length === all.length ? [s] : roots;
     const keys = (k) => from.flatMap((x) => x.frees[k]).map((key) => `${r.slug}\t${key}`);
@@ -67,7 +75,7 @@ function mapAsks(view) {
       sig: !mine ? (NO_OWNER.includes(first.who) ? 'owner' : `other ${first.who}`) : act.includes(':') ? `you ${r.slug} ${act}` : `you ${act}`,
       act, who: mine ? null : first.who, authority: first.authority, holds_worker: from.some((x) => x.holds_worker),
       startable: keys('startable'), closes: keys('closes'), since: roots.map((x) => x.since),
-      members: roots.map((x) => ({ id: x.id, repo: r.slug, batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null,
+      members: roots.map((x) => ({ id: x.id, kind: x.kind, act, repo: r.slug, batch: x.batch, key: x.key, pr: ['pr', 'epic-pr'].includes(x.kind) ? Number(x.key.replace(/\D/g, '')) : null,
         item: null, since: x.since, what: x.action, detail: one(x.question) || null })),
     }];
   }));
@@ -77,15 +85,41 @@ function mapAsks(view) {
 const checkAsks = (items) => items.filter((i) => i.kind === 'follow' && i.who !== 'agent').map((i) => {
   const id = `${i.r.slug}\t${i.t.key}`, act = checkAct(i) ?? `check:${id}`, since = isoOf(i.since);
   return { sig: `you ${act}`, act, who: null, authority: 'person:', holds_worker: false, startable: [], closes: [id], since: [since],
-    members: [{ id, repo: i.r.slug, batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: i.steps.map((s) => one(s.step)).join('; ') || null }] };
+    members: [{ id, kind: 'follow', act, repo: i.r.slug, batch: i.r.batch ?? null, key: i.ticket, pr: null, item: i.t.key, since, what: `check ${i.ticket} now it has merged`, detail: stepsText(i) }] };
 });
 
-// needs-you's item for member `m`, whose answer record takes, or null where no item stands for it.
+// The tickets needs-you lists together as item `i`, or null for an item of one.
+const foldedIn = (i) => i.parked?.map((p) => p.t.key) ?? i.planFirst ?? null;
+// needs-you's item for member `m`, whose answer record takes, or null where no item stands for it. Another
+// item about the same ticket or PR (a proposal, a link, a copy, a stuck PR's notice) is not it.
 function itemFor(m, items) {
-  const prOf = (i) => Number(i.pr ?? i.promotion ?? i.epicReview ?? i.t.result?.pr);
-  const same = (i) => (m.item ? i.t.key === m.item : i.kind !== 'follow' && (m.pr ? prOf(i) === m.pr : [i.t.key, i.ticket].includes(m.key) || i.t.key === `nopr:${m.key}`));
+  const same = (i) => {
+    if (m.item) return i.t.key === m.item;
+    if (['follow', 'duplicate'].includes(i.kind) || i.t.key.startsWith('stuck-pr:')) return false;
+    if (m.pr) return itemPr(i) === m.pr;
+    if (m.kind === 'design') return i.kind === 'artifacts';
+    return i.t.key === m.key || i.step === m.key || i.finished === m.key || !!foldedIn(i)?.includes(m.key);
+  };
   const found = items.filter((i) => i.r.slug === m.repo && same(i));
   return found.find((i) => (i.r.batch ?? null) === m.batch) ?? found[0] ?? null;
+}
+// Whether item `i` still asks what member `m` was listed as asking: a ticket may have parked again since.
+function asksSame(m, i) {
+  if (m.item) return stepsText(i) === m.detail;
+  const t = i.parked?.find((p) => p.t.key === m.key)?.t ?? (i.t.key === m.key ? i.t : null);
+  return !t || (one(t.park?.question) || null) === m.detail;
+}
+
+// The action of item `i` that records answer `verb`, with `words` or none: its own, or for a parked question
+// the one its line takes in place of done, answer or approve. Null where it takes none: a check never reads as
+// run because of words answered to the group, nor a PR as approved.
+const STANDS_FOR = { answer: ['resume'], resume: ['answer'], done: ['resume', 'answer'], approve: ['resume', 'answer'] };
+function actionFor(i, verb, words = '') {
+  const takes = (i.actions ?? []).map(([a]) => a.split(' ')[0]);
+  // Done on a ticket for a session says the person finished it; what they saw goes to its worker instead.
+  if (i.kind === 'session' && verb === 'done' && words && !i.t.park?.session_step) return takes.includes('resume') ? 'resume' : null;
+  if (takes.includes(verb)) return verb;
+  return (['parked', 'triage', 'session'].includes(i.kind) ? STANDS_FOR[verb] ?? [] : []).find((a) => takes.includes(a)) ?? null;
 }
 
 // ---- the price of a paid run -------------------------------------------------------------------
@@ -107,21 +141,37 @@ function priceText(m, c) {
 
 // ---- the list ----------------------------------------------------------------------------------
 
+// What to do about several asks of one code, the answer that records it, and the words that answer takes.
+const SAW = '<what you saw>';
 const RECOMMENDED = {
-  phone: 'do them in one phone session, then answer with what you saw',
-  staging: 'check them in one session on staging, then answer with what you saw',
-  production: 'look at production once for all of them, then answer done',
-  approve: 'approve them on GitHub in one go, then answer done',
-  merge: 'merge them on GitHub in one go, then answer done',
-  signin: 'sign in to each in one sitting, then answer done',
-  design: 'open one interactive session for all of them',
+  phone: { what: 'do them in one phone session', verb: 'done', words: SAW },
+  staging: { what: 'check them in one session on staging', verb: 'done', words: SAW },
+  production: { what: 'look at production once for all of them' },
+  approve: { what: 'approve them on GitHub in one go', verb: 'waiting' },
+  merge: { what: 'merge them on GitHub in one go' },
+  signin: { what: 'sign in to each in one sitting' },
+  release: { what: 'let them all start', verb: 'start' },
+  requeue: { what: 'send them all back to a worker', verb: 'requeue' },
+  drop: { what: 'send them all back to a worker, less any to drop', verb: 'requeue' },
+  admit: { what: 'admit them in one go with /desk-admit', verb: null },
+  design: { what: 'open one interactive session for all of them' },
+  session: { what: 'take each in an interactive session with /desk-ticket', verb: null },
 };
+// The codes whose step done finds on an open PR (needs-you.mjs prDone); for any other it needs the merge.
+const DONE_ON_PR = ['merge', 'undraft', 'conflict', 'shots'];
 function recommend(g, items) {
-  if (g.act === 'priced') return g.costs.every(Boolean) ? 'answer yes only if that price is fine, as nothing runs until you do' : 'ask for the price before you say yes';
   if (g.sig === 'owner') return 'name who takes each one';
   if (g.who) return `send ${g.who} one message about all of it, then answer not-now`;
-  const said = g.members.length === 1 ? one(itemFor(g.members[0], items)?.contract?.recommendation) : '';
-  return said || RECOMMENDED[g.act] || (g.members.length > 1 ? 'do them in one sitting, then answer done' : 'do it, then answer done');
+  if (g.act === 'priced') return g.costs.every(Boolean) ? 'say yes only if that price is fine, as nothing runs until you do' : 'ask for the price before you say yes';
+  const found = g.members.map((m) => itemFor(m, items)).filter(Boolean);
+  const said = g.members.length === 1 ? one(found[0]?.contract?.recommendation) : '';
+  if (said) return said;
+  const { what, verb = 'done', words = '' } = RECOMMENDED[g.act] ?? { what: g.members.length > 1 ? 'do them in one sitting' : 'do it' };
+  if (!verb) return what;
+  // An answer is named only where every member takes it.
+  const takes = (i) => actionFor(i, verb, words) && !(verb === 'done' && i.kind === 'pr' && !DONE_ON_PR.includes(g.act));
+  if (found.every(takes)) return `${what}, then answer ${verb}${words ? ` "${words}"` : ''}`;
+  return `${what}; ${found.every((i) => i.kind === 'pr') ? 'desk takes each off the list once GitHub shows it' : 'then answer each on its own, as they take different answers'}`;
 }
 
 function titleOf(g, label) {
@@ -151,8 +201,9 @@ export function buildAsks(view, items = [], { spend = [], last = null, now = Dat
     });
     const g = { sig: asks[0].sig, act: asks[0].act, who: asks[0].who, authority: asks[0].authority, holds_worker: asks.some((a) => a.holds_worker),
       frees: { startable: all('startable'), closes: all('closes') }, since: all('since').filter(Boolean).sort()[0] ?? null, members };
-    const costs = g.act === 'priced' ? members.map((m) => lastCost(rows, m)) : [];
-    return { ...g, title: titleOf(g, label), price: costs.length ? members.map((m, i) => priceText(m, costs[i])).join('; ') : null, recommendation: recommend({ ...g, costs }, items) };
+    // By member, as another person's group holds asks of several codes.
+    const priced = members.filter((m) => m.act === 'priced'), costs = priced.map((m) => lastCost(rows, m));
+    return { ...g, title: titleOf(g, label), price: priced.length ? priced.map((m, i) => priceText(m, costs[i])).join('; ') : null, recommendation: recommend({ ...g, costs }, items) };
   }).sort((a, b) => byRank(a, b) || a.sig.localeCompare(b.sig));
 
   const numbers = Object.fromEntries(Object.entries(last?.numbers ?? {}).filter(([sig, x]) => bySig.has(sig) || now - Date.parse(x.seen) < KEEP_MS));
@@ -201,48 +252,44 @@ export function askList({ dir = digestDir(), now = Date.now() } = {}) {
   });
 }
 
-// The action of item `i` that records answer `verb`: its own, or for a parked question the one its line takes
-// in place of done, answer or approve. Null where it takes none: a check never reads as run because of words
-// answered to the group, nor a PR as approved.
-const STANDS_FOR = { answer: ['resume'], resume: ['answer'], done: ['resume', 'answer'], approve: ['resume', 'answer'] };
 const WORDS = { done: 'Done.', approve: 'Approved.' };
-function actionFor(i, verb) {
-  const takes = (i.actions ?? []).map(([a]) => a.split(' ')[0]);
-  if (takes.includes(verb)) return verb;
-  return (['parked', 'triage'].includes(i.kind) ? STANDS_FOR[verb] ?? [] : i.kind === 'session' && verb === 'done' ? ['resume'] : []).find((a) => takes.includes(a)) ?? null;
-}
 
 // Records answer `verb` ("<text>") on every member of group `n` of the last list built, as needs-you's record
-// does each: { ok, lines }, ok false where any member refused it. A member no needs-you item stands for is
-// recorded on the list alone, and its line says so.
+// does each: { ok, lines }, ok false where any member refused it. An item several members share is recorded
+// once, and one that also holds tickets outside the group is not, as the answer was never about those. A
+// member no needs-you item stands for is recorded on the list alone, and its line says so, unless its ticket
+// still waits on an answer.
 export function answerGroup({ n, verb, text = '', dir = digestDir(), now = Date.now() }) {
   const g = readAsks(dir)?.groups.find((x) => x.n === n);
   if (!g) return { ok: false, lines: [`No group ${n} is on the last list, so nothing was recorded. Run list again.`] };
   // Another person's asks are put off in their name, which an item with tickets behind it needs.
   const words = text || (verb === 'not-now' && g.who && g.sig !== 'owner' ? g.who : '');
-  const { items } = collect({ now, reads: null });
-  const lines = [], took = {};
+  const { items, repos } = collect({ now, reads: null });
+  const waits = (m) => m.kind === 'ticket' && ['parked', 'failed'].includes(repos.find((r) => r.slug === m.repo && (r.batch ?? null) === (m.batch ?? null))?.q?.tickets?.[m.key]?.state);
+  const lines = [], took = {}, recorded = new Map();
   let ok = true;
+  const refuse = (m, why) => { ok = false; lines.push(`${m.label}: not recorded, as ${why}`); };
   for (const m of g.members) {
     const i = itemFor(m, items);
+    if (!i && waits(m)) { refuse(m, 'needs-you does not list it now, though its ticket still waits. Run list again.'); continue; }
     if (!i) {
       lines.push(`${m.label}: recorded on the ask list. needs-you has no item for it, so no queue was changed.`);
       took[m.id] = m;
       continue;
     }
-    const action = actionFor(i, verb);
-    if (!action) {
-      ok = false;
-      lines.push(`${m.label}: not recorded, as ${verb} is not an action for it (${i.actions.map(([a]) => a).join(', ')}).`);
-      continue;
-    }
-    const said = words || (action === verb ? '' : WORDS[verb] ?? ''), word = i.r.word;
-    const res = record({ word, ticket: i.t.key, action, text: said, now });
-    lines.push(res.line);
-    if (res.message) lines.push(`MESSAGE ${res.message.to ?? '(no batch name recorded)'}: ${res.message.text}`);
-    if (!res.ok) { ok = false; continue; }
-    logRecordRun(['record', word, i.t.key, action, said], 0, res.line);
-    took[m.id] = m;
+    if (recorded.has(i)) { if (recorded.get(i)) took[m.id] = m; continue; }
+    if (!asksSame(m, i)) { refuse(m, 'it asks something else since this list was built. Run list again.'); continue; }
+    const others = m.kind === 'design' ? [] : (foldedIn(i) ?? []).filter((k) => !g.members.some((x) => x.repo === m.repo && x.key === k));
+    if (others.length) { refuse(m, `needs-you lists it as one item with ${others.join(', ')}: answer ${i.t.key} there.`); continue; }
+    const action = actionFor(i, verb, words);
+    if (!action) { refuse(m, `${verb} is not an action for it (${i.actions.map(([a]) => a).join(', ')}).`); continue; }
+    const said = words || (action === verb ? '' : WORDS[verb] ?? ''), argv = ['record', i.r.word, i.t.key, action, ...(said ? [said] : [])];
+    // needs-you's own command, which catches what it throws, so one member's failure leaves the rest to be recorded.
+    const { code, out, err } = run(argv);
+    logRecordRun(argv, code, out);
+    lines.push(...`${out}${err}`.trimEnd().split('\n'));
+    recorded.set(i, code === 0);
+    if (code === 0) took[m.id] = m; else ok = false;
   }
   withDirLock(lockIn(dir), () => {
     const kept = readAsks(dir) ?? {}, at = new Date(now).toISOString();

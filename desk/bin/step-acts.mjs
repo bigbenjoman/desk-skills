@@ -39,6 +39,7 @@ const ACTS = {
   release: 'one round of releases',
   worktree: 'one round of worktrees to free',
   design: 'one round of designs',
+  session: 'one round of interactive sessions', // tickets no worker takes (ask-groups.mjs)
   land: 'one round of code to land',
   links: 'one round of links to make',
   unlink: 'one round of links to remove',

@@ -87,7 +87,7 @@ function split(nodes, n) {
 // What a question put in someone's own words asks for, as its code (step-acts.mjs): two such asks of the same
 // person with the same code are one step. A question that names none of these is a step of its own.
 const ACTIONS = [
-  ['priced', /\bpriced run\b|\bpaid run\b|\bspend (?:up to )?[£$€]\s?\d/i],
+  ['priced', /\b(?:priced|paid) (?:run|call)s?\b|\bspend (?:up to )?[£$€]\s?\d/i],
   ['phone', /\bphone (?:session|call|check|test)s?\b|\bon (?:an?|your|the) (?:real |physical )?(?:phone|handset|device|iphone|android)\b/i],
   ['prod', /\b(?:ok|okay|approve|approval|go-ahead|sign-?off|grant|run|apply|deploy|promote|flip|set)\b[^.?!\n]{0,60}\bprod(?:uction)?\b/i],
   ['staging', /\b(?:check|open|look|click|walk|try|test|verify|browse)\b[^.?!\n]{0,60}\bstaging\b/i],

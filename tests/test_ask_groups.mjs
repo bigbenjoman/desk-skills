@@ -57,6 +57,14 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   t('AC1 work a worker or a session can do is no ask', l.groups.some((g) => keys(g).some((k) => ['A-8', 'A-22'].includes(k))), false);
 }
 {
+  // Tickets for an interactive session: by what each asks, and never as designs to render.
+  const l = list(batch({ 'C-1': asks('Which way should it be built?', undefined, { lane: 'C' }), 'C-2': asks('Which store should it use?', undefined, { lane: 'C' }), 'C-3': asks('Check the menu on a real phone.', undefined, { lane: 'C' }), 'A-1': asks('Needs a phone session.') }));
+  t('AC1 tickets for an interactive session are a group of their own, and one that asks for a phone is with the phone checks', [keys(group(l, 'session')), keys(group(l, 'phone')), group(l, 'design') ?? null], [['C-1', 'C-2'], ['A-1', 'C-3'], null]);
+  t('AC1 AC4 a paid call desk stopped on its budget is a priced run', group(list(batch({ 'A-5': asks('host action bench stopped on the spend budget, so no paid call was made: over $5 today') })), 'priced')?.price, 'A-5 price unknown, as no cost is recorded');
+  const prod = list(batch({}), { items: [follow('A-30', [{ step: 'run the report on production', after: 'production' }])] });
+  t('a check of production is a look at it, not an OK to give', prod.groups.map((g) => g.act), ['production']);
+}
+{
   const l = list(batch({ 'P-1': asks('later?'), 'P-2': asks('now?') }, { register: [putOffEntry({ question: 'later?', ticket: 'P-1', by: 'Sam Person', at: '2026-12-19T10:00:00Z', days: 3650 })] }));
   t('one the person put off is not asked', l.groups.map(keys), [['P-2']]);
 }
@@ -67,7 +75,35 @@ const follow = (key, steps, { slug = 'acme__app', who = 'person' } = {}) => ({ r
   t('AC2 the group that frees most is first, over an older one', l.groups.map((g) => [g.n, g.act.split(':')[0]]), [[1, 'phone'], [2, 'answer']]);
   t('AC2 every group has a recommendation', l.groups.every((g) => g.recommendation.length > 0), true);
   t('AC2 a group is one line, then what each member asks', askLines(l.groups[0]), [
-    'one phone session: A-2, A-3. It clears 2 items and lets 4 tickets start. Recommended: do them in one phone session, then answer with what you saw.', 'A-2: Check it on a real phone.', 'A-3: Needs a phone session.']);
+    'one phone session: A-2, A-3. It clears 2 items and lets 4 tickets start. Recommended: do them in one phone session, then answer done "<what you saw>".', 'A-2: Check it on a real phone.', 'A-3: Needs a phone session.']);
+}
+{
+  // The answer a recommendation names is one that every member takes.
+  const pr = (n) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', head: 'a'.repeat(40) } });
+  const item = (key, kind, actions, extra = {}) => ({ r: { slug: 'acme__app', batch: null }, kind, actions: actions.map((a) => [a]), since: NOW, ...extra, t: { key, ...extra.t } });
+  const parked = { 'A-1': asks('Needs a phone session.'), 'A-2': asks('Check it on a real phone.') };
+  const both = (actions) => ['A-1', 'A-2'].map((k) => item(k, 'parked', actions));
+  const said = (l) => l.groups[0].recommendation;
+  t('AC2 done is named where parked asks and checks after merge both take it', said(list(batch(parked), { items: [...both(['resume', 'not-now']), follow('A-9', [{ step: 'it rings', needs: 'device' }])] })).endsWith('then answer done "<what you saw>"'), true);
+  t('AC2 no one answer is named where a member refuses it', said(list(batch(parked), { items: both(['drop', 'not-now']) })), 'do them in one phone session; then answer each on its own, as they take different answers');
+  // Another item about the same ticket is not the ticket's own.
+  const one = { 'A-7': asks('Which colour?') };
+  const own = item('A-7', 'parked', ['resume'], { contract: { recommendation: 'say blue' } });
+  const proposal = item('proposal:A-7', 'proposal', ['promote', 'reject'], { ticket: 'A-7', since: NOW - DAY, contract: { recommendation: 'raise its priority' } });
+  t('a priority proposal about a ticket never stands for its question', said(list(batch(one), { items: [proposal, own] })), 'say blue');
+  // Another person's asks, one a paid run: theirs to do, and only the paid one priced.
+  const l = list(batch({ 'A-5': asks('Needs a priced run of the grader.'), 'W-1': held('X-1') }, { triage: { 'W-1': { blockers: [{ key: 'X-1', assignee: 'Dana Other' }] } } }));
+  const dana = structuredClone(map(batch({ 'A-5': asks('Needs a priced run of the grader.'), 'A-6': asks('Check it on a real phone.') })));
+  for (const r of dana.repos[0].roots) r.who = 'Dana Other';
+  const theirs = buildAsks(dana, [], { now: NOW }).groups;
+  t('AC4 another person\'s group prices its paid run alone, and is still theirs to be asked', theirs.map((g) => [g.who, g.price, g.recommendation]), [['Dana Other', 'A-5 price unknown, as no cost is recorded', 'send Dana Other one message about all of it, then answer not-now']]);
+  t('AC4 and mine beside theirs is mine to say yes to', group(l, 'priced').recommendation, 'ask for the price before you say yes');
+  t('AC2 approvals are answered waiting, which an open PR takes', (() => {
+    const v = structuredClone(map(batch({ 'A-5': asks('One?'), 'A-6': asks('Two?') })));
+    const r = v.repos[0];
+    for (const [i, x] of r.roots.entries()) Object.assign(x, { kind: 'pr', key: `PR #${7 + i}`, act: 'approve' });
+    return buildAsks(v, [7, 8].map((n) => item(`B-${n}`, 'pr', ['waiting', 'done', 'resume', 'not-now'], { t: pr(n) })), { now: NOW }).groups.map((g) => g.recommendation);
+  })(), ['approve them on GitHub in one go, then answer waiting']);
 }
 
 // ---- AC4: a priced run's price
@@ -142,6 +178,19 @@ const cli = (...args) => { const r = spawnSync(process.execPath, [join(BIN, 'ask
   t('AC5 the group left keeps its number', other.n, l.groups.find((g) => keys(g).includes('S-3')).n);
   const no = cli('answer', String(other.n), 'approve-all');
   t('an action it does not know is refused with the usage', [no.code, no.out.startsWith('usage: ')], [11, true]);
+}
+{
+  // What a group's answer is never recorded on: a question asked since, and an item other tickets share.
+  const tickets = { 'M-1': asks('Check the menu on staging.', ago, { lane: 'A' }), 'M-2': asks('Open staging and check the banner.', ago, { lane: 'A' }), 'M-3': asks('Open staging and check it: config §3 worker-web-read is unset.', ago, { lane: 'A' }), 'M-4': asks('Which size? config §3 worker-web-read is unset.', ago, { lane: 'A' }) };
+  place('acme__menu', tickets);
+  const g = group(askList(), 'staging');
+  t('the staging group has its three', keys(g), ['M-1', 'M-2', 'M-3']);
+  tickets['M-2'].park = { question: 'May I spend $40 on it?', since: new Date().toISOString() };
+  place('acme__menu', tickets);
+  const res = cli('answer', String(g.n), 'done', 'The menu shows.');
+  const state = JSON.parse(readFileSync(queueOf('acme__menu'), 'utf8')).tickets;
+  t('AC3 a member that parked again on another question is refused, and the rest are still recorded', [res.code, /M-2[^\n]*: not recorded, as it asks something else/.test(res.out), ['M-1', 'M-2'].map((k) => state[k].state)], [11, true, ['triaged', 'parked']]);
+  t('AC3 a member listed as one item with tickets outside the group is refused, naming it', [/M-3[^\n]*: not recorded, as needs-you lists it as one item with M-4: answer unset:worker-web-read there/.test(res.out), state['M-3'].state], [true, 'parked']);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');

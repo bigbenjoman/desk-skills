@@ -540,6 +540,7 @@ import {
 import { logRecordRun } from './needs-you-records.mjs';
 import {
   finite,
+  itemPr,
   itemTicket,
   one,
   plainWords,
@@ -3641,13 +3642,10 @@ const usageResetIso = (r) => {
 };
 function itemJson(i, now) {
   const ticket = itemTicket(i);
-  // A ticketless PR's item carries its PR as `pr`, and a promotion PR's as `promotion`: their tickets
-  // are a key alone, with no result for ownPr to read.
-  const pr = Number(i.pr ?? i.promotion ?? i.epicReview ?? ownPr(i.t));
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
-    pr: Number.isInteger(pr) && pr > 0 ? pr : null,
+    pr: itemPr(i) || null,
     approve: approveOf(i.t),
     ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
     actions: i.actions.map((a) => actionJson(i, a)),
