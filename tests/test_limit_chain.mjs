@@ -14,6 +14,7 @@ import {
   chainBefore,
   chainTo,
   freeSince,
+  laterStart,
   movedStart,
   spendMoveMarks,
 } from '../desk/bin/pass/limit-chain-run.mjs';
@@ -211,7 +212,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   const off = decidePinned({ gate: spent, fallback: { on: false, order: ['go'], problem: null }, walk: null, prev: null });
   t('AC4 the fallback off: nothing moves', j([off.chain, off.pinned, off.line, off.stays]), j([null, null, null, 'the vendor fallback is off, so it moves to no other provider']));
   const back = decidePinned({ gate: open, fallback: on(['go']), walk: null, prev: go.pinned });
-  t('AC5 credit available again: new work is back on Token Pass, a running worker finishing its stage', j([back.chain, back.pinned, back.line]), j([null, null, 'fallback: new coding work goes back to #7 Token Pass, which has credit again; workers already running on OpenCode Go finish their stage there']));
+  t('AC5 credit available again: new work is back on Token Pass, a running worker finishing its stage', j([back.chain, back.pinned, back.line]), j([null, null, 'fallback: new coding work goes back to #7 Token Pass, which has credit again; tickets that started on OpenCode Go finish there']));
   const blind = decidePinned({ gate: { ...open, why: 'unreadable, so held as at its limit (x)', kind: 'limit' }, fallback: on(['go']), walk: w, prev: null });
   t('credit that cannot be read moves nothing', j([blind.chain, blind.stays]), j([null, 'only credit read as used up moves its work to another provider']));
   t('a reset date Vercel did not give is said as not known', /out of credit with no reset date known, to #3 Go$/.test(decidePinned({ gate: { ...spent, resetsAt: null }, fallback: on(['go']), walk: w, prev: null }).line), true);
@@ -236,8 +237,25 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   writeFileSync(join(heldCodex.dir, '.desk-model-mismatch'), 'x\n');
   writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `codex` | x |\n');
   forgetMachineProfile();
-  const heldWalk = (await chainBefore({ subs: { ...subs, logins: [claudeRow, heldCodex] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null })).pin.walk;
+  const configWas = process.env.DESK_CONFIG;
+  process.env.DESK_CONFIG = join(dir, 'config.md');
+  const allow = (codex, models = 'kimi-k2 eu zero-retention') => writeFileSync(process.env.DESK_CONFIG, `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`codex-review\` | x | \`yes\` | \`${codex}\` |\n| \`opencode-go\` | x | \`no\` | \`${models}\` |\n`);
+  const pinOf = async (over) => (await chainBefore({ subs: { ...subs, logins: [claudeRow, heldCodex] }, repoSub: tpPin, repoGo: spent, repoLogin: null, holdLogin: () => null, lifted: () => true, checkLogin: () => ({ state: 'signed in' }), stored: null, pausedHere: false, reading: () => null, ...over })).pin;
+  allow('no');
+  const refusedWalk = (await pinOf()).walk;
+  t('DS-1932 AC7 Codex is passed over where config §3 codex-review is no, said with why', j([refusedWalk.pick, / is not allowed here \(config §3 codex-review is no\)$/.test(refusedWalk.skipped[0].why)]), j([null, true]));
+  allow('yes');
+  const heldWalk = (await pinOf()).walk;
   t('AC3 a Codex login the worker policy holds is passed over, said with why', j([heldWalk.pick, / is held, as it ran a model desk did not ask for$/.test(heldWalk.skipped[0].why)]), j([null, true]));
+
+  // The providers this repo's tickets started on, by their queue rows, while set up and allowed.
+  const rows = [{ key: 'M', login: { go: { model: goRow.model } } }, { key: 'P', login: { go: { model: pinned.model } } }, { key: 'C', login: { codex: { name: 'cx' } } }, { key: 'N' }];
+  const recordedOf = async (over) => Object.keys((await pinOf({ repoGo: open, tickets: rows, ...over })).recorded);
+  t('DS-1932 AC4 with the credit back, a moved ticket\'s provider is read, and neither the pin nor Codex', j(await recordedOf()), j(['go']));
+  t('DS-1932 AC4 not once it is no longer set up', j(await recordedOf({ subs: { ...subs, go: [], logins: [claudeRow] } })), '[]');
+  allow('yes', 'glm-5.3 eu zero-retention');
+  t('DS-1932 AC4 nor once config §3 no longer names its model', j(await recordedOf()), '[]');
+  if (configWas == null) delete process.env.DESK_CONFIG; else process.env.DESK_CONFIG = configWas;
 
   // The record, which the worker policy reads: a move is made only once it is written.
   const path = join(dir, 'fallback-state.json');
@@ -280,6 +298,29 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
   }
   const fullNow = { ...ctx, noLoginWhy: null, codexUntil: () => Math.floor(Date.now() / 1000) + 3600 };
   t('AC4 and a Codex login full since the order was walked', j([movedStart(fullNow, next.chain, { key: 'A-1', state: 'triaged' }, dir), fullNow.noLoginWhy.endsWith(again)]), j([null, true]));
+}
+
+// DS-1932: a later session of a ticket that moved runs where it started, and only that ticket waits for it.
+{
+  const pinned = { tool: 'vercel-token-pass', name: 'tp', dir: '/keys/tp', folder: '~/keys/tp', model: 'vercel-token-pass/zai/glm-5.3', n: 7 };
+  const waits = [], stalls = [], held = [];
+  const make = (over) => ({ inherits: false, ownLogin: { tool: 'claude', name: 'own', dir: '/own', configDir: '/own' }, repoSub: { source: 'row', login: null, go: pinned }, repoGo: { sub: pinned, why: null, kind: null, resetsAt: null },
+    subs, health: {}, checkLogin: () => ({ state: 'signed in' }), personStall: (l) => stalls.push(l), sayWait: (_c, l) => waits.push(l), heldBy: (k) => held.push(k), noLoginWhy: null, loginHeld: null, pinStays: null, ...over });
+  const pin = (gate) => ({ recorded: { go: { sub: { ...goRow, n: 3 }, why: null, kind: null, ...gate } } });
+  const M = { key: 'M-1', state: 'triaged', login: { go: { model: goRow.model } }, handoff: 'pending', handoff_stage: '4b' };
+  const dir = scratch('chain-later-');
+  const of = (x, gate = {}) => laterStart(make(), pin(gate), x, dir);
+  const pick = of(M);
+  t('AC4 a handoff takes the key and model of where its ticket started', j([pick?.vars, pick?.line]), j([{ AUTOPILOT_MODEL: goRow.model, AUTOPILOT_GO_KEY: goRow.dir }, ' on #3 Go (where its ticket started)']));
+  t('AC4 so does a fix try', of({ ...M, handoff: null, fix: { pr: 1 } })?.go?.name, 'go1');
+  t('AC4 new work, a ticket on the pin, one from Codex and one whose provider is gone do not',
+    j([of({ ...M, handoff: null }), of({ ...M, login: { go: { model: pinned.model } } }), of({ ...M, login: { codex: { name: 'cx' } } }), laterStart(make(), { recorded: {} }, M, dir)].map((x) => x === undefined)), j([true, true, true, true]));
+  t('a round sent back to Stage 0 is the pin\'s again', j([freshPick(make(), pick, { stage: null })?.go?.name, freshPick(make(), pick, { stage: '4' }) === pick, freshPick(make(), pick, { stage: null, fixing: true }) === pick]), j(['tp', true, true]));
+  t('at that provider\'s limit it waits, naming it', j([of(M, { why: 'at its monthly limit until x', kind: 'limit' }), /M-1's next session waits for #3 Go, which is at its monthly limit until x/.test(waits[0]), held]), j([null, true, ['M-1']]));
+  t('with its key refused the person is told', j([of(M, { why: 'key refused (x)', kind: 'key' }), /^M-1: its next session runs on #3 Go, where it started, which refuses its key: key refused/.test(stalls[0])]), j([null, true]));
+  const late = make({ goFullWhy: () => '#3 Go is at its 5-hour limit until 14:00' });
+  const wait = goWaitWhy(late, pick);
+  t('filled mid-pass, it holds that ticket alone: the pin and new work go on', j([/M-1's next session waits, as #3 Go is at its 5-hour limit until 14:00; its ticket started there and finishes there$/.test(wait), late.repoGo.why, late.noLoginWhy]), j([true, null, null]));
 }
 
 // pass.mjs's side: the decision after the usage-limit step, and the marker spent on a real start.

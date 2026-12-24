@@ -497,5 +497,31 @@ for (const [what, out, extra] of [
   }
 }
 
+// DS-1932 AC9: a later session the start check refuses, at its preflight or its spawn, parks with the reason.
+{
+  const HOLD = 'Worker held: a fixed non-Fable model cannot be verified; it asked for opencode-go/x with the key file /k';
+  const loginDir = join(T, 'login-ds1932');
+  mkdirSync(loginDir, { recursive: true });
+  const never = { envOutage: () => { throw new Error('a refusal is no outage'); } };
+  const said = (rec) => rec.q.map((a) => (a[0] === 'park' ? [...a.slice(0, 4), a[4].includes(HOLD)] : a));
+  for (const at of ['preflight', 'spawn']) {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-30.json'), j({ ticket: 'DS-30', criteria: ['AC1: it works'] }));
+    const extra = at === 'preflight' ? { ...never, preflightStart: () => ({ failure: `FAIL: ${HOLD}\npreflight cost unknown`, cost: { usd: null, turns: null, skipped: false }, limit: false }) }
+      : { spawnRefusal: () => `spawn refused — FAIL: ${HOLD}` };
+    const { ctx, rec } = spawnCtx(state, extra);
+    await spawnHandoff(ctx, { key: 'DS-30', worktree: wt, branch: 'task/DS-30-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    t(`DS-1932 AC9 a handoff refused at its ${at} parks, its stage kept`, j([rec.failed, said(rec), ctx.report.parked.length]),
+      j([[], [['set', 'DS-30', 'handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'], ['park', 'DS-30', '--kind', 'failure', true]], 1]));
+    const d = dirs();
+    const r = spawnCtx(d.state, { ...(at === 'preflight' ? never : { spawnRefusal: extra.spawnRefusal }), loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+    const { shOut } = r.ctx;
+    if (at === 'preflight') r.ctx.shOut = (cmd, args, opts) => (args.includes('preflight') ? { ok: false, out: `FAIL: ${HOLD}` } : shOut(cmd, args, opts));
+    await resumeKilled(r.ctx, { key: 'DS-31', worktree: d.wt, branch: 'fix/DS-31', session_id: 'sid-31', model: 'opus', resume: 'usage', resumes: 0 });
+    t(`DS-1932 AC9 so does a resume refused at its ${at}`, j([r.rec.failed, said(r.rec)]), j([[], [['set', 'DS-31', 'resume=null', 'port=null', 'spawn_failed=true'], ['park', 'DS-31', '--kind', 'failure', true]]]));
+  }
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

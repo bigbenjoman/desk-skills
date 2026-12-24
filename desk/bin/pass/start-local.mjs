@@ -70,6 +70,7 @@ import { parseVerdict } from '../undraft.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import { safeWorkerModel } from '../worker-model.mjs';
+import { policyRefusal } from '../worker-policy.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
@@ -96,6 +97,19 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+// A later session (`what`, which "was not started" follows) of ticket `key` that the start check refused, by the output `out` of its preflight
+// or spawn, parks with the reason rather than fail: no worker ran, and its stage, worktree and branch are
+// kept for a requeue. `sets` are the fields its start leaves.  -> whether it was refused so
+export function parkRefused(ctx, key, what, out, sets = []) {
+  const refused = policyRefusal(out);
+  if (!refused) return false;
+  const line = `${what} was not started: ${refused}. Put right this repo's coding subscription, its model or the Worker models row, then queue.mjs requeue ${key}`;
+  if (sets.length) ctx.q('set', key, ...sets);
+  ctx.q('park', key, '--kind', 'failure', line);
+  ctx.report.parked.push(`${key}: ${line}`);
+  return true;
+}
+
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
 // was spawned with. A worker that exited at the usage limit (resume=usage) resumes the same way, but
@@ -117,7 +131,8 @@ export async function resumeKilled(ctx, t) {
     : budget ? 'stopped at the per-worker budget' : 'killed before it finished';
   // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
   const fail = (why) => {
-    markFailed(t.key, `${ended}, and could not be resumed: ${why}`, { sets: ['resume=null', 'port=null', 'spawn_failed=true'] });
+    const sets = ['resume=null', 'port=null', 'spawn_failed=true'];
+    if (!parkRefused(ctx, t.key, `${ended}, and its session`, why, sets)) markFailed(t.key, `${ended}, and could not be resumed: ${why}`, { sets });
   };
   // The row may have changed while it waited for a slot.
   const stop = usage || maint || boot || budget ? null : resumeRefusal(t, t.resume_why ?? 'reboot or crash');
@@ -159,7 +174,7 @@ export async function resumeKilled(ctx, t) {
   const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null, onCheck: (check) => { goCheck = check; } }) : null;
   // A Go session at its subscription's own limit waits for a hold set on purpose (start-login.mjs
   // subscriptionWait), so the pass records it as one; a refused key or allowance read is not one.
-  const full = endpointWhy && go && !['refused', 'missing'].includes(goCheck?.state) ? ctx.goFullWhy?.(go, goCheck) : null;
+  const full = !endpointWhy || !go || ['refused', 'missing'].includes(goCheck?.state) ? null : goCheck?.state === 'limit' ? endpointWhy : ctx.goFullWhy?.(go, goCheck);
   if (full) ctx.heldBy(t.key, (ctx.loginHeld ??= `${repoSlug()}: resumes wait for ${full}`));
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
@@ -178,7 +193,7 @@ export async function resumeKilled(ctx, t) {
   if (pre.failure) {
     logPreflight(t.key, pre.cost, { resume: true });
     // An environment outage (pass/env-outage.mjs): it keeps its resume for the pass a probe start succeeds.
-    if (ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return undefined;
+    if (!policyRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return undefined;
     return fail(`preflight failed —\n${pre.failure}`);
   }
   const memWhy = memHeld(t.key);
@@ -506,7 +521,8 @@ export async function spawnHandoff(ctx, t, pick) {
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, t, { kind: t.fix && !t.fix.finished ? 'fix' : 'resumed', path: 'handoff', configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   const fail = (why) => {
-    markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
+    const sets = ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'];
+    if (!parkRefused(ctx, t.key, `handed off to Stage ${stage}, and the new session`, why, sets)) markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets });
   };
   // Refused at the usage limit, it waits (limitPreflight).
   const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
@@ -519,7 +535,7 @@ export async function spawnHandoff(ctx, t, pick) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
     // An environment outage (pass/env-outage.mjs): the handoff is kept, to start from its stage once a probe start succeeds.
-    if (ctx.envOutage(t.key, { pre, stage: handedTo })) return undefined;
+    if (!policyRefusal(pre.failure) && ctx.envOutage(t.key, { pre, stage: handedTo })) return undefined;
     return fail(`preflight failed —\n${pre.failure}`);
   }
   const memWhy = memHeld(t.key);

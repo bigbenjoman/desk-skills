@@ -14,9 +14,12 @@ import { fullWindow } from '../usage-pace.mjs';
 import { readLoginUsage } from '../usage-probe.mjs';
 import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
+  codexRefused,
   nativeModel,
   pinnedToTokenPass,
+  recordedVendor,
   routeGuard,
+  vendorRoute,
 } from '../worker-policy.mjs';
 import {
   chainApplies,
@@ -30,7 +33,7 @@ import {
   toHandoff,
   toResume,
 } from './shared.mjs';
-import { movedPick } from './start-login.mjs';
+import { movedPick, recordedPick } from './start-login.mjs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -49,8 +52,9 @@ export { chainPick } from './start-login.mjs';
 // subscription changed is stale, and chainAfter writes the record lifted. `holdLogin(h, on)` is
 // pass.mjs storedHoldLogin: the login `h.login_dir` names (undefined is the pass's own login), given
 // as `on` where both are on one account.
+// `tickets` is the queue's, for the providers a pinned repo's tickets started on (pinBefore).
 //   -> { fallback, applies, prev, still, walk, pin: pinBefore's }
-export async function chainBefore({ subs, repoSub, repoGo = null, repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
+export async function chainBefore({ subs, repoSub, repoGo = null, tickets = [], repoLogin, holdLogin, lifted, checkLogin, stored, pausedHere, reading = (login) => readLoginUsage({ login }) }) {
   const fallback = { ...E.vendorFallback(), on: false };
   const applies = chainApplies(repoSub);
   const read = readFallbackState();
@@ -67,14 +71,17 @@ export async function chainBefore({ subs, repoSub, repoGo = null, repoLogin, hol
   const walk = fallback.on && fallback.order.length && applies && ((stored && here(stored)) || pausedHere || still)
     ? await walkChain({ fallback, subs, endpointGate: (sub) => goStartGate(sub), codexState: (sub) => codexState(sub, checkLogin) })
     : null;
-  return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, checkLogin }) };
+  return { fallback, applies, prev, still, walk, pin: await pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) };
 }
 // The same for a repo pinned to Token Pass, `repoGo` its start gate as this pass read it: the order is
 // walked only with its credit read as used up and the setting on. The pin's own subscription, where the
 // order names Token Pass, is not asked again. A vendor counts as usable only where its worker could
 // start: an endpoint model the repo's config §3 names and whose allowance reads, a Codex login the worker
-// policy has not held, with a model it can fix.   -> { gate, fallback, walk } | null for any other repo
-async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
+// policy has not held, with a model it can fix, where config §3 codex-review is yes. `recorded` is the
+// start gate of each other endpoint provider a ticket of `tickets` started on, by vendor, while that
+// provider is set up and allowed, whether or not the credit is back.
+//   -> { gate, fallback, walk, recorded } | null for any other repo
+async function pinBefore({ subs, repoSub, repoGo, tickets, checkLogin }) {
   if (!repoGo || !pinnedToTokenPass(repoSub)) return null;
   const fallback = E.vendorFallback();
   const endpointGate = async (sub) => {
@@ -84,13 +91,21 @@ async function pinBefore({ subs, repoSub, repoGo, checkLogin }) {
     return why ? { ...gate, why, kind: 'start' } : gate;
   };
   const codex = (sub) => {
+    const refused = codexRefused();
+    if (refused) return { unusable: refused, until: null };
     const s = codexState(sub, checkLogin);
     if (s.unusable) return s;
     if (!routeGuard({ CODEX_HOME: sub.dir })) return { ...s, unusable: 'is held, as it ran a model desk did not ask for' };
     return nativeModel(sub.dir) ? s : { ...s, unusable: 'has no model desk can fix a worker to' };
   };
   const walk = repoGo.spent && fallback.on ? await walkChain({ fallback, subs, endpointGate, codexState: codex }) : null;
-  return { gate: repoGo, fallback, walk };
+  const recorded = {};
+  for (const vendor of new Set(tickets.map((t) => recordedVendor(t, repoSub)).filter(Boolean))) {
+    const route = vendorRoute(vendor, subs);
+    // eslint-disable-next-line no-await-in-loop
+    if (route) recorded[vendor] = await endpointGate(route.go);
+  }
+  return { gate: repoGo, fallback, walk, recorded };
 }
 // Reading `r` (usage-pace.mjs newestReading's) shows the login free since ISO time `since`: read after
 // it, naming the 5-hour or 7-day window, with no window full.
@@ -137,6 +152,21 @@ export function chainAfter(before, { usageHold, dry, report, ctx = {} }) {
 // where it does not: new coding work only, as chainTakes reads it. One an older order marked as moved
 // (login_moved.to) carries a session's work, so it is not new.
 export const movedStart = (ctx, moved, t, worktrees) => (moved && !t.login_moved?.to && chainTakes(moved, t, chainFacts(t, worktrees)) ? movedPick(ctx, moved) : undefined);
+// The pick for a later session of ticket `t` (a handoff, a fix try, a round resumed at a later stage) that
+// started on another endpoint provider than the repo's Token Pass pin: that provider's, by its gate in `pin`
+// (pinBefore's `recorded`). Undefined for any other ticket, one that started on Codex included, and where
+// that provider is no longer set up or allowed: its next session is the pinned subscription's.
+export function laterStart(ctx, pin, t, worktrees) {
+  const gate = pin?.recorded?.[recordedVendor(t, ctx.repoSub)];
+  if (!gate) return undefined;
+  const is = chainFacts(t, worktrees);
+  return is.handoff || is.fixing || is.later ? recordedPick(ctx, gate, t.key) : undefined;
+}
+// The pick for ticket `t` of a pinned repo that does not start on its pin, or undefined where it does.
+export function offPinStart(ctx, pin, moved, t, worktrees) {
+  const later = laterStart(ctx, pin, t, worktrees);
+  return later === undefined ? movedStart(ctx, moved, t, worktrees) : later;
+}
 
 // What chainTakes reads of ticket `t`: whether it resumes, hands off, runs a fix try, has a PR open, or
 // resumes at a later stage in its kept worktree under `worktrees`.

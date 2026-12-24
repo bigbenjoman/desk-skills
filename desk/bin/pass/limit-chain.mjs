@@ -124,7 +124,7 @@ export function decidePinned({ gate, fallback, walk, prev }) {
     : skipped ? `no provider in the fallback order can take it (${skipped})` : 'the fallback order names no provider';
   let line = null;
   if (pick && pick.vendor !== was) line = `fallback: new coding work moves from ${from}, to ${pick.label}${skipped ? ` (skipped: ${skipped})` : ''}`;
-  else if (!pick && was) line = `fallback: new coding work ${gate.why ? 'waits for' : 'goes back to'} ${left}${gate.why ? `: ${stays}` : ', which has credit again'}; workers already running on ${vendorLabel(was)} finish their stage there`;
+  else if (!pick && was) line = `fallback: new coding work ${gate.why ? 'waits for' : 'goes back to'} ${left}${gate.why ? `: ${stays}` : ', which has credit again'}; ${isEndpointVendor(was) ? `tickets that started on ${vendorLabel(was)} finish there` : `workers already running on ${vendorLabel(was)} finish their stage there`}`;
   return { pinned: pick ? { key_file: gate.sub.dir, to: pick.vendor } : null, chain: pick && { ...pick, from }, line, stays };
 }
 

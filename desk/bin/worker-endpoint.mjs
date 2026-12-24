@@ -39,7 +39,7 @@ import { endpointModelWhy, parseConfig } from './desk-env.mjs';
 import { checkGoKey, endpointSubscriptions, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { KIND_LABEL, aKind, subTitle } from './logins.mjs';
 import { ENDPOINT_KINDS, VERCEL_TOKEN_PASS, endpointRow, isEndpointKind, servesModel, splitModel } from './endpoint-subscriptions.mjs';
-import { checkTokenPassKey } from './token-pass-usage.mjs';
+import { checkTokenPassKey, tokenPassGate } from './token-pass-usage.mjs';
 import { endpointLimitLine } from './usage-limit.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
@@ -133,10 +133,21 @@ export function endpointStartWhy(model, { providers, rows, results, plansOf, led
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
 }
 
-// Resumes read the current subscription meter before the synchronous endpoint guard.
-export async function endpointResumeWhy(model, options = {}, check = checkGoKey) {
+// Resumes read the current subscription meter before the synchronous endpoint guard. A Token Pass one is
+// asked what the pass's start gate asks (tokenPassGate): its key's scope and its credit, `onCheck` told
+// { state: 'refused' | 'limit' } where that refuses.
+export async function endpointResumeWhy(model, options = {}, check = checkGoKey, tokenPass = checkTokenPassKey) {
   const { keyFile, rows, results, plansOf, subs } = options;
   const a = keyFile ? subscriptionAccount(model, keyFile, { rows, results, plansOf, subs }) : null;
+  if (a && !a.why && a.sub.tool === VERCEL_TOKEN_PASS.kind) {
+    // The repo's §3 row first, so a key is not checked for a model its content may not go to.
+    const row = endpointStartWhy(model, options);
+    if (row) return row;
+    const gate = await tokenPassGate(a.sub, { check: tokenPass });
+    if (!gate.why) return null;
+    options.onCheck?.({ state: gate.kind === 'key' ? 'refused' : 'limit', why: gate.why });
+    return `${subTitle(a.sub)} ${gate.kind === 'key' ? 'has' : 'is'} ${gate.why}`;
+  }
   const checked = a && !a.why ? await liveCheck(a.sub, check) : null;
   options.onCheck?.(checked);
   return endpointStartWhy(model, { ...options, check: checked });

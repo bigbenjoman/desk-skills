@@ -315,6 +315,21 @@ t('DS-1764 AC3 and the worker does not start, before claude runs',
 t('DS-1764 a Go subscription\'s key is never sent with the fixture provider\'s model', endpointStartWhy(TP, { ...onTp, keyFile: keyFile2, config: tpAllowed }),
   `${TP} is not an OpenCode Go model, so #6 Go Plus's key is not sent to ${TP_KIND}`);
 
+// DS-1932: a Token Pass resume asks for the key's scope and its credit, as the pass's start gate does.
+{
+  const VTP = 'vercel-token-pass/zai/glm-5.3';
+  const sub = { tool: 'vercel-token-pass', name: 'vtp', dir: keyFile3, folder: keyFile3, n: 9, plan: null, model: VTP };
+  const config = rowsConfig('vtp', '| `vercel-token-pass` | models | `no` | `zai/glm-5.3 us zero-retention` |\n');
+  const asked = [], told = [];
+  const why = async (answer, over = {}) => endpointResumeWhy(VTP, { providers, ledger: ledger3, subs: [sub], keyFile: keyFile3, config, onCheck: (c) => told.push(c.state), ...over }, askOpenCode,
+    async (s, o) => { asked.push(o?.scope); return answer; });
+  const room = { state: 'accepted', credit: { remaining: 40, granted: 150, resetsAt: null } };
+  t('DS-1932 AC3 with a scoped key and credit it may resume', [await why(room), asked, told], [null, [true], []]);
+  t('DS-1932 AC6 a key not scoped to Token Pass is refused', [await why({ state: 'refused', why: 'only a Token Pass-scoped key is accepted' }), told], ['#9 Token Pass has key refused (only a Token Pass-scoped key is accepted)', ['refused']]);
+  t('DS-1932 with its credit used up it waits', [/^#9 Token Pass is at its credit limit/.test(await why({ ...room, credit: { ...room.credit, remaining: 0 } })), told], [true, ['refused', 'limit']]);
+  t('DS-1932 a model config §3 does not name is refused before its key is sent', [/^config §3/.test(await why(room, { config: tpMissing })), asked.length], [true, 3]);
+}
+
 // A Token Pass run its credit ended writes its limit to its log, which usage-limit.mjs reads as one.
 {
   const { runEnding, CREDIT_RECHECK_S } = await import('../desk/bin/worker-endpoint.mjs');
