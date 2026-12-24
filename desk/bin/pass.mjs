@@ -7679,7 +7679,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
-    if (kind !== 'fresh' && parkRefused(CTX, t.key, 'its next session', pre.failure, ['spawn_failed=true'])) continue;
+    if (kind !== 'fresh' && parkRefused(CTX, t.key, 'its next session', pre.failure, { sets: ['spawn_failed=true'] })) continue;
     if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
@@ -7768,7 +7768,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (refused) {
     // A refused spawn ran no worker, so its try is still unrun.
     const sets = ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])];
-    if (kind === 'fresh' || !parkRefused(CTX, t.key, 'its next session', refused, sets)) markFailed(t.key, refused, { sets });
+    if (kind === 'fresh' || !parkRefused(CTX, t.key, 'its next session', refused, { sets, stage: resumed.stage })) markFailed(t.key, refused, { sets });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);

@@ -297,10 +297,12 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+    // FAIL, so a preflight keeps the reason (start-login.mjs) and a later session parks on it (startRefusal).
+    const refuse = (why) => { console.error(`FAIL: worker-endpoint: ${rest[1]}: ${why}`); process.exit(1); };
     const row = endpointRowWhy(rest[1]);
-    if (row) { console.error(`worker-endpoint: ${rest[1]}: ${row}`); process.exit(1); }
+    if (row) refuse(row);
     const ep = workerEndpoint(rest[1], { keyFile: rest[2] || null });
-    if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
+    if (ep.why) refuse(ep.why);
     addDenies(rest[0], ep.endpoint.keyFile);
     console.log(`${ep.endpoint.provider} ${ep.endpoint.baseUrl}`);
   } else if (cmd === 'run') {

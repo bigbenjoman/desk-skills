@@ -277,8 +277,9 @@ t('DS-1452 AC3 a worker start on a model the row does not name is refused the sa
 const { spawnSync } = await import('node:child_process');
 const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worker-endpoint.mjs', import.meta.url).pathname, 'deny', settingsFile, EP], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(dir, `${cfg}.md`) } });
 const denied = denyRun('other-only');
-t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
-  [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
+const { startRefusal } = await import('../desk/bin/worker-policy.mjs');
+t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row, marked so the pass reads it as a refusal', [denied.status, startRefusal(denied.stderr)],
+  [1, `worker-endpoint:${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
 
 // A worker on a subscription of any kind in the endpoint subscription table runs on that kind's
 // endpoint (the table row's, as the providers file has no entry for it) with that subscription's key,

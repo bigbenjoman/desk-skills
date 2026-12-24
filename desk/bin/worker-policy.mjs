@@ -118,8 +118,10 @@ export function workerHold(env, route = configuredRoute(), modelOf = nativeModel
   const others = [...(later ? [] : [movedRoute]), ...(later || env.AUTOPILOT_PREFLIGHT ? [recordedRoute] : [])];
   return others.some((of) => { const r = of(route, ticket); return r && !routeHold(env, r, modelOf); }) ? null : hold;
 }
-// The start check's refusal in a start's output, without its FAIL mark, or null where it did not refuse.
-export const policyRefusal = (out) => String(out ?? '').split('\n').find((l) => l.includes(HOLD))?.replace(/^.*?(?=Worker held:)/, '').trim() ?? null;
+// Why a start was refused before any worker ran, from its output, without its FAIL mark: this check's hold, or
+// spawn-worker.sh's endpoint refusal (worker-endpoint.mjs deny), as where config §3 no longer names the model.
+// Null where neither refused. A spawn's output reaches here as one line.
+export const startRefusal = (out) => /(?:Worker held: a fixed non-Fable model|(?<=FAIL: )worker-endpoint: ).*?(?= FAIL: |$)/m.exec(String(out ?? ''))?.[0].trim() ?? null;
 
 // The finder and text models a preflight proves beside the worker's own, on the pass's Claude login: each
 // must be a Claude model desk can fix.
