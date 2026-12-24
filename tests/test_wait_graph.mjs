@@ -1,9 +1,9 @@
 // suite: wait graph (roots across batches and repos, owners, dead roots, the pass's NOTIFY comparison, cycles reported once)
 // layer: L1
-// covers: desk/bin/wait-graph.mjs desk/bin/pass/ready-order.mjs
+// covers: desk/bin/wait-graph.mjs desk/bin/pass/ready-order.mjs desk/bin/pass/wait-graph-lines.mjs
 // buildGraph over in-memory batches, and loadBatches over fixture queues, triage records and not-now
 // registers under a throwaway HOME and DESK_HOME. Nothing touches your real ~/.claude or state.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -1030,6 +1030,28 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     keepReadyOrder(graph(), { file, landed: null });
     t('DS-1892 rollback: a file that does not read, and no way to read the base, keep the merged blocker\'s ticket held', j(read().order), j(['/s/a\tA-4']));
     t('DS-1892 its own file is beside the cycle markers', readyFile(), join(process.env.HOME, '.desk-autopilot', 'wait-graph', 'ready.json'));
+  }
+
+  // What the pass says of the graph: the comparison, then each cycle, with the order kept beside them.
+  {
+    const { waitGraphLines } = await import('../desk/bin/pass/wait-graph-lines.mjs');
+    const { readyFile } = await import('../desk/bin/pass/ready-order.mjs');
+    const one = batch('acme__app', '/s/w', { 'W-1': held('W-2'), 'W-2': held('W-1'), 'W-3': todo() });
+    const said = (o = {}) => waitGraphLines({ build: () => ({ graph: buildGraph([one]), unread: [] }), q: one.q, needsYou: ['W-3'], stateDir: '/s/w', deadRoots: 'off', from: Date.now(), dry: false, ...o });
+    const heads = (r) => j(r.lines.map((l) => l.split(/[:(]/)[0].trim()));
+    const first = said();
+    first.delivered();
+    t('DS-1892 the pass says the comparison and the cycle', heads(first), j(['WAIT-GRAPH', 'WAIT-GRAPH CYCLE']));
+    t('DS-1892 and keeps what is ready', j(JSON.parse(readFileSync(readyFile(), 'utf8')).order), j(['/s/w\tW-3']));
+    const partly = said({ build: () => ({ graph: buildGraph([one]), unread: ['/s/v'] }) });
+    t('DS-1892 a queue not read is said, and a delivered cycle is not said again', `${partly.lines.length} ${partly.lines[0].endsWith(' (1 queue(s) not read)')}`, '1 true');
+    rmSync(readyFile());
+    mkdirSync(join(readyFile(), 'in-the-way'), { recursive: true });
+    t('DS-1892 an order that cannot be kept is a line, and the rest is still said', heads(said()), j(['WAIT-GRAPH', 'ready order']));
+    rmSync(readyFile(), { recursive: true });
+    const broken = said({ build: () => { throw new Error('no queue\nat x'); } });
+    broken.delivered();
+    t('DS-1892 a graph that cannot be built is one line, and nothing is thrown', j(broken.lines), j(['wait graph: not built (no queue)']));
   }
 
   // tipIn and landedIn over a real clone whose origin/main is rewritten.

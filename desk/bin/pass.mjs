@@ -881,7 +881,6 @@ import {
   epicState,
   promotionOpens,
 } from './pass/promotion-pr.mjs';
-import { keepReadyOrder } from './pass/ready-order.mjs';
 import {
   KEYED_WAITS,
   anyRule,
@@ -908,7 +907,6 @@ import {
   decideVerdict,
   decideVerdictLines,
   driftCandidates,
-  heldRoots,
   heldText,
   holdOf,
   ledgerLine,
@@ -1095,6 +1093,7 @@ import {
   uploadPush,
 } from './pass/undraft.mjs';
 import * as LEFT from './pass/unfinished.mjs';
+import { waitGraphLines } from './pass/wait-graph-lines.mjs';
 import { applyCap } from './pass/worker-cap-run.mjs';
 import { modeLine as personModeLine } from './person-use.mjs';
 import { passClaims } from './port-claims.mjs';
@@ -1406,12 +1405,9 @@ import {
 import {
   DEAD_ROOTS_ROW,
   buildGraph,
-  compareLine,
-  deadLines,
   deadRootsMode,
   graphOptions,
   loadBatches,
-  reportCycles,
 } from './wait-graph.mjs';
 import {
   lockShareOf,
@@ -10299,17 +10295,8 @@ runPhase({
 });
 // The wait graph over every batch of every repo, report only: its roots against the NOTIFY line, and
 // each cycle once, recorded as reported once the verdict is printed.
-let cycleReport = null;
-try {
-  const { graph, unread } = passGraph(qEnd);
-  const l =compareLine(graph, heldRoots(qEnd, needsYou), STATE);
-  if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
-  lines.push(...deadLines(graph, STATE, DEAD_ROOTS, { file: join(STATE, 'wait-graph-dead.json'), dry: DRY }));
-  cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
-  lines.push(...cycleReport.lines);
-  // Which tickets of every repo nothing holds, in fair order: kept in a file, and nothing starts by it.
-  try { keepReadyOrder(graph, { from: qEndFrom, complete: !unread.length, dry: DRY }); } catch (e) { lines.push(`ready order: not kept (${String(e?.message ?? e).split('\n')[0]})`); }
-} catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }
+const graphReport = waitGraphLines({ build: () => passGraph(qEnd), q: qEnd, needsYou, stateDir: STATE, deadRoots: DEAD_ROOTS, from: qEndFrom, dry: DRY });
+lines.push(...graphReport.lines);
 // A park pushed now (a production breakage, digest.mjs urgentParks) is an ask presented by push, unless
 // a live interactive session holds its ticket: the supervisor leaves that push out (pushClaim), so it is
 // only raised.
@@ -10634,4 +10621,4 @@ process.exitCode = verdict(late.length && status !== 'idle' ? 'show_person' : st
   ...LEFT.leftOver({ left: [SOFT.deferred.length, report.failed.length, gatePending, followPending, previewDbPending, RERUNS.cooling()], said: [...lines.filter((_, i) => i !== tableAt), ...waiting],
     retries: reconcileFailed.values(), tickets: () => queue().tickets, builds: BUILDS_SEEN, slug: REPO_SLUG, state: STATE }),
 });
-try { cycleReport?.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
+try { graphReport.delivered(); } catch { /* unrecorded: the claim lapses and the cycle is reported again */ }
