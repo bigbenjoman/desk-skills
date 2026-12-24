@@ -214,6 +214,9 @@ t('AC5 a speed nobody measured stays missing', figures('untested'), [159, null, 
 const one = (await read(`/api/models/${id(PRO)}`)).items[0];
 t('a model\'s detail holds its routes, aliases, pools and evidence', [one.routes.map((r) => r.effort), one.aliases.map((a) => a.name), one.pools.map((p) => p.windows[0].used), one.observations.length], [['high', 'medium', 'low'], ['pro-latest', 'opus'], [40], 6]);
 t('its evidence names the site it came from, and no address', [one.observations[0].source.site, JSON.stringify(one).includes('https://')], ['bench.example', false]);
+t('DS-1886 AC1 each route keeps its whole path, where its access was read, its last start, and that no source lists or prices it', one.routes.map((r) => [r.path, r.entitlements[0].source, r.last_start, r.listings, r.list_price]),
+  [['glint/pro', 'subscriptions file', '2026-12-10T02:00:00Z', [], null], ['glint/pro', 'subscriptions file', '2026-12-10T01:00:00Z', [], null], ['glint/pro', 'subscriptions file', null, [], null]]);
+t('DS-1886 with the owner\'s repos known, no start is said to be unknown', one.routes.map((r) => r.missing.last_start), [undefined, undefined, undefined]);
 const two = await read(`/api/compare?ids=${id(44)},${id(42)},${id(43)}`);
 t('routes compare in the order asked for, one not measured saying so', [two.items.map((i) => [i.model.release, i.effort, i.figures.coding_index]), two.differs, two.unmeasured], [[['open', 'high', 40], ['pro', 'medium', 50], ['pro', 'low', null]], [], [id(43)]]);
 t('ones measured on two benchmark versions say they differ', (await read(`/api/compare?ids=${id(41)},${id(46)}`)).differs, ['version']);
@@ -415,9 +418,13 @@ const listed = (await read(`/api/compare?ids=${at(OPEN, 'high')}&harness=any&ord
 t('DS-1887 AC1 the example task is priced at the list\'s own prices in pounds, with none and all of its input cached', [Math.round(listed.gbp.at_0 * 1e12), Math.round(listed.gbp.at_100 * 1e12), listed.source], [858000, 858000, { site: 'bench.example', attribution: 'Bench' }]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);
+const heldRoute = (await read(`/api/models/${id(OPEN)}`)).items[0].routes[0];
+t('DS-1886 AC2 its detail then gives the listing and its prices as held, with whose they are, and which reasons are its source\'s', [heldRoute.listings, heldRoute.catalogue_held], [[{ id: 'bench', as_of: AT, held: ['rolled_back'],
+  source: { site: 'bench.example', licence: 'CC-BY-4.0', attribution: 'Bench' }, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1, missing: {} }], ['rolled_back']]);
 reverseLegacy('acme', { now });
 const back = await read(`${deskUrl}&order=quality`);
 t('DS-1887 once the sidecar naming the owner\'s repos is rolled back, no work is counted and no figure given', [back.desk.state, back.items.map((i) => [i.attempts, i.accepted, i.per_task_usd])], ['reversed', [[0, 0, null], [0, 0, null], [0, 0, null]]]);
+t('DS-1886 nor is a route\'s last start given, and its detail says it is unknown, not that there was none', await read(`/api/models/${id(PRO)}`).then((r) => r.items[0].routes.map((x) => [x.last_start, x.missing.last_start])), Array(3).fill([null, 'not_observed']));
 const undone = await read('/api/performance');
 t('DS-1888 nor does any attempt count on My performance, and the read says why', [undone.state, undone.stale, undone.items, undone.cohort.attempts, undone.cohort.result, undone.options.repo], ['reversed', true, [], 0, null, []]);
 
@@ -472,7 +479,7 @@ const without = await sourced();
 t('DS-1890 AC1 the sources are still listed then, the figures of that revision as failed', [without.scores.status, without.scores.code, without.gateway.status], ['failed', 'unreadable', 'ok']);
 const uncompared = await Promise.all(['', '&basis=desk'].map((b) => read(`/api/compare?ids=${at(PRO, 'high')}${b}`)));
 t('DS-1887 a comparison of either kind says so too, with no figure, never that its models are gone', uncompared.map((r) => [r.status, r.state, r.items]), [[200, 'unreadable', []], [200, 'unreadable', []]]);
-t('and no detail', await refused(`/api/models/${id(PRO)}`), [404, 'not_found']);
+t('DS-1886 and one model\'s detail says so too, never that the model is gone', await read(`/api/models/${id(PRO)}`).then((r) => [r.status, r.state, r.items]), [200, 'unreadable', []]);
 
 server.close();
 console.log(fails ? `${fails} FAILED` : 'all desk-ui Models checks passed');

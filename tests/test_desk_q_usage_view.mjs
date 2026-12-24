@@ -599,6 +599,8 @@ t('DS-1724 the default past an old switch share: the usual headline, no fallback
 t('DS-1724 no line names a fallback, beyond migrating the row to unused', L.frame().filter((l) => /fallback/i.test(l) && !/fallback -> unused/.test(l)).join(' / '), '');
 // web is pinned to work, so its CODING reads as any pinned row's.
 t('DS-1280 the retired fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
+// Its background migrate and pin outlive the screen: wait for both, or one writes over the file put back below.
+await L.until(() => ruleIn('claude', 'work') === 'unused' && ruleIn('claude', 'spare') === 'unused');
 L.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
 repo();

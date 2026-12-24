@@ -2,8 +2,8 @@
 // flags: desk-q.mjs's interactive() on an injected terminal over the fixture world the suite's env names,
 // its refresh compressed. Every tick the clock moves and one queue changes, so each tick rereads; a new
 // ticket joins every NEW_EVERY ticks and the oldest leaves. Prints one JSON line per mark (5min, a day mark
-// every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, held, listeners, entries }, heap
-// after a full collection, entries each loaded Map and Set's count by the line that made it, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
+// every MARK_EVERY ticks of the day run, 24h): { mark, tick, rss, heap, data, held, listeners, entries }, heap
+// after a full collection, data the part of it outside V8's code (dataHeap), entries each loaded Map and Set's count by the line that made it, then { done, timers, listeners, handles, rereadFailed, started } once the screen has finished.
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
@@ -107,6 +107,12 @@ async function tick(i, step) {
   appendFileSync(join(LOGS, `${k}.log`), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: `AUTOPILOT_STAGE: ${q.tickets[k].stage} step ${i}` }] } })}\n`);
   await refreshed();
 }
+// The heap in use outside V8's code and trusted spaces. Those hold machine code, bytecode and their tables,
+// which V8 makes and drops by its own timing: a few hundred KB either way over the day run, on no cache's account.
+const dataHeap = () => v8.getHeapSpaceStatistics().filter((x) => !/code|trusted/.test(x.space_name)).reduce((a, x) => a + x.space_used_size, 0);
+// `data` is the least of DATA_SAMPLES collections a few turns apart: a refresh under way at one of them holds
+// its half-made model there, which a later one no longer sees, while what the screen keeps is in every one.
+const DATA_SAMPLES = 5;
 // Measured once the reads a tick made stale have landed and its probe and login children have ended:
 // one still out holds its answer in flight, and on a slow runner more are out at a mark, which moves a
 // third's peak heap by the tenths of a MB the day projection carries across 43,200 refreshes. The clock
@@ -114,9 +120,11 @@ async function tick(i, step) {
 const mark = async (name, i) => {
   await M.readsLanded();
   while (kids > 0) await sleep(2);
+  let data = Infinity;
+  for (let n = 0; n < DATA_SAMPLES; n++) { gc(); gc(); data = Math.min(data, dataHeap()); await sleep(7); }
   gc(); gc();
   const m = process.memoryUsage();
-  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, held: M.askedKeys().length, listeners: listeners(), entries: entries() }));
+  console.log(JSON.stringify({ mark: name, tick: i, rss: m.rss, heap: m.heapUsed, data, held: M.askedKeys().length, listeners: listeners(), entries: entries() }));
 };
 await sleep(500);
 let i = 0;
