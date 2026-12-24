@@ -116,6 +116,45 @@ t('AC4 a blank overage is unknown beside its fee, and a month with no entry is u
 t('a row desk cannot read is named', billing.errors, ['line 10: codex default: month "2026-13" is not YYYY-MM', 'line 11: codex default: fee "lots" is not dollars', 'line 12: claude work repeats 2026-10']);
 t('a table under other columns is named, not skipped in silence', S.parseBilling('| Tool | Name | Fee |\n|---|---|---|\n| claude | work | 200 |').errors.length, 1);
 
+// ---- DS-1876: a month's use, and how many attempts an allowance has room for. Every reading is made up.
+const HOUR = 3_600_000;
+const week = (read_at, pct, resets) => ({ v: 1, day: read_at.split('T')[0], at: read_at, kind: 'claude', name: 'plan', read_at, windows: { seven_day: { used: pct, resets_at: resets } }, why: null });
+const [W1, W2, W3] = ['2026-11-08T00:00:00Z', '2026-11-15T00:00:00Z', '2026-11-22T00:00:00Z'];
+const NOV = [week('2026-11-01T00:00:00Z', 0, W1), week('2026-11-07T23:00:00Z', 60, W1), week('2026-11-15T00:30:00Z', 0, W3), week('2026-11-21T00:00:00Z', 40, W3), week('2026-12-01T00:00:00Z', 0, '2026-12-06T00:00:00Z')];
+const month = (rows, m = '2026-11') => S.monthUse(rows, 'claude plan', m);
+// Unseen: 40 left of the first week, all of the second, 60 left of the third and all of the fourth.
+t('DS-1876 AC3 a month\'s use is a range: what was read, and that with every unread stretch used in full', month(NOV), { low: 100, high: 400, capacity: 428.6, readings: 5 });
+const hourGaps = [week('2026-11-01T00:00:00Z', 0, W1), week('2026-11-07T23:00:00Z', 60, W1), week('2026-11-09T00:00:00Z', 5, '2026-11-15T01:00:00Z'), week('2026-11-14T00:00:00Z', 100, '2026-11-15T01:00:00Z'),
+  week('2026-11-22T00:00:00Z', 100, '2026-11-22T02:00:00Z'), week('2026-11-29T01:00:00Z', 100, '2026-11-29T03:00:00Z'), week('2026-12-01T00:00:00Z', 0, '2026-12-06T03:00:00Z')];
+t('DS-1876 AC3 an hour between two windows has no room for another: only the 40 left of the first is unread', month(hourGaps), { low: 360, high: 400, capacity: 428.6, readings: 7 });
+t('DS-1876 a reading recorded twice, or another subscription\'s, changes nothing', month([...NOV, NOV[1], { ...NOV[1], name: 'other', windows: { seven_day: { used: 99, resets_at: W1 } } }]), month(NOV));
+t('DS-1876 AC3 days before the first reading and after the last are unread, not unused', month([week('2026-11-10T00:00:00Z', 20, W2), week('2026-11-12T00:00:00Z', 30, W2)]), { low: 30, high: 428.6, capacity: 428.6, readings: 2 });
+t('DS-1876 what a window opened before the month held may be the month before\'s', month([week('2026-11-02T00:00:00Z', 20, '2026-11-05T00:00:00Z'), week('2026-11-04T00:00:00Z', 30, '2026-11-05T00:00:00Z')]).low, 10);
+t('DS-1876 AC2 one reading, or none in the month, gives no figure', [month(NOV.slice(0, 1)), month(NOV, '2026-08')], [{ why: 'too_few_readings', readings: 1 }, { why: 'too_few_readings', readings: 0 }]); // cut-ok: a list
+
+const START = Date.parse('2026-12-01T00:00:00Z');
+const later = (h) => new Date(START + h * HOUR).toISOString();
+const samples = (n, five, seven, ms = HOUR) => Array.from({ length: n }, () => ({ points: { five_hour: five, seven_day: seven }, ms }));
+const room = (windows, o = {}) => S.capacityEstimate({ row: { read_at: later(-1), windows }, samples: samples(20, 10, 2), now: START, until: START + 168 * HOUR, ...o });
+const FIVE = { used: 0, resets_at: later(5) }, SEVEN = { used: 40, resets_at: later(200) }, UNREAD = { used: null, resets_at: null, why: 'signed out' };
+const full = room({ five_hour: FIVE, seven_day: SEVEN });
+t('DS-1876 AC3 60 points left at 2 an attempt is 30 attempts, held by the 7-day window', [full.status, full.attempts, full.limiting], ['estimated', { low: 30, mid: 30, high: 30 }, { window: 'seven_day', certain: true }]);
+t('DS-1876 AC3 every window is held to at once: at 50 points of each 5 hours, two in each until the time is up', (({ attempts, limiting }) => [attempts.mid, limiting.window])(room({ five_hour: FIVE, seven_day: SEVEN }, { samples: samples(20, 50, 1), until: START + 20 * HOUR })), [8, 'five_hour']);
+t('DS-1876 with room to spare it is time that limits', (({ attempts, limiting }) => [attempts.mid, limiting.window])(room({ five_hour: FIVE, seven_day: SEVEN }, { samples: samples(20, 1, 1), until: START + 20 * HOUR, slots: 2 })), [40, 'time']);
+const partial = room({ five_hour: UNREAD, seven_day: SEVEN });
+t('DS-1876 AC3 a window with no reading widens the estimate and is named with its reason', [partial.status, partial.attempts.mid, partial.limiting.window, partial.uncertainty.some((x) => x.startsWith('five_hour has no reading (signed out)'))], ['estimated', null, 'seven_day', true]);
+const blind = room({ five_hour: FIVE, seven_day: UNREAD });
+t('DS-1876 AC3 with the 7-day window unread, the low figure is none and the high one is what an empty window holds', [blind.attempts, blind.limiting], [{ low: 0, mid: null, high: 50 }, { window: 'seven_day', certain: true }]);
+t('DS-1876 AC3 the assumptions come with it', [full.assumptions.length, full.sample, full.uncertainty], [3, { attempts: 20, left_out: 0 }, [`what was used since the reading at ${later(-1)} is not counted`]]);
+t('DS-1876 a reading whose window has reset is no reading', room({ five_hour: { used: 5, resets_at: later(-2) }, seven_day: SEVEN }).uncertainty[0].startsWith('five_hour has no reading (the window has reset'), true);
+t('DS-1876 a window the plan lacks holds nothing back', (({ attempts, uncertainty }) => [attempts.mid, uncertainty.length])(room({ five_hour: { used: null, why: 'its plan has no 5-hour window' }, seven_day: SEVEN }, { samples: samples(20, null, 2) })), [30, 1]);
+t('DS-1876 a window no attempt is measured against is named', room({ five_hour: FIVE, seven_day: SEVEN, monthly: { used: 90, resets_at: later(300) } }).uncertainty[0].startsWith('monthly was 90% used'), true);
+t('DS-1876 AC2 too few attempts, no reading, or none that used anything gives no figure, and says why',
+  [room({ five_hour: FIVE, seven_day: SEVEN }, { samples: samples(19, 10, 2) }), room({ five_hour: UNREAD, seven_day: UNREAD }), room({ five_hour: FIVE, seven_day: SEVEN }, { samples: samples(20, 0, 0) })].map((r) => [r.status, r.attempts, r.limiting, r.why]),
+  [['too_few_attempts'], ['no_reading'], ['no_measured_use']].map((why) => ['insufficient_evidence', null, null, why]));
+const mixed = [...samples(10, 1, 1), ...samples(10, 1, 9)];
+t('DS-1876 unlike attempts give a spread, the same each time', (({ attempts: a }) => [a.low < a.mid && a.mid < a.high, JSON.stringify(a) === JSON.stringify(room({ five_hour: FIVE, seven_day: SEVEN }, { samples: mixed }).attempts)])(room({ five_hour: FIVE, seven_day: SEVEN }, { samples: mixed })), [true, true]);
+
 // ---- the command line
 const run = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { env: { ...process.env, ...env }, encoding: 'utf8' });
 const cli = run(['report']);
