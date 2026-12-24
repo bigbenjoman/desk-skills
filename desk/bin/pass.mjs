@@ -95,7 +95,6 @@ import {
 import * as BL from './baseline.mjs';
 import {
   EXIT,
-  HELD_PREFIX,
   HOST_ACTION,
   LIVE_READ,
   Refusal,
@@ -107,6 +106,7 @@ import {
   baseMergesOnly,
   batchConcurrency,
   batchSettled,
+  blockedQuestion,
   blockerThrough,
   capacityHold,
   childDone,
@@ -4785,7 +4785,7 @@ const linkLines = [];
         linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
-      const question = `${HELD_PREFIX}: blocked by ${all.join(', ')} — starts once their PRs merge`;
+      const question = blockedQuestion(all);
       q('park', key, '--kind', 'hold', question);
       q('set', key, `held_by=${all.join('|')}`, ...outsideSet, ...(dateHeld(t) ? ['held_label=null'] : []));
       Object.assign(t, { state: 'parked', park: { question, kind: 'hold' }, held_by: all.join('|') });

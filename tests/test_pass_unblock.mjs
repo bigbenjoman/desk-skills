@@ -87,7 +87,7 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('both on one other base: it moves there', j(run(s, on('feat/DS-691', 'feat/DS-691')).of('transfer').map((a) => a.to)), j(['DS-691']));
 }
 
-// ---- DS-1931: one blocker only on this feature base, one only on another ----
+// ---- one blocker only on this feature base, one only on another ----
 {
   const A = 'feat/E-1', B = 'feat/E-2';
   const batches = [{ name: 'E-1', base: A }, { name: 'E-2', base: B }];
@@ -104,6 +104,12 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const a = pass(A, inA, code), b = pass(B, held('T-9', 'X-1'), code);
   t('DS-1931 AC1 neither batch moves it to the other', j([a.of('transfer').length, b.of('transfer').length]), j([0, 0]));
   t('DS-1931 AC1 nor while the blocker merged here is still among its holds', pass(A, held('T-9', 'X-1|X-2', { held_outside: 'X-2' }), code).of('transfer').length, 0);
+  const bothWait = pass(A, held('T-9', 'X-1|X-2'), code);
+  t('DS-1931 AC1 nor while the blocker merged here is still one it waits on outside the batch', j([bothWait.of('transfer').length, recorded(bothWait).split]), j([0, { 'X-2': B }]));
+  const pr = built('T-9', 'X-1|X-2');
+  t('DS-1931 AC1 nor a built ticket whose PR waits on both, from either batch', j([pass(A, pr, code).of('transfer').length, pass(B, pr, code).of('transfer').length]), j([0, 0]));
+  t('DS-1931 AC1 nor for a blocker merged into both bases, from either batch', j([A, B].map((base) => pass(base, held('T-9', 'X-1'), { 'X-1': [A, B], 'X-2': [] }).of('transfer').length)), j([0, 0]));
+  t('DS-1931 AC1 nor while the other base has yet to take in a blocker on main and here', pass(A, inA, { 'X-1': ['main', A], 'X-2': [B] }).of('transfer').length, 0);
   const wantA = `${HELD_PREFIX}: blocked by X-2 — X-2 is merged into ${B} and still has to reach ${A}`;
   t('DS-1931 AC2 its hold names the blocker and the branch it still has to reach', j([question(a), question(b)]),
     j([wantA, `${HELD_PREFIX}: blocked by X-1 — X-1 is merged into ${A} and still has to reach ${B}`]));
@@ -115,6 +121,10 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const named = { ...inA, park: { question: wantA }, base_move: { ...recorded(a), read: at(-60000) } };
   t('DS-1931 within the interval it stays, with nothing read or written again', pass(A, named, code).actions.length, 0);
   const later = { ...named, base_move: { ...named.base_move, read: at(-IDLE_RECHECK_MS - 1) } };
+  for (const [what, answers] of [['where it merged', { unpromoted: null }], ['which base holds it', { 'on-base': null }]]) {
+    const failed = pass(A, later, code, {}, answers);
+    t(`DS-1931 AC2 a later read that fails to say ${what} keeps the split and the hold's words`, j([failed.of('transfer').length, recorded(failed).split, question(failed) ?? null]), j([0, { 'X-2': B }, null]));
+  }
   t('DS-1931 AC3 once the other base has both, it moves there', j(pass(A, later, { 'X-1': [A, B], 'X-2': [B] }).of('transfer').map((x) => x.to)), j(['E-2']));
   t('DS-1931 AC3 blockers all on one other base move it there', j(pass(A, held('T-9', 'X-1|X-2'), { 'X-1': [B], 'X-2': [B] }).of('transfer').map((x) => x.to)), j(['E-2']));
   t('DS-1931 AC3 a blocker merged nowhere yet does not keep it', pass(A, inA, { 'X-1': [], 'X-2': [B] }).of('transfer').length, 1);

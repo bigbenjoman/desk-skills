@@ -33,7 +33,7 @@
 //   transfer {key, to, retarget} -> queue.mjs transfer's {ok, out}
 //   epic-line {line}             a line of the report's epic list
 // beside the shared `set` and `report`.
-import { holdsKept, stoppedHold, capacityHold, parkKind, HELD_PREFIX, IDLE_RECHECK_MS } from '../batch-state.mjs';
+import { holdsKept, stoppedHold, capacityHold, parkKind, blockedQuestion, IDLE_RECHECK_MS } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -66,11 +66,10 @@ export const moveCommand = (queueBin, batch, key, to, retarget) =>
 
 // Each blocker of `split` ({BLOCKER: the branch it is on}), and the branch `base` it still has to reach.
 const reachWords = (split, base) => Object.entries(split).map(([p, on]) => `${p} is merged into ${on} and still has to reach ${base}`).join('; ');
-// Ticket `t`'s hold worded for `split`, or as any hold on its blockers where nothing is split (null).
-const holdWords = (t, split, base) => `${HELD_PREFIX}: blocked by ${blockersOf(t).join(', ')} — ${split ? reachWords(split, base) : 'starts once their PRs merge'}`;
-// The write that words ticket `t`'s hold so, where it is a hold on blockers that does not read so already.
+// The write that words ticket `t`'s hold for `split`, or as any hold on its blockers where nothing is split
+// (null), where it is a hold on blockers that does not read so already.
 function* nameHold(t, split, base) {
-  const question = holdWords(t, split, base);
+  const question = blockedQuestion(blockersOf(t), split ? reachWords(split, base) : undefined);
   if (t.state === 'parked' && parkKind(t) === 'hold' && blockersOf(t).length && t.park.question !== question) yield set(t.key, `park.question=${question}`);
 }
 
@@ -91,15 +90,16 @@ export function* decideBaseMoves(s) {
     if (!placed.has(k)) placed.set(k, yield { type: 'on-base', key, base });
     return placed.get(k);
   }
-  // The linked blockers of a ticket (its triage record `rec`) beside `waits` whose code is on this base and
-  // not on `branch`: a move there would leave it behind. Null when one could not be read. The default
-  // branch reaches every base by its sync, so nothing on it is left behind.
-  function* onlyHere(rec, waits, branch) {
+  // The linked blockers of a ticket (its triage record `rec`), those it still waits on included, whose code
+  // is on this base and not on `branch`: a move there would leave it behind. `on` holds the ones already
+  // found on another branch and not here. Null when one could not be read. Every base takes the default
+  // branch in, so a move off it leaves nothing behind.
+  function* onlyHere(rec, on, branch) {
     if (s.defaultBranch === s.repoDefault) return [];
     const only = [];
     let unread = false;
     for (const b of Array.isArray(rec?.blockers) ? rec.blockers : []) {
-      if (!b?.key || waits.includes(b.key) || closedUnlanded(b) || isEpic({ name: b.type })) continue;
+      if (!b?.key || on[b.key] || closedUnlanded(b) || isEpic({ name: b.type })) continue;
       const here = yield* onBase(b.key, s.defaultBranch);
       if (here === false) continue;
       const there = here ? yield* onBase(b.key, branch) : null;
@@ -132,13 +132,19 @@ export function* decideBaseMoves(s) {
     } else {
       const elsewhere = new Map();
       const on = {};
+      let unread = false;
       for (const p of waits) {
         if (!asked.has(p)) asked.set(p, yield { type: 'unpromoted', key: p, into: s.defaultBranch });
-        const u = asked.get(p);
+        // A merged PR stays merged, so no answer for a blocker last found on a branch is a read that failed.
+        const u = asked.get(p) ?? (kept?.split?.[p] ? { branch: kept.split[p], state: 'none' } : null);
         // A branch already promoted into this base brings the code here: the outside holds lift it. So
         // does the repo's default branch, which a feature base syncs from.
         const synced = u?.branch === s.repoDefault && s.defaultBranch !== s.repoDefault;
         if (!u?.branch || u.state === 'merged' || synced) continue;
+        // One whose code is on this base too is no reason to leave it.
+        const here = yield* onBase(p, s.defaultBranch);
+        if (here) continue;
+        if (here !== false) unread = true;
         on[p] = u.branch;
         if (!elsewhere.has(u.branch)) elsewhere.set(u.branch, p);
       }
@@ -147,10 +153,12 @@ export function* decideBaseMoves(s) {
       let only = [];
       if (elsewhere.size === 1) {
         const [[branch, blocker]] = elsewhere;
-        only = yield* onlyHere(s.triage[t.key], waits, branch);
-        if (only?.length === 0) found = { blocker, branch };
+        only = yield* onlyHere(s.triage[t.key], on, branch);
+        if (only === null) unread = true;
+        if (!unread && !only.length) found = { blocker, branch };
       }
-      if (elsewhere.size > 1 || only?.length) {
+      // A read that failed keeps a split already recorded.
+      if (elsewhere.size > 1 || only?.length || (elsewhere.size && unread && kept?.split)) {
         split = on;
         yield epicLine(`base move: ${t.key}: stays in this batch: ${reachWords(split, s.defaultBranch)}${only?.length ? `; ${only.join(', ')} ${only.length === 1 ? 'is' : 'are'} on ${s.defaultBranch} and not on ${[...elsewhere.keys()][0]}` : ''}`);
       }
