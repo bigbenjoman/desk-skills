@@ -157,6 +157,7 @@ import {
   spinePark,
   stoppedHold,
   triagePark,
+  triageUnfinished,
   untilHeld,
   untilWords,
   waitingOnMerge,
@@ -1009,6 +1010,7 @@ import {
   tryWhat,
   unpushedIn,
   untilText,
+  unverifiedStart,
   verdictHandle,
   verdictPosted,
 } from './pass/shared.mjs';
@@ -5875,16 +5877,13 @@ const alreadyFinished = (r) => {
   return workerSaidDone(STATE, r.key) === true;
 };
 
-// A ticket at the front: one a person placed (`--front`, or queue.mjs move or order --placed), not yet
-// started, and ready but for its files: eligibility would admit it (not finished, no reboot wait, as a
-// resume is never at the front). Above a pending handoff in the spawn order, it goes first for a file
-// they both need at its budget, and the handoff waits with its briefing kept (#1667); below it, or
-// unplaced, it does not, and the handoff keeps its place as above. That wait is no collision hold: the
-// front ticket fills no place until it starts, and the spawn loop can still skip it (a busy worktree, no
-// login), so the handoff's deadline keeps running and a front ticket that never starts escalates it.
+// A ticket at the front (pass/shared.mjs placedFront, which says how it goes ahead of a handoff) that
+// eligibility would admit but for its files: not finished, its last triage finished, no reboot wait, as
+// a resume is never at the front.
 const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
-const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t);
+const unverified = (t) => unverifiedStart(t, (k) => triageUnfinished(STATE, k));
+const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t) && !unverified(t);
 // Each file of a ticket's at its budget is pass/budget.mjs budgetHolds; a new sweep's wait is released
 // below (sweepGo).
 // Each ready sweep's wait for its files (sweep_wait, spawn-order.mjs timedSweepWait), timed from the
@@ -5949,6 +5948,7 @@ runSteps({
   handlers: {
     ...PHASE_HANDLERS,
     stall: (a) => personStall(a.line),
+    unverified: (a) => unverified(fresh.tickets[a.key]),
     collides: (a) => holdsOnBudget(fresh.tickets[a.key]),
     finished: (a) => alreadyFinished(fresh.tickets[a.key]),
     'reboot-wait': (a) => rebootReady(fresh.tickets[a.key]).wait,
@@ -7501,7 +7501,7 @@ const firstFor = {};
 for (const { t, h } of handoffFronts()) for (const k of h.front) (firstFor[k] ??= new Set()).add(t.key);
 const heldBehind = (x, handoffs) => budgetHolds(CTX, x).some((h) => h.handoff.some((k) => handoffs.has(k)));
 // A higher ticket held anyway holds a lower one for a shared file only while it may start soon.
-const startsSoon = (k) => startsSoonOf(fresh.tickets[k], collidesWithRunning);
+const startsSoon = (k) => startsSoonOf(fresh.tickets[k], (t) => unverified(t) || collidesWithRunning(t));
 // Each ticket's recorded holds (priority_holds, spawn-order.mjs timedPriorityHold), less those whose
 // higher ticket has started or left the queue since.
 const holdsLive = (t) => Object.fromEntries(Object.entries(t.priority_holds ?? {})
