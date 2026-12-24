@@ -2209,13 +2209,8 @@ export function itemOwner(r, key) {
 }
 const STUCK = 'stuck-pr:';
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
-function ownedItems(r, key) {
-  if (key.startsWith(FOLLOW)) return followItems(r);
-  if (key.startsWith(LINK)) return linkItems(r);
-  if (key.startsWith(PROMOTION_OWNER)) return ownerItems(r);
-  if (key.startsWith(STUCK)) return stuckItems([r]);
-  return key.startsWith(ASK) ? askItems(repoBatches(r).map((b) => ({ ...b, asks: b.batch == null ? readAsks(b.stateDir) : [] }))) : [];
-}
+const ownedItems = (r, key) => [[FOLLOW, followItems], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])],
+  [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
 // Who but the person takes step `key`, by name, or null, from the tickets of any of the repo's batches that wait on it.
 const stepTaker = (r, key) => SO.stepOwner(r.slug, repoBatches(r).flatMap((b) => Object.values(b.q?.tickets ?? {})
   .filter((t) => !t.merged_at && t.state !== 'failed' && [...keysOf(t.merge_after), ...keysOf(t.held_outside)].includes(key)).map((t) => [b, t])), key, triageOf)?.name ?? null;
