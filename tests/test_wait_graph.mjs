@@ -826,5 +826,150 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   }
 }
 
+// ---- DS-1892: edges name the version they were read at and what an approval on them covers; readiness is
+// recomputed only where something changed; cycles and ambiguous keys go to a person with their evidence
+{
+  const { landedIn, readiness } = await import('../desk/bin/wait-graph.mjs');
+  const AT = '2026-12-01T10:00:00Z';
+  const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), HEAD = 'c'.repeat(40);
+  const merged = (pr, sha = OLD) => ({ state: 'done', result: { pr }, merged_at: AT, pr_status: { pr, state: 'MERGED', merge_commit: sha } });
+  const todo = (extra = {}) => ({ state: 'triaged', added_at: AT, ...extra });
+  // A batch on `base` with a live pass that releases its holds.
+  const on = (b, base) => ({ ...b, q: { ...b.q, base }, ctx: { ...NOBODY, live: true, releases: true } });
+  // `landed` as a fake adapter: the commits each base has now.
+  const has = (bases) => ({ base, commits }) => commits.some((c) => (bases[base] ?? []).includes(c));
+  const ready = (r) => j(Object.values(r.entries).filter((e) => e.ready).map((e) => e.key).sort());
+  const why = (r, id) => j(r.entries[id].waits.map((w) => `${w.kind} ${w.why}`));
+
+  {
+    const g = buildGraph([{ ...on(batch('acme__app', '/s/e', {
+      'E-1': held('E-2'), 'E-2': { state: 'running', draft_pr: 7, pr_status: { pr: 7, head: HEAD, state: 'OPEN' }, updated_at: AT },
+      'E-3': { state: 'parked', updated_at: AT, draft_pr: 8, pr_status: { pr: 8, head: HEAD, state: 'OPEN' }, park: { question: 'Which copy?', since: AT } },
+      'E-4': { state: 'done', result: { pr: 9 }, pr_status: { pr: 9, state: 'OPEN', head: NEW } },
+      'E-5': held('E-6'), 'E-6': { state: 'running', updated_at: AT },
+    }), 'feat/x'), queue: '/q/e/queue.json', me: 'Ben' }], { prWhy: (_r, x) => (x.key === 'E-4' ? 'needs your review' : null) });
+    const edge = (from, kind) => g.nodes.get(from).edges.find((e) => e.kind === kind);
+    t('DS-1892 a hold names its source and the head of the PR it waits on', j([edge('/s/e\tE-1', 'blocks').source, edge('/s/e\tE-1', 'blocks').revision]), j(['/q/e/queue.json', HEAD]));
+    t('DS-1892 with no PR its revision is the blocker\'s last change', edge('/s/e\tE-5', 'blocks').revision, AT);
+    t('DS-1892 a PR edge\'s revision is the PR\'s head', edge('/s/e\tE-4', 'pr-state').revision, NEW);
+    t('DS-1892 an approval edge covers one ticket, base and head', j(edge('/s/e\tE-3', 'person').scope), j({ ticket: 'E-3', repo: 'acme__app', base: 'feat/x', head: HEAD }));
+    t('DS-1892 a PR\'s approval edge covers its own ticket at that head', j(edge('pr:acme__app#9', 'person').scope), j({ ticket: 'E-4', repo: 'acme__app', base: 'feat/x', head: NEW }));
+    t('DS-1892 negative control: a hold carries no approval scope', edge('/s/e\tE-1', 'blocks').scope, null);
+  }
+
+  // AC1: A-2 waits on A-1, merged; B-1 and B-2 in another repo have nothing to do with it.
+  {
+    const graph = (a = {}, b = {}) => buildGraph([
+      on(batch('acme__app', '/s/a', { 'A-1': merged(1), 'A-2': held('A-1'), 'A-3': held('A-2'), ...a }), 'main'),
+      on(batch('acme__web', '/s/b', { 'B-1': todo(), 'B-2': held('B-1'), ...b }), 'main'),
+    ]);
+    const first = readiness(graph(), { landed: has({ main: [OLD] }) });
+    t('DS-1892 AC1 a merged blocker whose commit is on the base releases its ticket', ready(first), j(['A-2', 'B-1']));
+    t('DS-1892 AC1 the critical path counts every ticket behind one', j(['/s/a\tA-2', '/s/a\tA-3', '/s/b\tB-1'].map((id) => first.entries[id].path)), j([4, 2, 4]));
+    // The base is rewritten without A-1's commit.
+    const moved = readiness(graph(), { prev: first, landed: has({ main: [NEW] }) });
+    t('DS-1892 AC1 once the base no longer has that commit the ticket is held again', `${ready(moved)} ${why(moved, '/s/a\tA-2')}`, `${j(['B-1'])} ${j(['blocks not on the base'])}`);
+    t('DS-1892 AC1 only the tickets it touches are computed again', j(moved.computed.sort()), j(['/s/a\tA-2', '/s/a\tA-3']));
+    t('DS-1892 AC1 the rest keep the entries they had', ['/s/b\tB-1', '/s/b\tB-2'].every((id) => moved.entries[id] === first.entries[id]), true);
+    // The hold was lifted before the base moved: the queue no longer names the blocker.
+    const lifted = graph({ 'A-2': todo() });
+    const after = readiness(lifted, { prev: JSON.parse(j(first)), landed: has({ main: [NEW] }) });
+    t('DS-1892 AC1 a ticket already released is held again too, from a last result kept as JSON', ready(after), j(['B-1']));
+    t('DS-1892 AC1 and stays held at the next read', ready(readiness(lifted, { prev: after, landed: has({ main: [NEW] }) })), j(['B-1']));
+    t('DS-1892 AC1 until the base has the commit back', ready(readiness(lifted, { prev: after, landed: has({ main: [OLD] }) })), j(['A-2', 'B-1']));
+    const again = readiness(graph({ 'A-1': { state: 'running' }, 'A-2': todo() }), { prev: first, landed: has({ main: [OLD] }) });
+    t('DS-1892 AC1 a blocker gone round again holds the ticket it had released', why(again, '/s/a\tA-2'), j(['blocks not merged']));
+    const gone = buildGraph([on(batch('acme__app', '/s/a', { 'A-2': todo() }), 'main')]);
+    t('DS-1892 AC1 a blocker no batch holds any more is read by the commit kept of it',
+      j([OLD, NEW].map((sha) => ready(readiness(gone, { prev: first, landed: has({ main: [sha] }) })))), j([j(['A-2']), j([])]));
+    const noted = buildGraph([on(batch('acme__app', '/s/a', { 'A-1': merged(1), 'A-2': todo() }, { triage: { 'A-2': { blockers: [{ key: 'A-1' }] } } }), 'main')]);
+    t('DS-1892 AC1 with no last result, a released ticket is checked against its triage record\'s blockers', ready(readiness(noted, { landed: has({ main: [NEW] }) })), j([]));
+    const freed = buildGraph([on(batch('acme__app', '/s/a', { 'A-1': { state: 'running' }, 'A-2': todo() }, { triage: { 'A-2': { blockers: [{ key: 'A-1' }] } } }), 'main')]);
+    t('DS-1892 negative control: an unmerged blocker the ticket is not held behind was let go, and holds nothing', ready(readiness(freed, { landed: has({}) })), j(['A-2']));
+    // Refusal and rollback: whatever cannot be verified stays held.
+    const unread = (landed) => readiness(graph(), { prev: first, landed });
+    t('DS-1892 rollback: with no ancestry reader a merged blocker still holds', `${ready(unread(null))} ${why(unread(null), '/s/a\tA-2')}`, `${j(['B-1'])} ${j(['blocks base not read'])}`);
+    t('DS-1892 a reader that throws, or answers with anything but yes or no, holds too', j([() => { throw new Error('git failed'); }, () => 'yes'].map((f) => ready(unread(f)))), j([j(['B-1']), j(['B-1'])]));
+    t('DS-1892 a last result of another version is not read', readiness(graph(), { prev: { ...first, v: 0 }, landed: has({ main: [OLD] }) }).computed.length, 4);
+    const still = buildGraph([{ ...on(batch('acme__app', '/s/a', { 'A-1': merged(1), 'A-2': held('A-1') }), 'main'), ctx: NOBODY }]);
+    t('DS-1892 in a batch no pass moves, a hold whose blockers have all landed is the person\'s to lift', why(readiness(still, { landed: has({ main: [OLD] }) }), '/s/a\tA-2'), j(['person hold']));
+    // Another batch's blocker is checked on the base of the ticket it holds.
+    const across = buildGraph([
+      on(batch('acme__app', '/s/a', { 'KAN-1': merged(1) }), 'feat/epic'), on(batch('acme__app', '/s/b', { 'KAN-2': held('KAN-1', { held_outside: 'KAN-1' }) }), 'main'),
+    ]);
+    t('DS-1892 AC1 merged into another batch\'s base alone is not on this one\'s', j([{ 'feat/epic': [OLD] }, { main: [OLD] }].map((b) => ready(readiness(across, { landed: has(b) })))), j([j([]), j(['KAN-2'])]));
+  }
+
+  // What else holds a ticket: its own state, a question, a person.
+  {
+    const r = readiness(buildGraph([batch('acme__app', '/s/h', {
+      'H-1': { state: 'running' }, 'H-2': { state: 'queued' }, 'H-3': todo({ open_questions: 1 }), 'H-4': todo({ cycle_link: 'H-1' }),
+      'H-5': { state: 'parked', park: { question: 'Which copy?' } }, 'H-6': todo(),
+    })]));
+    t('DS-1892 only a triaged ticket with nothing open is ready', ready(r), j(['H-6']));
+    t('DS-1892 an open question and a cycle in Jira\'s links are listed for a person', j(r.reviews.map((x) => `${x.id.split('\t')[1]} ${x.why}`)),
+      j(['H-3 open question', 'H-4 linked in Jira as blocked by one held behind it']));
+  }
+
+  // AC2: a cycle, with a longer way round beside the short one, and a ticket behind it.
+  {
+    const dir = join(T, 'witness');
+    const g = buildGraph([
+      batch('acme__app', '/s/1', { 'C-1': held('C-2', { held_outside: 'C-2' }), 'C-9': held('C-1') }),
+      batch('acme__app', '/s/2', { 'C-2': held('C-3|C-1', { held_outside: 'C-1' }), 'C-3': held('C-1', { held_outside: 'C-1' }) }),
+    ]);
+    const path = ['/s/1\tC-1', '/s/2\tC-2', '/s/1\tC-1'];
+    t('DS-1892 AC2 a cycle has the shortest path that proves it', j(g.cycles.map((c) => c.witness)), j([path]));
+    const r = readiness(g);
+    t('DS-1892 AC2 nothing on it or behind it is ready', ready(r), j([]));
+    t('DS-1892 AC2 it is listed once for a person, with that path', j(r.reviews), j([{ kind: 'cycle', path }]));
+    const said = reportCyclesOf(g, { dir });
+    t('DS-1892 AC2 the pass\'s line ends with the path', said.lines[0].endsWith('; witness path: C-1 > C-2 > C-1'), true);
+    t('DS-1892 AC2 and its marker records it', j(JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8')).witness), j(path));
+    const own = readiness(buildGraph([batch('acme__app', '/s/3', { S: held('S'), A: held('B'), B: held('A') })]));
+    t('DS-1892 AC2 a cycle within one batch, or of one ticket, has a witness too', j(own.reviews.map((x) => x.path.map((id) => id.split('\t')[1]).join('>'))), j(['A>B>A', 'S>S']));
+  }
+
+  // AC2: one key, live in two other batches.
+  {
+    const dir = join(T, 'ambiguous');
+    const two = (one, other) => buildGraph([
+      batch('acme__app', '/s/x', { 'X-1': held('KAN-5', { held_outside: 'KAN-5' }) }),
+      batch('acme__web', '/s/y', { 'KAN-5': one }), batch('acme__api', '/s/z', { 'KAN-5': other }),
+    ]);
+    const g = two(merged(1), { state: 'running' });
+    const candidates = ['/s/y\tKAN-5', '/s/z\tKAN-5'];
+    const r = readiness(g, { landed: () => true });
+    t('DS-1892 AC2 a key that names two tickets holds its ticket for a person, naming both', `${r.entries['/s/x\tX-1'].ready} ${j(r.reviews)}`,
+      `false ${j([{ kind: 'review', id: '/s/x\tX-1', why: 'ambiguous', key: 'KAN-5', to: candidates }])}`);
+    const said = reportCyclesOf(g, { dir });
+    said.delivered();
+    t('DS-1892 AC2 the pass says so once', j([said.lines, reportCyclesOf(two(merged(1), { state: 'running' }), { dir }).lines]),
+      j([['WAIT-GRAPH AMBIGUOUS (report only): X-1 (acme__app) is held behind KAN-5, which names 2 tickets: KAN-5 (acme__web), KAN-5 (acme__api); a person says which it waits for'], []]));
+    const marker = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'));
+    t('DS-1892 AC2 and records it for review', j([marker.review, marker.key, marker.candidates]), j(['ambiguous', 'KAN-5', candidates]));
+    t('DS-1892 negative control: two that have both merged leave nothing unclear', j([two(merged(1), merged(2)).ambiguous.length, readiness(two(merged(1), merged(2)), { landed: () => true }).entries['/s/x\tX-1'].ready]), j([0, true]));
+    const near = buildGraph([
+      batch('acme__app', '/s/x', { 'X-1': held('KAN-5', { held_outside: 'KAN-5' }) }), batch('acme__app', '/s/y', { 'KAN-5': { state: 'running' } }), batch('acme__api', '/s/z', { 'KAN-5': { state: 'running' } }),
+    ]);
+    t('DS-1892 negative control: the one in its own repo is the one meant', near.ambiguous.length, 0);
+  }
+
+  // landedIn over a fake git: main holds OLD, and the clone has never seen NEW.
+  {
+    const git = (args) => {
+      if (args[0] === 'cat-file') return { ok: !args[2].startsWith(NEW), code: 1, out: '' };
+      if (args[3] === 'origin/gone') return { ok: false, code: 128, out: 'fatal: not a valid object name' };
+      return { ok: args[2] === OLD && args[3] === 'origin/main', code: 1, out: '' };
+    };
+    const landed = landedIn((repo) => (repo === 'acme__app' ? git : null), () => 'main');
+    const ask = (commits, base = null, repo = 'acme__app') => landed({ repo, base, commits });
+    t('DS-1892 landedIn: on the default branch, not on another, unread where the clone lacks the commit or there is no clone',
+      j([ask([OLD]), ask([OLD], 'feat/x'), ask([HEAD]), ask([NEW]), ask([NEW, OLD]), ask([OLD], null, 'other__repo')]), j([true, false, false, null, true, null]));
+    const g = buildGraph([on(batch('acme__app', '/s/a', { 'A-1': merged(1), 'A-2': held('A-1') }), 'gone')]);
+    t('DS-1892 a base git cannot read holds the ticket', why(readiness(g, { landed }), '/s/a\tA-2'), j(['blocks base not read']));
+  }
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
