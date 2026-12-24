@@ -224,7 +224,7 @@ function Select({ label, value, onChange, options }) {
   return (
     <label className="inline-flex items-center">
       <span className="sr-only">{label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}
+      <select data-place={`filter-${label}`} value={value} onChange={(e) => onChange(e.target.value)}
         className="h-8 rounded-md border border-border bg-background pr-7 pl-2.5 text-[13px] font-medium">
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
@@ -241,7 +241,7 @@ export function Tabs({ tabs, compact }) {
   const rest = tabs.filter((t) => !shown.includes(t));
   const cur = tabs.find((t) => t.id === on) ?? tabs[0];
   const tab = (t) => (
-    <button key={t.id} type="button" role="tab" aria-selected={cur.id === t.id} onClick={() => { setOn(t.id); setMore(false); }}
+    <button key={t.id} type="button" role="tab" data-place={`tab-${t.id}`} aria-selected={cur.id === t.id} onClick={() => { setOn(t.id); setMore(false); }}
       className={`-mb-px h-8 border-b-2 px-2.5 text-[13px] font-medium ${cur.id === t.id ? 'border-foreground text-foreground' : 'border-transparent text-muted-fg'}`}>{t.label}</button>
   );
   return (
@@ -752,7 +752,7 @@ function Member({ m, repo, on, toggle, open, expand, res, locked }) {
         {m.pr != null && <span className="font-mono text-xs text-muted-fg">#{m.pr}</span>}
         <span className="min-w-0 flex-1 truncate text-muted-fg">{String(m.question).split('\n')[0]}</span>
         <Mark res={res} />
-        <button type="button" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${key}'s question`} onClick={expand}
+        <button type="button" data-place={`question-${key}`} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} ${key}'s question`} onClick={expand}
           className="flex size-6 items-center justify-center rounded-md text-muted-fg hover:bg-muted">{open ? '▾' : '▸'}</button>
       </div>
       {open && (

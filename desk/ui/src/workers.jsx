@@ -535,7 +535,7 @@ function RoundDivider({ round, at, w, shownRounds, showRound }) {
   return (
     <Divider>
       Round {round}{w?.fix_try != null ? ` · fix try ${w.fix_try}` : ''}{at ? ` started ${clock(at)}` : ''}
-      {before.map((n) => <span key={n}> · <button type="button" className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
+      {before.map((n) => <span key={n}> · <button type="button" data-place={`round-${n}`} className="underline" aria-expanded={shownRounds.has(n)} onClick={() => showRound(n)}>{shownRounds.has(n) ? 'Hide' : 'Show'} round {n}</button></span>)}
     </Divider>
   );
 }
@@ -709,7 +709,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
         <section className="relative flex min-h-0 flex-col gap-3 border-r border-border px-5 py-4">
           <div className="flex items-center gap-2">
             <button type="button" aria-pressed={follow} className={follow ? `${OUTLINE} bg-secondary` : OUTLINE} onClick={() => (follow ? stopFollowing() : setFollow(true))}><Icon name="arrow-down-to-line" size={14} />Follow</button>
-            <button type="button" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
+            <button type="button" data-place="thinking" aria-pressed={thinking} className={GHOST} onClick={() => setThinking((t) => !t)}>{thinking ? 'Hide thinking' : 'Show thinking'}</button>
           </div>
           <div aria-live="polite" className="sr-only">{label ? `Stage ${stageName(label)}. ` : ''}{verdict.text}</div>
           <div ref={box} data-stream="" onScroll={onScroll} className="flex min-h-0 grow flex-col gap-3 overflow-y-auto" style={{ maxHeight: embedded ? '70vh' : undefined }}>

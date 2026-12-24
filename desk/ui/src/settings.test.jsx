@@ -160,7 +160,7 @@ describe('Desk install', () => {
       client.clear();
       const get = serve({ ...TABLE, '/api/meta': { ...META, updates: { ...META.updates, count } } });
       render(<div><HistoryScreen entry={entry}><Harness path="/settings/app" get={get} /></HistoryScreen></div>);
-      return screen.findByRole('button', { name: `Desk install${count ? `${count} updates` : ''}` });
+      return screen.findByRole('button', { name: `Desk install${count ? ` ${count} updates` : ''}` });
     };
     (await at(0)).focus();
     for (const count of [3, 4]) {

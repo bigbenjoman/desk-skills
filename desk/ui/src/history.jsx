@@ -98,7 +98,7 @@ const ROWS = ['data-row', 'data-item', 'data-card', 'data-repo', 'data-worker', 
 const ROW = [...ROWS.map((attr) => `[${attr}]:not([${attr}=""])`), 'details[id]'].join(', ');
 const rowsNamed = (box, attr, value) => [...box.querySelectorAll(`[${attr}]`)].filter((el) => el.getAttribute(attr) === value);
 const controls = (row) => [row, ...row.querySelectorAll('*')].filter((el) => el.tabIndex >= 0);
-// A control whose words carry a live figure is named by data-place, or by the kind a Changes filter picks.
+// A control whose words can change (a live figure, Show or Hide) is named by data-place, or by the kind a Changes filter picks.
 const PLACES = ['data-place', 'data-pick-kind'];
 const nameOf = (el) => {
   const attr = PLACES.find((a) => el.hasAttribute(a));

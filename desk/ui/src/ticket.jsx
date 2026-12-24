@@ -150,7 +150,7 @@ function Reason({ lane, text }) {
   return (
     <Card title={`Why lane ${lane}`}>
       <p className={`m-0 text-[13.5px] leading-[21px] whitespace-pre-wrap ${long && !all ? 'line-clamp-5' : ''}`}>{text}</p>
-      {long && <button type="button" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <button type="button" data-place="reason" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
     </Card>
   );
 }
@@ -317,7 +317,7 @@ function Description({ html }) {
   return (
     <div data-jira-description="">
       <Html html={html} className={long && !all ? 'max-h-60 overflow-hidden' : ''} />
-      {long && <button type="button" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
+      {long && <button type="button" data-place="description" className={`${LINK} mt-1.5`} onClick={() => setAll((x) => !x)}>{all ? 'Show less' : 'Show all'}</button>}
     </div>
   );
 }
