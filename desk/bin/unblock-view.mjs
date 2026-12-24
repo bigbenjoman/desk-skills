@@ -2,14 +2,18 @@
 // or Put off, what clearing each one frees, who acts, and in what order. Built over the wait graph's typed
 // edges (wait-graph.mjs), so the two can never disagree; it reads and never acts.
 //
-//   import { buildView, unblockView, unblockLines } from './unblock-view.mjs'
+//   import { buildView, unblockDir, unblockView, unblockLines } from './unblock-view.mjs'
 //   buildView(batches, { now, ... })   -> the view of every repo with a batch, pure over loadBatches' batches
 //   unblockView({ now })               -> the last view built while its inputs stand, else a new one,
 //                                         kept in ~/.desk-autopilot/unblock/view.json
 //
-// A view: { v, at, fingerprint, unread, repos: [{ slug, headline, counts, roots, path, items, unexplained }] }.
-//   counts       { waiting, needs, putoff }: ticket rows, as desk-q groups them. A needs-you item that is no
-//                ticket's row (a check after merge, an ask of the repo) has no node in the graph, so none here
+// A view: { v, at, fingerprint, unread, repos: [{ slug, me, headline, counts, roots, path, items, unexplained,
+// cleared }] }. `me` is the person whose steps are the reader's own. A kept view has `cleared` and each root's
+// `returned` (withHistory, and `whole` and `whole_at` while a queue is unread); buildView alone, which reads
+// no ledger and has no earlier build to compare with, has neither.
+//   counts       { waiting, needs, putoff, running }: ticket rows, as desk-q groups them, and the tickets a
+//                worker is on. A needs-you item that is no ticket's row (a check after merge, an ask of the
+//                repo) has no node in the graph, so none here
 //   roots        ranked (byRank), each { id, kind, key, label, repo, batch, action, act, who, authority,
 //                desk_may_act, holds_worker, frees, since, age_hours, dead, state, question }
 //     state        a ticket's own in its queue (running: a worker is on it), null for any other kind
@@ -31,8 +35,11 @@
 //   items        a row per blocked ticket: { key, batch, state, what, held_by, root, roots, who_acts }, root
 //                the highest-ranked of roots, and held_by null for one that waits on nothing itself
 //   unexplained  rows no root holds: { key, batch, row, why }
-//   cleared      what desk cleared itself in the last 7 days, newest first, from the unblock pass's ledger
-//                (unblock-ledger.mjs clearedRoots). A kept view's alone: buildView reads no ledger
+//   cleared      the roots cleared, newest first: { id, key, label, kind, action, who, desk_may_act, frees, at },
+//                `frees` the count it had. Two sorts: what desk recorded clearing in the last 7 days, from the
+//                unblock pass's ledger (unblock-ledger.mjs clearedRoots, which adds batch, freed and detail);
+//                and any other root gone since an earlier build of the same UTC day, `at` the build that first
+//                found it gone and `seen` the last one that had it
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -127,6 +134,9 @@ const PARK_VERBS = {
   undraft: 'undraft and merge the PR of', merge: 'merge the PR of', conflict: 'resolve the conflict on the PR of',
 };
 
+// A PR's states (wait-graph.mjs prStates) as a reader sees them; any other reads as it is.
+const PR_STATES = { red: 'failing checks', conflict: 'a merge conflict', behind: 'behind its base', 'review-tries': 'review tries spent', 'fix-tries': 'fix tries spent' };
+
 // Who clears root `n` and what they do: { who, authority, action, act, together }. `act` is the code of a
 // person's step (step-acts.mjs), which every one has and by which alone two of the same person's are one
 // step; `together` names that step, null for a kind that never joins. `prOf(n)` is what is known of a PR
@@ -176,7 +186,7 @@ function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
       const label = `${incoming.some((e) => e.kind === 'epic-merge') ? 'epic ' : ''}${n.key}`, w = waits(label);
       if (w?.by === 'person') return person(me, w.action, { act: w.act, together: w.together });
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
-      if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
+      if (states.length) return desk(`clear ${n.key} (${states.map((s) => PR_STATES[s] ?? s).join(', ')})`);
       if (w) return desk(w.action);
       // Nothing recorded stands between it and the merge, so whose it is is the merge grant's to say.
       const { action, ...act } = mergeAsk(label);
@@ -336,10 +346,10 @@ function repoView(slug, graph, { now, me, prOf, dead }) {
   const count = (row) => rows.filter((n) => n.row === row).length;
   const top = roots[0];
   return {
-    slug,
+    slug, me,
     headline: !rows.length && !roots.length ? 'Nothing is blocked.'
       : `${rows.length} blocked ticket(s) come down to ${roots.length} root(s)${top ? `. First: ${top.label}, which frees ${top.frees.count} (${WHO[top.desk_may_act](top)})` : ''}.`,
-    counts: { waiting: count('Waiting'), needs: count('Needs you'), putoff: count('Put off') },
+    counts: { waiting: count('Waiting'), needs: count('Needs you'), putoff: count('Put off'), running: [...nodes.values()].filter((n) => n.kind === 'ticket' && n.repo === slug && n.t?.state === 'running').length },
     roots: roots.map(({ together: _, ...r }) => r),
     path: path.map(({ needs, since, ...s }, i) => ({ step: i + 1, ...s, after: [...new Set([...needs].map((id) => stepOf.get(id)).filter(Boolean))].sort((a, b) => a - b) })),
     items, unexplained,
@@ -498,7 +508,9 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
 
 // ---- the kept view -----------------------------------------------------------------------------
 
-const unblockDir = () => join(E.HOME, '.desk-autopilot', 'unblock');
+export const unblockDir = () => join(E.HOME, '.desk-autopilot', 'unblock');
+// Where unblock-refresh.mjs writes the map's pages.
+export const mapPagesDir = (dir = unblockDir()) => join(dir, 'pages');
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The files the view is read from, by batch: its queue and archive, and in its state folder what the graph
@@ -526,9 +538,34 @@ function inputFiles(repos) {
 // on where the caller runs.
 const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLToPath(import.meta.url), person ?? '']);
 
-// Repo `slug`'s cleared list. A ledger that cannot be read lists none.
+// What the ledger says desk cleared in repo `slug`. One that cannot be read lists none.
 function clearedIn(slug, now) {
   try { return clearedRoots(ledgerLines(ledgerFile(E.batchPaths(slug).state)), { now }); } catch { return []; }
+}
+
+// The entries of a view's `unread` that are repo `slug`'s: loadBatches names each by the repo or its queue's path.
+export const unreadOf = (unread, slug) => (unread ?? []).filter((u) => u.startsWith(`${slug}: `) || u.includes(`/repos/${slug}/`));
+
+// `view` with what only two builds can say, `last` being the one kept before it: each repo's `cleared`, and
+// on each root now the person's `returned`, when it passed to them from desk (null where it did not). While a
+// queue of any repo is unread, a root missing here is unseen, not cleared, and one may stand in for another, as
+// waits cross repos: such a view adds no missing root to `cleared`, and keeps the repos of the last build that
+// read every queue as `whole`, and its time as `whole_at`, for the next to compare with. `ledgerOf(slug)` is
+// what desk recorded clearing there: a line of it stands for the missing root it names, where it is later than
+// the last build that had that root.
+export function withHistory(view, last, ledgerOf = () => []) {
+  const day = (iso) => String(iso).slice(0, 10); // cut-ok: a date
+  const known = last?.v === VERSION, whole = known ? last.whole ?? last.repos ?? [] : [], seen = known ? last.whole_at ?? last.at : null;
+  const was = new Map(whole.map((r) => [r.slug, r])), blind = !!view.unread?.length;
+  return { ...view, ...(blind ? { whole, whole_at: seen } : {}), repos: view.repos.map((r) => {
+    const before = was.get(r.slug), had = new Map((before?.roots ?? []).map((x) => [x.id, x])), here = new Set(r.roots.map((x) => x.id)), ledger = ledgerOf(r.slug);
+    const gone = blind ? [] : [...had.values()].filter((x) => !here.has(x.id));
+    const returned = (x) => (x.desk_may_act === 'yes' ? null : had.get(x.id)?.desk_may_act === 'yes' ? view.at : had.get(x.id)?.returned ?? null);
+    const recorded = (x) => ledger.some((l) => l.id === x.id && l.at > (x.seen ?? ''));
+    const missing = [...gone.map(({ id, key, label, kind, action, who, desk_may_act, frees }) => ({ id, key, label, kind, action, who, desk_may_act, frees: frees.count, at: view.at, seen })), ...(before?.cleared ?? []).filter((x) => !x.freed)]
+      .filter((x) => day(x.at) === day(view.at) && !here.has(x.id) && !recorded(x));
+    return { ...r, roots: r.roots.map((x) => ({ ...x, returned: returned(x) })), cleared: [...ledger, ...missing].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)) };
+  }) };
 }
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
@@ -542,8 +579,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   };
   const build = (fp) => {
     const { batches, unread } = loadBatches({ slugs: repos.map((r) => r.slug) });
-    const view = buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options });
-    return { ...view, repos: view.repos.map((r) => ({ ...r, cleared: clearedIn(r.slug, now) })), fingerprint: fp, unread };
+    return withHistory({ ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread }, readJson(file), (slug) => clearedIn(slug, now));
   };
   let fp = fingerprint(repos, options.person);
   const last = kept(fp);
@@ -567,12 +603,13 @@ function clearedLine(c) {
   const at = c.at.slice(0, 16).replace('T', ' '); // cut-ok: a time
   return `${at} UTC ${c.action}${c.detail ? ` (${c.detail})` : ''}: freed ${freed.length ? `${freed.length} (${freed.join(', ')})` : 'no ticket'}`;
 }
-// A repo's view as plain lines: its headline, then its path, then what desk has cleared.
+// A repo's view as plain lines: its headline, then its path, then what desk recorded clearing.
 export function unblockLines(r) {
+  const byDesk = (r.cleared ?? []).filter((c) => c.freed);
   const n = (list, word) => (list.length ? `${word} ${list.length}` : null);
   return [r.headline, ...r.path.map((s) => {
     const does = [n(s.frees.startable, 'lets start'), n(s.frees.closes, 'closes'), n(s.frees.later, 'helps free')].filter(Boolean).join(', ');
     return `${s.step}. ${s.action} (${WHO[s.desk_may_act](s)})${does ? `: ${does}` : ''}${s.after.length ? `, after step ${s.after.join(', ')}` : ''}`;
   }), ...(r.unexplained.length ? [`Not explained: ${r.unexplained.map((u) => u.key).join(', ')}`] : []),
-  ...(r.cleared?.length ? [`Already cleared by desk in the last ${CLEARED_DAYS} days:`, ...r.cleared.map(clearedLine)] : [])];
+  ...(byDesk.length ? [`Already cleared by desk in the last ${CLEARED_DAYS} days:`, ...byDesk.map(clearedLine)] : [])];
 }

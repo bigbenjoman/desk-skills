@@ -175,7 +175,7 @@ Tests prove a code path works, not that it runs on a live computer. The flow reg
 its own: the supervisor's tick and pass, the merge driver keeping running, rerunning red runs and
 merging on green, the code record in supervisor.json and a tick moving an old-code driver onto the
 new code, notifications, the check-in digest, the release check, auto-release and an install
-reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
+reloading the supervisor agents, the release watch and its rollback on a trip, the unblock maps, the maintenance
 window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
 lost `/loop` re-armed, a killed worker resumed, findings filing, the desk-q audit, the ledger compare
 and its restore of queue.json, the base sync and the baseline checks, an epic's close-out, a finished

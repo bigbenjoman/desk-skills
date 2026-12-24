@@ -262,6 +262,7 @@ export const COMMANDS = Object.freeze({
   'trial-probe.mjs': { read: R, connect: R, write: R, overwrite: R },
   'trial-proxy.mjs': { '': W },
   'unblock-pass.mjs': { step: W, starting: W, push: R },
+  'unblock-refresh.mjs': { '': R },
   'upload-images.mjs': { '': W },
   'usage-ledger.mjs': { record: W, rollup: R, reconcile: R, outcomes: R, 'plan-cost': R },
   'usage-probe.mjs': { readings: R },

@@ -105,6 +105,8 @@ batch and the log's tail. Each tick, for a batch handed over at Stage 4:
   one has made 3 repairs), a failing check's §4 Health fixes run, placeholder values put back in a waiting ticket's env file, and the put-off register's duplicate lines
   merged. Each has a ledger line with its result, and one that cleared is on the map as already cleared
   for 7 days. At `report` it only says them;
+- after its batches, rebuilds each repo's unblock map (`unblock-refresh.mjs`) where an input has
+  changed or the last build is 10 minutes old, for the page `w` opens in desk-q;
 - once a pass reports the batch idle, runs nothing more for it until the queue changes (a new batch,
   or a ticket admitted or requeued into this one), a park is answered, or, with anything parked,
   failed or held behind a blocker in no batch, `DESK_IDLE_RECHECK_MS` (30 minutes) passes, or

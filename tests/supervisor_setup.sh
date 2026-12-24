@@ -118,6 +118,8 @@ let d = push ? { push: null } : { lines: [] };
 try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : starting ? '$T/unblock-starting.json' : '$T/unblock-step.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
+# The unblock map's refresh each tick runs: nothing to build. test_supervisor_batches.sh links the real one.
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
 # The maintenance step an idle tick runs: no window.
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
 link_bin "$B" "$T/bin"
