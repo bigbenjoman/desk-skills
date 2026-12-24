@@ -305,21 +305,26 @@ const { publish } = await import(join(BINDIR, 'models-store.mjs'));
 const revise = (version, owner = 'acme') => publish(owner, { v: 1, owner, aliases: [], routes: [], pools: [], entitlements: [], windows: [], observations: [],
   models: [{ id: '00000000-0000-4000-8000-000000000001', version, owner, captured_at: '2026-12-23T10:00:00Z', publisher: 'glint', release: 'glint-3', weight_licence: 'MIT', lifecycle: version % 2 ? 'active' : 'deprecated' }] }, { subs: { errors: [], logins: [] } });
 const changed = (s) => s.real().filter((e) => e.event === 'models.changed').map((e) => e.data);
-t('with no Models snapshot the stream\'s own says so', snap.models, { v: 1, rev: null, scope: null });
+t('with no Models snapshot the stream\'s own says so', snap.models, { v: 1, rev: null, scope: null, sources: null });
 revise(1);
 await waitFor(() => changed(w).length === 1, 5000);
-t('DS-1877 a revision put in force is sent with its number and owner', changed(w), [{ v: 1, rev: 1, scope: 'acme' }]);
+t('DS-1877 a revision put in force is sent with its number and owner', changed(w), [{ v: 1, rev: 1, scope: 'acme', sources: null }]);
 const heardAt = w.real().find((e) => e.event === 'models.changed')?.id;
 w.close();
 revise(2);
 await waitFor(() => feed.snapshot().models.rev === 2, 5000);
 const resumed = stream({ since: heardAt });
 await waitFor(() => changed(resumed).length > 0);
-t('DS-1877 a window that missed one is sent it when it resumes', changed(resumed), [{ v: 1, rev: 2, scope: 'acme' }]);
+t('DS-1877 a window that missed one is sent it when it resumes', changed(resumed), [{ v: 1, rev: 2, scope: 'acme', sources: null }]);
 resumed.close();
 const lost = stream({ since: 1 });
 await waitFor(() => lost.real().length > 0);
-t('DS-1877 one gone too long gets a snapshot naming the revision now in force', [lost.real()[0]?.event, lost.real()[0]?.data?.models], ['snapshot', { v: 1, rev: 2, scope: 'acme' }]);
+t('DS-1877 one gone too long gets a snapshot naming the revision now in force', [lost.real()[0]?.event, lost.real()[0]?.data?.models], ['snapshot', { v: 1, rev: 2, scope: 'acme', sources: null }]);
+const { importDocument } = await import(join(BINDIR, 'models-catalogue.mjs'));
+importDocument('acme', JSON.stringify({ v: 1, source: { id: 'bench', provider: 'openai', url: 'https://bench.example/list', licence: 'CC-BY-4.0', attribution: 'Bench', rights_until: null }, as_of: '2026-12-01T00:00:00Z', effective_from: '2026-12-01T00:00:00Z', effective_to: null,
+  rows: [{ path: 'glint/glint-3', currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 }] }));
+await waitFor(() => changed(lost).some((m) => m.sources), 5000);
+t('DS-1890 a source read or refused is sent too, with the revision as it was', changed(lost).map((m) => [m.rev, /^[0-9a-f]{16}$/.test(m.sources)]).at(-1), [2, true]);
 lost.close();
 
 await sleep(100);
