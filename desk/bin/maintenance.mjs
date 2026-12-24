@@ -922,11 +922,12 @@ function startReleaseCheck(dir) {
   try {
     fd = openSync(log, 'a');
     const self = fileURLToPath(import.meta.url);
+    const at = stamp(now()); // Never later than the check's own first line (promises.mjs release-watch-check).
     const child = spawn(process.execPath, [join(dirname(self), 'run-for.mjs'), String(RELEASE_CHECK_MS), '--', process.execPath, self, 'release-check'],
       { env: { ...process.env, DESK_MAINT_DIR: dir }, detached: true, stdio: ['ignore', fd, fd] });
     child.on('error', () => { /* no pid: said below */ });
     child.unref();
-    return child.pid ? `release watch: checking the releases not yet judged in the background (pid ${child.pid}; ${log})` : failed('no process');
+    return child.pid ? `release watch: checking the releases not yet judged in the background (pid ${child.pid}; ${log}), started ${at}` : failed('no process');
   } catch (e) { return failed(e.message); } finally { if (fd != null) closeSync(fd); }
 }
 // The background check itself. It waits for an install in progress, up to the longest one runs.

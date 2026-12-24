@@ -291,7 +291,7 @@ trap 'kill "$(cat "$T/pid" 2>/dev/null)" 2>/dev/null; p=$(checkpid); [ -n "$p" ]
 q add W-1; q set W-1 state=triaged branch=fix/W-1
 pj 2026-10-26T12:00:00Z
 check "DS-1928 AC1 the ticket starts while the check is still reading the logs" '[ "$(field W-1 state)" = running ] && checking && kill -0 "$(checkpid)"'
-check "DS-1928 AC1 the pass report says the check runs in the background" 'grep -q "^release watch: checking the releases not yet judged in the background (pid [0-9]*; $T/maint/release-check.log)" <<< "$out"'
+check "DS-1928 AC1 the pass report says the check runs in the background" 'grep -q "^release watch: checking the releases not yet judged in the background (pid [0-9]*; $T/maint/release-check.log), started 2026-10-26T12:00:00Z" <<< "$out"'
 q set W-1 state=done
 first=$(checkpid)
 pj 2026-10-26T14:00:00Z
