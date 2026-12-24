@@ -1,11 +1,14 @@
 // What the Models screen says of the catalogue GET /api/models gives (desk-ui-models.mjs): which models a
-// choice, a search and the filters keep, and each figure in words. Order and score are the server's alone.
+// choice, a search and the filters keep, and each figure in words. Every score is the server's, and so is the
+// order, but for a filter that leaves a model another best effort (rowsOf).
 import { listed, plural } from './words.js';
 
+// desk's own (desk/bin/config-schema.mjs EFFORTS, models-store.mjs effortAt), which the window cannot import;
+// tests/test_desk_ui_models.mjs holds the two to the same answers.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_WORD = { xhigh: 'XHigh' };
 export const effortName = (e) => (e == null ? 'No effort set' : EFFORT_WORD[e] ?? `${e[0].toUpperCase()}${e.slice(1)}`);
-const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
+export const effortAt = (e) => (e == null ? EFFORTS.length + 1 : EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
 export const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || String(a.effort).localeCompare(String(b.effort));
 export const nameAt = (m, e, join = ' · ') => (e?.effort == null ? m.release : `${m.release}${join}${effortName(e.effort)}`);
 
@@ -42,11 +45,15 @@ const HARNESS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 const harnessName = (h) => (h == null ? null : HARNESS[h] ?? h);
 const uniq = (xs) => [...new Set(xs)];
 const covering = (m) => (m.routes ?? []).filter((r) => r.covered);
-export const planNames = (m) => uniq(covering(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
+// The routes its plan, a search and the filters go by: those that can be run where one can, so a model that can be
+// never names a plan it cannot be run on.
+const waysOf = (m) => { const all = m.routes ?? []; return m.runnable ? all.filter((r) => r.runnable) : all; };
+const plansOn = (m) => waysOf(m).filter((r) => r.covered);
+export const planNames = (m) => uniq(plansOn(m).flatMap((r) => r.plans.map((p) => PLAN[p.kind] ?? p.kind)));
 export const availability = (m) => (m.prohibited ? 'Not allowed' : m.runnable ? 'You can run it' : covering(m).length ? 'Held' : 'No plan');
 export function runsOn(m, best) {
   if (m.prohibited || !covering(m).length) return { on: availability(m), note: '' };
-  const own = uniq(covering(m).map((r) => harnessName(r.harness)));
+  const own = uniq(plansOn(m).map((r) => harnessName(r.harness)));
   const note = !m.runnable ? 'Held by its source’s list' : best?.harness && !own.includes(harnessName(best.harness)) ? `Measured in ${harnessName(best.harness)}` : '';
   return { on: listed(planNames(m)), note };
 }
@@ -60,7 +67,7 @@ export function verdictOf(l, agents = 8) {
   if (l.verdict === 'too_slow') return { word: 'Too slow', tone: 'warn' };
   if (l.verdict === 'too_big') return { word: 'Too big', tone: 'warn' };
   if (l.verdict === 'fast_no_score') return { word: 'Fast, no score', tone: 'plain' };
-  return { word: l.tested_agents == null ? 'Not tested' : l.tested_agents === agents ? 'Memory not known' : `Not tested at ${agents}`, tone: 'plain' };
+  return { word: l.total_tokens_per_second == null ? 'Not tested' : l.tested_agents === agents ? 'Memory not known' : `Not tested at ${agents}`, tone: 'plain' };
 }
 // The Ranked view's short form: its verdict, and the figure behind it.
 export function localBrief(m, l) {
@@ -100,20 +107,21 @@ export const FIELDS = [
   { id: 'version', label: 'Benchmark version', effort: (e) => [e.version ?? NONE] },
   { id: 'fresh', label: 'Freshness', effort: (e, now) => [FRESH[daysOld(e.read_at, now) < OLD_DAYS ? 0 : 1]] },
 ];
-const valuesOf = (f, m, now) => (f.of ? f.of(m) : f.route ? m.routes.flatMap(f.route) : m.efforts.filter((e) => e.measured).flatMap((e) => f.effort(e, now)));
+const valuesOf = (f, m, now) => (f.of ? f.of(m) : f.route ? waysOf(m).flatMap(f.route) : m.efforts.filter((e) => e.measured).flatMap((e) => f.effort(e, now)));
 export const optionsOf = (f, items, now) => uniq(items.flatMap((m) => valuesOf(f, m, now))).sort(f.id === 'effort' ? (a, b) => effortAt(a.toLowerCase()) - effortAt(b.toLowerCase()) : undefined);
 export const activeFilters = (filters) => Object.entries(filters).filter(([, v]) => v !== '' && v != null);
 
 // What a search reads of a model, worked out once for each model an answer holds.
 const searched = new WeakMap();
 const searchText = (m) => {
-  if (!searched.has(m)) searched.set(m, [m.release, m.publisher, ...planNames(m), ...m.routes.map((r) => r.path)].join('\n').toLowerCase());
+  if (!searched.has(m)) searched.set(m, [m.release, m.publisher, ...planNames(m), ...waysOf(m).map((r) => r.path)].join('\n').toLowerCase());
   return searched.get(m);
 };
 const largest = (a, b) => (a === b ? 0 : a == null ? 1 : b == null ? -1 : b - a);
 // The rows of `items` that the search and filters keep, in the order they came: each { m, best, efforts }, the
 // efforts best first. A filter on an effort leaves only the efforts that meet it, so a row is then its model's
-// best among those, and the rows go by that. One with no score is last, and equal ones keep the order they came in.
+// best among those, and the rows go by that one's exact score, as the shown one stops at 0 and 100.
+// One with none is last, and equal ones keep the order they came in.
 export function rowsOf(items, { query = '', filters = {}, fx = {}, now = Date.now() } = {}) {
   const want = query.trim().toLowerCase();
   const on = new Map(activeFilters(filters));
@@ -126,12 +134,12 @@ export function rowsOf(items, { query = '', filters = {}, fx = {}, now = Date.no
   const out = [];
   for (const m of items) {
     if (want && !searchText(m).includes(want)) continue;
-    if (!meets(ofModel, m) || (ofRoute.length && !m.routes.some((r) => meets(ofRoute, r)))) continue;
+    if (!meets(ofModel, m) || (ofRoute.length && !waysOf(m).some((r) => meets(ofRoute, r)))) continue;
     const efforts = cut ? m.efforts.filter((e) => e.measured && meets(ofEffort, e) && (max == null || (poundsOf(e, fx) ?? Infinity) <= max)) : m.efforts;
     if (cut && !efforts.length) continue;
     out.push({ m, best: efforts[0] ?? null, efforts });
   }
-  return cut ? out.sort((a, b) => largest(a.best.score, b.best.score)) : out;
+  return cut ? out.sort((a, b) => largest(a.best.exact, b.best.exact)) : out;
 }
 
 // ---- the sentences -----------------------------------------------------------------------------------
@@ -171,5 +179,9 @@ export function localSaid(items, mine, { agents, memory_gb }) {
     slow && `${slow.release} scores ${indexText(slow)}${slow.local.memory_gb != null ? ` and fits in ${memory_gb} GB` : ''}, but is too slow for ${agents} agents.`,
   ].filter(Boolean).join(' ') };
 }
+// The sites a credit links to: the ones the shell opens (desk/shell/app.mjs CREDIT_SITES, held to these by
+// models.test.jsx). Any other is credited in words alone.
+export const CREDIT_SITES = ['artificialanalysis.ai', 'huggingface.co', 'llamaperf.com'];
+export const linkOf = (site) => (site === 'github.com' || CREDIT_SITES.includes(site) ? `https://${site}/` : null);
 // Whom to credit for figures: { name, site } once each.
 export const creditsOf = (sources) => [...new Map(sources.filter((s) => s?.site).map((s) => [s.site, { name: s.attribution ?? s.site, site: s.site }])).values()];

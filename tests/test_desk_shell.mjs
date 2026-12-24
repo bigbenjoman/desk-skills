@@ -434,14 +434,15 @@ t('no camera, microphone, location or web notifications; the Copy buttons may wr
     f.permCheck()(null, 'media'), f.permCheck()(null, 'clipboard-sanitized-write')],
   [[false, false, false, false, false, true], false, true]);
 
-// AC3 and AC4: openExternal opens GitHub and the configured Jira sites, and nothing else.
+// AC3 and AC4: openExternal opens GitHub, the sites Models credits and the configured Jira sites, and nothing else.
 await shell.connect();
 await settle();
 const ext = async (url, frame = `${ORIGIN}/`) => [await f.ipc['desk:open-external'](from(win, frame), url), f.opened.at(-1) === url];
 f.opened.length = 0;
 t('a GitHub link opens in the browser', await ext('https://github.com/bigbenjoman/desk-skills/pull/1'), [true, true]);
 t('a configured Jira site\'s link opens in the browser', await ext('https://acme.atlassian.net/browse/DS-721'), [true, true]);
-const refused = ['file:///etc/passwd', 'https://evil.example/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
+t('DS-1885 a source the Models screen credits opens in the browser', await ext('https://artificialanalysis.ai/'), [true, true]);
+const refused = ['file:///etc/passwd', 'https://evil.example/', 'https://artificialanalysis.ai.evil.example/', 'http://artificialanalysis.ai/', 'http://github.com/x', 'https://github.com.evil.example/', 'https://github.com@evil.example/',
   'https://user:pw@github.com/', 'https://gist.github.com/x', 'https://other.atlassian.net/browse/X', 'javascript:alert(1)', 'not a url', 42, { href: 'https://github.com/' }];
 const before2 = f.opened.length;
 t('any other URL opens nothing', [await Promise.all(refused.map((u) => f.ipc['desk:open-external'](from(win), u))), f.opened.length - before2], [refused.map(() => false), 0]);

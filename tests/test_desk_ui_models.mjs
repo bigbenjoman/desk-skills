@@ -1,6 +1,6 @@
 // suite: desk-ui Models reads (the paged catalogue, its ranks and local view, detail, compare, routing decisions, performance and policy)
 // layer: L2
-// covers: desk/bin/desk-ui-models.mjs desk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
+// covers: desk/bin/desk-ui-models.mjs desk/ui/src/models-catalogue.jsdesk/bin/desk-ui.mjs desk/bin/models-store.mjs desk/bin/models-owner.mjs desk/bin/models-common.mjs desk/bin/models-catalogue.mjs desk/bin/model-router-observe.mjs desk/bin/model-router.mjs
 // The server on a throwaway HOME and a free port over made-up snapshots of two owners, a made-up ledger,
 // router policy and router log. The claude, codex and opencode on PATH are fakes that log a call, and the
 // last checks are that no read made one or wrote a file.
@@ -71,6 +71,10 @@ const snapshot = {
 };
 const other = { v: 1, owner: 'employer', models: [recs('employer')(901, { publisher: 'secret', release: 'secret-model', weight_licence: 'MIT', lifecycle: 'active' })],
   aliases: [], routes: [recs('employer')(902, { ...route(902, 901, 'openai', 'secret/path', 'high'), owner: 'employer' })], pools: [], entitlements: [], windows: [], observations: [] };
+
+// The window has its own copy of the efforts and their order, as it cannot import these.
+const [own, { EFFORTS }, { effortAt }] = await Promise.all(['../desk/ui/src/models-catalogue.js', '../desk/bin/config-schema.mjs', '../desk/bin/models-store.mjs'].map((f) => import(f)));
+t('DS-1885 the window has desk\'s own efforts, in its order', [own.EFFORTS, [...EFFORTS, 'other', null].map(own.effortAt)], [EFFORTS, [...EFFORTS, 'other', null].map(effortAt)]);
 
 // ---- the server
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
@@ -234,6 +238,7 @@ t('AC2 a cursor from the revision before is refused', await refused(`/api/models
 t('performance resolved against an older revision is stale', (await read('/api/performance')).stale, true);
 const beyond = await read('/api/models?order=cost');
 t('AC4 models past the best that can be run keep the order asked for, each at its best effort, though all show 100', beyond.items.slice(0, 3).map((i) => [i.release, i.best_effort, i.efforts[0].score]), [['cheap', 'high', 100], ['far', 'high', 100], ['mid', 'high', 100]]);
+t('DS-1885 and each effort carries the exact score that ranks it', beyond.items.slice(0, 3).map((i) => i.efforts[0].exact).every((x, i, all) => x > 100 && (i === 0 || x < all[i - 1])), true);
 const third = structuredClone(second);
 third.entitlements = third.entitlements.filter((e) => e.id === id(64));
 t('a third, with one model that can be run, is sound', publish('acme', third, { subs, now }), { rev: 3, problems: [] });
@@ -249,6 +254,8 @@ fourth.observations.push(...scores(CHEAP, 'max', 100, 0.01, 1, { basis: 'estimat
   ...scores(NEW, 'max', 100, 0.01, 1, { harness: 'codex' }), ...scores(NEW, 'high', 100, 0.01, 1, { basis: undefined }));
 // One effort measured on two versions of a harness, each better at something.
 fourth.observations.push(...scores(NEW, 'low', 70, 9, 9000, { harness_version: '1' }), ...scores(NEW, 'low', 20, 1, 100, { harness_version: '2' }));
+// One effort measured in two harnesses, the first by name doing worse.
+fourth.observations.push(...scores(OPEN, 'max', 20, 9, 9000, { harness: 'aider' }), ...scores(OPEN, 'max', 65, 1, 300, { harness: 'opencode' }));
 for (const [m, more] of [[LOCALS.untested, { basis: 'estimate' }], [LOCALS.few, { source: lapsed }]]) fourth.observations.push({ ...local(m, 9000, 8, 50), ...more });
 t('a fourth, saying whose each figure is, is sound', publish('acme', JSON.parse(JSON.stringify(fourth)), { subs, now }), { rev: 4, problems: [] });
 const whose = await read('/api/models?order=quality');
@@ -262,6 +269,9 @@ const any = await read('/api/models?order=quality&harness=any');
 const anyOf = (release, effort) => { const e = any.items.find((i) => i.release === release).efforts.find((x) => x.effort === effort); return [e.harness, e.score]; };
 t('DS-1885 AC5 with any harness, one measured in another is ranked too, and another source, basis or an estimate still is not', [any.ranking.harness, anyOf('new', 'max'), anyOf('plain', 'max')[1], anyOf('far', 'max')[1], anyOf('new', 'high')[1], any.items[0].release],
   [null, ['codex', 100], null, null, null, 'new']);
+t('DS-1885 AC4 and one measured in two harnesses at one effort is ranked on the better, in every order', await Promise.all(['quality', 'cost', 'speed'].map(async (o) => { const e = (await get(`/api/models?order=${o}&harness=any`)); return JSON.parse(e.text).items.find((i) => i.release === 'open').efforts.find((x) => x.effort === 'max').harness; })),
+  ['opencode', 'opencode', 'opencode']);
+t('DS-1885 AC9 a local row says whose its coding index is', (await read('/api/models?view=local&harness=any')).items.filter((i) => ['open', 'local-unscored'].includes(i.release)).map((i) => [i.coding_index, i.coding_source?.site ?? null]), [[null, null], [65, 'bench.example']]);
 t('DS-1885 the reply gives the rate a cost is shown at, and the cost in its own currency', [any.fx, any.items.find((i) => i.release === 'open').efforts[0].currency], [{ USD: { gbp: 0.78, as_of: '2026-12-23' } }, 'USD']);
 t('DS-1885 no other harness is taken, and the local view takes it too', [await refused('/api/models?harness=codex'), (await read('/api/models?view=local&harness=any')).status], [[400, 'filter'], 200]);
 const said = (await read(`/api/models/${id(MID)}`)).items[0].observations.find((o) => o.effort === 'max');
@@ -271,7 +281,7 @@ t('neither makes a local run pass', (await read('/api/models?view=local')).items
 // A source's catalogue lists the one route that can be run, then is rolled back, so nothing confirms the listing.
 const list = (...paths) => importDocument('acme', JSON.stringify({ v: 1, source: { id: 'bench', provider: 'opencode-go', url: 'https://bench.example/list', licence: 'CC-BY-4.0', attribution: 'Bench', rights_until: null },
   as_of: AT, effective_from: AT, effective_to: LATER, rows: paths.map((path) => ({ path, currency: 'USD', input: 1, output: 1, cache_read: 1, cache_write: 1 })) }), { now }).status;
-const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
+const usable = async () => { const { routes: [r], runnable } = (await read(`/api/models/${id(OPEN)}`)).items[0]; return [runnable && r.runnable, r.covered, r.held, names(await read('/api/models?runnable=true'))]; };
 t('a route its source lists can be run', [list('opencode-go/glint/open'), await usable()], ['published', [true, true, ['pool_unread'], ['open']]]);
 t('and once that list is rolled back it is held and cannot be, though its subscription still covers it', [list('opencode-go/glint/open', 'opencode-go/glint/new'), rollback('acme', 'bench', { now }).rev, await usable()],
   ['published', 1, [false, true, ['pool_unread', 'rolled_back'], []]]);

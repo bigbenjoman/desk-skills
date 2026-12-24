@@ -3,16 +3,16 @@
 // stream says another revision is in force. The server ranks and judges; the window only chooses among its rows
 // (models-catalogue.js), so a model with no rank never gets one here. A view, tab or button of a screen Desk
 // does not have yet (Compare, Routing & capacity, My performance, the sources) is not drawn.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { useKept } from './kept.js';
 import { Hold, ResourceStamp, Unanswered } from './loading.jsx';
 import {
-  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, localBrief, localSaid, memoryText, nameAt,
+  activeFilters, byEffort, costText, creditsOf, daysOld, eachText, effortName, EFFORTS, effortWhy, FIELDS, indexText, inScope, linkOf, localBrief, localSaid, memoryText, nameAt,
   OLD_DAYS, optionsOf, pickOf, pickWhy, planNames, readText, rowsOf, runsOn, SCOPE_SAID, SCOPES, scoreText, timeText, verdictOf,
 } from './models-catalogue.js';
 import { readAgain, readPages } from './resources.js';
-import { Button, keepTab } from './system.jsx';
+import { Button, useDialog } from './system.jsx';
 import { useNow } from './usage-figures.js';
 import { listed, plural } from './words.js';
 
@@ -59,10 +59,11 @@ function Bar({ parts, className = '' }) {
 }
 
 // ---- what every view shares ----------------------------------------------------------------------------
-const Site = ({ name, site }) => (
-  <a href={`https://${site}/`} title="Opens in your browser" className="text-focus underline underline-offset-2"
-    onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(`https://${site}/`); }}>{name}</a>
-);
+function Site({ name, site }) {
+  const to = linkOf(site);
+  if (!to) return name;
+  return <a href={to} title="Opens in your browser" className="text-focus underline underline-offset-2" onClick={(e) => { e.preventDefault(); window.desk?.openExternal?.(to); }}>{name}</a>;
+}
 const Sites = ({ credits }) => credits.map((c, i) => <span key={c.site}>{i > 0 && (i === credits.length - 1 ? ' and ' : ', ')}<Site {...c} /></span>);
 const indexCredits = (items) => creditsOf(items.flatMap((m) => m.efforts.map((e) => e.source)));
 
@@ -178,22 +179,11 @@ const ModelRows = memo(function ModelRows({ m, best, efforts, local, fx, isPick,
 // The filter panel: every field one of the models has a value for, met together.
 function FilterPanel({ items, filters, now, onApply, onClose }) {
   const [draft, setDraft] = useState(filters);
-  const box = useRef(null);
-  const opener = useRef(document.activeElement);
-  useEffect(() => {
-    box.current?.querySelector('select')?.focus();
-    const back = opener.current;
-    return () => back?.focus?.();
-  }, []);
+  const [box, backdrop] = useDialog('select', onClose);
   const fields = useMemo(() => FIELDS.map((f) => ({ ...f, options: optionsOf(f, items, now) })).filter((f) => f.options.length), [items]);
   const set = (id, value) => setDraft((d) => ({ ...d, [id]: value }));
-  const key = (e) => {
-    e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
-    keepTab(e, box.current);
-  };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-6" onKeyDown={key} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div {...backdrop} className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-6">
       <form ref={box} role="dialog" aria-modal="true" aria-labelledby="models-filter-title" onSubmit={(e) => { e.preventDefault(); onApply(Object.fromEntries(activeFilters(draft))); }}
         className="flex max-h-full w-[640px] max-w-full flex-col gap-3.5 overflow-auto rounded-[10px] border border-border bg-popover px-6 py-5 text-foreground shadow-lg">
         <div className="flex items-start"><h2 id="models-filter-title" className="m-0 text-base font-semibold tracking-tight">Filter catalogue</h2>
@@ -240,7 +230,8 @@ function Ranked({ body, local, localWhy, now, order, setOrder }) {
   const pick = useMemo(() => pickOf(among, scope), [among, scope]);
   const open = opened ?? pick?.id;
   const active = activeFilters(filters).length;
-  const toggle = useCallback((id) => setPicked(held.includes(id) ? held.filter((x) => x !== id) : [...held, id]), [held]);
+  // With none ticked there is nothing to compare, so the first tick starts over with every row in sight.
+  const toggle = useCallback((id) => { if (!held.length) setComparing(false); setPicked(held.includes(id) ? held.filter((x) => x !== id) : [...held, id]); }, [held]);
   const unfold = useCallback((id) => setOpened(open === id ? '' : id), [open]);
   const clear = () => { setQuery(''); setFilters({}); };
   return (
@@ -333,7 +324,8 @@ function EffortLevels({ body, local }) {
 const Quiet = ({ children }) => <span className="text-xs font-normal text-muted-fg">{children}</span>;
 function LocalRow({ m, limits: { agents, memory_gb } }) {
   const l = m.local, big = l.verdict === 'too_big', share = (n) => ((n ?? 0) / memory_gb) * 100;
-  const each = eachText(l), total = l.total_tokens_per_second;
+  const each = eachText(l), total = l.total_tokens_per_second, tested = l.tested_agents;
+  const fewer = total != null && tested != null && tested < agents;
   const cell = 'border-b border-border px-3 py-[13px] align-top';
   return (
     <tr data-row={m.id}>
@@ -341,8 +333,8 @@ function LocalRow({ m, limits: { agents, memory_gb } }) {
       <td className={`${cell} text-right text-[15px] font-semibold`}>{m.coding_index == null ? <Quiet>No score</Quiet> : indexText(m)}</td>
       <td className={cell} data-memory="">{memoryText(l, memory_gb)}<Bar className="mt-1.5 mb-[5px] h-2" parts={big ? [['bg-needs', 100]] : [['bg-bar', share(l.weights_gb)], ['bg-muted-fg', share(l.context_gb)]]} />
         <Sub>{[l.build, total != null && l.host && `on ${l.host}`].filter(Boolean).join(' · ')}</Sub></td>
-      <td className={`${cell} text-right`} data-total="">{total != null ? <><span className="text-[15px]">{total}</span><Sub>{l.tested_agents} at once</Sub></> : <Quiet>{big ? 'Won’t load' : 'No test found'}</Quiet>}</td>
-      <td className={`${cell} text-right text-[15px]`} data-each="">{each ?? <Quiet>{total != null && l.tested_agents < agents ? `${Math.floor(total / l.tested_agents)} with ${l.tested_agents}` : '–'}</Quiet>}</td>
+      <td className={`${cell} text-right`} data-total="">{total != null ? <><span className="text-[15px]">{total}</span><Sub>{tested == null ? 'Agents not given' : `${tested} at once`}</Sub></> : <Quiet>{big ? 'Won’t load' : 'No test found'}</Quiet>}</td>
+      <td className={`${cell} text-right text-[15px]`} data-each="">{each ?? <Quiet>{fewer ? `${Math.floor(total / tested)} with ${tested}` : '–'}</Quiet>}</td>
       <td className={cell}><Tag {...verdictOf(l, agents)} /></td>
     </tr>
   );
@@ -354,7 +346,7 @@ function LocalAgents({ body, ranked }) {
   const pick = ranked ? pickOf(inScope(ranked.items, 'mine', new Map()), 'mine') : null;
   const { head, why } = localSaid(items, pick && { m: pick, best: pick.efforts[0] }, limits);
   const contexts = [...new Set(items.filter((m) => m.local.total_tokens_per_second != null).map((m) => m.local.context_per_agent).filter((n) => n != null))].sort((a, b) => a - b);
-  const scores = ranked ? indexCredits(ranked.items) : [];
+  const scores = creditsOf([...items.map((m) => m.coding_source), pick?.efforts[0].source]);
   const runs = creditsOf(items.map((m) => m.local.source));
   return (
     <>

@@ -190,52 +190,52 @@ export function FirstRun({ found, open }) {
   );
 }
 
-// Keeps Tab inside a dialog's `box`: from its last control to its first, and back.
-export function keepTab(e, box) {
-  if (e.key !== 'Tab') return;
-  const all = [...(box?.querySelectorAll('button:not(:disabled), input, select') ?? [])];
-  const i = all.indexOf(document.activeElement);
-  const to = e.shiftKey ? (i <= 0 ? all.at(-1) : null) : (i === all.length - 1 ? all[0] : null);
-  if (to) { e.preventDefault(); to.focus(); }
-}
-
-// The app's one dialog for a write (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
-// `word` is typed exactly. The safe button has the focus, Esc or it closes with nothing run, and the
-// focus goes back to whatever had it when the dialog opened. Keys pressed inside go no further, so the
-// screen's own shortcuts stay off while it is open.
-export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm, onClose }) {
-  const [typed, setTyped] = useState('');
-  const safe = useRef(null);
+// A dialog's behaviour: [box, backdrop], the ref of the dialog itself and the props of the overlay around it. The
+// control `first` selects has the focus as it opens, and whatever had it before has it back once it closes. Tab goes
+// from its last control to its first, and back; Esc or a press outside closes it. Keys pressed inside go no
+// further, so the screen's own shortcuts stay off while it is open.
+export function useDialog(first, onClose) {
   const box = useRef(null);
   const opener = useRef(document.activeElement);
   useEffect(() => {
-    safe.current?.focus();
+    box.current?.querySelector(first)?.focus();
     const back = opener.current;
     return () => back?.focus?.();
   }, []);
-  const ok = typed === word;
-  const blocked = useWritesBlocked();
-  const key = (e) => {
+  const onKeyDown = (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
-    if (e.key === 'Enter' && e.target?.tagName === 'INPUT') { e.preventDefault(); if (ok && !blocked) onConfirm(typed); return; }
-    keepTab(e, box.current);
+    if (e.key !== 'Tab') return;
+    const all = [...(box.current?.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled)') ?? [])];
+    const i = all.indexOf(document.activeElement);
+    const to = e.shiftKey ? (i <= 0 ? all.at(-1) : null) : (i === all.length - 1 ? all[0] : null);
+    if (to) { e.preventDefault(); to.focus(); }
   };
+  return [box, { onKeyDown, onMouseDown: (e) => { if (e.target === e.currentTarget) onClose(); } }];
+}
+
+// The app's one dialog for a write (screen-spec §9.4): a change for a whole batch or repo goes ahead only once
+// `word` is typed exactly. The safe button has the focus, and Esc or it closes with nothing run.
+export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm, onClose }) {
+  const [typed, setTyped] = useState('');
+  const [box, backdrop] = useDialog('[data-safe]', onClose);
+  const ok = typed === word;
+  const blocked = useWritesBlocked();
+  const enter = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (ok && !blocked) onConfirm(typed); } };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay" onKeyDown={key}
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div {...backdrop} className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">
       <div ref={box} role="dialog" aria-modal="true" aria-labelledby="typed-confirm-title" aria-describedby="typed-confirm-body"
         className="flex w-[480px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg">
         <h2 id="typed-confirm-title" className="text-base font-semibold tracking-tight">{title}</h2>
         <p id="typed-confirm-body" className="text-sm leading-[21px] text-muted-fg">{body}</p>
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-medium">Type {word} to confirm</span>
-          <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false}
+          <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} onKeyDown={enter} autoComplete="off" spellCheck={false}
             className="h-9 rounded-md border border-input bg-background px-2.5 font-mono text-[13px]" />
         </label>
         {runs && <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={runs}>Runs: {runs}</div>}
         <div className="flex justify-end gap-2">
-          <Button ref={safe} variant="outline" onClick={onClose}>{keep}</Button>
+          <Button data-safe="" variant="outline" onClick={onClose}>{keep}</Button>
           <WriteButton variant="primary" disabled={!ok} onClick={() => onConfirm(typed)}>{confirm}</WriteButton>
         </div>
       </div>

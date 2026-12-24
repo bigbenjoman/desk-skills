@@ -28,7 +28,8 @@
 // measured otherwise, has no score and comes last. An estimate, or a figure whose source's rights have ended, is
 // evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 // harness=any ranks results of every harness together, for an index that scores each model in one of its own:
-// each row still says which. Costs stay in their own currency, with FX beside them to show them in pounds.
+// each row still says which. A model measured at one effort in several keeps the one that does best in the order
+// asked for. Costs stay in their own currency, with FX beside them to show them in pounds.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
@@ -173,6 +174,7 @@ function scorer(order, rows, basis) {
   const part = (k, r) => { const [lo, hi] = spans[k]; return hi > lo ? (PLACE[k](r) - lo) / (hi - lo) : 1; };
   return (r) => (!rows.length || !rankable(r, basis) ? null : Object.entries(ORDERS[order]).reduce((n, [k, w]) => n + w * part(k, r), 0));
 }
+// What is shown of it. An effort carries both, as only the exact one still ranks two past the same end.
 const shown = (exact) => (exact == null ? null : Math.round(Math.max(0, Math.min(100, exact)) * 100) / 100);
 
 // ---- the catalogue -------------------------------------------------------------------------------------
@@ -184,19 +186,19 @@ const plansOf = (r) => [...new Map(r.entitlements.filter(covers).map((e) => [`${
 // Whether it can be run: covered, and not held by the catalogues that have listed it.
 const canRun = (r) => covered(r) && !r.catalogue_held.length;
 const byEffort = (a, b) => effortAt(a.effort) - effortAt(b.effort) || byText(a.effort, b.effort);
-const routeLine = (r) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, region: r.region, tools: r.tools, covered: covered(r), plans: plansOf(r), held: r.held });
+const routeLine = (r) => ({ id: r.id, provider: r.provider, path: r.path, effort: r.effort, harness: r.harness, region: r.region, tools: r.tools, covered: covered(r), runnable: canRun(r), plans: plansOf(r), held: r.held });
 const modelLine = (m, routes) => ({ id: m.id, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, weights: m.weights, weight_licence: m.weight_licence,
   runnable: routes.some(canRun), prohibited: isFable(m.release) });
 const figuresOf = (r) => ({ effort: r.effort, measured: true, harness: r.harness, version: r.version, basis: r.basis, coding_index: r.coding_index, cost_micro: r.cost_micro, currency: r.currency, cost_caveat: r.cost_caveat, time_s: r.time_s,
   as_of: r.as_of, read_at: r.read_at, source: r.source });
 const UNMEASURED = { measured: false, harness: null, version: null, basis: null, coding_index: null, cost_micro: null, currency: null, cost_caveat: false, time_s: null, as_of: null, read_at: null, source: null };
 
-// One row for each effort a model was measured at, one like those ranked first, then the most trusted and then
-// the fullest, and one for each effort only its routes have, which reads as not measured.
-function effortsOf(rows, routes, basis) {
+// One row for each effort a model was measured at, one like those ranked first, then the best by `score` where one
+// is given, the most trusted and the fullest, and one for each effort only its routes have, which reads as not measured.
+function effortsOf(rows, routes, basis, score = () => null) {
   const full = (r) => [r.coding_index, r.cost_micro, r.time_s].filter((v) => v != null).length;
   const best = [...Map.groupBy(rows, (r) => r.effort).values()].map((rs) => rs.sort((a, b) => alike(b, basis) - alike(a, basis)
-    || rankable(b, basis) - rankable(a, basis) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
+    || rankable(b, basis) - rankable(a, basis) || largest(score(a), score(b)) || TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || full(b) - full(a) || byText(b.as_of, a.as_of) || byText(a.key, b.key))[0]);
   const have = new Set(best.map((r) => r.effort));
   const none = [...new Set(routes.map((r) => r.effort))].filter((e) => e !== null && !have.has(e));
   return { best, none: none.map((effort) => ({ effort, ...UNMEASURED })) };
@@ -240,22 +242,23 @@ function catalogue(s, { order, view, harness, provider, weights, runnable, lifec
   if (view) {
     const runs = Map.groupBy(s.observations.filter((o) => o.metric === 'local_total_speed' && o.unit === 'tokens_per_second' && o.run && isMeasured(o, now)), (o) => o.model_id);
     const items = kept.filter((x) => x.line.weights === 'open').map(({ m, rows, line }) => {
-      const index = rows.filter((r) => alike(r, basis)).map((r) => r.coding_index).sort(largest)[0] ?? null;
-      return { ...line, coding_index: index, local: localOf(runs.get(m.id) ?? [], index != null) };
+      const top = rows.filter((r) => alike(r, basis) && r.coding_index != null).sort((a, b) => b.coding_index - a.coding_index)[0];
+      return { ...line, coding_index: top?.coding_index ?? null, coding_source: top?.source ?? null, local: localOf(runs.get(m.id) ?? [], !!top) };
     });
     items.sort((a, b) => VERDICTS.indexOf(a.local.verdict) - VERDICTS.indexOf(b.local.verdict) || largest(a.coding_index, b.coding_index) || byName(a, b));
     return { items, more: { local: LOCAL } };
   }
 
-  const rankedRows = (xs) => xs.flatMap((x) => effortsOf(x.rows, x.routes, basis).best).filter((r) => rankable(r, basis));
+  // With any harness the scale takes in every one a model was measured in, as which of them is best goes by it.
+  const rankedRows = (xs) => xs.flatMap((x) => (harness ? x.rows : effortsOf(x.rows, x.routes, basis).best)).filter((r) => rankable(r, basis));
   const own = rankedRows(all.filter((x) => x.line.runnable));
   const over = Object.values(spansOf(own)).every(([lo, hi]) => hi > lo) ? 'runnable' : 'all';
   const scale = over === 'all' ? rankedRows(all) : own;
   const score = order ? scorer(order, scale, basis) : () => null;
   const items = kept.map(({ routes, rows, line }) => {
-    const { best, none } = effortsOf(rows, routes, basis);
+    const { best, none } = effortsOf(rows, routes, basis, harness && score);
     const scored = best.map((r) => ({ exact: score(r), r })).sort((a, b) => largest(a.exact, b.exact) || byEffort(a.r, b.r));
-    const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: shown(exact) } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null } : {}) }))];
+    const efforts = [...scored.map(({ exact, r }) => ({ ...figuresOf(r), ...(order ? { score: shown(exact), exact } : {}) })), ...none.sort(byEffort).map((e) => ({ ...e, ...(order ? { score: null, exact: null } : {}) }))];
     return { exact: scored[0]?.exact ?? null, item: { ...line, desk_default: standard.has(line.id) ? DEFAULT_EFFORT : null, ...(order ? { best_effort: scored[0]?.exact == null ? null : scored[0].r.effort } : {}), efforts, routes: routes.map(routeLine) } };
   });
   items.sort((a, b) => (order ? largest(a.exact, b.exact) || largest(a.item.efforts[0]?.coding_index, b.item.efforts[0]?.coding_index) : 0) || byName(a.item, b.item));
@@ -274,7 +277,7 @@ const evidenceOf = (o) => ({ id: o.id, route_id: o.route_id, metric: o.metric, v
 const entitlementOf = (e) => ({ id: e.id, pool_id: e.pool_id, kind: e.subscription.kind, plan: e.plan, status: e.status, observed_at: e.observed_at, expires_at: e.expires_at, held: e.held });
 const poolOf = (p) => ({ id: p.id, provider: p.provider, routes: p.routes, windows: p.windows.map((w) => ({ window: w.window, model_ids: w.model_ids, used: w.used, limit: w.limit, unit: w.unit,
   resets_at: w.resets_at, observed_at: w.observed_at, stale: w.stale, missing: w.missing ?? {} })) });
-const routeFull = (r) => ({ ...routeLine(r), harness_version: r.harness_version, tools: r.tools, context: r.context, region: r.region, missing: r.missing ?? {}, entitlements: r.entitlements.map(entitlementOf) });
+const routeFull = (r) => ({ ...routeLine(r), harness_version: r.harness_version, context: r.context, missing: r.missing ?? {}, entitlements: r.entitlements.map(entitlementOf) });
 
 function oneModel(s, id) {
   const m = s.models.find((x) => x.id === id);
