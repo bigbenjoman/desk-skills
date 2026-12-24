@@ -986,14 +986,14 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   for (const k of Object.keys(tickets)) writeFileSync(join(namedS('RT-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: `feat/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [] }));
   writeFileSync(join(tickets['RT-3'].worktree, 'scratch.txt'), 'unsaved');
   // Runs the move of `k` with GitHub reading its PR on `base` at `ghHead` -> { code, out, edits, same }.
-  const move = (k, { ghHead = head, base: on = 'feat/x-1', retarget = true } = {}) => {
+  const move = (k, { ghHead = head, base: on = 'feat/x-1', retarget = true, path = RTBIN, env = {} } = {}) => {
     const file = join(RT, `${k}.json`), log = join(RT, `${k}.log`);
     writeFileSync(file, JSON.stringify({ state: 'OPEN', headRefOid: ghHead, baseRefName: on }));
     writeFileSync(log, '');
     const both = () => `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('RT-1'), 'utf8')}`;
     const was = both();
     // The worktrees sit where desk keeps them, so a move that dropped a stale one would remove it.
-    const x = cli('queue.mjs', ['--batch', 'RT-1', 'transfer', k, 'standing', ...(retarget ? ['--retarget'] : [])], { PATH: `${RTBIN}:${process.env.PATH}`, GH_PR_FILE: file, GH_PR_LOG: log, GH_PR_HEAD: ghHead, DESK_WORKTREES_DIR: join(RT, 'wt') });
+    const x = cli('queue.mjs', ['--batch', 'RT-1', 'transfer', k, 'standing', ...(retarget ? ['--retarget'] : [])], { PATH: `${path}:${process.env.PATH}`, GH_PR_FILE: file, GH_PR_LOG: log, GH_PR_HEAD: ghHead, DESK_WORKTREES_DIR: join(RT, 'wt'), ...env });
     return { ...x, edits: readFileSync(log, 'utf8').trim(), same: both() === was, base: JSON.parse(readFileSync(file, 'utf8')).baseRefName };
   };
 
@@ -1021,6 +1021,27 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   r = move('RT-8', { ghHead: featWork });
   t('DS-1138 a head carrying the source base\'s own commits is not retargeted',
     `${r.code !== 0} ${r.out.includes(`PR #57's head ${featWork.slice(0, 9)} carries 1 commit(s) of feat/x-1 that main lacks`)} ${r.edits === ''} ${r.same}`, 'true true true true');
+  // DS-1915: a pass tries that refused move every pass, so started by one it reads the PR from what passes
+  // keep; a move that may go is confirmed on a live read, which refuses a head pushed since the kept one.
+  {
+    const PB = join(RT, 'pass-bin'), views = join(RT, 'views.log'), prAt = join(RT, 'pr-at');
+    mkdirSync(PB, { recursive: true });
+    writeFileSync(join(PB, 'gh'), `#!/bin/sh\nif [ "$1" = api ]; then printf 'HTTP/2.0 200 OK\\r\\n\\r\\n[{"number":57,"state":"open","updated_at":"%s","head":{"ref":"feat/RT-8"}}]' "$(cat '${prAt}')"; exit 0; fi\n[ "$1 $2" = "pr view" ] && echo view >> '${views}'\nexec '${join(RTBIN, 'gh')}' "$@"\n`, { mode: 0o755 });
+    writeFileSync(prAt, new Date(Date.now() - 3600000).toISOString());
+    const env = { DESK_PASS_READS: JSON.stringify({ dir: join(RT, 'cache'), written: { all: false, prs: [], branches: [] } }) };
+    const tries = (opts) => { writeFileSync(views, ''); const x = move('RT-8', { ghHead: featWork, path: PB, env, ...opts }); return { ...x, views: readFileSync(views, 'utf8').split('\n').filter(Boolean).length }; };
+    const [first, second] = [tries(), tries()];
+    t('DS-1915 AC1 a refused move a pass tries again reads its unchanged PR once over two tries', [first, second].map((x) => `${x.code !== 0} ${x.out.includes("PR #57's head")} ${x.edits === ''} ${x.views}`).join(' | '), 'true true true 1 | true true true 0');
+    g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
+    g(REPO, 'push', '-q', '-f', 'origin', `${featWork}:refs/heads/main-was`);
+    g(REPO, 'push', '-q', 'origin', `${featWork}:refs/heads/main`);
+    const stale = tries({ ghHead: 'f'.repeat(40) });
+    t('DS-1915 one the kept read would let go is read live before any edit, and refused at a head pushed since', `${stale.code !== 0} ${stale.out.includes("PR #57's head is fffffffff on GitHub")} ${stale.edits === ''} ${stale.same} ${stale.views}`, 'true true true true 1');
+    const goes = tries();
+    t('DS-1915 and it moves once the live read agrees', `${goes.code} ${goes.base} ${goes.edits.startsWith('pr edit 57 ')}`, '0 main true');
+    g(REPO, 'push', '-q', '-f', 'origin', 'main:main');
+    g(REPO, 'push', '-q', 'origin', '--delete', 'main-was');
+  }
   g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
 }
 

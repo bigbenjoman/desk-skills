@@ -18,8 +18,9 @@
 // (the per-ticket outcome rows each evaluation used), the newest phase0-baseline-*.txt, and in the
 // repo's state folder and each named batch's its supervisor.json, health.json and post-merge.jsonl;
 // plus the machine-wide ~/.desk-autopilot/levers/pooled-evals.jsonl, the bench's results file
-// (bench-results.jsonl in the desk usage dir, bench-report.mjs), and each repo's change log
-// (desk-changes.mjs: git on its primary checkout, its config backups); and, while no repo is on auto,
+// (bench-results.jsonl in the desk usage dir, bench-report.mjs), each repo's change log
+// (desk-changes.mjs: git on its primary checkout, its config backups), and its stuck intervals and every
+// batch's passes.jsonl; and, while no repo is on auto,
 // every batch's merged tickets (measuredRows). A line that does not parse makes
 // the panels that read its file `error`, naming the file and line, and the rest build. The files it
 // writes as it builds are its own caches of each merged ticket's spend, levers/change-spend.json, and
@@ -56,6 +57,8 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
+import { idleFrom, idleWeeks } from './idle-hours.mjs';
+import { repoStates, runningSince } from './pass-metrics.mjs';
 import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
 import { weightsPath } from './usage-files.mjs';
 import { claudeLogins } from './claude-logins.mjs';
@@ -956,7 +959,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), idle_work: idleWorkPanel(configured, root, now, tz), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -1137,17 +1140,32 @@ export function cloudCapture(configured, root, from, now) {
   return { sessions: ended.length, missing, missing_share: ended.length ? round(missing / ended.length, 4) : null };
 }
 
+// A repo's live batches as stuck-time.mjs's readers take them, null (every batch read as live) where they
+// cannot be listed.
+const liveBatches = (slug) => { try { return ST.liveOf(listBatches(slug)); } catch { return null; } };
+
 // Each repo's time parked by cause (stuck-time.mjs weekSummary) this ISO week and last, for the repos
 // with a ticket stuck in either: { repos: [{ name, weeks: [this week's, last week's] }] }.
 function stuckTimePanel(configured, root, now) {
   const names = shownNames(configured.map((r) => r.slug));
-  const liveOf = (slug) => { try { return ST.liveOf(listBatches(slug)); } catch { return null; } };
   const repos = configured.map((r, i) => {
-    const live = liveOf(r.slug);
+    const live = liveBatches(r.slug);
     return { name: names[i], weeks: [0, 1].map((weeksAgo) => ST.weekSummary(join(root, r.slug), { now, weeksAgo, live })) };
   })
     .filter((r) => r.weeks.some((w) => w.tickets));
   return { repos };
+}
+
+// Each repo's hours a week with no worker running while a ticket was stuck (idle-hours.mjs), over every
+// batch's passes, archived ones included: { repos: [{ name, weeks }] }, a repo with none recorded kept.
+function idleWorkPanel(configured, root, now, tz) {
+  const names = shownNames(configured.map((r) => r.slug));
+  const states = new Map(repoStates(root).map((r) => [r.slug, r.states]));
+  const repos = configured.map((r, i) => ({ name: names[i], weeks: idleWeeks({
+    batches: (states.get(r.slug) ?? []).map((s) => runningSince(s, idleFrom(now))),
+    intervals: ST.readCounted(join(root, r.slug), liveBatches(r.slug)), now, tz,
+  }) }));
+  return panel(repos.some((r) => r.weeks.some((w) => w.idle_hours != null)) ? 'ok' : 'empty', { repos });
 }
 
 // What build.json records: when it built, how long it took, each input's age and every panel error.
