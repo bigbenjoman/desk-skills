@@ -126,7 +126,7 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
     }
     n.conds = [...new Set(to)].filter((id) => id !== n.id && !blockerThrough(nodes.get(id).t));
   }
-  const edges = typedEdges(nodes, batches, { person, prWhy, rows });
+  const { edges, standIn } = typedEdges(nodes, batches, { person, prWhy, rows });
 
   const memo = new Map();
   // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
@@ -199,6 +199,17 @@ export function buildGraph(batches, { person = null, prWhy = null, rows = true }
         const dead = deadOf(n, batches, (Array.isArray(entries) ? entries : []).filter((e) => e?.key === n.key));
         return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
       });
+    },
+    // What a wait of ticket node `n` on `key` ends at, as its holds are resolved: { to, kind: 'on-base' for
+    // the epic whose PR takes the key to `n`'s base, else 'blocks' for its own node }. The node is made where
+    // no hold named it, and `n` is kept on it as one that waits for it (`seenFrom`).
+    waitOn: (n, key) => {
+      const m = nodes.get(resolveKey(n.stateDir, key));
+      m.kind ??= m.outside ? 'outside' : 'ticket';
+      m.edges ??= [];
+      if (!(m.seenFrom ??= []).includes(n)) m.seenFrom.push(n);
+      const { to, kind } = standIn(n, m);
+      return { to, kind };
     },
     // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
     reaches: (q, from, key) => {
@@ -293,7 +304,8 @@ export function prStates(t, ps, gate = {}) {
   ].filter(Boolean);
 }
 
-// Adds the typed nodes to `nodes` and every node's `edges`; returns every edge, in a stable order.
+// Adds the typed nodes to `nodes` and every node's `edges`; returns { edges: every edge, in a stable order,
+// standIn(n, m): what ticket node `n`'s hold on node `m` waits on, as { to, kind, since? } }.
 function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true } = {}) {
   const tickets = [...nodes.values()];
   for (const n of tickets) { n.kind = n.outside ? 'outside' : 'ticket'; n.edges = []; }
@@ -329,16 +341,19 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
   // to the base `n` waits for it on.
   const offBase = (n, m) => !m.outside && m.stateDir !== n.stateDir && epicBatch(m.b?.q) && childDone(m.t) && !!m.t.merged_at
     && promotedAt(m.b.q, m.t) == null && m.b.q.base !== n.b?.q?.base;
+  const standIn = (n, m) => {
+    const e = epicOfKey(m.key, n.repo);
+    if (e) return { to: epicNode(e).id, kind: 'on-base' };
+    return offBase(n, m) ? { to: epicNode(m.b).id, kind: 'on-base', since: m.t.merged_at } : { to: m.id, kind: 'blocks' };
+  };
   const prsOf = new Map();
   for (const n of tickets) {
     if (n.outside) continue;
     const t = n.t, src = qSource(n.b);
     for (const w of n.waits) {
       const m = nodes.get(w);
-      const e = epicOfKey(m.key, n.repo);
-      if (e) add(n, { to: epicNode(e).id, kind: 'on-base', source: src, since: startOf(t, n.b), key: m.key });
-      else if (offBase(n, m)) add(n, { to: epicNode(m.b).id, kind: 'on-base', source: src, since: m.t.merged_at, key: m.key });
-      else add(n, { to: w, kind: 'blocks', source: src, since: startOf(t, n.b), key: m.key });
+      const { to, kind, since = startOf(t, n.b) } = standIn(n, m);
+      add(n, { to, kind, source: src, since, key: m.key });
     }
     const c = t?.state === 'parked' ? t.park?.clears_when : null;
     if (t?.promotion_wait != null && epicBatch(n.b?.q) && c?.kind === 'commit-on' && String(c.sha) === String(t.promotion_wait)) {
@@ -364,7 +379,7 @@ function typedEdges(nodes, batches, { person = null, prWhy = null, rows = true }
     for (const pr of prs) add(pr, { to: driver.id, kind: 'driver', source: d.source ?? null, since: d.since ?? null, state: d.state });
   }
   holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows });
-  return all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to));
+  return { edges: all.sort((a, b) => a.from.localeCompare(b.from) || a.kind.localeCompare(b.kind) || a.to.localeCompare(b.to)), standIn };
 }
 
 // States a ticket waits for a worker in, and those that keep a repo's slot busy, unless its row says its
@@ -680,7 +695,7 @@ function rootOf(n, batches, person, prWhy) {
 // recorded it ('person' where that is `person`, 'unassigned', or 'unknown' where no record read it).
 function ownerOf(n, batches, person, prWhy) {
   if (n.outside) {
-    const a = blockerEntries(n, batches).map((e) => e.assignee).find((x) => x !== undefined);
+    const a = blockerEntries(n).map((e) => e.assignee).find((x) => x !== undefined);
     if (a === undefined) return 'unknown';
     if (a === null) return 'unassigned';
     return person && a === person ? 'person' : a;
@@ -692,8 +707,8 @@ function ownerOf(n, batches, person, prWhy) {
   return DESK_KINDS.includes(parkKind(t)) || settlesByScript(t) || restating(t.park?.clears_when) ? 'desk' : 'person';
 }
 
-// The triage records' entries for an outside node's key, from each ticket held behind it.
-const blockerEntries = (n, batches) => (n.seenFrom ?? []).flatMap((h) => {
+// The triage records' entries for a node's key, from each ticket known to wait for it (`seenFrom`).
+export const blockerEntries = (n) => (n.seenFrom ?? []).flatMap((h) => {
   const rec = h.b.triage?.(h.key);
   return (Array.isArray(rec?.blockers) ? rec.blockers : []).filter((e) => e?.key === n.key);
 });
@@ -708,7 +723,7 @@ const nearBatches = (n, batches) => [...new Set([n.b, ...batches.filter((b) => T
 // pass reads it (pass.mjs putOff).
 function deadOf(n, batches, extra = []) {
   const own = nearBatches(n, batches).map((b) => b.triage?.(n.key)).find(Boolean);
-  const entries = [...blockerEntries(n, batches), ...extra];
+  const entries = [...blockerEntries(n), ...extra];
   const list = (x) => (Array.isArray(x) ? x : []);
   const labels = [...list(own?.labels), ...entries.flatMap((e) => list(e.labels))].map(String);
   const prio = [own?.priority, ...entries.map((e) => e.priority)].find((p) => p != null);

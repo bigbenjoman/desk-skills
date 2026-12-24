@@ -169,7 +169,41 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   const outside = view(batch({ 'D-1': pr(7), 'H-1': held('S-1', { held_outside: 'S-1' }) }, after({ 'D-1': { steps: ['S-1'] } })));
   t('AC3 a step that holds a ticket and that a PR merges after is one step', outside.path.map((s) => [s.action, s.items, s.frees.startable]), [['take your step S-1', ['S-1', '#7'], ['H-1']]]);
   const draft = view(batch({ 'D-1': { ...pr(7), pr_status: { ...pr(7).pr_status, isDraft: true } }, 'H-1': held('D-1') }, after({ 'D-1': { steps: ['S-1'] } })));
-  t('negative control: a draft PR is cleared first, whatever it merges after', draft.roots.map((r) => [r.key, r.who]), [['#7', 'desk']]);
+  t('a draft PR is a root to clear now, beside the step it merges after, and neither alone frees what waits', [draft.roots.map((r) => [r.key, r.who, r.frees.startable, r.frees.later.includes('H-1')]), draft.path.map((s) => s.after)], [[['#7', 'desk', [], true], ['S-1', 'Sam Person', [], true]], [[], []]]);
+  // Held for another ticket's code, as the merge driver holds it: that ticket's own next move is the root.
+  const behind = (extra, kinds = {}, c1 = asks('Which name?'), more = {}) => view(batch({ ...(c1 ? { 'C-1': c1 } : {}), 'D-1': { ...pr(7), merge_after: null, ...extra }, 'H-1': held('D-1') }, { ...after({ 'D-1': kinds }), ...more }));
+  const said = (v) => v.roots.map((r) => [r.key, r.action, r.desk_may_act, r.frees.startable]), answer = [['C-1', 'answer C-1', 'no', ['C-1', 'H-1']]];
+  const ordered = behind({ merge_order: 'C-1' });
+  t('AC4 a PR in the merge order behind a parked ticket waits on that ticket\'s answer, and is not desk\'s to merge', said(ordered), answer);
+  t('its answer settles that ticket alone, and what waits on the PR starts only once both merge', [ordered.path.map((s) => s.items), ordered.path[0].starts, ordered.path[0].then], [[['C-1']], ['C-1'], [{ key: 'C-1', frees: ['H-1'] }]]);
+  t('AC4 so does one that merges after a ticket a worker builds', said(behind({ merge_after: 'C-1' }, { order: ['C-1'] })), answer);
+  const gated = behind({ merge_after: 'G-1' }, { gate: ['G-1'] }, null, { triage: (k) => (k === 'D-1' ? { blockers: [{ key: 'G-1', category: 'new', assignee: 'Dana Ops' }] } : null) });
+  t('AC4 one triage gated on a ticket in no batch waits on whoever has it, not on an admit', said(gated), [['G-1', 'finish G-1, in no batch', 'no', ['H-1']]]);
+  const merged = { ...pr(3), merge_after: null, merged_at: '2026-12-19T08:00:00.000Z', pr_status: { pr: 3, state: 'MERGED' } };
+  t('negative control: with that ticket merged, dropped or Done, the merge is desk\'s', [behind({ merge_order: 'C-1' }, {}, merged), behind({ merge_order: 'C-1' }, {}, null),
+    behind({ merge_after: 'C-1' }, { order: ['C-1'] }, merged, { triage: () => ({ blockers: [{ key: 'C-1', category: 'done' }] }) })].map(said), Array(3).fill([['#7', 'merge #7', 'yes', ['H-1']]]));
+  t('one finished with no PR holds a PR that merges after it until it is Done', said(behind({ merge_after: 'C-1' }, { order: ['C-1'] }, { state: 'done' })), [['C-1', 'mark C-1 Done in Jira', 'no', ['H-1']]]);
+  const promoted = view([batch({ 'C-1': merged }, { name: 'E-1', q: { epic: 'E-1', base: 'epic/E-1', promotion: { pr: 9, at: '2026-12-18T09:00:00.000Z' } } }), batch({ 'D-1': { ...pr(7), merge_after: 'C-1' }, 'H-1': held('D-1') }, { q: { base: 'main' }, ...after({ 'D-1': { order: ['C-1'] } }) })]);
+  t('one merged only into its epic\'s base holds it until the epic PR merges', promoted.roots.map((r) => r.label), ['epic #9']);
+  const routed = behind({ merge_order: 'C-1', gap_step: { pr: 7, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } });
+  t('a PR whose review gaps went to someone is theirs, beside what it merges after', routed.roots.map((r) => [r.key, r.who]).sort(), [['#7', 'Dana Ops'], ['C-1', 'Sam Person']]);
+  // One action, by the words each kind of ask has.
+  const record = (recs) => ({ triage: (k) => recs[k] ?? null });
+  const triaged = (n) => ({ state: 'triaged', open_questions: n, added_at: '2026-12-20T10:00:00.000Z' }), call = 'Does the call connect in a phone session?';
+  const lines = (v) => v.path.map((s) => [s.action, s.items]).sort((a, b) => a[0].localeCompare(b[0]));
+  t('AC3 open triage questions that need the same action are one step, one answered already left out', lines(view(batch({ 'T-1': triaged(1), 'T-2': { ...triaged(1), answered_questions: ['Which colour?'] } }, record({ 'T-1': { unknowns: [call] }, 'T-2': { unknowns: ['Which colour?', { question: 'Is it loud enough on a real phone?' }] } })))), [['one phone session: T-1, T-2', ['T-1', 'T-2']]]);
+  t('negative control: one with another question still open is a step of its own', lines(view(batch({ 'T-1': triaged(1), 'T-2': triaged(2) }, record({ 'T-1': { unknowns: [call] }, 'T-2': { unknowns: ['Which colour?', call] } })))).map(([a]) => a), ['answer T-1', 'answer T-2']);
+  const label = asks('the person\'s step: labelled needs-sign-off (config §4 Person-step labels), so no worker can do it. Take the step, mark it Done in Jira, then drop it from the batch');
+  const steps = (one, two) => view(batch({ 'S-1': label, 'D-1': pr(7), 'D-2': pr(8), 'H-1': held('D-1'), 'H-2': held('D-2') }, { ...after({ 'D-1': { steps: ['S-1'] }, 'D-2': { steps: ['S-2'] } }), ...record({ 'S-1': { summary: one }, 'D-2': { blockers: [{ key: 'S-2', category: 'new', summary: two }] } }) }));
+  t('AC3 the person\'s steps that PRs merge after are one step by their summaries, one parked by its label among them', lines(steps('Phone check of the greeting', 'Confirm the menu on a real phone')), [['one phone session: S-1, S-2', ['S-1', '#7', 'S-2', '#8']]]);
+  t('negative control: unlike steps stay two, and a label\'s words are no action', lines(steps('Set up the account', 'Send the letter')).map(([a]) => a), ['take your step S-1', 'take your step S-2']);
+  const mine = view(batch({ 'H-1': held('X-1', { held_outside: 'X-1' }), 'H-2': held('X-2', { held_outside: 'X-2' }) }, record({ 'H-1': { blockers: [{ key: 'X-1', category: 'new', assignee: 'Sam Person', summary: 'Phone session with the clinic' }] }, 'H-2': { blockers: [{ key: 'X-2', category: 'new', assignee: 'Sam Person', summary: 'Test on a real phone' }] } })), { person: 'Sam Person' });
+  t('AC3 tickets in no batch that are the person\'s are one step by their summaries', lines(mine), [['one phone session: X-1, X-2', ['X-1', 'X-2']]]);
+  const at = '2026-12-20T13:00:00.000Z';
+  const checks = (fixes) => lines(view(batch({ 'T-1': { state: 'triaged' } }, { health: { at, holding: Object.keys(fixes), since: {}, fixes } })));
+  t('AC3 failing sign-in checks are one step', checks({ gh: 'gh auth login', claude: 'claude auth login; if the call is still refused once signed in, ask', codex: 'codex login', disk: 'free space on /' }), [['fix health disk: free space on /', ['health disk']], ['one sitting of sign-ins: health claude, health codex, health gh', ['health claude', 'health codex', 'health gh']]]);
+  const net = (name) => `check this machine's connection to ${name}; it is not reaching it, which is not a sign-in`;
+  t('AC3 checks that could not reach their hosts are one look at the connection, and no sign-in', checks({ gh: net('GitHub CLI'), codex: net('Codex'), claude: 'claude auth login' }).map(([, i]) => i), [['health claude'], ['health codex', 'health gh']]);
   // Holds only the person lifts, and handoffs no pass respawns.
   const stop = asks('held by orchestrator: let it start');
   const rel = view(batch({ 'R-1': stop, 'R-2': stop, 'N-1': { state: 'done' }, 'H-1': held('N-1') }));
