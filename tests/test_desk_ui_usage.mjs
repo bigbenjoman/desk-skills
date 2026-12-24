@@ -477,6 +477,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t('DS-1884 the made-up snapshots are sound', found.map((x) => x.problems), [[], []]);
     const ownerFile = join(env.DESK_CONFIG_ROOT, 'models-owner');
     writeFileSync(ownerFile, 'acme\n');
+    // The snapshot lists only a login whose folder is there.
+    for (const name of ['cx1', 'cx2']) mkdirSync(join(H, '.codex-logins', name), { recursive: true });
     // #3 is signed in to #1's account, so the two are one allowance.
     account(join(SPARE, '.claude.json'), 'ben@studia.example', 'Pro');
 
@@ -486,7 +488,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
       [200, 1, [3], 'current', [['pro', 'low', 'glint/pro', 'ready'], ['pro', 'high', 'glint/pro', 'ready']], 88]);
     t('DS-1884 AC1 and no route repeats what is left of it', one.json.routes.some((r) => /pct|used|window|reading/.test(JSON.stringify(r))), false);
 
-    const hidden = /ops@studia|logins\/work|codex-logins\/cx1|secret|"work"|"cx1"/;
+    const hidden = /ops@studia|claude-logins\/work|codex-logins\/cx1|secret|"work"|"cx1"/;
     const listed_ = await list();
     t('DS-1884 AC3 another owner\'s are listed by number and kind alone', listed_.subscriptions.filter((r) => r.restricted), [[2, 'claude', null, 'Claude'], [4, 'codex', 'default', 'Codex']].map(([n, kind, reviews, plan_label]) => ({ n, kind, name: null, account: null, plan: null, model: null,
       coding: null, reviews, coding_repos: [], reviews_repos: [], restricted: true, reading: null, workers: null, limit: null, unusable: null, plan_label, model_label: 'n/a', pool: n })));
@@ -515,7 +517,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     t('DS-1884 where another owner\'s snapshot cannot be read, all but the session\'s own stay restricted', (await list()).subscriptions.filter((r) => !r.restricted).map((r) => r.n), [1, 3]);
     writeFileSync(pointer, was);
     rmSync(modelsDir('employer'), { recursive: true });
-    t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, (await drawn()).claude.length], [false, 200, 3]);
+    t('DS-1884 control: with one owner here every subscription is its own', [(await list()).subscriptions.some((r) => r.restricted), (await api('GET', '/api/subscriptions/2')).status, await drawn().then((x) => [x.claude.length, x.codex.length])], [false, 200, [3, 2]]);
   }
   srv.close(); opencode.close();
   for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];
