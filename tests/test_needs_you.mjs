@@ -5207,6 +5207,22 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   put('repostep1861', { port: 4868, beat: 1, supervised: true, owner: 'Avery Dev', tickets: { 'R-1': evidenceDraft(241, { repo_step: true }), 'R-2': evidenceDraft(242) }, triage: { 'R-1': { assignee: 'Chris Anthony' }, 'R-2': { assignee: 'Chris Anthony' } } });
   t('DS-1861 AC2 a draft on someone else\'s ticket is theirs, but not the repo\'s fix it leads', `${split('repostep1861').mine} | ${split('repostep1861').fyi}`, 'R-1 | R-2');
 
+  // An ask for a step on a ticket, and the open PR of a blocker Done in Jira, go to that ticket's assignee.
+  const behind = (b, pr) => ({ state: 'parked', lane: 'A', held_by: b, held_outside: b, park: { question: `held by orchestrator: blocked by ${b} — starts once ${b} is Done and on the base`, since: minsAgo(30) }, open_blocker_pr: { [b]: [pr] } });
+  const shut = (key, assignee) => ({ assignee: 'Avery Dev', blockers: [{ key, category: 'done', status: 'Done', resolution: 'Done', assignee }] });
+  put('asks1861', { port: 4869, beat: 1, supervised: true, owner: 'Avery Dev', tickets: {
+    'K-1': { ...greenPr(251), merge_after: 'OPS-9' }, 'K-2': { ...greenPr(252), merge_after: 'OPS-9' }, 'K-3': behind('X-1', 12), 'K-4': behind('X-2', 13),
+    'K-5': parked('A', 30, 'Which plan name goes on the invoice?'), 'K-6': { state: 'parked', lane: 'A', held_by: 'K-5', park: { question: 'held by orchestrator: blocked by K-5', since: minsAgo(30) } },
+  }, triage: { 'K-1': { assignee: 'Chris Anthony' }, 'K-2': { assignee: 'Avery Dev' }, 'K-3': shut('X-1', 'Chris Anthony'), 'K-4': shut('X-2', 'Avery Dev'), 'K-5': { assignee: 'Chris Anthony' }, 'K-6': { assignee: 'Avery Dev' } } });
+  const theirAsk = addAsk(world('asks1861').stateDir, 'Merge #251 yourself once it is green', Date.now(), { on: 'K-1', hold: 'merge hold: deploys — `infra/**`' }).id;
+  const myAsk = addAsk(world('asks1861').stateDir, 'Merge #252 yourself once it is green', Date.now(), { on: 'K-2', hold: 'merge hold: deploys — `infra/**`' }).id;
+  const k = split('asks1861'), has = (keys, key) => keys.split(',').includes(key);
+  t('DS-1861 AC2 an ask for a step on another person\'s ticket is theirs by name, and one on the person\'s stays', `${has(k.fyi, `ask:${theirAsk}`)} ${k.of(`ask:${theirAsk}`)?.owner} ${has(k.mine, `ask:${myAsk}`)}`, 'true Chris Anthony true');
+  t('DS-1861 AC2 so is the open PR of their blocker Done in Jira', `${has(k.fyi, 'link:K-3:X-1')} ${k.of('link:K-3:X-1')?.owner} ${has(k.mine, 'link:K-4:X-2')}`, 'true Chris Anthony true');
+  t('DS-1861 AC2 and desk-q counts neither as the person\'s', `${has(k.counted, 'link:K-3:X-1')} ${has(k.theirs, 'link:K-3:X-1')} ${has(k.counted, 'link:K-4:X-2')}`, 'false true true');
+  const row6 = strip(repoScreen(world('asks1861'))).split('\n').find((l) => /\bK-6 /.test(l)) ?? '';
+  t('DS-1861 AC2 desk-q names whose step a ticket waits behind', row6.includes('behind K-5, which needs Chris Anthony'), true);
+
   // AC3: a step needing credentials config says the person lacks, as a check after merge, a park and a step.
   const after = (pr, ...steps) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: steps.map((s) => ({ step: s, row: null })) });
   const env3 = (more = {}) => put('env1861', { port: 4863, beat: 1, supervised: true, owner: 'Avery Dev', lacks: ['staging', 'production'], people: { 'Infra and security owner': 'Sam Ops', 'Production owner': 'Pat Prod (pat-prod)', 'Staging owner': 'none' }, tickets: {

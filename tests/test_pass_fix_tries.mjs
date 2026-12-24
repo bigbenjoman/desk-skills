@@ -64,6 +64,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   const asked = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'Resolve an unreviewed PR\'s conflict' } } }));
   t('a conflict under a row that is not yes gets no try', applied(asked).length, 0);
   t('and says what the person does', lines(asked, 'report')[0], 'T-1: CONFLICT — PR #704 is out of draft and conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it: resolve it on the PR\'s branch and push');
+  t('DS-1861 AC2 that line is the step of whoever has the ticket', j(asked.filter((a) => a.type === 'report').map((a) => [a.key, a.cause, a.whose])), j([['T-1', 'grant', true]]));
   const seen = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'x' } } }), { 'human-seen': true });
   t('a PR a person has seen reads the reviewed row', applied(seen).length, 1);
 }
@@ -92,6 +93,7 @@ const RECORDED = `a review verdict is posted at its head ${HEAD.slice(0, 12)}, r
   t('DS-1197 AC2 it is one item for the person', j(failed.filter((a) => a.type === 'report').map((a) => [a.list, a.line])),
     j([['waiting', "T-1: PR #704 is a sweep in conflict with main, and its check `npm test` failed on the rebuilt branch: 1 failing. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
   const refused = JSON.parse(sets(failed)[0].slice('sweep_redo='.length));
+  t('DS-1861 AC2 it is the step of whoever has the ticket, at this pass and the next', j([failed, run(sweep({ sweep_redo: refused }))].map((as) => as.filter((a) => a.type === 'report').map((a) => [a.key, a.cause, a.whose]))), j([[['T-1', 'step', true]], [['T-1', 'step', true]]]));
   const again = run(sweep({ sweep_redo: refused }), {}, { 'sweep-redo': () => { throw new Error('rebuilt twice'); } });
   t('DS-1197 AC2 the item stands at the same head, with no second rebuild or fix worker', j([types(again).includes('sweep-redo'), applied(again).length, lines(again, 'report').length]), j([false, 0, 1]));
   const moved = drive(snap([[sweep({ sweep_redo: refused }), dirtyPr({ branch: 'task/T-1', head: 'f'.repeat(40) })]], on), { 'pr-body': MARK, 'sweep-redo': { ok: false, reason: 'error', why: 'x' } });
@@ -679,6 +681,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const parkedRow = rDrive(rSnap([[parkedT, conflicting, { parked: true }]], { conflictRows: ask }));
   t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['base-at', 'human-seen', 'report'], 'waiting']));
   const dryRow = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask, dry: true }));
+  t('DS-1861 AC2 a parked ticket\'s conflict is the step of whoever has it', j(parkedRow.filter((x) => x.type === 'report').map((x) => [x.cause, x.whose])), j([['step', true]]));
   t('issue-1669 a dry run parks nothing and says it would', j([types(dryRow).includes('park'), /^T-1 \(dry run\): would park instead of resuming at Stage 7: CONFLICT — /.test(lines(dryRow, 'report')[0])]), '[false,true]');
   // A requeue note naming the conflict is the instruction to resolve it, whatever the row says.
   const noted = rDrive(rSnap([[seven, mergeable, { notes: ['Merge main in and resolve the conflict with #1656.'] }]], { conflictRows: ask }));

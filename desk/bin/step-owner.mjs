@@ -269,7 +269,7 @@ function batchHold(q) {
 export const BATCH_PR = 'batch PR';
 export function batchPr(q) {
   const p = q?.promotion, v = p?.review;
-  if (p?.pr == null || p.merged_at || v?.pr !== p.pr) return null;
+  if (p?.pr == null || p.merged_at || (p.merged ?? []).some((m) => m.pr === p.pr) || v?.pr !== p.pr) return null;
   return { key: BATCH_PR, state: 'done', result: { pr: p.pr }, merge_blocked: batchHold(q), approval_asked: p.approval_asked,
     pr_status: { pr: v.pr, state: v.state, isDraft: v.draft, head: v.head, author: v.author, approvals: v.approvals ?? [], checks: [] } };
 }

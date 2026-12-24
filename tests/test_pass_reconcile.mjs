@@ -316,6 +316,7 @@ const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, qu
   const waits = r.actions.filter((a) => a.type === 'wait');
   t('DS-1109 AC4 nothing closes', verbs(r), '[]');
   t('DS-1109 AC4 one item names the open PR', j([waits.length, waits[0]?.cause, waits[0]?.line.includes('PR #41 is still open')]), j([1, 'step', true]));
+  t('DS-1861 AC2 that item is the step of whoever has AB-1', j([waits[0]?.key, waits[0]?.whose]), j(['AB-1', true]));
   t('DS-1109 AC4 none while Jira has it open', run(s, { 'merged-pr': { pr: null, open: 41 } }).actions.filter((a) => a.type === 'wait').length, 0);
   const sh = run({ ...s, modes: modes('shadow') }, { 'merged-pr': { pr: null, open: 41 }, tracker: 'done' });
   t('DS-1109 AC4 at shadow it is said once, not put to the person', j([sh.actions.filter((a) => a.type === 'wait').length, sh.notes.length]), j([0, 1]));

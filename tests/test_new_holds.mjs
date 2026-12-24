@@ -37,6 +37,18 @@ t('AC2 the report line says the PR now needs the person\'s merge and names the p
 t('AC3 the ask recommends keeping the change and leaving the merge to the person', r.ask,
   'PR #7 (T-1) now needs your merge: a change pushed after it opened touched infra/main.tf, under §4 Merge holds (`infra/**`: deploys the stack), so desk will not merge it. Recommended: keep the change and merge #7 yourself once it is green, then say done');
 
+// The step is someone else's: the line and the ask name them, and the ask keeps the ticket and hold it is about.
+{
+  const owned = scratch('new-holds-owner-');
+  const asked = [];
+  const o = newHolds(t1, s('b2'), { ...opts({ head: 'b2', holds: [ci, src] }), ownerOf: (hold) => { asked.push(hold); return 'Chris Anthony'; } });
+  t('DS-1861 AC2 a new hold on another person\'s PR says it needs them, not the person', [o.line, o.ask].map((x) => `${x.includes('now needs Chris Anthony: ') || x.includes('now needs Chris Anthony:')} ${/you\b|your /.test(x)}`).join(), 'true false,true false');
+  writeHoldAsks(owned, o);
+  t('DS-1861 AC2 its ask keeps the ticket and the hold, for needs-you to list as theirs', J([asked, readAsks(owned).map((a) => [a.on, a.hold])]), J([['merge hold: deploys the stack — `infra/**`'], [['T-1', 'merge hold: deploys the stack — `infra/**`']]]));
+  const both = newHolds(t1, s('b2'), opts({ head: 'b2', holds: [{ glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] }, src] }));
+  t('DS-1861 AC1 held for an approval and another step, it is judged by the other step', both.hold, 'merge hold: deploys the stack — `infra/**`');
+}
+
 // A file already flagged is not flagged again at a later head, and its ask is kept.
 const a4 = { id: 4, files: ['infra/main.tf'] };
 const t2 = { ...t1, hold_read: rec({ head: 'b2', asked: ['infra/main.tf'], asks: [a4] }), new_holds: ['infra/main.tf'] };

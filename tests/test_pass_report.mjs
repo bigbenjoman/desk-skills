@@ -166,6 +166,12 @@ const after = (fields = {}) => ({
     { type: 'report', list: 'waiting', cause: 'step', line: 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration' },
     { type: 'out', line: 'WAITING ON YOU:\n  W: earlier (yours: an answer only you can give)\n  promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration (yours: a step only you can take)' },
   ]));
+  const approval = { cause: 'others-step', who: 'Chris Anthony', said: 'Its approval is not yours to give.' };
+  const held = 'promotion PR #40: only a person merges it, after the §4 Merge holds its children carry — H (#9): run the migration. Its approval is not yours to give.';
+  t('DS-1861 AC1 one whose approval the person cannot give is its reviewer\'s step, not under WAITING ON YOU', j(decideReportLines(after({ tickets, base: 'feat/x', promotion: { pr: 40, since: '2026-11-18T09:30:00Z' }, approval }))), j([
+    { type: 'report', list: 'waiting', cause: approval, line: held },
+    { type: 'out', line: `waiting, nothing for you to do:\n  ${held} (Chris Anthony's step, not yours)` },
+  ]));
   t('with no promotion PR yet, the hold names the base and the default branch',
     lines(decideReportLines(after({ tickets, base: 'feat/x' })))[0].split(':')[0], 'WAITING ON YOU');
   t('...and its line', decideReportLines(after({ tickets, base: 'feat/x' }))[0].line.slice(0, 18), 'feat/x into main: ');
@@ -669,6 +675,12 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1861 AC1 the person\'s PR no ticket owns, held for an approval, is not pushed once a review is asked for', j(free(approve, { waiting_on: ['mousedown'] })), '[]');
   t('DS-1861 AC1 and before that it is pushed as asking the reviewers, never as theirs to approve', free(approve)[0],
     `A desk PR no ticket owns: PR #80 is green at ababababa and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`);
+  const batch = (author, note, more = {}) => ({ tickets: {}, promotion: { ...epic, merge_blocked: note, review: { pr: 70, state: 'OPEN', draft: false, head: 'e1', author, approvals: [] }, ...more } });
+  const epicPush = (q) => heldGreenPushes(q, 'acme__w', undefined, heldWait(null)).map((p) => p.text);
+  t('DS-1861 AC1 the epic PR the person opened, held for an approval, is pushed as asking the reviewers until they are asked, then not at all',
+    j([epicPush(batch('acme-dev', approve)), epicPush(batch('acme-dev', approve, { approval_asked: { pr: 70, to: ['mousedown'] } }))]),
+    j([[`The epic PR: PR #70 is green at e1e1e1e1e and waits on its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it, then merge it, under its ${approve}`], []]));
+  t('DS-1861 AC1 one another account opened, or held for another step, is still the person\'s to merge', j([batch('other', approve), batch('acme-dev', hold)].map((q) => epicPush(q)[0].includes('waits on you to merge it'))), '[true,true]');
   config('you');
   t('DS-1861 AC1 or as naming a reviewer where config names no other', free(approve)[0].includes('name another reviewer in config §4 Code reviewer with /desk-setup and ask them, then merge it'), true);
   t('DS-1861 one held for another step is pushed as before', free(hold)[0].includes('waits on you to merge it, under its'), true);

@@ -355,6 +355,17 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
   const page1861 = readFileSync(r1861.page, 'utf8');
   t('DS-1861 AC2 the digest asks the person\'s own park and triage question, and neither of another assignee\'s', Object.keys(assigned).filter((k) => page1861.includes(`\`${k}\` (`)).join(), 'O-2,O-4');
   t('DS-1861 AC2 and its push counts only those', r1861.push?.text.includes('2 question(s)'), true);
+  // The same of the PRs a later push put under a merge hold, and of the checks after merge.
+  const held = (key, pr) => ({ key, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', url: `https://github.com/acme/h/pull/${pr}` }, new_holds: ['infra/main.tf'] });
+  mkdirSync(join(root, 'cfg', 'repos', 'acme__m'), { recursive: true });
+  writeFileSync(join(root, 'cfg', 'repos', 'acme__m', 'config.md'), readFileSync(join(root, 'cfg', 'repos', 'acme__o', 'config.md'), 'utf8'));
+  const M = repo('acme__m', { 'M-1': held('M-1', 31), 'M-2': held('M-2', 32) });
+  for (const [k, assignee] of [['M-1', 'Chris Anthony'], ['M-2', 'Avery Dev']]) writeFileSync(join(M.state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, assignee }));
+  const pageM = readFileSync((await checkin({ times: DEFAULT_TIMES, now: at('2026-11-26', '17:01'), dir: join(root, 'digest1861m'), list: [M], bin: BIN, self: 'acme__m', promote: () => null, checkJira: () => null })).page, 'utf8');
+  t('DS-1861 AC2 "Now needs your merge" lists and counts the PR on the person\'s ticket alone', `${pageM.includes('1 PR(s) that now need your merge')} ${pageM.includes('`M-2` [#32]')} ${pageM.includes('`M-1`')}`, 'true true false');
+  const { followsOf } = await import('../desk/bin/digest.mjs');
+  const check = (key, more) => ({ t: { key: `follow:${key}` }, item: { kind: 'follow', ticket: key, need: `${key} is on main. Check: look.`, ...more } });
+  t('DS-1861 AC2 a check after merge handed to someone else is not among the person\'s', followsOf({ slug: 'acme__w', state: '/nonexistent', queue: '/nonexistent/q.json' }, { ok: true, entries: new Map() }, () => [check('M-1', { fyi: true, owner: 'Chris Anthony' }), check('M-2')]).map((f) => f.ticket).join(), 'M-2');
 }
 
 // issue-1384: a page whose only news is work a session claimed still shows it, and counts it.

@@ -100,8 +100,9 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('a stuck call is recorded at its head', j([stuck.why, stuck.pr, stuck.head, stuck.at]), j(['two fix tries spent', 702, HEAD, AT]));
   t('and said as a STUCK wait', log.waits[0][1], 'K-2: STUCK — PR #702: two fix tries spent');
   // DS-1861: on a ticket its triage record gives someone else, the line waits on them, not on the person.
-  const causeFor = (assignee) => {
-    const world = fakeCtx();
+  const causeFor = (assignee, call = { call: 'stuck', why: 'two fix tries spent' }, lever = false) => {
+    const world = fakeCtx({ dry: lever });
+    world.ctx.leverFor = () => lever;
     world.ctx.state = scratch('desk-stuck-owner-');
     mkdirSync(join(world.ctx.state, 'triage'), { recursive: true });
     writeFileSync(join(world.ctx.state, 'triage', 'K-2.json'), JSON.stringify({ assignee }));
@@ -109,9 +110,11 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
     mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r'), { recursive: true });
     writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'repos', 'o__r', 'config.md'), '## 1. Who you are\n\n| Field | Value |\n|---|---|\n| Jira display name | `Avery Dev` |\n');
     world.ctx.E.repoSlug = () => 'o__r';
-    applyFix(world.ctx, ticket(), 702, HEAD, { call: 'stuck', why: 'two fix tries spent' });
-    return world.log.waits[0][0];
+    applyFix(world.ctx, ticket(), 702, HEAD, call);
+    return world.log.waits[0]?.[0];
   };
+  const ruling = { call: 'requeue', fix: { ...fix, kind: 'feedback', gaps: ['This needs a product decision: which plan name?'] } };
+  t('DS-1861 AC2 a wait on a missing decision is an answer the person owes on their ticket, and another\'s step on theirs', j([causeFor('Avery Dev', ruling, true), causeFor('Chris Anthony', ruling, true)]), j(['answer', { cause: 'others-step', who: 'Chris Anthony' }]));
   t('DS-1861 AC2 a STUCK line is the person\'s step on their ticket, and another\'s on theirs', j([log.waits[0][0], causeFor('Avery Dev'), causeFor('Chris Anthony')]), j(['step', 'step', { cause: 'others-step', who: 'Chris Anthony' }]));
   t('and kept as ever stuck, not on its budget', j(log.q[1]), j(['set', 'K-2', `was_stuck=${j({ at: AT, budget: false })}`]));
   const before = { at: '2026-12-01T00:00:00.000Z', budget: false };

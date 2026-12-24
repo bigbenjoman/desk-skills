@@ -5,7 +5,7 @@ import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals } from '../desk/bin/pass/ask-approvals.mjs';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { ownerOf, peopleRows, rowIsPerson, stepRole } from '../desk/bin/route-step.mjs';
-import { mergeSteps, peopleIn, prCause, stepWords, theirParks } from '../desk/bin/step-owner.mjs';
+import { batchPr, batchPrStep, blockerOwner, handAsk, heldWait, keepReview, mergeSteps, peopleIn, prCause, stepWords, theirParks, ticketOwner, whoseSteps } from '../desk/bin/step-owner.mjs';
 import { scratch } from './scratch.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -106,6 +106,60 @@ const STALE = `${LINE.slice(0, -1)} — and mousedown's approval predates 9354a9
 t('AC1 it is asked once a PR: again at a new head only where it was refused or an approval went stale',
   [drive([pr(1, was({}))]), drive([pr(1, was({ why: 'no' }))]), drive([pr(1, was({ why: 'no', head: 'h1' }))]), drive([pr(1, was({}), { checks: [{ name: 'gate', error: STALE }] })]), drive([pr(1, was({ pr: 9 }))])].map((as) => asked(as).length), [0, 1, 0, 1, 1]);
 t('AC1 a refused request is recorded with GitHub\'s reason and reported as failed', [record(drive([pr(1)], {}, { ok: false, out: 'x\nnot a collaborator' }))[0].why, drive([pr(1)], {}, { ok: false, out: 'no' }).find((a) => a.type === 'report').list], ['not a collaborator', 'failed']);
+
+// ---- the batch's own PR, its epic or promotion PR
+const APPROVE = 'merge hold: a code owner must approve it — `db/**`', APPLY = 'merge hold: apply the migration first — `db/**`';
+const CHRIS = { cause: 'others-step', who: 'Chris Anthony' };
+const read = (author, approvals = []) => ({ state: 'OPEN', isDraft: false, headRefOid: 'e1', author: { login: author }, reviews: approvals.map((login) => ({ state: 'APPROVED', commit: { oid: 'e1' }, author: { login } })) });
+const batchOf = (v, promotion = {}, tickets = {}) => { const q = { tickets, promotion: { pr: 70, merge_blocked: APPROVE, ...promotion } }; keepReview(q.promotion, v, () => {}); return q; };
+{
+  const wrote = [], p = { pr: 70 };
+  const v = { ...read('acme-dev', ['mousedown']), reviews: [...read('x', ['mousedown']).reviews, { state: 'APPROVED', commit: { oid: 'old' }, author: { login: 'joni-p' } }] };
+  keepReview(p, v, (f) => wrote.push(f));
+  keepReview(p, v, (f) => wrote.push(f));
+  t('AC1 the batch PR\'s author and the approvals of its head are kept on the promotion record, written once while they stand', [wrote, p.review],
+    [[`promotion.review=${JSON.stringify(p.review)}`], { pr: 70, state: 'OPEN', draft: false, head: 'e1', author: 'acme-dev', approvals: ['mousedown'] }]);
+  t('AC1 one read with no author records nothing', [keepReview({ pr: 70 }, { state: 'OPEN' }, (f) => wrote.push(f)), wrote.length], [{ pr: 70 }, 1]);
+}
+const stepOfBatch = (...a) => { const s = batchPrStep(SLUG, batchOf(...a)); return s && [s.cause, s.who, s.sent]; };
+t('AC1 the person\'s own batch PR held for an approval is its reviewer\'s step; another\'s, an approved one, one held for another step and one unread are not',
+  [stepOfBatch(read('acme-dev')), stepOfBatch(read('other')), stepOfBatch(read('acme-dev', ['mousedown'])), stepOfBatch(read('acme-dev'), { merge_blocked: APPLY }), stepOfBatch(null)],
+  [['others-step', 'Chris Anthony', false], null, null, null, null]);
+const kidHeld = (k, hold) => ({ key: k, merged_at: '2026-12-02T00:00:00Z', promotion_hold: hold });
+t('AC1 so is one held by an approval its children carried in, but not beside a carried step the person takes',
+  [stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`') }), stepOfBatch(read('acme-dev'), { merge_blocked: null }, { A: kidHeld('A', 'a code owner must approve it — `db/**`; apply the migration first — `db/**`') })],
+  [['others-step', 'Chris Anthony', false], null]);
+t('AC1 a promotion PR already merged is no one\'s step', [batchPr(batchOf(read('acme-dev'), { merged_at: 'x' })), batchPr(batchOf(read('acme-dev'), { merged: [{ pr: 70 }] })), batchPr({ tickets: {} })], [null, null, null]);
+t('AC1 desk pushes it as asking the reviewer until a review is asked for, then not at all, and pushes another hold as before',
+  [heldWait(SLUG, { hold: APPROVE, batch: batchOf(read('acme-dev')) }), heldWait(SLUG, { hold: APPROVE, batch: batchOf(read('acme-dev'), { approval_asked: { pr: 70, to: ['mousedown'] } }) }), heldWait(SLUG, { hold: APPLY, batch: batchOf(read('acme-dev'), { merge_blocked: APPLY }) })],
+  [{ ask: 'its approval, which you cannot give, as your account opened it: ask Chris Anthony to review it' }, { theirs: true }, null]);
+{
+  const go = (v, promotion) => drive([], { batchPr: batchPr(batchOf(v, promotion)) });
+  const as = go(read('acme-dev'));
+  t('AC1 a review of the person\'s own batch PR is requested, and kept on the promotion record', [asked(as), as.filter((a) => a.type === 'set-batch').map((a) => a.fields[0])],
+    [['70 mousedown'], [`promotion.approval_asked=${JSON.stringify({ pr: 70, head: 'e1', to: ['mousedown'], at: '2026-12-20T00:00:00.000Z' })}`]]);
+  t('AC1 never twice, for another\'s, for one approved, or for another hold', [go(read('acme-dev'), { approval_asked: { pr: 70, head: 'e1', to: ['mousedown'] } }), go(read('other')), go(read('acme-dev', ['mousedown'])), go(read('acme-dev'), { merge_blocked: APPLY })].map((x) => asked(x).length), [0, 0, 0, 0]);
+}
+
+// ---- whose step a line, an ask, a blocker's PR and a desk-q row is, by its ticket's assignee
+{
+  const tickets = { 'A-1': { key: 'A-1', state: 'done', result: { pr: 1 } }, 'B-1': { key: 'B-1', state: 'done', result: { pr: 2 } } };
+  const recs = { 'A-1': { assignee: 'Chris Anthony' }, 'B-1': { assignee: 'Avery Dev', blockers: [{ key: 'X-1', assignee: 'Jo Park' }, { key: 'X-2', assignee: 'Avery Dev' }] } };
+  const { whoseStep, whoseKey } = whoseSteps(() => SLUG, () => tickets, (k) => recs[k] ?? null);
+  t('AC2 a line on a ticket is its assignee\'s, else the person\'s by the cause it names', [whoseStep(tickets['A-1']), whoseKey('A-1', 'grant'), whoseStep(tickets['B-1']), whoseKey('B-1', 'grant')], [CHRIS, CHRIS, 'step', 'grant']);
+  t('AC2 one on a ticket in no queue goes by the assignee last read of it as a blocker', [whoseKey('X-1'), whoseKey('X-2'), whoseKey('X-3')], [{ cause: 'others-step', who: 'Jo Park' }, 'step', 'step']);
+  t('AC2 outside a repo every line is the person\'s', whoseSteps(() => { throw new Error('no repo'); }, () => tickets, (k) => recs[k]).whoseKey('A-1'), 'step');
+  t('AC2 a blocker\'s PR is its assignee\'s', ['X-1', 'X-2', 'X-3'].map((k) => blockerOwner(SLUG, [[null, tickets['B-1']]], k, (_, x) => recs[x])?.name ?? null), ['Jo Park', null, null]);
+  const batches = [{ slug: SLUG, q: { tickets } }], triage = (b, k) => recs[k] ?? null, item = { kind: 'ask', need: 'Move it to Done', actions: [['done', 'once moved']] };
+  const ask = (a) => { const i = handAsk(SLUG, a, item, batches, triage); return [i.fyi === true, i.owner ?? null, i.need]; };
+  t('AC2 an ask for a step on another person\'s ticket is listed as theirs', ask({ on: 'A-1' }), [true, 'Chris Anthony', "Move it to Done. This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira."]);
+  t('AC2 one on the person\'s ticket, one of no queue and one naming none stay theirs', [ask({ on: 'B-1' }), ask({ on: 'Z-1' }), ask({})].map((x) => x[0]), [false, false, false]);
+  t('AC2 a merge ask is too, under its hold', ask({ on: 'A-1', hold: APPLY }).slice(0, 2), [true, 'Chris Anthony']);
+  const parkedOn = (key, question) => ({ key, state: 'parked', park: { question } });
+  t('AC2 desk-q names who a park waits on, but not on the person\'s own config, a hold or their own ticket',
+    [ticketOwner(SLUG, parkedOn('A-1', 'Which name?'), recs['A-1']), ticketOwner(SLUG, parkedOn('A-1', 'config §3 pr-edit is "no"'), recs['A-1']), ticketOwner(SLUG, { ...tickets['A-1'], state: 'running' }, recs['A-1']), ticketOwner(SLUG, parkedOn('B-1', 'Which name?'), recs['B-1']), ticketOwner(SLUG, tickets['A-1'], recs['A-1'], { code: 'hold' })],
+    ['Chris Anthony', null, null, null, 'Chris Anthony']);
+}
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);
