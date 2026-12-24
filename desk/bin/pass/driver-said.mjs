@@ -2,7 +2,11 @@
 // last loop that logged one, repeats it left out of the log included (merge-driver.sh said, $SAID/<n>: the
 // loop's number, then its lines), and in the loop before (<n>.prev). A loop writes a PR's lines as it goes,
 // so a read made mid-loop finds the first of them and not yet the hold that ends them.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  readFileSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 const textOf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };

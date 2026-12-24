@@ -1,20 +1,28 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
-import { driverSaid, driverStarted } from '../desk/bin/pass/driver-said.mjs';
+import {
+  driverSaid,
+  driverStarted,
+} from '../desk/bin/pass/driver-said.mjs';
 import {
   STALL_MS,
   TURN_MS,
   driverList,
   mergeStalls,
-  turnMs,
   stallFinding,
   stallLine,
   syncWaits,
+  turnMs,
 } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);

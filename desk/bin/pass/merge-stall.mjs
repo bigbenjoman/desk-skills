@@ -38,14 +38,24 @@
 // it, and names the front: once ready PRs have waited behind one front for TURN_MS (kept in `seen` as
 // `front:<n>`), the front is the stall, with `blocking` the PRs behind it. The driver passes a head over
 // by then (merge-driver.sh MERGE_DRIVER_HEAD_TURN_SECS, checked once a loop), so one still in front is its fault.
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
+import {
+  namedFirst,
+  prStatusOf,
+  recordedPrs,
+} from '../batch-state.mjs';
 import { sameHead } from '../merge-log.mjs';
 import { prNames } from '../recoveries.mjs';
-import { finishingTry, syncTryNext } from '../spawn-order.mjs';
+import {
+  finishingTry,
+  syncTryNext,
+} from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
 import { readyToStart } from './shared.mjs';
+import {
+  readFileSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
 
 export const STALL_MS = 15 * 60 * 1000;
 // How long ready PRs may wait behind one PR first in order before that PR is the stall: the driver's pass-over
