@@ -11,6 +11,7 @@ import { clock, WriteButton } from './system.jsx';
 import { level } from './usage-figures.js';
 
 export const UNKNOWN_TIP = "This run ended without a result line, so its cost wasn't recorded.";
+export const UNPRICED_TIP = "This Codex run's cost isn't known.";
 export const NO_HISTORY = 'Token history starts once workers finish. None have since desk was updated.';
 const KINDS = [['cache_read', 'cache read', 'var(--c1)'], ['cache_write', 'cache write', 'var(--c2)'], ['input', 'input', 'var(--c3)'], ['output', 'output', 'var(--c4)']];
 
@@ -34,8 +35,11 @@ const kindsLine = (t) => KINDS.map(([k, label]) => `${mtok(t[k])} ${label}`).joi
 const modelName = (m) => (m ? (/opus|sonnet|haiku/i.exec(m)?.[0].toLowerCase() ?? m) : '—');
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const Unknown = ({ muted = false }) => (
-  <span title={UNKNOWN_TIP} data-unknown="" className={`cursor-help underline decoration-dotted underline-offset-3 ${muted ? 'text-muted-fg' : ''}`}>unknown</span>
+// What is left of the unknown rounds in a total: what the Codex ones that left a patch cost.
+const exceptCost = (n) => (n ? ` except the cost of ${plural(n, 'Codex round')}` : '');
+
+const Unknown = ({ muted = false, tip = UNKNOWN_TIP }) => (
+  <span title={tip} data-unknown="" className={`cursor-help underline decoration-dotted underline-offset-3 ${muted ? 'text-muted-fg' : ''}`}>unknown</span>
 );
 // A total, or with no value a dash (held while pending): an unanswered read's error goes once under the row.
 const Stat = ({ label, children, pending = false, missing = false }) => (
@@ -60,17 +64,20 @@ function CostBody({ ticket, get, base }) {
     return <div className="p-5"><p data-cost-state="none" className="m-0 text-sm text-muted-fg">No rounds recorded yet. A round's cost is recorded when its worker finishes.</p></div>;
   }
   const t = read.total;
+  const { unpriced = 0, usd_only = 0 } = t;
   const known = t.rounds - t.unknown;
-  const line = known ? `Tokens ${mtok(t.total)} (${kindsLine(t.tokens)}) · Notional ${money(t.usd)} · Wall ${wall(t.ms)}` : 'Tokens unknown · Notional unknown · Wall unknown';
+  const priced = known - unpriced + usd_only;
+  const line = `Tokens ${known ? `${mtok(t.total)} (${kindsLine(t.tokens)})` : 'unknown'} · Notional ${priced ? money(t.usd) : 'unknown'} · Wall ${known ? wall(t.ms) : 'unknown'}`;
   return (
     <div className="flex max-w-[860px] min-w-0 flex-col gap-3.5 p-5">
       <div role="group" aria-label={line} data-cost-totals={line} className="flex gap-7">
         <Stat label="Tokens">{known ? mtok(t.total) : <Unknown />}</Stat>
-        <Stat label="Notional">{known ? money(t.usd) : <Unknown />}</Stat>
+        <Stat label="Notional">{priced ? money(t.usd) : <Unknown tip={unpriced ? UNPRICED_TIP : UNKNOWN_TIP} />}</Stat>
         <Stat label="Wall">{known ? wall(t.ms) : <Unknown />}</Stat>
       </div>
       {known > 0 && <p className="m-0 text-[12.5px] text-muted-fg">{kindsLine(t.tokens)}</p>}
-      {t.unknown > 0 && known > 0 && <p className="m-0 text-[12.5px] text-muted-fg">{`${plural(t.unknown, 'round')} of ${t.rounds} ended without a result line, so the totals leave ${t.unknown === 1 ? 'it' : 'them'} out.`}</p>}
+      {t.unknown > 0 && (known > 0 || usd_only > 0) && <p className="m-0 text-[12.5px] text-muted-fg">{`${plural(t.unknown, 'round')} of ${t.rounds} ended without a result line, so the totals leave ${t.unknown === 1 ? 'it' : 'them'} out${exceptCost(usd_only)}.`}</p>}
+      {unpriced > 0 && priced > 0 && <p className="m-0 text-[12.5px] text-muted-fg">{`${plural(unpriced, 'Codex round')} of ${t.rounds} ${unpriced === 1 ? 'has' : 'have'} no known cost, so Notional leaves ${unpriced === 1 ? 'it' : 'them'} out.`}</p>}
       <div className="overflow-hidden rounded-lg border border-border">
         <table className="w-full text-[12.5px]">
           <thead className="bg-subtle text-left text-xs text-muted-fg">
@@ -83,7 +90,7 @@ function CostBody({ ticket, get, base }) {
                 <td className="px-3">{modelName(r.model)}</td>
                 <td className="px-3 text-right tabular-nums" title={r.tokens ? kindsLine(r.tokens) : undefined}>{r.tokens ? mtok(r.total) : <Unknown />}</td>
                 <td className="px-3 text-right tabular-nums">{r.tokens ? pct(r.hit) : '—'}</td>
-                <td className="px-3 text-right tabular-nums">{r.usd == null ? <Unknown muted /> : money(r.usd)}</td>
+                <td className="px-3 text-right tabular-nums">{r.usd == null ? <Unknown muted tip={r.tokens ? UNPRICED_TIP : UNKNOWN_TIP} /> : money(r.usd)}</td>
                 <td className="px-3 text-right tabular-nums">{r.ms == null ? '—' : wall(r.ms)}</td>
               </tr>
             ))}
@@ -224,7 +231,8 @@ export function TokensCard({ read, callers, days, setDays, repo, setRepo, repos,
             <>
               <p key={`${t.total} ${t.usd} ${t.rounds}`} className="m-0" data-tokens-total="">
                 {`Tokens ${mtok(t.total)} · Notional ${money(t.usd)} · ${plural(t.rounds, 'round')}`}
-                {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted`}</span>}
+                {t.unknown > 0 && <span className="text-muted-fg">{` · ${t.unknown} unknown, not counted${exceptCost(t.usd_only)}`}</span>}
+                {t.unpriced > 0 && <span className="text-muted-fg">{` · ${plural(t.unpriced, 'Codex round')} with no known cost`}</span>}
               </p>
               {t.rounds ? <Chart days={tk.by_day} series={series} part={view === 'model' ? MODEL_PART : KIND_PART} />
                 : <NoChart>{`No worker finished in ${shown} in the last ${drawn.days} days.`}</NoChart>}
@@ -373,7 +381,7 @@ export function TopTickets({ read, repos, open, retry }) {
                   <TicketLink ticket={x.ticket} browse={repoOf(x.repo)?.jira_browse} open={x.open && repoOf(x.repo) && open ? () => open(repoOf(x.repo).name, x.ticket) : null} />
                 </td>
                 <td key={`total ${x.total}`} className="px-2 text-right tabular-nums">{x.total == null ? <Unknown /> : mtok(x.total)}</td>
-                <td key={`usd ${x.usd}`} className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted /> : money(x.usd)}</td>
+                <td key={`usd ${x.usd}`} className="px-2 text-right tabular-nums">{x.usd == null ? <Unknown muted tip={x.total == null ? UNKNOWN_TIP : UNPRICED_TIP} /> : money(x.usd)}</td>
                 <td className="pr-4 pl-2 whitespace-nowrap text-muted-fg">{plural(x.rounds, 'round')}</td>
               </tr>
             ))}
