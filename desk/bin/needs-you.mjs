@@ -2924,8 +2924,8 @@ const ownRowPark = (r, t) => !!(unsetRowOf(r, t, repoPermissionUnset) || gapOf(t
 // Whether the park, or the open question, of ticket t in `r` ({ slug, stateDir }) is another person's step.
 const handedPark = (r, t) => SO.handed(r, t, { need: '', actions: [], queued: browserRead(parkText(r, t)) }, { assignee: triageOf(r, t.key)?.assignee, text: parkText(r, t), mine: () => !needsSession(t) && !sessionPark(parkText(r, t)) && ownRowPark(r, t) });
 export const theirTicket = (r, t) => forInfo(handedPark(r, t));
-// The need of row x where its step is another person's, for desk-q's ticket page, or null.
-export const handedNeed = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? i.need : null; };
+// Who takes the step of row x, where it is another person's, and its need, for desk-q-owner.mjs, or null.
+export const handedTo = (r, x) => { const i = itemOf(r, x); return forInfo(i) ? { who: i.owner ?? 'someone else', need: i.need } : null; };
 function itemFor(r, x, reads, finds) {
   const t = x.t;
   if (x.dup) return x.dup;

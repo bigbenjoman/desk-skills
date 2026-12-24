@@ -31,7 +31,8 @@ export const STATE = {
   merging: ['▸', 'merging', 'merge'], checks: ['▸', 'on checks', 'merge'], waiting: ['·', 'waiting', 'wait'], needs: ['◆', 'needs you', 'needs'], stuck: ['◆', 'needs you', 'needs'],
   failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'], follow: ['▹', 'check', 'wait'], fyi: ['·', 'fyi', 'wait'], putoff: ['◇', 'put off', 'wait'],
 };
-export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
+// One whose step is someone else's (the server's `owner`, desk-q-owner.mjs) waits on them, whatever its state.
+export const stateOf = (t) => (t.owner ? ['·', `waiting on ${t.owner}`, 'wait'] : STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait']);
 export const TEXT = { run: 'text-run', ready: 'text-ready', merge: 'text-merge', wait: 'text-wait', needs: 'text-needs', fail: 'text-fail', done: 'text-done' };
 // Where a ticket is in its work, as the Queue and the Overview say it: its worker's last stage (a marker, or
 // a bare stage number), or the step its state means. Null where neither is known.
@@ -57,6 +58,8 @@ const stageText = (s) => (s ? `stage ${stageName(s.label)}${s.at ? ` since ${clo
 export function stateLine(t) {
   const tone = stateOf(t)[2];
   const pr = t.pr?.number != null ? `#${t.pr.number}` : null;
+  // `owner_need` is the Queue's words for the step, which end with why it is theirs.
+  if (t.owner) return { tone, lead: `Waiting on ${t.owner}:`, rest: sentence(t.owner_need ?? 'the next step is theirs') };
   // The server's word (desk-q-model.mjs stoppedBy) that only resuming passes moves it.
   if (t.stopped) {
     return { tone, lead: 'Will not move until passes resume.', rest: t.hold?.text ? sentence(capital(t.hold.text)) : '' };
@@ -73,7 +76,7 @@ export function stateLine(t) {
       // Its step was handed to another person (desk-q-model.mjs routedText), and no pass moves it until they answer.
       if (t.routed) return { tone, lead: 'Not yours:', rest: sentence(t.routed) };
       const b = t.behind ?? [];
-      const rest = b.length ? `behind ${listed(b.map((x) => `${x.key}${x.state ? ` (${[x.state, x.stage && `stage ${x.stage}`].filter(Boolean).join(', ')})` : ''}`))}.`
+      const rest = b.length ? `behind ${listed(b.map((x) => `${x.key}${x.state ? ` (${[x.owner ? stateOf(x)[1] : x.state, x.stage && `stage ${x.stage}`].filter(Boolean).join(', ')})` : ''}`))}.`
         : t.hold?.text ? sentence(t.hold.text) : 'it waits for the next pass.';
       return { tone, lead: 'Moves by itself:', rest };
     }
@@ -121,7 +124,7 @@ function Header({ t, tab, go, base, api, answer, converse, queue = null }) {
         {t.unread ? <Hold pending={t.pending} className="h-5 w-16">—</Hold> : <StateTag t={t} data-state={t.state} />}
         <span className="ml-auto flex shrink-0 gap-2">
           {t.unread && <Hold pending={t.pending} className="h-8 w-32" />}
-          {answer && tone === 'needs' && <button type="button" className={BTN} onClick={answer}>Answer in Inbox</button>}
+          {answer && tone === 'needs' && t.in_inbox !== false && <button type="button" className={BTN} onClick={answer}>Answer in Inbox</button>}
           {t.pr?.url && <button type="button" className={BTN} onClick={external(t.pr.url)}>Open PR #{t.pr.number} <Icon name="arrow-up-right" size={12} /></button>}
           {t.jira_browse && <button type="button" className={BTN} onClick={external(`${t.jira_browse}${t.key}`)}>Open in Jira <Icon name="arrow-up-right" size={12} /></button>}
           {converse && <button type="button" title="Open conversation · o" className={tone === 'needs' ? BTN_PRIMARY : BTN} onClick={converse}>Open conversation</button>}

@@ -42,6 +42,7 @@ import {
   accountOf,
   batchMergesText,
   byRepo,
+  capital,
   checksOf,
   clock,
   cloudCosts,
@@ -122,6 +123,10 @@ import {
   workerGB,
   workersRunning,
 } from './desk-q-model.mjs';
+import {
+  takerOf,
+  waitingOn,
+} from './desk-q-owner.mjs';
 import { badgeOf } from './desk-ui-settings.mjs';
 import {
   fallbackChain,
@@ -209,7 +214,7 @@ import {
  */
 /**
  * @typedef {{ key: string, group: string | null, state: string | null, pos: number | null, placed: boolean,
- *   lane: string | null, pr: number | null, pr_url: string | null, line: string }} RepoTicket
+ *   lane: string | null, pr: number | null, pr_url: string | null, owner: string | null, line: string }} RepoTicket
  */
 /**
  * @typedef {JsonEnvelope<'repo', { queues: QueueAge[], usage: InputAge }> & {
@@ -217,7 +222,7 @@ import {
  */
 /**
  * @typedef {JsonEnvelope<'ticket', { queues: QueueAge[] }> & { ticket: { key: string, repo: string, state: string | null,
- *   group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
+ *   owner: string | null, group: string | null, pos: number | null, lane: string | null, stage: number | string | null, pr: number | null } }} TicketView
  */
 /**
  * @typedef {{ tool: string, label: string | null, name: string | null, off: boolean, plan: string | null, default: boolean,
@@ -394,6 +399,11 @@ export function chain(repos, subs = subsOrNull(), now = Date.now()) {
   } catch { return null; }
 }
 
+// Who but the person takes row `x`'s step, by name (desk-q-owner.mjs), or null: sent as `owner` beside every
+// ticket's `state`, which stays `needs` whoever's step it is.
+/** @type {(r: any, x: any) => string | null} */
+const ownerOf = (r, x) => takerOf(r, x)?.who ?? null;
+
 // One repo's or batch's Queue: its home figures, and each ticket row under the group the screen shows it in.
 // The figures and the rows come from one needsCount (`needs` where the caller has read it, as desk-q audit
 // has for the Queue it holds them against), so each count is the rows of its group.
@@ -410,7 +420,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false, needs = 
     if (row.open?.kind !== 'ticket') { group = groupKey.get(String(row.segs?.[0]?.[0] ?? '').trim()) ?? group; continue; }
     const x = all.find((y) => y.t.key === row.id);
     const pr = x ? prLinkOf(r, x.t) : null;
-    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, line: row.line });
+    tickets.push({ key: row.id, group, state: x?.k ?? null, pos: x?.pos ?? null, placed: !!x?.t.placed, lane: x ? rowLane(x.b ?? r, x.t) : null, pr: pr?.number ?? null, pr_url: pr?.url ?? null, owner: ownerOf(r, x), line: row.line });
   }
   const repo = r.error || !r.q ? { id: r.id, slug: r.slug, name: r.name, error: r.error ?? null } : repoFigures(r, nc, now, checkin);
   return envelope('repo', now, { queues: queueAges([r], now), usage: inputAge(usage.reading?.at, now) }, { repo, tickets, usage: usageJson(usage, now) }, parts);
@@ -466,8 +476,8 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
 /** @returns {TicketView} */
 export function ticketJson(r, key, { now = Date.now() } = {}) {
   const x = [...(r.rows ?? []), ...(r.prs ?? [])].find((y) => y.t.key === key);
-  const t = x?.t ?? r.q?.tickets?.[key] ?? null;
-  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, group: x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t ? prNumberOf(t) : null };
+  const t = x?.t ?? r.q?.tickets?.[key] ?? null, owner = ownerOf(r, x);
+  const ticket = { key, repo: r.name, state: x?.k ?? t?.state ?? null, owner, group: owner ? FYI : x ? groupOf(x.k) : null, pos: x?.pos ?? null, lane: t?.lane ?? null, stage: t?.stage ?? null, pr: t ? prNumberOf(t) : null };
   return envelope('ticket', now, { queues: queueAges([r], now) }, { ticket }, ticketParts(r, key, { now }));
 }
 
@@ -505,16 +515,18 @@ export function prVerdictJson(r, key, ps, { now = Date.now() } = {}) {
   if (red.length && f && t0.state === 'running') return { tone: 'warn', text: `Blocked: ${andList(red)} ${red.length === 1 ? 'is' : 'are'} red. Fix try ${f.try} of ${f.of} is running.` };
   // prNeed reads the status the last pass recorded on a done ticket, so it is handed this read as that.
   const pr = prNumberOf(t0);
-  const need = prNeed(r.q, { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } }, ctx, now);
+  const t = { ...t0, state: 'done', result: { ...t0.result, pr }, pr_status: { ...ps, pr } };
+  const need = prNeed(r.q, t, ctx, now), who = need.k === 'needs' ? ctx.ownerOf?.(t, need.why) ?? null : null;
   if (!need.green) {
-    const tone = need.k === 'needs' ? 'person' : need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
-    return { tone, text: sentence(segText(need.segs).replaceAll(' · ', ', ')) };
+    const tone = need.k === 'needs' && !who ? 'person' : !who && need.segs.some(([, c]) => c === FAIL || c === WARN) ? 'warn' : 'info';
+    const text = sentence(segText(need.segs).replaceAll(' · ', ', '));
+    return { tone, text: who ? `${capital(waitingOn(who))}: ${text}` : text };
   }
   const req = ctx.required ?? [];
   const n = (ps.checks ?? []).filter((c) => (!req.length || req.includes(c.name)) && requiredPasses(c)).length;
   const which = `${n === 1 ? 'the 1' : `all ${n}`} ${req.length ? 'required ' : ''}check${n === 1 ? '' : 's'} green`;
   if (['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(ps.reviewDecision)) return { tone: 'warn', text: `Waiting for review: ${which}, and it needs an approving review.` };
-  const when = need.k === 'needs' ? ' It waits for you to merge it.' : need.byBatch ? ` It ${batchMergesText(ctx)}.`
+  const when = need.k === 'needs' ? ` It waits for ${who ?? 'you'} to merge it.` : need.byBatch ? ` It ${batchMergesText(ctx)}.`
     : r.live && r.next != null ? ` The merge driver merges it at the next pass (${clock(r.next)}).` : ' The merge driver merges it once passes resume.';
   return { tone: 'ok', text: `Ready to merge: ${which}${ps.reviewDecision === 'APPROVED' ? ' and approved' : ''}.${when}` };
 }
@@ -537,6 +549,13 @@ function mergedAtOf(t, pr, ps) {
   return t.pr_status == null && own ? t.merged_at ?? null : null;
 }
 
+// Whether the Inbox lists row `x` itself, now or as put off: not one dropped, nor one held only behind an
+// item it lists instead (needsCount's stepRows).
+function inInbox(r, x) {
+  const { rows, offRows } = needsCount(r);
+  return rows.includes(x) || offRows.some((o) => o.t === x?.t);
+}
+
 // What the desk app's ticket page reads (desk-ui GET /api/repos/<slug>/tickets/<KEY>): the facts its
 // state line, Overview, PR & CI and Jira tabs are drawn from, each as the queue and the last pass hold it.
 // null where batch `r` has no ticket `key`.
@@ -544,7 +563,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const t = r.q?.tickets?.[key];
   if (!t) return null;
   const x = r.rows.find((y) => y.t.key === key) ?? r.prs.find((y) => y.t.key === key) ?? null;
-  const k = x?.k ?? shownState(r.q, t, r.ctx);
+  const k = x?.k ?? shownState(r.q, t, r.ctx), to = takerOf(r, x);
   const tr = triageOf(r, key) ?? {};
   const h = holdShown(r.q, t, r.ctx);
   const link = prLinkOf(r, t);
@@ -552,7 +571,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const ps = link?.ps ?? null;
   const stageOf = (row) => (row?.st?.label ? { label: row.st.label, at: isoOrNull(row.st.at) } : null);
   const rowOf = (b) => r.rows.find((y) => y.t.key === b) ?? r.prs.find((y) => y.t.key === b) ?? null;
-  const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
+  const behind = unmergedBlockers(r.q, t).map((b) => ({ key: b, state: r.q.tickets[b] ? shownState(r.q, r.q.tickets[b], r.ctx) : null, owner: ownerOf(r, rowOf(b)), stage: stageOf(rowOf(b))?.label ?? r.q.tickets[b]?.stage ?? null }));
   const f = fixOn(t);
   const stuck = t.stuck && !t.merged_at ? stuckOf(t, r.ctx) : null;
   const port = portLeaseOf(r, key, now);
@@ -561,7 +580,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
   const field = ([label, segs]) => ({ label, text: segText(segs.slice(0, 1)), note: segText(segs.slice(1)).trim() || null }); // cut-ok: a list
   return {
     key, repo: r.repo ?? r.name, gh_repo: gh, jira_browse: jiraBrowseOf(r.slug),
-    state: k, group: groupOf(k), type: t.type ?? tr.type ?? null, size: tr.size ?? null, lane: laneOf(t, tr),
+    state: k, owner: to?.who ?? null, owner_need: to?.need ?? null, in_inbox: groupOf(k) === 'needs' && !to && inInbox(r, x), group: to ? FYI : groupOf(k), type: t.type ?? tr.type ?? null, size: tr.size ?? null, lane: laneOf(t, tr),
     pos: x?.pos ?? null, places: r.places ?? null, title: tr.summary ?? null,
     stage: k === 'running' ? stageOf(x) : null,
     question: t.state === 'parked' ? t.park?.question ?? null : null, open_questions: t.open_questions ?? 0,

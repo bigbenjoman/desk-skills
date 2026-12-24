@@ -247,6 +247,7 @@ import {
   couldNotOpen,
   systemOpener,
 } from './desk-q-open.mjs';
+import * as OW from './desk-q-owner.mjs';
 import {
   gateGiB,
   headroom,
@@ -395,7 +396,6 @@ import { andList } from './needs-you-contract.mjs';
 import {
   TEXT_ACTIONS,
   followCheckText,
-  handedNeed,
   itemKey,
   leaseTrialCount,
   liveClaim,
@@ -2075,9 +2075,9 @@ function undatedWhy(r, F, x) {
   if (r.workers === 0 && !cloud) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
   if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
-  const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
+  const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx), who = OW.takerOf(r, x)?.who;
   if (sh) return sh.text;
-  if (x.k === 'needs') return isHeld(x.t) && !heldAsks(x.t) ? holdOf(r.q, x.t, r.ctx).text : `${handedNeed(x.b ?? r, x) ? 'waits on someone else' : 'needs your answer'} · ~${typical(F, x.t.key)} h once answered`;
+  if (x.k === 'needs') return isHeld(x.t) && !heldAsks(x.t) ? holdOf(r.q, x.t, r.ctx).text : `${who ? `${who}'s step` : 'needs your answer'} · ~${typical(F, x.t.key)} h once answered`;
   if (x.k === 'stuck') return outsideText(x.t);
   if (x.k === 'failed') return stoppedText(x.t);
   const b = undatedBlockers(r, F, x.t);
@@ -2108,10 +2108,10 @@ export function shipsScreen(repos, slug, { now = Date.now(), checkin = false } =
   if (!s.list.length) return nothingToDate;
   const out = [];
   const table = (r, F) => {
-    const kw = keyW(r.rows.map((x) => x.t.key));
-    out.push(`  ${pad('TICKET', kw)}${pad('STATE', STATE_W)}${pad('STARTS', 13)}SHIPS`);
-    for (const x of r.rows) {
-      out.push(`  ${pad(x.t.key, kw)}${pad(LABEL[x.k], STATE_W)}${pad(startsCell(F, x, now), 13)}${pad(shipsCell(F, x, now), 14)}${etaOf(F, x.t.key) ? overdueNote(F, x.t.key, now) : undatedWhy(r, F, x)}`.trimEnd());
+    const kw = keyW(r.rows.map((x) => x.t.key)), as = r.rows.map((x) => OW.stateAs(r, x)), sw = OW.stateWidth(as, null, STATE_W);
+    out.push(`  ${pad('TICKET', kw)}${pad('STATE', sw)}${pad('STARTS', 13)}SHIPS`);
+    for (const [i, x] of r.rows.entries()) {
+      out.push(`  ${pad(x.t.key, kw)}${pad(as[i].label, sw)}${pad(startsCell(F, x, now), 13)}${pad(shipsCell(F, x, now), 14)}${etaOf(F, x.t.key) ? overdueNote(F, x.t.key, now) : undatedWhy(r, F, x)}`.trimEnd());
     }
     if (!r.rows.length) out.push('  No unfinished tickets.');
   };
@@ -2286,7 +2286,7 @@ function etaScope(repos, slug, { now, checkin, epic = null, width = null, pinUsa
     text: [[`${lead(r)}${text.charAt(0).toLowerCase()}${text.slice(1)}`, null]] })), w, width);
   const items = per.filter((p) => p.F || p.stopped).flatMap(({ r, F, stopped }) => {
     const G = F ?? stopped;
-    return r.rows.filter((x) => !epic || G.of[x.t.key] === epic).map((x) => ({ r, F: G, x, e: etaOf(G, x.t.key) }));
+    return r.rows.filter((x) => !epic || G.of[x.t.key] === epic).map((x) => ({ r, F: G, x, as: OW.stateAs(r, x), e: etaOf(G, x.t.key) }));
   });
   // One repo's view adds its hit rate; every repo's leaves it to each repo's own. An epic's names it.
   const ep = epic ? dated[0]?.F.epics[epic] : null;
@@ -2351,8 +2351,8 @@ const solidBars = (width) => width != null && !process.env.NO_COLOR;
 const forecastLine = (name, now, count, workers, checkin, calib) => `${name} · forecast from ${dayAndTime(now)} · ${RUNS.toLocaleString('en-GB')} runs over ${count}${MERGED}`
   + ` · ${workers} workers${calib ? ` · ${calibWords(calib)}` : ''}${checkin ? CHECKIN_DATED : ''}`;
 
-// A ticket row's key, in a TICKET column `kw` wide, and state, the state in its colour.
-const ticketLead = (i, indent, kw) => [[`${indent}${pad(i.x.t.key, kw)}`, null], [pad(LABEL[i.x.k], STATE_W), STATE_SGR[i.x.k]]];
+// A ticket row's key, in a TICKET column `kw` wide, and state, in its colour and a STATE column `sw` wide.
+const ticketLead = (i, indent, kw, sw) => [[`${indent}${pad(i.x.t.key, kw)}`, null], [cutPad(i.as.label, sw), i.as.sgr]];
 // With passes stopped, a running row has no STARTS column here to say so, so its stage stands in.
 const why = (i) => capital(i.F.paused && i.x.k === 'running' ? `stage ${i.x.st.label ?? '?'} · dated again at the next pass` : undatedWhy(i.r, i.F, i.x)) || 'No date yet';
 // An undated row's reason in the `cell` columns its dates would take, two of them the gap before the
@@ -2388,8 +2388,8 @@ function timelineParts(repos, slug, { now = Date.now(), width = null, checkin = 
   const epics = slug && !epic && s.per.some((p) => p.F) ? epicRows(s, now, checkin) : [];
   const byEpic = epics.length > 0;
   const items = byEpic ? s.items.filter((i) => !i.F.of[i.x.t.key]) : s.items;
-  const kw = keyW(items.map((i) => i.x.t.key));
-  const lead = byEpic ? EP_LEAD : TL_LEAD + kw - 10;
+  const kw = keyW(items.map((i) => i.x.t.key)), sw = OW.stateWidth(items.map((i) => i.as), width, STATE_W), wider = sw - STATE_W;
+  const lead = (byEpic ? EP_LEAD : TL_LEAD + kw - 10) + wider;
   const spare = width == null ? null : width - lead - TL_TAIL - (byEpic ? EP_NOTE : TL_GAP);
   const cw = width == null ? TL_BAR : Math.max(12, Math.min(TL_BAR, byEpic ? spare : Math.ceil(spare / 2)));
   const tw = width == null ? 60 : Math.max(1, spare - cw);
@@ -2434,9 +2434,9 @@ function timelineParts(repos, slug, { now = Date.now(), width = null, checkin = 
   const rows = [];
   if (byEpic) {
     for (const { r, F, e, d, opens = r.id } of epics) {
-      const name = [[`  ${cutPad(epicShort(e), EP_NAME)}`, null], [rpad(`${e.done}/${e.total}`, 5), DIM], [' ', null]];
+      const name = [[`  ${cutPad(epicShort(e), EP_NAME + wider)}`, null], [rpad(`${e.done}/${e.total}`, 5), DIM], [' ', null]];
       const open = { kind: 'epic', slug: opens, epic: e.key };
-      if (!d) { rows.push(segRow(`${r.id}${e.key}`, [...name, [width == null ? epicWhy(r, F, e, checkin) : cut(epicWhy(r, F, e, checkin), Math.max(1, width - EP_LEAD)), whyColour(F)]], open)); continue; }
+      if (!d) { rows.push(segRow(`${r.id}${e.key}`, [...name, [width == null ? epicWhy(r, F, e, checkin) : cut(epicWhy(r, F, e, checkin), Math.max(1, width - lead)), whyColour(F)]], open)); continue; }
       const sgr = provisional(e) ? STATE_SGR.waiting : BOLD;
       rows.push(segRow(`${r.id}${e.key}`, cutRuns([name, bar({ start: d.start ?? now, likely: d.likely, late: d.late }, sgr),
         [[` ${pad(epicStarts(r, F, e, d, now), 13)}`, null]], [[pad(shipWhen(d.likely, now), 12), null]], ...(provisional(e) ? [[['  provisional', sgr]]] : [])], width), open));
@@ -2444,7 +2444,7 @@ function timelineParts(repos, slug, { now = Date.now(), width = null, checkin = 
     if (items.length) rows.push(segRow(`${s.per[0].r.id}other`, [['  Other work', BOLD], [` · ${items.length} ticket${items.length === 1 ? '' : 's'} with no epic`, DIM]], null));
   }
   // By epic, a ticket is led by its title and has no TITLE column.
-  const tlead = (i) => (byEpic ? [[`    ${cutPad(tt(summaryOf(i)) || i.x.t.key, 17)}`, null], [pad(LABEL[i.x.k], STATE_W), STATE_SGR[i.x.k]]] : ticketLead(i, '  ', kw));
+  const tlead = (i) => (byEpic ? [[`    ${cutPad(tt(summaryOf(i)) || i.x.t.key, 17)}`, null], [cutPad(i.as.label, sw), i.as.sgr]] : ticketLead(i, '  ', kw, sw));
   const tail = (i) => (byEpic ? [] : [title(i)]);
   // One repo's batches are one list in ship order; every repo's view groups by batch.
   for (const r of slug ? [null] : [...new Set(s.items.map((i) => i.r))]) {
@@ -2454,7 +2454,7 @@ function timelineParts(repos, slug, { now = Date.now(), width = null, checkin = 
       rows.push(segRow(`repo ${r.id}`, [[`  ${r.name}`, BOLD], [` · ${n} ticket${n === 1 ? '' : 's'}`, DIM]], { kind: 'timeline', slug: r.id }));
     }
     for (const i of mine(dated)) {
-      const sgr = STATE_SGR[i.x.k];
+      const { sgr } = i.as;
       rows.push(segRow(`${i.r.id}${i.x.t.key}`, cutRuns([...tlead(i).map((c) => [c]), [[' ', null], ...bar(i.e, sgr)], [[` ${pad(startsCell(i.F, i.x, now), 13)}`, null]],
         [[pad(shipsCell(i.F, i.x, now), 12), null]], ...tail(i).map((c) => [c])], width), openTicket(i, epic)));
     }
@@ -2462,14 +2462,14 @@ function timelineParts(repos, slug, { now = Date.now(), width = null, checkin = 
     // narrower than that, it keeps to the width.
     for (const i of mine(undated)) {
       const room = width == null ? Infinity : Math.max(12, width - lead - 2);
-      const [cell, left] = byEpic ? [width == null ? why(i) : cut(why(i), width - 22 - STATE_W), 0] : whyCell(why(i), Math.min(cw + TL_TAIL + TL_GAP, room), tw);
+      const [cell, left] = byEpic ? [width == null ? why(i) : cut(why(i), width - 22 - sw), 0] : whyCell(why(i), Math.min(cw + TL_TAIL + TL_GAP, room), tw);
       const title = byEpic ? [] : [[cut(`${cloudMark(i)}${tt(summaryOf(i))}`, left), null]];
-      rows.push(segRow(`${i.r.id}${i.x.t.key}`, cutRuns([...tlead(i).map((c) => [c]), [[' ', null], [cell, STATE_SGR[i.x.k]]], ...title.map((c) => [c])], width), openTicket(i, epic)));
+      rows.push(segRow(`${i.r.id}${i.x.t.key}`, cutRuns([...tlead(i).map((c) => [c]), [[' ', null], [cell, i.as.sgr]], ...title.map((c) => [c])], width), openTicket(i, epic)));
     }
   }
   const foot = [...(s.notes.length ? ['', ...s.notes] : []), ...(s.stopped.length ? ['', ...s.stopped] : [])];
   // One key line: each bar part's swatch in its colour, the check-in rails, then each shown state.
-  const ks = items.map((i) => i.x.k);
+  const ks = items.map((i) => i.as.k);
   const shown = shownOf(ks);
   const late = (sgr) => (solid ? ['█', lateOf(sgr)] : ['░', sgr]);
   const rail = [['┆', DIM], [' check-ins 08:00 and 17:00', null]];
@@ -2512,28 +2512,28 @@ function daysParts(repos, slug, { now = Date.now(), width = null, checkin = fals
   const add = (g, i) => { if (!groups.has(g)) groups.set(g, []); groups.get(g).push(i); };
   for (const i of s.items.filter((y) => y.e).sort((a, b) => a.e.likely - b.e.likely)) add(shipDay(i.e.likely, now), i);
   for (const i of s.items.filter((y) => !y.e)) add('No date yet', i);
-  const kw = keyW(s.items.map((i) => i.x.t.key));
-  const lead = 4 + (all ? REPO_W : 0) + kw + STATE_W + 27;
+  const kw = keyW(s.items.map((i) => i.x.t.key)), sw = OW.stateWidth(s.items.map((i) => i.as), width, STATE_W);
+  const lead = 4 + (all ? REPO_W : 0) + kw + sw + 27;
   const tw = width == null ? 60 : Math.max(1, width - lead);
   const tt = titler(s.items.map(summaryOf));
   const head = [...s.head, ''];
   // Narrower than its narrowest row, a row and its heading are cut at a whole column (cutRuns), and an
   // undated row's reason keeps to the width.
-  if (s.items.length) head.push(bold(cutLine([`    ${all ? pad('', REPO_W) : ''}${pad('TICKET', kw)}`, pad('STATE', STATE_W), pad('STARTS', 13), pad('SHIPS', 14), 'TITLE'], width)));
+  if (s.items.length) head.push(bold(cutLine([`    ${all ? pad('', REPO_W) : ''}${pad('TICKET', kw)}`, pad('STATE', sw), pad('STARTS', 13), pad('SHIPS', 14), 'TITLE'], width)));
   const room = width == null ? Infinity : Math.max(12, width - (lead - 27) - 2);
   const rows = [];
   for (const [g, list] of groups) {
     rows.push(segRow(`day ${g}`, [[`  ${g}`, BOLD], [` · ${list.length} ticket${list.length === 1 ? '' : 's'}`, DIM]], null));
     for (const i of list) {
       const [cell, left] = i.e ? [null, tw] : whyCell(why(i), Math.min(27, room), tw);
-      const dates = i.e ? [[[pad(startsCell(i.F, i.x, now), 13), null]], [[`${pad(shipsCell(i.F, i.x, now), 12)}  `, null]]] : [[[cell, STATE_SGR[i.x.k]]]];
+      const dates = i.e ? [[[pad(startsCell(i.F, i.x, now), 13), null]], [[`${pad(shipsCell(i.F, i.x, now), 12)}  `, null]]] : [[[cell, i.as.sgr]]];
       const title = cut(`${cloudMark(i)}${tt(summaryOf(i))}`, left);
-      rows.push(segRow(`${i.r.id}${i.x.t.key}`, cutRuns([...ticketLead(i, `    ${all ? repoCell(i.r.repo ?? i.r.name) : ''}`, kw).map((c) => [c]), ...dates, [[title, null]]], width), openTicket(i, epic)));
+      rows.push(segRow(`${i.r.id}${i.x.t.key}`, cutRuns([...ticketLead(i, `    ${all ? repoCell(i.r.repo ?? i.r.name) : ''}`, kw, sw).map((c) => [c]), ...dates, [[title, null]]], width), openTicket(i, epic)));
     }
   }
   const foot = [...(s.notes.length ? ['', ...s.notes] : []), ...(s.stopped.length ? ['', ...s.stopped] : [])];
   const overdue = s.items.some((i) => i.e && pastFirst(i.F, i.x.t.key, now)) ? [[[OVERDUE, null], [` ${OVERDUE_KEY}`, null]]] : [];
-  foot.push('', ...(s.items.length ? keyLine([statesKey(s.items.map((i) => i.x.k)), ...overdue, [['grouped by ship date: day by day for a week, then week by week', GREY]]], width) : ['Nothing unfinished here.']));
+  foot.push('', ...(s.items.length ? keyLine([statesKey(s.items.map((i) => i.as.k)),...overdue, [['grouped by ship date: day by day for a week, then week by week', GREY]]], width) : ['Nothing unfinished here.']));
   return { head, rows, foot };
 }
 
@@ -5924,8 +5924,8 @@ function moveOf(r, row, k, t, h, now) {
   const f = fixOn(t);
   if (k === 'running') return { text: `Moves without you: a worker is on it, ${f ? `${segText(fixSegs(f, true))}, ` : ''}${runningStage(r, row)}.` };
   if (k === 'finishing') return { text: `Moves without you: ${f ? segText(fixSegs(f, false, null, { done: true })) : FINISHING_TEXT}.` };
-  const theirs = groupOf(k) === 'needs' && handedNeed(row.b ?? r, row);
-  if (theirs) return { text: `Not yours: ${theirs}` };
+  const theirs = OW.takerOf(r, row);
+  if (theirs) return { text: `Not yours: ${theirs.need}` };
   if (heldDraft(t)) {
     return { text: `Needs you. Held by you: you put its PR #${t.result.pr} back to draft, so no pass undrafts it and nothing merges it.`,
       lead: 'Undraft it to release it, and it merges once it is green:', cmds: [`gh pr ready ${t.result.pr} --repo ${r.slug.replace('__', '/')}`] };
@@ -6044,7 +6044,7 @@ function warningsOf(t, tr, lane) {
 // The ticket page's Starts and Ships. A ticket the forecast cannot date says what it waits for, and
 // Ships reads "no date", with the reason where it is not the hold the page leads with.
 export function timingFields(r, F, x, h, now) {
-  const { t, k } = x;
+  const { t, k } = x, who = OW.takerOf(r, x)?.who;
   const e = F && !undatable(F) ? F.T[t.key] : null;
   if (e) {
     const size = F.sizes[t.key];
@@ -6072,12 +6072,12 @@ export function timingFields(r, F, x, h, now) {
       : 'not until you act')
       : h ? (open.length ? `after ${listed(open.map((b) => b.name))} ${open.length > 1 ? 'merge' : 'merges'}`
         : r.ctx.releases ? 'at the next pass' : 'once the next pass reads its PRs merged and you let it start')
-        : k === 'needs' ? 'once you answer it' : k === 'failed' ? 'once it is requeued' : r.workers === 0 ? 'not until workers are raised'
+        : k === 'needs' ? `once ${who ?? 'you'} ${who ? 'answers' : 'answer'} it` : k === 'failed' ? 'once it is requeued' : r.workers === 0 ? 'not until workers are raised'
           : F?.paused ? 'when passes resume' : '—';
   const b = F && !undatable(F) ? undatedBlockers(r, F, t) : [];
   const why = !F ? null : F.idle ? idleNote(r) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
     : h || unadmittedKey(k) || ['stuck', 'running', 'failed'].includes(k) ? null : r.workers === 0 ? 'Workers are set to 0, so nothing starts.'
-      : k === 'needs' ? 'Press c to date it as if answered at the next check-in.' : b.length ? `Until ${listed(b)} ${b.length > 1 ? 'have dates' : 'has a date'}.` : null;
+      : k === 'needs' ? `Press c to date it as if ${who ? `${who} had ` : ''}answered at the next check-in.` : b.length ? `Until ${listed(b)} ${b.length > 1 ? 'have dates' : 'has a date'}.` : null;
   const u = promoOf(t);
   if (u) return [['Starts', [[starts, null]]], ['Ships', [[`not until ${u.branch} is promoted`, null], [`  ${capital(promotionWords(u))}.`, DIM]]]];
   return [['Starts', [[starts, null]]], ['Ships', [['no date', null], ...(why ? [[`  ${why}`, DIM]] : [])]]];
@@ -6123,7 +6123,7 @@ function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now
   const t = r.q.tickets[key];
   const k = shownState(r.q, t, r.ctx);
   const row = r.rows.find((x) => x.t.key === key) ?? r.prs.find((x) => x.t.key === key);
-  const tr = triageOf(r, key) ?? {};
+  const tr = triageOf(r, key) ?? {}, as = OW.stateAs(r, row ?? { t, k });
   const pos = r.rows.find((x) => x.t.key === key)?.pos;
   const lane = laneOf(t, tr);
   const ww = width == null ? 96 : Math.max(20, Math.min(96, width - 2));
@@ -6133,13 +6133,13 @@ function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now
   // The key bold, the state in its colour, the facts after it grey; then the title, then on the rail
   // whether it moves without the user, any command alone on its own line.
   const head = [
-    segLine([[key, BOLD], ['  ', null], [LABEL[k], STATE_SGR[k] ?? null], BAR,
+    segLine([[key, BOLD], ['  ', null], [as.label, as.sgr], BAR,
       [[t.type ?? tr.type, `size ${tr.size ?? '?'}`, `lane ${lane}`, pos != null ? `position ${pos} of ${r.places}${t.placed ? ' (placed by you)' : ''}` : null].filter(Boolean).join(' · '), DIM]]),
     ...(tr.summary ? wrap(tr.summary, ww).map(bold) : ['(no triage record: title unknown)']),
     '',
   ];
   const mv = moveOf(r, row, k, t, h, now);
-  const rail = (s) => wrap(s, ww - RAIL.length).map((l) => segLine([[RAIL, STATE_SGR[k] ?? null], [l, null]]));
+  const rail = (s) => wrap(s, ww - RAIL.length).map((l) => segLine([[RAIL, as.sgr], [l, null]]));
   head.push(...rail(mv.text), ...(mv.lead ? rail(mv.lead) : []));
   if (mv.cmds) head.push('', ...mv.cmds.map((c) => ({ ...segLine([[c, BOLD]]), whole: true })));
   head.push('');
@@ -6187,7 +6187,7 @@ function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now
   // A ticket holding many wraps between them onto lines under the first, each within the page's width.
   if (holds.length) {
     const lead = 'Holding up  ', hw = columns ? Math.max(20, Math.min(ww, columns - 2)) : ww;
-    const each = holds.map((x, i) => [[`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM],
+    const each = holds.map((x) => [x, OW.stateAs(r, x)]).map(([x, s], i) => [[`${s.label[0]} ${x.t.key}`, s.sgr], [` (${s.label.slice(2)})`, DIM],
       i < holds.length - 1 ? [',', null] : [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]);
     let line = [['Holding up', DIM], ['  ', null]], len = lead.length, bare = true;
     for (const g of each) {
@@ -6219,9 +6219,9 @@ function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now
   else if (port) { portField(); out.push(''); }
   // The PR's fix try and what no fix try can move, as the last pass recorded them on the ticket.
   const stuck = t.stuck && !t.merged_at ? stuckOf(t, r.ctx) : null;
-  if (personCall(t.fix)) field('Your call', [[t.fix.what, null]]);
+  if (personCall(t.fix)) field(as.who ? 'Fix' : 'Your call', [[t.fix.what, null]]);
   else if (t.fix) field('Fix try', [[`${t.fix.try} of ${t.fix.of} · ${t.fix.what}`, null]]);
-  if (stuck) field('For you', [[stuck.why, WARN]]);
+  if (stuck) field(as.who ? 'Waits on' : 'For you', [[as.who ? `${as.who}: ${stuck.why}` : stuck.why, WARN]]);
   if (t.fix || stuck) out.push('');
   // Why lane and the file list fold to FOLD_LINES, from `short` (lines that leave room for the note
   // on the last one shown), and that last line says how much more there is and how to unfold it.
@@ -6440,7 +6440,7 @@ function moveTicket(r, key, verb, to) {
     : clearsPark(x.t, r.ctx) ? ` It is ${clearsText(x.t)}, and starts from here.`
     : x.k === 'waiting' ? ` It still waits on ${unmergedBlockers(r.q, x.t).join(', ') || 'its blockers'}, then starts from here.`
     : x.k === 'stuck' ? ` It is still held outside this batch: moving it does not start it.`
-      : x.k === 'needs' ? ' It still needs you first.' : unadmittedKey(x.k) ? ' It is not admitted yet: moving it does not start it.' : '';
+      : x.k === 'needs' ? ((to) => (to ? ` It is still ${OW.waitingOn(to.who)} first.` : ' It still needs you first.'))(OW.takerOf(r, x)) : unadmittedKey(x.k) ? ' It is not admitted yet: moving it does not start it.' : '';
   return `${key} → position ${n} of ${last}, placed by you.${why}`;
 }
 

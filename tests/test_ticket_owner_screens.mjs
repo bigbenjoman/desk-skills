@@ -1,0 +1,137 @@
+// suite: every screen that labels one ticket or PR says "waiting on <owner>" where its step is someone else's, never "needs you" (DS-1861 AC2)
+// layer: L2
+// covers: desk/bin/desk-q-owner.mjs desk/bin/desk-q-json.mjs desk/bin/desk-q-model.mjs desk/bin/desk-q-ticket-acts.mjs desk/bin/desk-q.mjs desk/bin/desk-ui-ticket.mjs
+// One repo with passes stopped, so every dated view lists each ticket with its state. It holds the same step
+// twice: on a ticket assigned to Chris Anthony, and on one of the person's own, which must still say it needs
+// them. desk/ui's own tests draw the desk app's screens from the JSON checked here.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => {
+  const [g, w] = [JSON.stringify(got), JSON.stringify(want)];
+  if (g !== w) fails++;
+  console.log(`${g === w ? 'ok  ' : 'FAIL'} ${name}: ${g}${g === w ? '' : ` (want ${w})`}`);
+};
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const T = scratch('ticket-owner-');
+const HOME = join(T, 'home');
+for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_DEFAULT_BRANCH', 'DESK_BATCH', 'DESK_QUEUE', 'DESK_AUTOPILOT_STATE', 'DESK_CONFIG',
+  'COLORFGBG', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CLAUDE_CODE_SESSION_ID']) delete process.env[k];
+Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'), DESK_PLATFORM: 'none',
+  DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SKILLS_DIR: join(T, 'skills'), NO_COLOR: '1' });
+
+const SLUG = 'acme__own';
+const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+const table = (rows) => `| Field | Value |\n|---|---|\n${Object.entries(rows).map(([k, v]) => `| ${k} | \`${v}\` |\n`).join('')}\n`;
+write(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `2 / 5` | x |\n');
+write(join(process.env.DESK_CONFIG_ROOT, 'repos', SLUG, 'config.md'),
+  `## 1. Who you are\n\n${table({ 'GitHub handle': 'acme-dev', 'Jira display name': 'Avery Dev' })}## 2. Paths\n\n${table({ 'Primary repo root': join(T, 'checkout') })}`
+  + '## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| `autopilot-merge` | `no` |\n| `pr-merge-green` | `no` |\n\n'
+  + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `4890` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n\n'
+  + `## 4. Repo\n\n${table({ 'Person-step labels': 'ops-step', 'Required checks': 'unit' })}`);
+
+const NOW = Date.now();
+const minsAgo = (m) => new Date(NOW - m * 60_000).toISOString();
+const HEAD = 'a'.repeat(40);
+const parked = (question) => ({ state: 'parked', lane: 'A', park: { question, since: minsAgo(30) } });
+const heldBy = (keys, more = {}) => ({ state: 'parked', lane: 'A', held_by: keys, park: { question: `held by orchestrator: blocked by ${keys}`, kind: 'hold', since: minsAgo(30) }, ...more });
+const green = (pr, more = {}) => ({ state: 'done', lane: 'A', result: { pr }, ...more, pr_status: { pr, state: 'OPEN', isDraft: false, head: HEAD, at: minsAgo(60), url: `https://github.com/acme/own/pull/${pr}`,
+  author: 'acme-dev', checks: [{ name: 'unit', status: 'completed', conclusion: 'success', started: minsAgo(70), completed: minsAgo(65) }] } });
+const HOLD = 'merge hold: deploys to staging — `infra/**`';
+const tickets = {
+  'M-1': parked('Which plan name goes on the receipt?'), 'M-2': green(41), 'M-3': green(42, { merge_blocked: HOLD }),
+  'C-1': parked('Which plan name goes on the invoice?'), 'C-2': green(31), 'C-3': green(32, { merge_blocked: HOLD }),
+  // Behind both parks, and one behind the person's with a triage question of its own for Chris.
+  'H-1': heldBy('C-1|M-1'), 'H-2': heldBy('M-1', { open_questions: 1 }),
+  // Held only behind the person's own step in no batch, which needs-you lists in its place.
+  'S-1': heldBy('OPS-1', { held_outside: 'OPS-1' }),
+  'R-1': { state: 'triaged', lane: 'A', open_questions: 0 },
+};
+const theirs = ['C-1', 'C-2', 'C-3', 'H-2'];
+const STATE = join(HOME, '.desk-autopilot', SLUG), QUEUE = join(process.env.DESK_HOME, 'repos', SLUG, 'queue.json');
+write(QUEUE, JSON.stringify({ version: 1, batch: 'own', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, x]) => [k, { key: k, added_at: minsAgo(600), ...x }])) }));
+write(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'own', pid: 1, at: minsAgo(60) }));
+for (const k of Object.keys(tickets)) {
+  write(join(STATE, 'triage', `${k}.json`), JSON.stringify({ ticket: k, epic: null, summary: `${k} title`, size: 'M', lane: 'A', assignee: theirs.includes(k) ? 'Chris Anthony' : 'Avery Dev',
+    ...(k === 'S-1' ? { blockers: [{ key: 'OPS-1', category: 'new', type: 'Task', summary: 'Add the agent', assignee: 'Avery Dev', labels: ['ops-step'] }] } : {}) }));
+}
+// Merges enough for the dated views to list tickets at all.
+write(join(STATE, 'eta-history.jsonl'), Array.from({ length: 12 }, (_, i) => `${JSON.stringify({ key: `D-${i}`, size: 'M', spawned_at: minsAgo((i + 1) * 60 + 180), merged_at: minsAgo((i + 1) * 60), hours: 3 })}\n`).join(''));
+for (const k of ['C-1', 'M-1']) write(join(STATE, 'logs', `${k}.log`), 'one line\n');
+
+const Q = await import(join(BIN, 'desk-q.mjs'));
+const J = await import(join(BIN, 'desk-q-json.mjs'));
+const { readBack } = await import(join(BIN, 'desk-q-ticket-acts.mjs'));
+const { makePrReader } = await import(join(BIN, 'desk-ui-ticket.mjs'));
+const repos = Q.loadRepos(NOW), r = repos.find((x) => x.slug === SLUG);
+const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+const WHO = 'waiting on Chris Anthony';
+
+// ---- the JSON the desk app and desk-q --json send
+const row = (list, key) => list.find((x) => x.key === key);
+const rows = J.repoJson(repos, r, { now: NOW }).tickets;
+t('DS-1861 AC2 each ticket of the snapshot names who but the person takes its step', rows.filter((x) => x.owner).map((x) => `${x.key} ${x.owner} ${x.group}`).sort(), theirs.map((k) => `${k} Chris Anthony fyi`));
+const one = (key) => { const { owner, group, state } = J.ticketJson(r, key, { now: NOW }).ticket; return [state, owner, group]; };
+t('DS-1861 AC2 so does one ticket\'s JSON, under the Queue\'s own group', [one('C-1'), one('M-1')], [['needs', 'Chris Anthony', 'fyi'], ['needs', null, 'needs']]);
+const page = (key) => J.ticketPageJson(r, key, { now: NOW });
+t('DS-1861 AC2 the ticket page is sent the owner and what they are to do, and the person\'s own neither',
+  ['C-1', 'M-1'].map((k) => [page(k).owner, page(k).group, page(k).owner_need]), [['Chris Anthony', 'fyi', page('C-1').owner_need], [null, 'needs', null]]);
+t('DS-1861 AC2 and those words say whose step it is', /Which plan name goes on the invoice\?.* This is Chris Anthony's step, not yours:/.test(page('C-1').owner_need), true);
+t('DS-1861 AC2 only a ticket the Inbox lists itself is said to be in it: not another\'s, nor one held behind the person\'s step', ['M-1', 'M-2', 'C-1', 'C-2', 'S-1'].map((k) => [k, page(k).state, page(k).in_inbox]),
+  [['M-1', 'needs', true], ['M-2', 'needs', true], ['C-1', 'needs', false], ['C-2', 'needs', false], ['S-1', 'needs', false]]);
+t('DS-1861 AC2 a ticket behind one names who that one waits on', page('H-1').behind.map((b) => [b.key, b.owner]), [['C-1', 'Chris Anthony'], ['M-1', null]]);
+const verdict = (key) => J.prVerdictJson(r, key, r.q.tickets[key].pr_status, { now: NOW });
+t('DS-1861 AC2 a green PR\'s verdict says who is to merge it', ['C-2', 'M-2'].map((k) => verdict(k).text.split('. ').at(-1)), ['It waits for Chris Anthony to merge it.', 'It waits for you to merge it.']);
+t('DS-1861 AC2 a held PR\'s verdict leads with who it waits on, and is not in the person\'s tone', ['C-3', 'M-3'].map((k) => [verdict(k).tone, verdict(k).text.split(':')[0]]), [['info', 'Waiting on Chris Anthony'], ['person', 'Only a person merges it']]);
+
+// The PR read from GitHub at a head no pass has seen keeps the author the pass recorded, whose own PR needs another's approval.
+{
+  let seen = null;
+  const gh = async () => ({ exit: 0, stderr: '', stdout: JSON.stringify({ number: 31, title: 'x', url: 'https://github.com/acme/own/pull/31', state: 'OPEN', isDraft: false, headRefOid: 'b'.repeat(40), baseRefName: 'main', statusCheckRollup: [] }) });
+  const recorded = { ...r.q.tickets['C-2'].pr_status, answers: [{ by: 'mousedown', state: 'COMMENTED', at: minsAgo(5) }], reruns: { unit: 1 } };
+  await makePrReader({ gh, now: () => NOW }).pr(page('C-2'), { required: [], advisory: [], flaky: [] }, recorded, (ps) => { seen = ps; return { tone: 'info', text: '' }; });
+  t('DS-1861 AC2 a PR read at a new head keeps its author and its reviewers\' answers, and nothing else of the old head', [seen.author, seen.answers.length, seen.reruns, seen.head[0]], ['acme-dev', 1, undefined, 'b']);
+}
+
+// ---- desk-q's ticket page
+const screenOf = (key) => plain(Q.ticketScreen(r, key, { width: 200, now: NOW }));
+const said = (text) => [text.includes('needs you'), text.includes(WHO)];
+t('DS-1861 AC2 a ticket page\'s heading says who it waits on', ['C-1', 'C-2', 'M-1'].map((k) => said(screenOf(k).split('\n').find((l) => l.startsWith(`${k}  `)) ?? '')), [[false, true], [false, true], [true, false]]);
+t('DS-1861 AC2 nothing on it asks the person', ['C-1', 'C-2', 'C-3'].map((k) => /needs you|you answer|Needs your|For you/i.test(screenOf(k))), [false, false, false]);
+t('DS-1861 AC2 its Starts waits on their answer, and the person\'s own on theirs', ['C-1', 'M-1'].map((k) => /^Starts +(.+)$/m.exec(screenOf(k))?.[1]), ['once Chris Anthony answers it', 'once you answer it']);
+t('DS-1861 AC2 a ticket it holds up is named with who that one waits on', /Holding up .*H-2 \(waiting on Chris Anthony\)/.test(screenOf('M-1')), true);
+
+// ---- the ships list and the dated views
+const lineOf = (text, key) => plain(text).split('\n').find((l) => new RegExp(`(^| )${key} `).test(l)) ?? '';
+const dated = { ships: (o) => Q.shipsScreen([r], SLUG, { now: NOW, ...o }), timeline: (o) => Q.timelineScreen([r], SLUG, { now: NOW, ...o }), days: (o) => Q.daysScreen([r], SLUG, { now: NOW, ...o }) };
+for (const [name, draw] of Object.entries(dated)) {
+  t(`DS-1861 AC2 ${name}: a ticket of theirs reads waiting on them, the person's own needs you`, ['C-1', 'M-1'].map((k) => said(lineOf(draw({}), k))), [[false, true], [true, false]]);
+}
+for (const name of ['timeline', 'days']) {
+  t(`DS-1861 AC2 ${name}: at 100 columns no row is wider than the screen, and theirs still says who it waits on`, [plain(dated[name]({ width: 100 })).split('\n').filter((l) => / [A-Z]-\d /.test(l) && l.length > 100).length,
+    /waiting on Chris/.test(lineOf(dated[name]({ width: 100 }), 'C-1'))], [0, true]);
+}
+
+// ---- after an action, and the log
+t('DS-1861 AC2 after an action the ticket reads back as waiting on them', ['C-1', 'M-1'].map((k) => said(readBack(repos, r.id, k))), [[false, true], [true, false]]);
+async function shown(start, ...keys) {
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+  const output = { buf: '', columns: 200, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000, probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })) });
+  for (const k of keys) { await new Promise((ok) => setTimeout(ok, 60)); input.write(k); }
+  await new Promise((ok) => setTimeout(ok, 200));
+  ui.finish(0);
+  return plain(output.buf.split('\x1b[H').at(-1)).split('\r\n');
+}
+const logHead = async (key) => (await shown({ kind: 'ticket', slug: r.id, key }, 'l')).find((l) => l.startsWith(`${key}  `)) ?? '';
+t('DS-1861 AC2 its log\'s heading says who it waits on', [said(await logHead('C-1')), said(await logHead('M-1'))], [[false, true], [true, false]]);
+t('DS-1861 AC2 and so does moving it', [Q.apply(repos, { kind: 'move', slug: r.id, key: 'C-1', verb: 'bottom' }), Q.apply(repos, { kind: 'move', slug: r.id, key: 'M-1', verb: 'bottom' })].map((s) => s.split('placed by you. ')[1]),
+  ['It is still waiting on Chris Anthony first.', 'It still needs you first.']);
+
+console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
+process.exit(fails ? 1 : 0);
