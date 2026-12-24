@@ -640,9 +640,7 @@ import {
   subTitle,
   untrustedRepos,
 } from './logins.mjs';
-import {
-  SPEND_CEILING_KEY,
-} from './machine.mjs';
+import { SPEND_CEILING_KEY } from './machine.mjs';
 import { mainFirstMode } from './main-first.mjs';
 import {
   DRAIN_ROW,
