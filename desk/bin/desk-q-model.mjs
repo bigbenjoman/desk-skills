@@ -67,7 +67,6 @@ import {
   loopFrom,
   machineCap,
   machineCeiling,
-  memoryRoom,
   otherBatches,
   otherQueues,
   repoPriority,
@@ -173,7 +172,6 @@ import {
   lockDir,
   machineProfilePath,
   machineValue,
-  machineWhy,
   mergeDriverHolder,
   mergeGrant,
   otherRepoEnv,
@@ -199,7 +197,6 @@ import {
   shownNames,
   skillsDir,
   slugOf,
-  spawnGate,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -238,6 +235,10 @@ import {
 } from './desk-q-eta.mjs';
 import * as FB from './desk-q-fallback.mjs';
 import {
+  homeSubscriptions,
+  usageLines,
+} from './desk-q-home-usage.mjs';
+import {
   jsonCommand,
   limitJson,
   prRepoOf,
@@ -246,6 +247,14 @@ import {
   couldNotOpen,
   systemOpener,
 } from './desk-q-open.mjs';
+import {
+  gateGiB,
+  headroom,
+  heldLoad,
+  machinePaused,
+  weightedRoom,
+  workerGB,
+} from './desk-q-room.mjs';
 import {
   passLineSeen,
   readBatchQueue,
@@ -363,9 +372,12 @@ import {
 } from './logins.mjs';
 import * as Logins from './logins.mjs';
 import {
+  loadRoom,
+  loadWords,
+} from './machine-load.mjs';
+import {
   HOME_PINNED_LINES_KEY,
   LEASE_KINDS,
-  RULES,
   homePinnedLinesOn,
 } from './machine.mjs';
 import {
@@ -1409,7 +1421,7 @@ function loadAll(now, word) {
   const others = light.filter((x) => x.slug !== slug);
   // Every batch carries the machine's load, so a repo's screen can say when the machine cap, not the
   // batch's own workers, is what holds its ready tickets back. `others` are the batches not loaded.
-  const machine = { running: machineRunning([...all, ...others]), cap: machineCap(), others };
+  const machine = { running: machineRunning([...all, ...others]), paused: machinePaused([...all, ...others]), cap: machineCap(), others };
   // And its repo's cloud sessions, every batch's, as the pass counts them against §3b "Cloud sessions at
   // once", so a named batch's screen names that limit when a sibling batch fills it.
   const cloud = new Map();
@@ -3134,17 +3146,6 @@ const parkedBadge = (checkin) => (checkin ? 'Tickets that need your answer dated
 
 // ---- screens ---------------------------------------------------------------------------------
 
-// The memory one worker takes at its heaviest: the profile writes it into the cap's reason
-// (machine.mjs propose), else the rule the profile is sized by.
-export function workerGB() {
-  const m = /(\d+(?:\.\d+)?) GB per worker/.exec(machineWhy('autopilot-concurrency') ?? '');
-  return m ? Number(m[1]) : RULES.workerHeavyGB;
-}
-
-// Each pass gates on its own repo's §3b "Spawn gate", so the machine's is the highest of them; a repo
-// with no row counts as the default, and so does a machine with no repos.
-export const gateGiB = (repos) => (repos.length ? Math.max(...repos.map((r) => spawnGate(repoConfigValue(r.slug, 'spawn-gate')).start)) : spawnGate(null).start);
-
 // LAST PASS: who runs the batch while passes run on time, "● supervisor · 4m ago" or "● session ·
 // 4m ago" in green, amber when a session runs a batch the repo sets to the supervisor; red at once
 // when the batch was handed to a supervisor that is not loaded; stopped, how long since the last
@@ -3178,21 +3179,8 @@ export function lastPass(r, now) {
 const allowedBy = (r) => Math.min(r.workers, r.cap);
 const liveAllowed = (repos) => repos.filter((r) => r.live && r.q).reduce((a, r) => a + allowedBy(r), 0);
 
-// How many more workers this machine could start: the smaller of the machine cap less the running
-// workers, and the free memory above the spawn gate at `perWorker` GB each.
-export function headroom({ running, cap, avail, gate, perWorker }) {
-  const byMemory = Math.max(0, Math.floor((avail - gate) / perWorker));
-  return cap == null ? byMemory : Math.max(0, Math.min(cap - running, byMemory));
-}
-// headroom's `room` under the memory ceiling as well (machineMemory's `mem`): how many of the heaviest
-// repo's workers fit in the GB the running workers' weights leave, else, where only a lighter repo's
-// fit, how many of the lightest's, `light` true.   -> { room, light }
-export function weightedRoom(room, mem) {
-  if (!mem) return { room, light: false };
-  const heavy = Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.heavy));
-  if (heavy > 0 || mem.light === mem.heavy) return { room: heavy, light: false };
-  return { room: Math.min(room, memoryRoom(mem.ceiling, mem.used, mem.light)), light: true };
-}
+// How many more workers this computer has room for (desk-q-room.mjs).
+export { gateGiB, headroom, heldLoad, machinePaused, weightedRoom, workerGB };
 
 export const { unslotted, placeless, nextPassReady, nextPassAt, lockHeldReady, machineLockHeld } = readyWaits({ hold: (r, t) => startHold(r, t), clock: (ms) => clock(ms) });
 
@@ -3234,8 +3222,9 @@ function needsLine(list, now, count = needsCount) {
 
 // The overview's second line: workers running, the machine cap, the GB their weights hold of the memory
 // ceiling (machineMemory's `mem`, where there is one), the room left, the ready tickets the test lock
-// queue keeps out of that room (`lockHeld`), free memory.
-function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHeld = 0) {
+// queue keeps out of that room (`lockHeld`), why the load limit leaves it no more (`load`, a held
+// machine-load.mjs loadReading), free memory.
+function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHeld = 0, load = null) {
   const w = weightedRoom(room, mem);
   const fits = w.light && w.room > 0 ? [w.room === 1 ? 'a light worker' : `${w.room} light workers`, BOLD] : [`${w.room} more`, BOLD];
   return segLine([[`● ${running} worker${running === 1 ? '' : 's'} running`, running ? STATE_SGR.running : GREY],
@@ -3244,6 +3233,7 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHel
     ...(mem ? [[' · ', GREY], [`${mem.used} of ${mem.ceiling} GB`, mem.used >= mem.ceiling ? WARN : BOLD]] : []),
     [' · ', GREY], ['room for ', GREY], fits, ...(w.light && w.room > 0 ? [[` (${mem.light} GB)`, GREY]] : []),
     ...(lockHeld ? [[' · ', GREY], [`${lockHeld} ready held by the test lock queue`, WARN]] : []),
+    ...(load ? [[' · ', GREY], [loadWords(load), WARN]] : []),
     BAR, [`${avail.toFixed(1)} GiB`, BOLD], [' free', GREY]]);
 }
 
@@ -3332,7 +3322,7 @@ export function usageOf(repos, now, shown = repos) {
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
   const pace = (r) => Full.paceRepo(usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now }), logins?.claude, r.slug);
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
-  return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins };
+  return { reading, running: machineRunning(repos), held: heldBy.length > 0, heldBy, logins, defaults: homeSubscriptions(repos, now) };
 }
 
 // Each tool's default, once a subscriptions file exists; null with none, or one that cannot be read,
@@ -3364,17 +3354,18 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fullUntil: Full.untilOf(login, now),
-    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(now, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
-// The Claude logins other than the default `def` that home shows a line for: with the machine profile's
-// home-pinned-login-lines on, each login a repo is pinned to. Off, a pinned login gets no line: the
-// default's line counts those repos, and the Usage tab lists every login. Each is a side
+// The Claude logins home shows a line for besides its defaults': with the machine profile's
+// home-pinned-login-lines on, each login a repo is pinned to, the Claude default included (another
+// subscription may code by default; usageLines leaves out one it already shows). Off, a pinned login gets
+// no line: the default's line counts those repos, and the Usage tab lists every login. Each is a side
 // { login, name, reading, pinned }, `pinned` how many repos are pinned to it; the most first.
-function othersOn(repos, now, def, uses) {
+function othersOn(now, uses) {
   const pinned = homePinnedLinesOn(machineValue(HOME_PINNED_LINES_KEY)) ? uses.pinned.map((s) => s.login) : [];
-  const logins = new Map(pinned.filter((l) => l.dir !== def.dir).map((l) => [l.dir, l]));
+  const logins = new Map(pinned.map((l) => [l.dir, l]));
   const dirs = stateDirs({ self: usageDir() });
   return [...logins.values()].map((l) => ({ login: l, name: loginLabel(l), reading: readUsage({ dirs, login: l, now }), pinned: pinnedTo(uses, l).length }))
     .sort((a, b) => b.pinned - a.pinned || a.name.localeCompare(b.name));
@@ -3420,6 +3411,7 @@ function windowSegs(k, w, now, held, solid) {
 const barSegs = (r, held, now, solid) => [['five_hour', false], ['seven_day', held]].filter(([k]) => !r.none?.includes(k))
   .flatMap(([k, h], i) => [...(i ? [[' · ', GREY]] : []), ...windowSegs(k, r[k], now, h, solid)]);
 // What ends a usage line: an old reading's time while no worker runs, then weekly pace's hold.
+/** @type {(r: any, u: { running?: number | null, held?: boolean, heldBy?: string[] }, now: number) => any[]} */
 const tailSegs = (r, { running, held, heldBy }, now) => [
   ...(running === 0 && r?.at != null && now - r.at > PROBE_EVERY_MS ? [[`  as of ${clock(r.at)}`, GREY]] : []),
   ...(held ? [[`  ${paceNote(heldBy)}`, WARN]] : [])];
@@ -3429,34 +3421,8 @@ export function usageLine({ reading, running, held, heldBy }, { now, solid = fal
   return segLine(segs.filter(([s]) => s));
 }
 
-// The usage lines: with no subscriptions file, the usage line alone. With one, a line per tool naming
-// its default (loginsNow), its bars as the usage line's, then "│ default", the Claude line adding how
-// many repos are pinned elsewhere. The Codex line has no "as of" or pace note: its reading changes only
-// when Codex is used, which logs anew. The names take the longest one's width, so the two lines' bars
-// line up. Weekly pace is judged on desk-q's own login (usageOf), which need not be the one named, so a
-// hold is the note alone. Of the other Claude logins, only with home-pinned-login-lines on does a login a
-// repo is pinned to (claudeSide's `others`) have a line, under the default's, saying why it is shown; the
-// Usage tab (view 6) lists every login.
-const repoCount = (n) => `${n} repo${n === 1 ? '' : 's'} pinned`;
-function loginLine(tool, s, { now, solid = false, nameW = 0 }, { held = false, heldBy = [], running = null } = {}, why = null) {
-  const r = s.reading;
-  const segs = [[pad(tool, 8), GREY], [`${s.name.padEnd(nameW)}  `, null]];
-  if (r?.at == null) segs.push(['no reading yet', GREY]);
-  else segs.push(...barSegs(r, false, now, solid));
-  segs.push([`  │ ${why ?? `default${s.pinned ? ` · ${repoCount(s.pinned)}` : ''}${Full.shareText(s)}`}`, GREY]);
-  segs.push(...tailSegs(r, { running, held, heldBy }, now));
-  return segLine(segs.filter(([x]) => x));
-}
-// Why another Claude login has a line: that new work runs on it, and how many repos are pinned to it.
-const otherWhy = (s) => ['new work runs here', ...(s.pinned ? [repoCount(s.pinned)] : [])].join(' · ');
-export function usageLines(u, opts) {
-  const l = u.logins;
-  const others = l?.claude?.others ?? [];
-  const o = { ...opts, nameW: Math.max(0, ...[l?.claude, l?.codex, ...others].map((s) => s?.name.length ?? 0)) };
-  return [l?.claude ? loginLine('Claude', l.claude, o, u) : usageLine(u, opts),
-    ...others.map((s) => loginLine('', s, o, { running: u.running }, otherWhy(s))),
-    ...(l?.codex ? [loginLine('Codex', l.codex, o)] : [])];
-}
+// Every header's usage lines, a line per role's default (desk-q-home-usage.mjs).
+export { usageLines };
 
 // The Claude default at its limit `l` ({ type, at }, from limitOf): which limit, until when, and that its
 // workers start again then: the name bold, its time in the text colour, the rest grey.
@@ -4366,6 +4332,7 @@ function holdCopy(h, g, now = Date.now()) {
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
+    case 'load': return { what: `this computer's processors are overloaded${h.numbers ? `: ${loadWords(h.numbers)}` : ''}.`, grey: true, then: 'Nothing to do: workers start once the load drops, and the running ones carry on.' };
     case 'repo-cap': return { what: 'this repo is running as many workers as its cap allows.', grey: true, then: NOTHING };
     case 'memory': {
       const free = gb(h.numbers?.availGB), need = gb(h.numbers?.minAvailGB);
@@ -4572,7 +4539,7 @@ function oldCodeNotes(shown) {
 // grey for DRIVER_WAIT_MS, while the supervisor's next round can start it again, then amber with its log.
 const BASE_FIX_WAIT_PASSES = 3;
 // The structured holds that stop every start in a batch, a base fix's included, as holdCopy words them.
-const SPAWN_HOLDS = new Set(['memory', 'harm', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
+const SPAWN_HOLDS = new Set(['memory', 'harm', 'load', 'maintenance', 'spawn-hold', 'github-budget', 'concurrency', 'usage', 'budget', 'health', 'config']);
 const DRIVER_WAIT_MS = 5 * 60e3;
 const RESTARTS = 'Nothing to do: the supervisor starts it again once a PR is ready to merge.';
 const logCmd = (r, file) => `tail -n 40 ${tildeOf(join(r.stateDir, file))}`;
@@ -4773,9 +4740,9 @@ export function homeNeeds(repos, now) {
 // Every repo's header: a band for each batch no pass can run, what needs the user in each repo, the
 // machine, then usage.
 function overviewHead(repos, list, { now = Date.now(), solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
-  const running = machineRunning(repos);
+  const running = machineRunning(repos), load = heldLoad(now);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, paused: machinePaused(repos), cap, avail, gate, perWorker, load }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos), load), ...(levers ? [levers] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -5264,7 +5231,11 @@ export function startHold(r, t) {
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && ['machine', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'load', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
+  // A pass that started anything (a cloud session, the load limit's one worker) records no hold on every
+  // spawn, so the load is read here for the tickets still waiting on it.
+  const load = r.live && r.machine && loadRoom(r.machine.running - (r.machine.paused ?? 0)) === 0 ? remember(['desk-q load'], () => heldLoad()) : null;
+  if (load) return { kind: 'slot', text: `waits for this computer's load to drop: ${loadWords(load)}` };
   // The free slots go in queue order to the ready local tickets ahead of it that nothing else holds.
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
@@ -6848,4 +6819,4 @@ export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicSh
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
-  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns };
+  checkFlags, loadOrRefuse, scopeWord, leadLines, pad, planText, resetText, subRuns, barRun, barSegs, hasWindow, listedSubs, tailSegs, usageSgr, windowRead };

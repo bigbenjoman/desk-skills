@@ -57,6 +57,7 @@ import {
   hasBatch,
   headroom,
   heldAsks,
+  heldLoad,
   holdShown,
   holdersOf,
   homeNeeds,
@@ -69,6 +70,7 @@ import {
   logPath,
   loginLabel,
   machineLockHeld,
+  machinePaused,
   machineMemory,
   machineRunning,
   needSegs,
@@ -142,7 +144,7 @@ import {
   itemKey,
   needsCount,
 } from './needs-you.mjs';
-import { keysOf, pausedOnLimit } from './pass/shared.mjs';
+import { keysOf } from './pass/shared.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { mergedPrs } from './queue-store.mjs';
@@ -172,7 +174,7 @@ import {
  */
 /** @typedef {{ utilization: number, resetsAt: number }} UsageWindow */
 /** @typedef {{ five_hour: UsageWindow | null, seven_day: UsageWindow | null, at: number | null, none: string[] }} UsageReading */
-/** @typedef {{ reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
+/** @typedef {{ defaults: ReturnType<typeof usageOf>['defaults'], reading: UsageReading, running: number, held: boolean, held_by: string[], pct: { five_hour: number | null, seven_day: number | null } | null }} UsageFigures */
 /** @typedef {{ id: string, slug: string, name: string }} RepoIdentity */
 /**
  * A repo row (repoRow) as homeJson and repoFigures read it: only the fields their JSON copies, so a
@@ -334,13 +336,8 @@ const usageJson = (u, now) => {
   const r = u.reading;
   const pct = r?.at == null ? null : { five_hour: null, seven_day: null };
   for (const k of pct ? Object.keys(pct) : []) if (r[k] && !r.none?.includes(k)) pct[k] = windowUse(r[k], now).pct;
-  return { reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
+  return { defaults: u.defaults, reading: r, running: u.running, held: u.held, held_by: u.heldBy, pct };
 };
-
-// Those of machineRunning's workers paused at a usage limit (pass/shared.mjs pausedOnLimit): each still
-// holds its slot, and resumes by itself when the limit lifts.
-/** @type {(repos: any[]) => number} */
-export const machinePaused = (repos) => withOthers(repos).reduce((a, r) => a + (r.error ? 0 : (r.rows ?? []).filter((x) => x.k === 'running' && pausedOnLimit(x.t)).length), 0);
 
 /**
  * @param {Batch[]} repos
@@ -363,8 +360,9 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     needs_you: { count: ok.reduce((a, r) => a + needs.get(r).shown, 0), put_off: ok.reduce((a, r) => a + needs.get(r).putOff, 0), for_session: ok.reduce((a, r) => a + checksOf(needs.get(r)), 0), oldest_at: isoOf(oldestNeed(ok, needs)) },
     machine: (() => {
       const mem = machineMemory(repos, { cap });
-      const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
-      return { running, paused: machinePaused(repos), cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
+      const paused = machinePaused(repos);
+      const w = weightedRoom(headroom({ running, paused, cap, avail, gate, perWorker, load: heldLoad(now) }), mem);
+      return { running, paused, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     health: healthJson(ok),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),

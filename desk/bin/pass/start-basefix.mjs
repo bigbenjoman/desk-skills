@@ -40,8 +40,7 @@ import {
   workerResumePath,
 } from '../handoff.mjs';
 import { launchAttempt } from '../model-router-evidence.mjs';
-import { limitName } from '../usage-limit.mjs';
-import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { endpointResumeWhy } from '../worker-endpoint.mjs';
 import {
   decideSlots,
   machineWait,
@@ -50,10 +49,10 @@ import {
   sameLogin,
   tryNo,
   tryWhat,
-  untilText,
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  goResumeHitLimit,
   goWaitWhy,
   loginVars,
   preflight,
@@ -112,7 +111,7 @@ export function noteConflict(ctx, what, { files, ...entry }, branch = null) {
 // other queues read afresh, for one base worker: why none may start, or null where one may. With room,
 // the one slot is claimed on the queue and the machine-wide lock let go, the repo's kept (takeSlotLocks).
 export async function sharedRoom(ctx) {
-  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf, queue, qRun, dry } = ctx;
+  const { QUEUE_FILE, SLOTS_SNAP, COUNT_MACHINE, REPO_SLUG, repoSideOf, repoSidesOf, queue, qRun, dry } = ctx;
   const l = await takeSlotLocks({ slug: REPO_SLUG });
   if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
   ctx.borrowLock = l;
@@ -122,7 +121,7 @@ export async function sharedRoom(ctx) {
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
   const [again] = decideSlots({
     ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
-    repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
+    repoCaps: !COUNT_MACHINE ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
     repoSides: repoSidesOf(queues),
     repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
   });
@@ -133,7 +132,7 @@ export async function sharedRoom(ctx) {
 }
 export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,
-    lockWhy, BORROW, MACHINE_CAP, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
+    lockWhy, BORROW, COUNT_MACHINE, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
     spawnRefusal, leaseToWorker } = ctx;
   let fix = asked;
   const review = !mergeTry(fix);
@@ -147,7 +146,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   };
   // A conflict the sync met with nothing else wanting the lock was counted against the shared budgets
   // without it, so two passes could each take the same last slot: take it now and count again under it.
-  if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
+  if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || COUNT_MACHINE || SIBLINGS)) {
     const none = await sharedRoom(ctx);
     if (none) { ctx.baseOut.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
   }
@@ -205,12 +204,13 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
   // Its route evidence, as the spawn loop records a start's (model-router-evidence.mjs).
   const launch = launchAttempt(STATE, { key }, { kind: 'fix', path: 'base_fix', configured: model, drawn: model, on: !DRY });
-  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  // On the repo's Go subscription, at its limit by the pass's own check: no try is spent, and it waits for
+  // the reset. One that filled since is refused at the preflight, or as its worker starts (pass/batch-base.mjs).
   if (goWaitWhy(ctx, pick)) { launch.end('usage_limit', { preflight: null, pick }); unstart(); return; }
   const pre = preflight(ctx, key, wt, workerEnv);
   const ended = (outcome, session = null) => launch.end(outcome, { preflight: workerEnv.AUTOPILOT_MODEL, pre, pick, session });
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
-  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails); return; }
+  if (pre.limit) { ended('usage_limit'); unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login, pre.limitDetails, pick.go, pre.limitWhy); return; }
   // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
   if (pre.failure && ctx.envOutage(key, { pre })) { ended('preflight_failed'); unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { ended('preflight_failed'); logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
@@ -290,27 +290,27 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (signedOutWhy) return fail(signedOutWhy);
   const model = go ? ctx.bf.model ?? go.model : ctx.bf.model ?? models[tierFor({ key })];
   // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  // Where new work starts on a Claude login instead, a Go try's wait would hold the base worktree, and every
+  // spawn the base sync holds, until the Go subscription's next reset, or a person mends its key. The try
+  // ends now, spending none (usage_moved), as the base sync ends one paused on a login new work has moved
+  // off (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
+  const endpointWhy = isEndpointModel(model) ? await endpointResumeWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy && go && ctx.REPO_LOGIN) {
+    endUnspent(`${ended}, but its resume was refused on ${go.label} (${endpointWhy}), which new work has moved off, so it ends`);
+    return undefined;
+  }
   if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
-  // Refused at the usage limit on the login a new base try starts on: the try stays running, paused,
-  // and the batch holds, as a ticket's does (preflightHitLimit).
-  //
-  // Refused on a login new work no longer starts on (only a Go try gets here: a Claude one on such a
-  // login ended above): the limit it was paused at lifted, but the login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
-  // nothing in its log records the new one. Waiting would read the old limit as lifted on every pass and
-  // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
-  // reset. The try ends now instead, spending none (usage_moved), as the base sync ends one paused on
-  // such a login (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
-  // With no Claude login for new work at all (REPO_LOGIN null) a Go try waits on its own login, as the
-  // base sync's moved-off branch requires a repo login too.
+  // Refused at the usage limit. A Claude try, on the login a new base try starts on (one on any other
+  // ended above), stays running, paused, and the batch holds, as a ticket's does (preflightHitLimit). A
+  // Go try, filled since the check above, waits for its own subscription while new work has no Claude login
+  // to start on (REPO_LOGIN null), and otherwise ends, as above.
   if (pre.limit) {
-    if (onTaskLogin || !ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
-    ctx.logPreflight(key, pre.cost);
-    const limit = ctx.probeOnce(login)?.limit ?? null;
-    if (limit) ctx.noteLimit(login, limit);
-    endUnspent(`${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`);
+    if (!go) { preflightHitLimit(ctx, { key }, pre.cost, login, pre.limitDetails); return undefined; }
+    if (!ctx.REPO_LOGIN) { goResumeHitLimit(ctx, { key }, pre.cost, go, pre.limitWhy); return undefined; }
+    logPreflight(key, pre.cost);
+    endUnspent(`${ended}, but its resume was refused at its usage limit on ${go.label} (${pre.limitWhy ?? 'no reason given'}), which new work has moved off, so it ends`);
     return undefined;
   }
   if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
