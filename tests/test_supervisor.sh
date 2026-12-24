@@ -405,7 +405,9 @@ notified=$(count "$T/notify.calls")
 verdict "{\"status\":\"idle\",\"code\":11,\"message\":\"IDLE\",\"waiting\":[\"B: FAILED — requeue it\"],\"parked\":[],\"notify\":true,\"push\":[{\"key\":\"digest:2026-10-23T08:00\",\"text\":\"Check-in 08:00\"}]}"
 touch "$T/notify.fails"; out=$(tick); rm -f "$T/notify.fails"
 check "an idle batch whose notification failed is not recorded idle" '! grep -q "batch b1 is idle" "$LOG"'
+check "DS-1812 AC1: so the unblock pass's step is told, and asks for no driver there" '[ "$(tail -1 "$T/unblock-step.calls")" = "step --idle=standing" ]'
 out=$(tick)
+check "DS-1812 AC1: once it is recorded, the step reads it itself" '[ "$(tail -1 "$T/unblock-step.calls")" = step ]'
 check "the idle pass is logged and the batch recorded idle" '[ "$(count "$T/pass.calls")" = 2 ] && grep -q "batch b1 is idle" "$LOG"'
 check "DS-140: a finished batch pushes only its push entries" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Check-in 08:00|$"'
 # The last pass's heartbeat, 20 minutes old, with the next tick it planned long past.

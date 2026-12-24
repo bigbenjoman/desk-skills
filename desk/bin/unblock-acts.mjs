@@ -1,7 +1,8 @@
 // What the unblock pass (unblock-pass.mjs) does itself about a repo's roots, with no one asked: four
 // mechanical repairs, none of which touches a product repo's code.
 //   driver    a batch with unmerged PRs has no live merge driver: the supervisor is asked to start the
-//             repo's one driver, which serves every batch. Cleared once a later step finds it running
+//             repo's one driver, which serves every batch. Cleared once a later step finds it running. None
+//             is asked for where the batch's last pass found it idle, its PRs merged or closed (foundIdle)
 //   health    a failing check with a §4 Health fixes command: a pass runs it once per failure streak
 //             (health.mjs), which is recorded here. Where no pass has read the checks for HEALTH_TTL_MS, as
 //             in a batch at rest, the checks are run here, under that same rule
@@ -9,7 +10,8 @@
 //             (env-secrets.mjs): put back from the main checkout's file, never while a worker runs there
 //   register  duplicate lines in a batch's put-off register (not-now.mjs): merged
 //
-//   tierOne({ slug, view, past, now })  -> { records, todo }, reading only:
+//   tierOne({ slug, view, past, now, idle })  -> { records, todo }, reading only; `idle` names the batches a
+//              pass has just found idle, whose state may not record it yet:
 //     records  ledger lines for what desk's own repairs have already done and the ledger does not hold
 //     todo     what is left to do, [{ entries, run, split?, driver? }]: `entries` the ledger's lines without
 //              time, mode or result, and `run(entries)` -> those lines with theirs ([] where nothing is left
@@ -25,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { readQueue } from './batch-state.mjs';
-import { driverOwed } from './batches.mjs';
+import { driverOwed, foundIdle } from './batches.mjs';
 import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
@@ -57,7 +59,7 @@ async function heldAsPass(stateDir, fn) {
 
 const live = (slug, b) => E.mergeDriverHolder(b.stateDir) != null || E.mergeDriverHolder(E.batchPaths(slug).state, E.REPO_DRIVER_LOCK) != null;
 
-function drivers({ slug, mine, rootOf, past, now }) {
+function drivers({ slug, mine, rootOf, past, now, idle }) {
   // The last ask since one was seen to work.
   const asked = (b) => {
     const last = past.findLast((e) => e.result && e.root === `driver:${slug}:${nameOf(b)}`);
@@ -67,7 +69,7 @@ function drivers({ slug, mine, rootOf, past, now }) {
     const { at: _, mode: _m, ...e } = asked(b);
     return { ...e, result: 'cleared', detail: 'the merge driver is running' };
   });
-  const entries = mine.filter((b) => b.driver?.state === 'dead').flatMap((b) => {
+  const entries = mine.filter((b) => b.driver?.state === 'dead' && !idle.includes(nameOf(b)) && !foundIdle(b.stateDir, b.q)).flatMap((b) => {
     // The map has a root only where a ticket waits on the driver, which a batch's PRs alone do not make.
     const root = `driver:${slug}:${nameOf(b)}`, r = rootOf(root), action = `restart the merge driver ${nameOf(b)}`;
     if (!r && !driverOwed({ name: b.batch, state: b.stateDir }, b.q, E.mergeGrant(b.q)).length) return [];
@@ -115,8 +117,10 @@ function checks({ slug, batches, mine, rootOf, now, fixes }) {
       if (readRecord(b.stateDir)?.at !== rec.at) return []; // a pass has read them since
       const r = await health({ state: b.stateDir, slug, now, mayFix: es.map((e) => idOf.get(e.root)) });
       const ran = readRecord(b.stateDir)?.fix_runs ?? {};
-      return es.map((e) => {
+      return es.flatMap((e) => {
         const id = idOf.get(e.root);
+        // Another batch's pass was at this fix meanwhile, so that batch's record has what it did.
+        if (r.fixedElsewhere?.includes(id)) return [];
         if (ran[id]) return { ...e, ...outcome(ran[id]) };
         return { ...e, ...(r.off || r.failing.includes(id) ? { result: 'failed', detail: `its fix was not run: ${r.line}` } : { result: 'cleared', detail: 'the check passed when it was run again' }) };
       });
@@ -196,10 +200,10 @@ const viewOf = (batches, slug, now) => buildView(batches, { now, slugs: [slug], 
 
 // `view` is the repo's map, and `past` the ledger's lines. A driver that ended since the map was built is
 // not in it yet, so a root it lacks is looked for in one built now.
-export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource() }) {
+export function tierOne({ slug, view, past, now = Date.now(), batches = loadBatches().batches, fixes = healthFixes(), rows = envSource(), idle = [] }) {
   let fresh = null;
   const rootOf = (id) => view?.roots.find((r) => r.id === id) ?? (fresh ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
-  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows };
+  const at = { slug, batches, mine: batches.filter((b) => b.repo === slug), rootOf, past, now, fixes, rows, idle };
   const had = new Set(past.filter((e) => e.result && e.result !== 'asked').map((e) => `${e.root}\n${e.inputs}`));
   const isNew = (e) => !had.has(`${e.root}\n${e.inputs}`);
   // A driver's ask and its clearing share their inputs, so one cleared before is not taken for this one.

@@ -156,7 +156,7 @@ import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, localDay, bareHold, dateHeld, untilHeld, spinePark, batchConcurrency, IDLE_RECHECK_MS, RUN_RECHECK_MS, openTicketPrs, waitingOnRun } from './batch-state.mjs';
 import { readyToStart } from './pass/shared.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen, driverOwed, batchFingerprint as fingerprint, foundIdle } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -405,13 +405,6 @@ const writeState = (state, s) => writeTextAtomic(stateFile(state), `${JSON.strin
 const ticketlessHeld = (q) => Array.isArray(q.ticketless_prs) && q.ticketless_prs.length > 0;
 // A ticket whose tracker Done step the pass still owes (pass/tracker-done.mjs: another PR on its key open).
 const trackerDoneOwed = (q) => Object.values(q.tickets ?? {}).some((t) => t?.tracker_done === 'due');
-
-// What makes a batch the same batch: its name and every ticket's state. A new batch, or a ticket
-// admitted or requeued into an idle one, changes it.
-function fingerprint(q) {
-  const rows = Object.values(q.tickets ?? {}).map((t) => `${t.key}=${t.state}`).sort();
-  return createHash('sha1').update(JSON.stringify([q.batch ?? null, rows])).digest('hex');
-}
 
 // What a pass of a batch with nothing to start reads, as one hash, or null where its next pass may not be
 // skipped as unchanged: a worker runs (a base conflict fix included), a ticket could start (one held only
@@ -1729,10 +1722,13 @@ function unblockRun(log, what, args, timeout = CHECKIN_TIMEOUT_MS) {
 // What the unblock pass did and would do about the repo's roots, once a tick and after its passes, so it
 // counts this tick's own. What it says for the first time goes in the standing batch's log.
 // It may run the machine's checks and their fixes, as a pass does, so it has a pass's time.
+// It is told which batches this round's passes found idle and have not recorded so: those want no driver.
 // -> whether it asks for the repo's merge driver, which this process starts and watches.
 function unblockPass(standing) {
   if (!firstTime('unblock-pass')) return false;
-  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : [])], PASS_TIMEOUT_MS), lines = r?.lines;
+  const recorded = (b) => { try { return foundIdle(b.state, readQueue(b.queue)); } catch { return false; } };
+  const idle = roundBatches.filter((b) => idleThisRound.has(b.state) && !recorded(b)).map((b) => `--idle=${b.name || 'standing'}`);
+  const r = unblockRun(logTo(standing), 'unblock pass', ['step', ...(workersRunning() ? ['--busy'] : []), ...idle], PASS_TIMEOUT_MS), lines = r?.lines;
   if (lines?.length) logTo(standing)([`== ${stamp()} unblock pass: ${lines[0]}`, ...lines.slice(1)]);
   return r?.driver === true;
 }
@@ -2007,14 +2003,13 @@ function watchOrStart(state, batches) {
   return lines;
 }
 // The batches whose unmerged PRs wait on the repo's driver as their queues record them (batches.mjs
-// driverOwed), each { name, prs }. A batch its last pass found idle (this round, or recorded) is left out: that pass read each
-// of its PRs merged or closed on GitHub, which its queue may not record yet. An unreadable queue is
-// left to its own tick.
+// driverOwed), each { name, prs }. A batch this round's pass found idle, recorded or not, is left out. An
+// unreadable queue is left to its own tick.
 function owedBatches(batches) {
   return batches.flatMap((b) => {
     try {
       const q = readQueue(b.queue);
-      if (idleThisRound.has(b.state) || restOf(q, readState(b.state)).idle) return [];
+      if (idleThisRound.has(b.state)) return [];
       const prs = driverOwed(b, q, E.mergeGrant(q));
       return prs.length ? [{ name: b.name ?? null, prs }] : [];
     } catch { return []; }

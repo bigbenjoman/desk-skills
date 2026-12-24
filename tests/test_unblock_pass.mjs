@@ -180,6 +180,22 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   queue({ 'D-1': stopped['D-1'] });
   t('DS-1812 AC1 a stopped driver no ticket waits on is asked for and recorded too', [step().driver, did()], [true, ['asked driver:standing']]);
 
+  // The batch's last pass found it idle, having read that PR merged, which the queue does not record yet.
+  const { batchFingerprint } = await import('../desk/bin/batches.mjs');
+  const sup = join(state, 'supervisor.json');
+  const restIdle = () => writeFileSync(sup, JSON.stringify({ idle: batchFingerprint(JSON.parse(readFileSync(join(queueDir, 'queue.json'), 'utf8'))) }));
+  reset();
+  restIdle();
+  t('DS-1812 AC1 no driver is asked for, or recorded, for a batch its last pass found idle', [step().driver, did()], [undefined, []]);
+  rmSync(sup);
+  t('DS-1812 AC1 nor for one this round\'s pass found idle and has not recorded', [run('unblock-pass.mjs', 'step', '--idle=standing').driver, did()], [undefined, []]);
+  t('DS-1812 AC1 another batch being idle changes nothing', run('unblock-pass.mjs', 'step', '--busy', '--idle=B-7').driver, true);
+  reset();
+  queue(stopped);
+  restIdle();
+  t('DS-1812 AC1 nor where the map still has a ticket waiting on that driver', [step().driver, did()], [undefined, []]);
+  rmSync(sup);
+
   // A check whose fix a pass has run: health.mjs keeps the run while the streak lasts.
   reset();
   queue({ 'H-1': { state: 'queued' } });
@@ -237,7 +253,8 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const letGo = (dir) => rmSync(join(dir, 'orchestrator.lock'), { force: true });
   row('on');
   resting(['database']);
-  const runHealth = () => spawnSync(process.execPath, ['--input-type=module', '-e', `const { health } = await import(${JSON.stringify(join(HERE, '..', 'desk', 'bin', 'health.mjs'))}); await health({ state: ${JSON.stringify(state)}, slug: ${JSON.stringify(SLUG)} });`], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_REPO_OVERRIDE: 'acme/mill' } });
+  const healthRun = (dir) => [process.execPath, ['--input-type=module', '-e', `const { health } = await import(${JSON.stringify(join(HERE, '..', 'desk', 'bin', 'health.mjs'))}); await health({ state: ${JSON.stringify(dir)}, slug: ${JSON.stringify(SLUG)} });`], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_REPO_OVERRIDE: 'acme/mill' } }];
+  const runHealth = () => spawnSync(...healthRun(state));
   const ran = runHealth();
   t('DS-1812 AC2 a pass does not run again the fix another batch ran this streak, and keeps its run', [ran.status, fixes(), JSON.parse(readFileSync(join(state, 'health.json'), 'utf8')).fix_runs?.database?.at], [0, [], failedThere.fix_runs.database.at]);
   // The other batch saw it pass, then failed it itself with no fix run, while this one's record still holds
@@ -250,6 +267,26 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   t('DS-1812 AC2 the check passing in any batch since ends the streak, so the next failure runs it', [again.status, fixes(), kept.ok_at.database === kept.at], [0, ['database'], true]);
   step();
   t('DS-1812 AC3 and that run is a line of its own, not the old streak\'s', did(), ['failed health:database', 'cleared health:database']);
+  // Two batches' passes at once, whose checks both fail before either's fix has run: the fix waits until both
+  // have asked docker whether the database answers.
+  const asks = join(T, 'asks'), recOf = (dir) => JSON.parse(readFileSync(join(dir, 'health.json'), 'utf8'));
+  const both = async (clears) => {
+    resting(['database']);
+    for (const f of [asks, join(other, 'health.json')]) rmSync(f, { force: true });
+    fake('docker', `[ "$1" != exec ] || { echo "$PPID" >> "${asks}"; [ -f "${T}/up-database" ]; }`);
+    fake('fix-it', `echo "$1" >> "${calls}"; i=0\nwhile [ "$(sort -u "${asks}" | wc -l)" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\nsleep 0.5${clears ? `; touch "${T}/up-$1"` : ''}`);
+    const codes = await Promise.all([state, other].map((dir) => new Promise((done) => {
+      const [cmd, args, opts] = healthRun(dir);
+      spawn(cmd, args, { ...opts, stdio: 'ignore' }).on('exit', done);
+    })));
+    return { codes, asked: new Set(readFileSync(asks, 'utf8').trim().split('\n')).size, recs: [state, other].map(recOf) };
+  };
+  const once = await both(true);
+  t('DS-1812 AC2 two passes at once run a fix once, and the one that waited finds the check passing', [once.codes, once.asked, fixes(), once.recs.map((r) => r.holding), once.recs.filter((r) => r.fix_runs).length], [[0, 0], 2, ['database'], [[], []], 1]);
+  const stuck = await both(false);
+  t('DS-1812 AC2 nor twice where it does not clear the check, and both keep that one run', [stuck.codes, stuck.asked, fixes(), stuck.recs.map((r) => r.holding), new Set(stuck.recs.map((r) => r.fix_runs?.database?.at)).size], [[0, 0], 2, ['database'], [['database'], ['database']], 1]);
+  fake('docker', `[ "$1" != exec ] || [ -f "${T}/up-database" ]`);
+  fake('fix-it', `echo "$1" >> "${calls}"; touch "${T}/up-$1"`);
   rmSync(join(queueDir, 'batches'), { recursive: true });
   row('report');
   resting(['database']);

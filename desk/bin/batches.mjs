@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
 import { cutText } from './cut-text.mjs';
@@ -342,10 +343,22 @@ export const finished = (q, state = prState) => finishedBy(q, (t) => ticketPrOpe
 const unmergedOnRecord = (q) => ownRows(q)
   .filter((t) => t.state === 'done' && t.result?.pr != null && !recordedState(t) && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state))
   .map((t) => `#${t.result.pr}`);
+// What makes a batch the same batch: its name and every ticket's state. A new batch, or a ticket
+// admitted or requeued into an idle one, changes it.
+export function batchFingerprint(q) {
+  const rows = Object.values(q?.tickets ?? {}).map((t) => `${t.key}=${t.state}`).sort();
+  return createHash('sha1').update(JSON.stringify([q?.batch ?? null, rows])).digest('hex');
+}
+// Whether the last pass of the batch at `state`, with queue `q`, found it idle, and it has not changed since
+// (supervisor.json `idle`). That pass read each of its tickets' PRs merged or closed on GitHub, which the
+// queue may not record yet, so nothing there waits on the merge driver.
+export function foundIdle(state, q) {
+  try { return JSON.parse(readFileSync(join(state, 'supervisor.json'), 'utf8')).idle === batchFingerprint(q); } catch { return false; }
+}
 // The PRs of batch `b` (queue `q`, merge grant `grant`) that wait on the repo's merge driver: the unmerged
-// ones on its record, where the driver's sweep covers it (sweepSkip). A batch the sweep leaves out has no
-// driver promised it. -> ['#12', …]
-export const driverOwed = (b, q, grant) => (sweepSkip(b, q, grant) ? [] : unmergedOnRecord(q));
+// ones on its record, where the driver's sweep covers it (sweepSkip) and its last pass did not find it idle
+// (foundIdle). A batch the sweep leaves out has no driver promised it. -> ['#12', …]
+export const driverOwed = (b, q, grant) => (sweepSkip(b, q, grant) || foundIdle(b.state, q) ? [] : unmergedOnRecord(q));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
 export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));

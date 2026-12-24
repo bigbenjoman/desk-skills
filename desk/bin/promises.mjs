@@ -1306,9 +1306,9 @@ export async function liveWatchDeps(E, dir) {
 // queue records them (batches.mjs driverOwed) while no live driver owns it, as { gaps: [{ name, why,
 // since }] }. A driver owns a batch while it holds the batch's lock, which the repo's driver points for
 // each batch it covers; while the repo's own lock is held, its driver covers every such batch from its
-// next sweep, so none is a gap. A batch its last pass found idle is left out: that pass read its PRs
-// merged or closed, which its queue may not record yet. `since`: when the supervisor last found the
-// repo's driver stopped (supervisor.json driver.stopped_at), else the last write to its log, else null.
+// next sweep, so none is a gap. A batch its last pass found idle is owed none (batches.mjs foundIdle).
+// `since`: when the supervisor last found the repo's driver stopped (supervisor.json driver.stopped_at),
+// else the last write to its log, else null.
 // `batches` [{ name, queue, state }], the standing batch first; `read(queue)`; `grant(q)` (mergeGrant);
 // `holder(state, lock?)` (mergeDriverHolder).
 export function unownedBatches({ batches, read, grant, holder }) {
@@ -1322,7 +1322,6 @@ export function unownedBatches({ batches, read, grant, holder }) {
   for (const b of batches) {
     let q;
     try { q = read(b.queue); } catch { continue; /* its own tick says the queue is unreadable */ }
-    if (lastField(join(b.state, 'supervisor.json'), 'idle') != null) continue;
     const prs = driverOwed(b, q, grant(q));
     const name = b.name ? `batch ${b.name}` : 'the standing batch';
     if (prs.length && holder(b.state) == null) gaps.push({ name, why: `${name} has ${prs.join(', ')} to merge and no live merge driver`, since });

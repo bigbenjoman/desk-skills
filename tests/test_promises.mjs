@@ -5,6 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
+import { batchFingerprint } from '../desk/bin/batches.mjs';
 import { handCapRefused } from '../desk/bin/hand-cap.mjs';
 import {
   decideImageSweep,
@@ -1431,8 +1432,10 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   writeFileSync(join(x.state, 'archive-driver-stopped.json'), '{"pid":1}\n');
   t('DS-1797 AC4 a batch the driver leaves to be archived is promised none', read().gaps, []);
   rmSync(join(x.state, 'archive-driver-stopped.json'));
-  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"fp"}\n');
+  writeFileSync(join(x.state, 'supervisor.json'), `${JSON.stringify({ idle: batchFingerprint(queues[x.queue]) })}\n`);
   t('DS-1797 AC4 a batch its last pass found idle is left out', read().gaps, []);
+  writeFileSync(join(x.state, 'supervisor.json'), '{"idle":"before a ticket changed"}\n');
+  t('DS-1812 AC1 one that has changed since is a gap again', read().gaps.map((g) => g.name), ['batch ABC-1']);
   rmSync(join(x.state, 'supervisor.json'));
   t('DS-1797 AC4 one not handed over is promised none', unownedBatches({ batches: [standing, x], read: (q) => ({ ...queues[q], supervised: q === x.queue ? false : true }), grant: () => ({ by: 'config' }), holder: () => null }).gaps, []);
   // The row in the registry, read through check() as the hourly watch reads it.
