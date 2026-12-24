@@ -14,7 +14,10 @@ for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k)) del
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 mkdirSync(join(T, 'home'));
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'run-claims.mjs');
-const { acknowledge, claimOn, evidenceOf, finish, readClaims, recover, release, renew, reserve, runningOf, settle } = await import(BIN);
+const { acknowledge, claimOn, evidenceOf, finish, readClaims, recover, release, renew, reserve, run, runningOf, settle } = await import(BIN);
+const { lock, lockPid, unlock } = await import('../desk/bin/dir-lock.mjs');
+const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
+const { processRows, runGroup } = await import('../desk/bin/worker-stop.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const [g, w] = [JSON.stringify(got), JSON.stringify(want)]; const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -39,9 +42,9 @@ const log = (dir) => readFileSync(join(dir, 'claims', 'claims.log.jsonl'), 'utf8
 const GONE = { run: 'gone', started: false, worktree: 'clean', remote: 'still' };
 
 // ---- AC1: one writer and one debit ---------------------------------------------------------------------
-// `count` processes each reserving at the same moment: each waits for the `go` file, then tries once.
-async function race(dir, count, wantOf, f) {
-  const go = join(T, `go${++n}`);
+const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i += 1) await new Promise((r) => { setTimeout(r, 50); }); return ok(); };
+// A process that says it is up, waits for the file `go`, then reserves `w` once. -> { pid, said: its answer }
+function taker(dir, w, f, go, up = () => {}) {
   const script = `import { existsSync } from 'node:fs';
     const { reserve } = await import(${JSON.stringify(BIN)});
     const [want, facts, go] = JSON.parse(process.argv[1]);
@@ -49,14 +52,18 @@ async function race(dir, count, wantOf, f) {
     while (!existsSync(go)) {}
     const r = reserve(want, { read: () => facts, dir: ${JSON.stringify(dir)}, now: ${NOW} });
     console.log(JSON.stringify({ ok: r.ok, why: r.why }));`;
-  let up = 0;
-  const runs = Array.from({ length: count }, (_, i) => new Promise((done) => {
-    const c = spawn(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([wantOf(i), f, go])], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const c = spawn(process.execPath, ['--input-type=module', '-e', script, JSON.stringify([w, f, go])], { stdio: ['ignore', 'pipe', 'inherit'] });
+  return { pid: c.pid, said: new Promise((done) => {
     let out = '';
-    c.stdout.on('data', (d) => { if (!out) { up += 1; if (up === count) writeFileSync(go, ''); } out += d; });
+    c.stdout.on('data', (d) => { if (!out) up(); out += d; });
     c.on('exit', () => { try { done(JSON.parse(out.trim().split('\n').at(-1))); } catch { done({ ok: null, why: out }); } });
-  }));
-  return Promise.all(runs);
+  }) };
+}
+// `count` of them let go at the same moment.
+async function race(dir, count, wantOf, f) {
+  const go = join(T, `go${++n}`);
+  let up = 0;
+  return Promise.all(Array.from({ length: count }, (_, i) => taker(dir, wantOf(i), f, go, () => { up += 1; if (up === count) writeFileSync(go, ''); }).said));
 }
 for (const [name, wantOf, f, why] of [
   ['the last slot', (i) => want(other(i)), facts({ slots: { process: 1, test: 1 } }), '0 of 1 process slots'],
@@ -92,12 +99,25 @@ for (const [name, wantOf, f, why] of [
   t('another repo\'s branch of the same name is another branch', take(dir, { repo: 'acme/gears', session: 'sid-g' }).ok, true);
 }
 
-// The host's lock is taken first, then the repo's: with the repo's held by another, the host's waits held.
 {
   const dir = lease();
+  const host = join(dir, 'claims', '.lock'), ledger = ledgerPaths(join(T, 'acme__widgets')).lock;
   let order;
-  reserve(want(), { dir, now: NOW, read: () => { order = [existsSync(join(dir, 'claims', '.lock')), existsSync(join(T, 'acme__widgets', 'ledger', '.lock'))]; return facts(); } });
+  reserve(want(other(2)), { dir, now: NOW, read: () => { order = [existsSync(host), existsSync(ledger)]; return facts(); } });
   t('the facts are read inside both locks', order, [true, true]);
+  // With the repo's lock held here, a taker is left holding the host's: so the host's comes first.
+  const go = join(T, `go${++n}`);
+  writeFileSync(go, '');
+  lock(ledger);
+  const c = taker(dir, want(other(3)), facts(), go);
+  const first = await until(() => lockPid(host) === c.pid);
+  unlock(ledger);
+  t('the host\'s lock is taken before the repo\'s', [first, (await c.said).ok], [true, true]);
+}
+{
+  const dir = lease();
+  take(dir, { repo: 'Acme/Widgets' });
+  t('AC1 a repo spelled in another case is the same repo', [said(take(dir, { activity: 'fix' }), 'is held by'), claims(dir)[0].repo, claimOn({ repo: 'ACME/widgets', pr: 9, sha: NEXT, branch: 'feat/T-1' }, { dir })?.ticket], [true, 'acme/widgets', 'T-1']);
 }
 
 // ---- renewing --------------------------------------------------------------------------------------------
@@ -155,7 +175,7 @@ for (const [name, ack, evidence, why] of [
   t('AC2 one proved never to have started ends with nothing spent, and frees what it held', [states(dir), claims(dir)[0].outcome, take(dir, {}, pool(10), NOW + 5 * MIN).ok, claims(dir).at(-1).epoch], [['T-1:ended'], 'never_started', true, 2]);
 }
 {
-  // Evidence that throws, and a repo whose lock another holds, keep only their own claim waiting.
+  // Evidence that throws keeps only its own claim waiting.
   const dir = lease();
   expired(dir); expired(dir, other(2));
   const lines = recoverAt(dir, (c) => { if (c.ticket === 'T-1') throw new Error('ps broke'); return GONE; });
@@ -181,9 +201,13 @@ for (const [name, ack, evidence, why] of [
   const head = git(wt, 'rev-parse', 'HEAD');
   git(wt, 'remote', 'add', 'origin', origin);
   const runs = join(T, 'real.runs.jsonl');
-  const c = { acked_at: null, session: 'sid-real', group: null, worktree: wt, branch: 'feat/T-1', head, runs, owner: { pid: 1, start: 'x' } };
+  const c = { repo_dir: join(T, 'acme__widgets'), acked_at: null, session: 'sid-real', group: null, worktree: wt, branch: 'feat/T-1', head, runs, owner: { pid: 1, start: 'x' } };
   const read = (o = {}) => evidenceOf({ ...c, ...o }, { running: () => 'gone' });
   t('AC2 nothing of a run that never started', read(), GONE);
+  const stopped = join(T, 'acme__stopped');
+  mkdirSync(stopped);
+  writeFileSync(join(stopped, 'base-quarantine.json'), '{"why":"a hook was left"}');
+  t('AC2 no git runs for a claim whose own repo is under a git stop: nothing is known of it', read({ repo_dir: stopped }), { ...GONE, worktree: 'unknown', remote: 'unknown' });
   git(wt, 'push', '-q', 'origin', `${first}:refs/heads/feat/T-1`);
   t('AC2 origin behind the claimed head has not moved', read().remote, 'still');
   git(wt, 'push', '-q', '-f', 'origin', `${git(wt, 'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'theirs')}:refs/heads/feat/T-1`);
@@ -230,6 +254,8 @@ for (const [name, ack, evidence, why] of [
   t('AC3 a result built from another commit is refused', said(done({ from: NEXT }), 'was built from bbbbbbbbb'), true);
   t('AC3 a branch that went somewhere else is refused', [said(done({ read: () => 'c'.repeat(40) }), 'neither where'), said(done({ read: () => { throw new Error('git'); } }), 'no commit that could be read')], [true, true]);
   t('AC3 a result whose run nobody can see is refused', said(done({ running: () => 'unknown' }), 'still runs could not be read'), true);
+  t('AC3 nor one given by another process while the claim\'s own still runs', said(done({ pid: 1 }), 'still has a process running'), true);
+  t('a spend that leaves out a window of the debit, or names another, is refused', [said(done({ spend: { wek: 4 } }), 'its spend is for wek'), said(done({ spend: { week: 4, month: 1 } }), 'debits week')], [true, true]);
   t('AC3 a result past the minute waits for its claim to be reconciled', said(done({}, NOW + 2 * MIN), 'is reconciled before'), true);
   t('AC3 a result is taken once', [done().ok, states(dir), said(done(), 'has ended (done)'), log(dir).filter((l) => l.event === 'finish').length], [true, ['T-1:ended'], true, 1]);
   t('AC1 the same work at the same head is not claimed again', said(take(dir, {}, {}, NOW + MIN), 'already did this at aaaaaaaaa'), true);
@@ -295,8 +321,9 @@ for (const [name, ack, evidence, why] of [
   const two = live(other(2));
   const child = spawn(process.execPath, [BIN, 'run', two.token, '--', process.execPath, '-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', env });
   const seen = () => claims(root).find((c) => c.ticket === 'T-2');
-  const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await new Promise((r) => { setTimeout(r, 50); }); return ok(); };
-  await until(() => seen().group);
+  // Killed only once it has let go of the locks it recorded the group under.
+  const up = await until(() => seen().group && !existsSync(join(root, 'claims', '.lock')));
+  t('a runner records its command\'s group', up, true);
   const group = seen().group;
   // Reaped before anything below blocks: until then it counts as alive, and so does a lock it died holding.
   const reaped = new Promise((r) => { child.on('exit', r); });
@@ -306,9 +333,34 @@ for (const [name, ack, evidence, why] of [
   recover({ dir: root, now: () => Date.now() + 2 * MIN, evidence: (c) => evidenceOf(c) });
   t('AC2 a runner killed with its command still going: held, naming it', [seen().state, seen().why], ['held', 'its command still runs with nobody renewing it']);
   t('AC3 and neither a person nor its result can free it while it runs', [said(release(two.token, { reason: 'x', dir: root }), 'still has a process running'), said(finish(two.token, { from: SHA, head: NEXT, read: () => NEXT, dir: root }), 'still has a process running')], [true, true]);
-  process.kill(-group, 'SIGKILL');
+  // With no group, a negative pid would name this suite's own.
+  if (group) process.kill(-group, 'SIGKILL');
   await until(() => runningOf(seen()) === 'gone');
   t('once it is gone they can', release(two.token, { reason: 'killed by hand', dir: root }).ok, true);
+
+  // The command waits until its claim names its group, so a runner that dies before then has started nothing.
+  const made = join(T, 'gated');
+  const shut = await runGroup(['touch', made], { say: () => {}, ready: () => false });
+  t('AC2 a command whose group was not recorded never starts', [shut, existsSync(made)], [1, false]);
+  let early;
+  const open = await runGroup(['touch', made], { say: () => {}, ready: () => { early = existsSync(made); return true; } });
+  t('and one whose group was starts only after', [open, early, existsSync(made)], [0, false, true]);
+
+  // A claim that is no longer the run's ends everything its command started, what ignores SIGTERM included.
+  const three = lease();
+  const mine = take(three, {}, pool(100, Date.now()), Date.now());
+  const lost = run(mine.token, ['/bin/sh', '-c', '(trap "" TERM; while :; do sleep 0.1; done) & wait'], { dir: three, say: () => {}, renewMs: 200, graceMs: 500 });
+  const theirs = claims(three)[0].group;
+  const alive = () => processRows().filter((r) => r.pgid === theirs).length;
+  const both = await until(() => alive() > 1);
+  writeFileSync(join(three, 'claims', 'claims.json'), JSON.stringify({ v: 1, epoch: 2, claims: [] }));
+  t('AC3 a run whose claim is lost is ended whole before it returns', [both, await lost, alive()], [true, 128, 0]);
+
+  // The command line's reserve reads its facts through modules that import this one.
+  const asked = join(T, 'want.json');
+  writeFileSync(asked, JSON.stringify(want(other(5))));
+  const refused = cli('reserve', asked, '--owner', 'nobody');
+  t('reserve from the command line answers, here that it has no facts', [refused.code, refused.err.includes('refused: the facts it rests on could not be read')], [3, true]);
   writeFileSync(join(root, 'claims', 'claims.json'), '{');
   t('claims that cannot be read exit 4', [cli('list').code, cli('recover').code], [4, 4]);
 }

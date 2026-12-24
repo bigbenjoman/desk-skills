@@ -16,8 +16,8 @@
 //
 // Exit 0 merged at the head given; 1 the enqueue was refused, GitHub did not report the PR merged in
 // time, or it merged at another head; 2 usage; 3 the ledger already records a merge or an armed
-// auto-merge at this head, or a run's claim still holds its branch; 4 the lease store, the claims or the
-// ledger are unreadable with the kind on; 11 another merger
+// auto-merge at this head, or a run's claim still holds its branch; 4 the claims are unreadable, or the
+// lease store or the ledger is with the kind on; 11 another merger
 // claimed it in the merge log; 75 gave up waiting for the lease. By the merge kind's mode: off takes no
 // lease, reads no ledger and writes no ledger record, as before; shadow takes it without waiting.
 import { spawnSync } from 'node:child_process';

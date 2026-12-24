@@ -86,11 +86,16 @@ function holdLease(dir, mode, label) {
   t('DS-1893 AC3 a branch a run still holds is not merged, and the lease is let go', [held.code, held.calls.length, events(held.dir), held.lines.some((l) => l.includes('NOT merged: claim C-1:4 (T-1 fix, held) still holds feat/T-1'))], [3, 0, 'grant release', true]);
   t('DS-1893 one that names the PR is refused with no branch known', run({ ticket: null, pre: claims('running', { branch: 'other', pr: 501 }) }).code, 3);
   t('DS-1893 an ended claim, another branch\'s and another repo\'s let the merge go', [run({ pre: claims('ended') }).code, run({ pre: claims('running', { branch: 'other' }) }).code, run({ pre: claims('running', { repo: 'acme/other' }) }).code], [0, 0, 0]);
-  const shadow = run({ mode: 'shadow', pre: claims('running') });
-  t('DS-1893 in shadow it is said, and the merge goes', [shadow.code, shadow.lines.some((l) => l.includes('shadow: claim C-1:4'))], [0, true]);
+  // A run that pushed past the commit it was claimed at, before its PR was known.
+  t('DS-1893 AC3 with no branch known, a claim that names no PR may be on it, and refuses the merge', [run({ ticket: null, pre: claims('held') }).code, run({ ticket: null, pre: claims('held', { pr: 7 }) }).code], [3, 0]);
+  for (const mode of ['shadow', 'off']) {
+    const back = run({ mode, pre: claims('held') });
+    const kept = JSON.parse(readFileSync(join(back.dir, 'claims', 'claims.json'), 'utf8')).claims[0].state;
+    t(`DS-1893 rolled back to ${mode}, a held run's work is still not merged and its claim still holds`, [back.code, back.calls.length, kept], [3, 0, 'held']);
+  }
   const torn = (dir) => { mkdirSync(join(dir, 'claims')); writeFileSync(join(dir, 'claims', 'claims.json'), '{'); };
   const on = run({ pre: torn });
-  t('DS-1893 claims that cannot be read refuse the merge with the kind on, and not in shadow', [on.code, on.calls.length, events(on.dir), run({ mode: 'shadow', pre: torn }).code], [4, 0, 'grant release', 0]);
+  t('DS-1893 claims that cannot be read refuse the merge in every mode', [on.code, on.calls.length, events(on.dir), run({ mode: 'shadow', pre: torn }).code, run({ mode: 'off', pre: torn }).code], [4, 0, 'grant release', 4, 4]);
 }
 
 // AC5: the stacked merge holds the lease until GitHub reports the PR merged.

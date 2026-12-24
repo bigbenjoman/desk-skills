@@ -39,19 +39,20 @@
 //
 // Exit 0 done, 2 usage, 3 refused, 4 the claims cannot be read; `run` exits with its command's code.
 // Nothing in Desk reserves a claim yet: starting runs under them is a switch of its own.
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { quarantined } from './base-quarantine.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, leaseDir, startTimes } from './leases.mjs';
+import { sameHead } from './merge-log.mjs';
 import { psRows } from './ps-rows.mjs';
 import { execGit } from './remote-git.mjs';
 import { ledgerPaths } from './ticket-ledger.mjs';
 import { claimRoom } from './worker-cap.mjs';
-import { processRows, startsSession } from './worker-stop.mjs';
+import { endProcs, processRows, runGroup, startsSession } from './worker-stop.mjs';
 
 const RENEW_MS = 15_000;
 export const TTL_MS = 60_000;
@@ -153,15 +154,17 @@ function wantProblem(w) {
   return null;
 }
 
-// Takes one claim for `want` ({ repo, repo_dir, branch, ticket, activity, head, revision, session, worktree,
+// Takes one claim for `asked` ({ repo, repo_dir, branch, ticket, activity, head, revision, session, worktree,
 // runs, pool, debit, slots, pr? }), owned by process `pid` until its run acknowledges it. `read(claims)`
 // gives the facts as they are now and is called inside both locks: { head, revision, pool: { id, windows:
 // [{ window, free, observed_at }] }, slots: { process, test } }, `slots` those this computer has for claims.
-// A fact that is missing, or not what `want` was decided on, refuses it and changes nothing.
+// A fact that is missing, or not what `asked` was decided on, refuses it and changes nothing.
 //   -> { ok: true, claim, token } | { ok: false, why }
-export function reserve(want, { read, pid = process.pid, dir, now = Date.now(), starts = startsOf }) {
-  const bad = wantProblem(want);
+export function reserve(asked, { read, pid = process.pid, dir, now = Date.now(), starts = startsOf }) {
+  const bad = wantProblem(asked);
   if (bad) return no(`the claim cannot be taken: ${bad}`);
+  // GitHub reads a repo's name in any case, so two spellings of one must meet on its branch.
+  const want = { ...asked, repo: asked.repo.toLowerCase() };
   return locked(dir, want.repo_dir, (store, log) => {
     const held = store.claims.filter(holding);
     const same = (c) => c.repo === want.repo && c.ticket === want.ticket && c.activity === want.activity && c.head === want.head;
@@ -234,18 +237,28 @@ export function renew(token, { pid = process.pid, group = null, dir, now = Date.
 
 // ---- ending a claim ----------------------------------------------------------------------------------
 // Why claim `c` cannot end while `run` (runningOf) is what still runs of it, or null.
-const leftRunning = (c, run) => ({ unknown: `whether ${nameOf(c)} still runs could not be read`, orphan: `${nameOf(c)} still has a process running` })[run] ?? null;
+const stillRuns = (c, run) => (run === 'gone' ? null : run === 'unknown' ? `whether ${nameOf(c)} still runs could not be read` : `${nameOf(c)} still has a process running`);
+// Why `spend` is not one claim `c` can end with, or null: null (not known), {} (nothing spent), or units for
+// each window of its debit and no other, as one left out would count as nothing spent.
+function spendProblem(c, spend) {
+  if (spend === null) return null;
+  if (!isSpend(spend)) return 'its spend is not a number of units for each window';
+  const names = Object.keys(spend);
+  return !names.length || (names.length === Object.keys(c.debit).length && names.every((w) => w in c.debit)) ? null
+    : `its spend is for ${names.join(', ')}, and ${nameOf(c)} debits ${Object.keys(c.debit).join(', ')}`;
+}
 
 // Records the result of claim `token`'s run, once, and frees what it held: `from` the commit it was built
 // from, `head` the one it left. `read()` gives the branch's head now, inside both locks. A run that ended
 // and was held (recover) may still give its result, as nothing else has had the branch since; one whose
-// claim has ended, or passed to a later one, may not, nor one whose command still runs with nobody renewing
-// it, which may yet write. `spend` null is not known, and stays counted.
+// claim has ended, or passed to a later one, may not, nor one with anything still running, which may yet
+// write: only `pid`, the process giving it, may be the claim's own. `spend` null is not known, and stays counted.
 //   -> { ok: true, claim } | { ok: false, why }
-export function finish(token, { from, head, spend = null, read, dir, now = Date.now(), running = runningOf }) {
+export function finish(token, { from, head, spend = null, read, pid = process.pid, dir, now = Date.now(), running = runningOf }) {
   if (!isSha(from) || !isSha(head)) return no('a result names the full commit it was built from and the one it left');
-  if (spend !== null && !isSpend(spend)) return no('its spend is not a number of units for each window');
   return change(token, { dir, now }, (c, log) => {
+    const bad = spendProblem(c, spend);
+    if (bad) return no(bad);
     if (c.state === 'ended') return no(`${nameOf(c)} has ended (${c.outcome}), so its result is not taken`);
     if (!c.acked_at) return no(`${nameOf(c)} was never acknowledged, so it has no result`);
     if (c.state === 'reconciling' || (c.state === 'running' && lapsed(c, now))) return no(past(c));
@@ -253,7 +266,7 @@ export function finish(token, { from, head, spend = null, read, dir, now = Date.
     let at = null;
     try { at = read(c); } catch { /* unread: refused below */ }
     if (at !== head && at !== c.head) return no(`${c.branch} is at ${at?.slice(0, 9) ?? 'no commit that could be read'}, neither where ${nameOf(c)} took it nor where it left it`);
-    const left = leftRunning(c, running(c));
+    const left = stillRuns(c, running(c, { self: pid }));
     if (left) return no(left);
     end(c, now, 'done', spend, { result: { from, head } });
     log('finish', c, { from, head, spend });
@@ -265,15 +278,16 @@ export function finish(token, { from, head, spend = null, read, dir, now = Date.
 // nothing spent; a person may end a held one with a `reason`, once nothing of its run is left. Ending one
 // twice changes nothing.
 export function release(token, { reason = null, spend = null, pid = process.pid, dir, now = Date.now(), starts = startsOf, running = runningOf } = {}) {
-  if (spend !== null && !isSpend(spend)) return no('its spend is not a number of units for each window');
   return change(token, { dir, now }, (c, log) => {
     if (c.state === 'ended') return { ok: true, claim: c, already: true };
+    const bad = spendProblem(c, spend);
+    if (bad) return no(bad);
     if (c.state === 'reserved' && !lapsed(c, now) && owns(c, pid, starts)) end(c, now, 'denied', {});
     else if (c.state !== 'held') return no(`${nameOf(c)} is ${c.state}: only one that is held, or that its own process never started, is released`);
     else {
       if (!text(reason)) return no(`${nameOf(c)} is held (${c.why}): say why it can go`);
-      const run = running(c);
-      if (run !== 'gone') return no(leftRunning(c, run) ?? `${nameOf(c)} still has a process running`);
+      const left = stillRuns(c, running(c));
+      if (left) return no(left);
       end(c, now, 'released', spend);
     }
     log('release', c, { outcome: c.outcome, spend: c.spend, ...(reason ? { reason } : {}) });
@@ -283,8 +297,10 @@ export function release(token, { reason = null, spend = null, pid = process.pid,
 
 // Gives the spend of an ended claim that ended without one.
 export function settle(token, { spend, dir, now = Date.now() }) {
-  if (!isSpend(spend)) return no('its spend is not a number of units for each window');
+  if (spend == null) return no('it is given no spend');
   return change(token, { dir, now }, (c, log) => {
+    const bad = spendProblem(c, spend);
+    if (bad) return no(bad);
     if (c.state !== 'ended') return no(`${nameOf(c)} is ${c.state}: its spend is given as it ends`);
     if (c.spend !== null) return no(`${nameOf(c)}'s spend is already recorded`);
     c.spend = spend;
@@ -295,16 +311,23 @@ export function settle(token, { spend, dir, now = Date.now() }) {
 
 // ---- recovery ----------------------------------------------------------------------------------------
 // What still runs of claim `c`: `owner` the process that renews it, `orphan` its session or its command's
-// group with nobody renewing, `gone` none of them, `unknown` where the process table cannot be read.
-export function runningOf(c, { rows = processRows, starts = startsOf } = {}) {
+// group with nobody renewing, `gone` none of them, `unknown` where the process table cannot be read. An
+// owner that is `self`, the process asking, is not counted.
+export function runningOf(c, { self = null, rows = processRows, starts = startsOf } = {}) {
   try {
-    if (starts([c.owner.pid]).get(c.owner.pid) === c.owner.start) return 'owner';
+    if (c.owner.pid !== self && starts([c.owner.pid]).get(c.owner.pid) === c.owner.start) return 'owner';
     return rows().some((r) => startsSession(r.args, c.session) || (c.group && r.pgid === c.group)) ? 'orphan' : 'gone';
   } catch { return 'unknown'; }
 }
 
 const GIT = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
-const git = (c, ...args) => String(execGit('git', ['-C', c.worktree, ...args], { ...GIT, ...(args[0] === 'ls-remote' ? {} : { timeout: LOCAL_GIT_MS }), env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).trim();
+// Refused while the claim's own repo is under a git stop (base-quarantine.mjs): execGit reads only that of
+// the repo this process works in, and claims are every repo's.
+function git(c, ...args) {
+  const why = quarantined(c.repo_dir);
+  if (why) throw new Error(`git not run: ${why}`);
+  return String(execGit('git', ['-C', c.worktree, ...args], { ...GIT, ...(args[0] === 'ls-remote' ? {} : { timeout: LOCAL_GIT_MS }), env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })).trim();
+}
 const branchHead = (c) => git(c, 'rev-parse', '--verify', `refs/heads/${c.branch}^{commit}`);
 const attempt = (fn) => { try { return fn(); } catch { return 'unknown'; } };
 
@@ -376,10 +399,11 @@ export function recover({ dir, now = Date.now, evidence = evidenceOf } = {}) {
   return lines;
 }
 
-// The claim that still holds what PR `pr` of `repo` would merge: the PR itself, commit `sha`, or `branch`
-// where it is known. Null with none. Throws ClaimStoreError.
+// The claim that still holds what PR `pr` of `repo` would merge: the PR itself, commit `sha`, or `branch`.
+// With `branch` not known, a claim that names no PR may be on it, and counts. Null with none. Throws
+// ClaimStoreError.
 export const claimOn = ({ repo, pr, sha, branch = null }, { dir } = {}) => readClaims(dir).claims
-  .find((c) => holding(c) && c.repo.toLowerCase() === String(repo).toLowerCase() && (c.pr === Number(pr) || c.head === sha || (branch != null && c.branch === branch))) ?? null;
+  .find((c) => holding(c) && c.repo === String(repo).toLowerCase() && (c.pr === Number(pr) || sameHead(c.head, sha) || (branch == null ? c.pr == null : c.branch === branch))) ?? null;
 
 // ---- the command line ----------------------------------------------------------------------------------
 // The facts `want` is checked against (reserve's read): the branch's head from its worktree, the pool and the
@@ -403,32 +427,36 @@ async function factsFor(want, owner) {
   };
 }
 
-// Runs `cmd` under claim `token`, acknowledged before the command starts and renewed until it ends. A
-// renewal refused because the claim ended or has another owner stops the command: its branch may be
-// another run's by now. -> the command's exit code, or EXIT_REFUSED where it never started.
-const STOP_MS = 10_000;
-async function run(token, cmd, { dir, say = (l) => console.error(l) } = {}) {
+// Runs `cmd` under claim `token`, renewed until it ends. The claim is acknowledged and names the command's
+// group before the command starts, so a runner that dies at any step leaves none that recover() cannot see.
+// A renewal refused because the claim ended or has another owner ends the whole group, waiting `graceMs`
+// before it is killed: its branch may be another run's by now. -> the command's exit code, or EXIT_REFUSED
+// where it never started.
+export async function run(token, cmd, { dir, say = (l) => console.error(l), renewMs = RENEW_MS, graceMs } = {}) {
   const up = acknowledge(token, { dir });
   if (!up.ok) { say(`run-claims: NOT run: ${up.why}`); return EXIT_REFUSED; }
-  return new Promise((done) => {
-    const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', detached: true });
-    const signal = (s) => { try { process.kill(-child.pid, s); } catch { /* already gone */ } };
-    let stopping = null;
-    const keep = () => {
-      let r;
-      try { r = renew(token, { group: child.pid, dir }); } catch (e) { r = no(e.message); }
-      if (r.ok) return;
-      say(`run-claims: not renewed: ${r.why}`);
-      if (r.lost && !stopping) { signal('SIGTERM'); stopping = setTimeout(() => signal('SIGKILL'), STOP_MS); }
-    };
-    const timer = setInterval(keep, RENEW_MS);
-    const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-    for (const s of SIGNALS) process.on(s, () => signal(s));
-    const over = (code) => { clearInterval(timer); clearTimeout(stopping); for (const s of SIGNALS) process.removeAllListeners(s); done(code); };
-    child.on('error', (e) => { say(`run-claims: ${cmd[0]} could not start: ${e.message}`); over(127); });
-    child.on('exit', (code, sig) => over(code ?? (sig ? 128 : 1)));
-    if (child.pid) keep();
-  });
+  const keep = (group) => {
+    let r;
+    try { r = renew(token, { group, dir }); } catch (e) { r = no(e.message); }
+    if (!r.ok) say(`run-claims: not renewed: ${r.why}`);
+    return r;
+  };
+  let timer, started = false;
+  const code = await runGroup(cmd, { say: (l) => say(`run-claims: ${l}`), ready: (group) => {
+    started = keep(group).ok;
+    if (started) timer = setInterval(() => {
+      if (!keep(group).lost) return;
+      clearInterval(timer);
+      try { endProcs({ groups: [group], pids: [] }, { graceMs }); } catch (e) {
+        say(`run-claims: whether its command ended could not be read (${e.message}), so it is killed`);
+        try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
+      }
+    }, renewMs);
+    return started;
+  } });
+  clearInterval(timer);
+  if (!started) say('run-claims: NOT run: its claim could not be renewed as it started');
+  return started ? code : EXIT_REFUSED;
 }
 
 const USAGE = `usage: run-claims.mjs reserve <claim.json> --owner <models owner> [--pid <pid>]
@@ -496,13 +524,11 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) {
-  let code;
-  try { code = await cli(process.argv.slice(2)); } catch (e) {
-    if (!(e instanceof ClaimUsageError || e instanceof ClaimStoreError)) throw e;
-    console.error(`run-claims: ${e.message}`);
-    if (e instanceof ClaimUsageError) console.error(USAGE);
-    code = e instanceof ClaimUsageError ? EXIT_USAGE : EXIT_UNREADABLE;
-  }
-  process.exit(code);
-}
+// Never a top-level await: factsFor imports models-store.mjs, which imports this file through usage-ledger.mjs,
+// so it would wait on itself and the command would exit 13.
+if (isMain) cli(process.argv.slice(2)).catch((e) => {
+  if (!(e instanceof ClaimUsageError || e instanceof ClaimStoreError)) throw e;
+  console.error(`run-claims: ${e.message}`);
+  if (e instanceof ClaimUsageError) console.error(USAGE);
+  return e instanceof ClaimUsageError ? EXIT_USAGE : EXIT_UNREADABLE;
+}).then((code) => process.exit(code));

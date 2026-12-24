@@ -108,11 +108,12 @@ other refusal (a usage error, an unreadable repo) is not another merger, so do n
 the repo and base, with the ticket ledger checked inside it, so a session never merges or arms a PR
 another desk path already merged or armed. `desk-env lease mode merge` says how:
 
-- **`off`**: merge or arm as before, with no lease and no ledger check.
+- **`off`**: merge or arm as before, with no lease and no ledger check. Run the `take` below
+  all the same: in every mode it refuses (exit 3) a PR whose branch a run's claim still holds.
 - **`shadow` or `on`**: before the claim, take the lease and the ledger check:
 
   ```bash
-  node ~/.claude/desk/bin/merge-lease.mjs take <n> <headRefOid> --repo <repo> --base <the PR's base> --by "session <your session name>" --owner claude
+  node ~/.claude/desk/bin/merge-lease.mjs take <n> <headRefOid> --repo <repo> --base <the PR's base> --head <the PR's branch> --by "session <your session name>" --owner claude
   ```
 
   Give this call the Bash tool's longest timeout (600000 ms): on, it can wait four minutes for the
@@ -129,8 +130,8 @@ another desk path already merged or armed. `desk-env lease mode merge` says how:
     too: a refused claim, a merge or arming gh refuses (after its `failed` record), or a stop for any
     other reason. A lease left held blocks every merge into that base until it lapses.
   - **Exit 3**: the ledger records the PR merged or armed for auto-merge by another desk path at this
-    head. Do not merge or arm it; report the line, which names that path.
-  - **Exit 4**: the lease store (or the ledger) cannot be read. Do not merge or arm; report that
+    head, or a run's claim still holds its branch. Do not merge or arm it; report the line, which names that path.
+  - **Exit 4**: the lease store (or the ledger, or the claims) cannot be read. Do not merge or arm; report that
     merges wait for the lease store, and that a person moves it aside with
     `desk-env lease reset --reason <why>`.
   - **Exit 75**: it gave up waiting. Do not merge; report who held the lease, and try again later.
