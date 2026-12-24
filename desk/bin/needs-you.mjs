@@ -562,7 +562,7 @@ import {
   plainTerms,
 } from './park-words.mjs';
 import { promotionTitle } from './pass/promotion-pr.mjs';
-import { STUCK_PR, stuckPrItems } from './pass/stuck-prs.mjs';
+import * as SP from './pass/stuck-prs.mjs';
 import { personUseRows } from './person-use.mjs';
 import { landedPr } from './post-merge.mjs';
 import { evidenceHold } from './preview-db.mjs';
@@ -2207,7 +2207,7 @@ export function itemOwner(r, key) {
     return !item && key.startsWith(STUCK) ? itemOwner(r, key.slice(STUCK.length)) : named(item);
   } catch { return null; }
 }
-const STUCK = `${STUCK_PR}:`;
+const STUCK = `${SP.STUCK_PR}:`;
 // Batch `r`'s items of the kind `key` is, where needs-you can hand that kind to someone else (a ticket's own and a step apart).
 const ownedItems = (r, key) => [[FOLLOW, followItems], [LINK, linkItems], [PROMOTION_OWNER, ownerItems], [STUCK, (b) => stuckItems([b])],
   [ASK, (b) => askItems(repoBatches(b).map((x) => ({ ...x, asks: x.batch == null ? readAsks(x.stateDir) : [] })))]].find(([kind]) => key.startsWith(kind))?.[1](r) ?? [];
@@ -2915,7 +2915,7 @@ function itemOf(r, x, reads = null, finds = reads) {
 // The stuck PRs' items (pass/stuck-prs.mjs), each handed as its ticket's own item is, but for a held ticket,
 // which is the person's to let go. One held by nothing but the approval of the person's own PR is not listed
 // again: the PR's item says who gives it.
-const stuckItems = (batches, now) => stuckPrItems(batches, triageOf, now).flatMap((s) => {
+const stuckItems = (batches, now) => SP.stuckPrItems(batches, triageOf, now).flatMap((s) => {
   const { r } = s, t = r.q.tickets[s.item.ticket], w = prInConflict(prStatusOf(t)) ? null : prWhy(r, t);
   if (holdsKept(t)) return [s];
   if (SO.ownApproval(r.slug, t, w)) return [];
