@@ -288,6 +288,23 @@ describe('screen history', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it('finds a control by its group or fold, though the count in its words moved', () => {
+    const page = (entry, n) => <div><HistoryScreen entry={entry}>
+      <section data-group="held"><button>Fold</button><button>Show all 2</button></section>
+      <section data-group="waiting"><button>Fold</button><button>Show all {n}</button></section>
+      <details data-fold="merge" open><summary>Merge time, over {n} PRs</summary></details>
+    </HistoryScreen></div>;
+    for (const find of [() => document.querySelector('[data-group="waiting"]').lastElementChild, () => document.querySelector('summary')]) {
+      const entry = { values: {} };
+      const first = render(page(entry, 12));
+      act(() => find().focus());
+      first.unmount();
+      render(page(entry, 13));
+      expect(document.activeElement).toBe(find());
+      cleanup();
+    }
+  });
+
   it('leaves focus to the nearest control before one that has gone, and to none when the row has', () => {
     const entry = { values: {}, focus: ['data-worker', 'DS-1', 0, 2] };
     const page = (id, names) => <div><HistoryScreen entry={entry}><article data-worker={id}>{names.map((n) => <button key={n}>{n}</button>)}</article></HistoryScreen></div>;

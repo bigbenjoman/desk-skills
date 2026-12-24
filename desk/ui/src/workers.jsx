@@ -746,7 +746,7 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
               )}
           </div>
           {fresh > 0 && (
-            <button type="button" className={`${OUTLINE} absolute bottom-4 left-1/2 -translate-x-1/2 shadow-sm`} onClick={() => setFollow(true)}>Jump to latest ↓ ({fresh} new)</button>
+            <button type="button" data-place="latest" className={`${OUTLINE} absolute bottom-4 left-1/2 -translate-x-1/2 shadow-sm`} onClick={() => setFollow(true)}>Jump to latest ↓ ({fresh} new)</button>
           )}
         </section>
         <aside className="flex flex-col gap-3.5 px-5 py-4">

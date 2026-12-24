@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HistoryScreen } from './history.jsx';
 import { Inbox, KIND_TIPS, recordCommand, Tabs } from './inbox.jsx';
 import { INBOX_KEY, remember } from './resources.js';
 import { json } from './test-server.js';
@@ -1283,6 +1284,19 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     const { go } = mount({ list: listOf([]), snap: snapshot({ decisions: { count: 12 } }) });
     fireEvent.click(await screen.findByRole('button', { name: 'See decisions taken (12)' }));
     expect(go).toHaveBeenCalledWith('/decisions');
+  });
+
+  it('DS-1879 AC2: back from Decisions gives focus to See decisions taken, whose count moved while away', async () => {
+    const entry = { values: {} };
+    const at = async (count) => {
+      const s = server(listOf([]));
+      render(<div><HistoryScreen entry={entry}><Inbox get={withPlan(s)} snapshot={snapshot({ decisions: { count } })} go={() => {}} path="/inbox" routes={ROUTES} /></HistoryScreen></div>);
+      return screen.findByRole('button', { name: `See decisions taken (${count})` });
+    };
+    (await at(12)).focus();
+    cleanup();
+    const link = await at(15);
+    await waitFor(() => expect(document.activeElement).toBe(link));
   });
 
   it('the empty state draws neither link until Workers and Decisions exist', async () => {

@@ -163,7 +163,7 @@ function Files({ files }) {
       {files.length === 0 ? <p className="m-0 text-muted-fg">{NO_FILES}</p> : (
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0 font-mono text-[12.5px]">
           {shown.map((f) => <li key={f} className="break-all">{f}</li>)}
-          {files.length > shown.length && <li><button type="button" className={LINK} onClick={() => setAll(true)}>Show {files.length - shown.length} more</button></li>}
+          {files.length > shown.length && <li><button type="button" data-place="files" className={LINK} onClick={() => setAll(true)}>Show {files.length - shown.length} more</button></li>}
         </ul>
       )}
     </Card>

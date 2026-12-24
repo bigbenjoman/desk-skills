@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
 import { Settings, sectionOf } from './settings.jsx';
-import { readAgain } from './resources.js';
+import { HistoryScreen } from './history.jsx';
+import { client, readAgain } from './resources.js';
 import { ROUTES } from './routes.js';
 import { useKept } from './kept.js';
 
@@ -153,6 +154,22 @@ describe('subscriptions', () => {
 });
 
 describe('Desk install', () => {
+  it('DS-1879 AC2: gets focus back when its update count appeared or moved while away', async () => {
+    const entry = { values: {} };
+    const at = async (count) => {
+      client.clear();
+      const get = serve({ ...TABLE, '/api/meta': { ...META, updates: { ...META.updates, count } } });
+      render(<div><HistoryScreen entry={entry}><Harness path="/settings/app" get={get} /></HistoryScreen></div>);
+      return screen.findByRole('button', { name: `Desk install${count ? `${count} updates` : ''}` });
+    };
+    (await at(0)).focus();
+    for (const count of [3, 4]) {
+      cleanup();
+      const install = await at(count);
+      await waitFor(() => expect(document.activeElement).toBe(install));
+    }
+  });
+
   it('AC5 gives the state line while main waits for its tests check', async () => {
     render(<Harness path="/settings/install" get={serve(TABLE)} />);
     expect(await screen.findByText("· Waiting for main's tests check on 3e91b0d2. desk installs it once the check passes.")).toBeTruthy();

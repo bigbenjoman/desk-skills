@@ -665,8 +665,8 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           <div className="mt-1 flex flex-wrap items-center gap-3" data-actions="">
             <span className="inline-flex" title={busy ? undefined : (why ?? undefined)}>
               {o?.run === 'open'
-                ? <Button variant="primary" disabled={!!why} onClick={act}>{primaryLabel(item, o, nextCheckin)}{o.run === 'open' && <span aria-hidden="true" className="ml-1">↗</span>}<span className="ml-2"><Kbd>⏎</Kbd></span></Button>
-                : <WriteButton variant="primary" disabled={!!why || busy} aria-busy={busy || undefined} onClick={act}>
+                ? <Button variant="primary" data-place="answer" disabled={!!why} onClick={act}>{primaryLabel(item, o, nextCheckin)}{o.run === 'open' && <span aria-hidden="true" className="ml-1">↗</span>}<span className="ml-2"><Kbd>⏎</Kbd></span></Button>
+                : <WriteButton variant="primary" data-place="answer" disabled={!!why || busy} aria-busy={busy || undefined} onClick={act}>
                   {busy ? <><Ring /><span className="ml-1.5">{result.approving ? 'Approving…' : result.granting ? 'Granting…' : ANSWERS.has(result.action.split(' ')[0]) ? 'Sending answer…' : 'Recording…'}</span></> : <>{primaryLabel(item, o, nextCheckin)}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
                 </WriteButton>}
             </span>
@@ -843,7 +843,7 @@ function GroupDetail({ cause, members, snapshot, compact, run, apply }) {
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-3" data-actions="">
             <span className="inline-flex" title={busy || run ? undefined : (why ?? undefined)}>
-              <WriteButton variant="primary" disabled={!!run || !!why} aria-busy={busy || undefined} onClick={go}>
+              <WriteButton variant="primary" data-place="answer" disabled={!!run || !!why} aria-busy={busy || undefined} onClick={go}>
                 {busy ? <><Ring /><span className="ml-1.5">Recording {Math.min(ran.length + 1, run.members.length)} of {run.members.length}…</span></>
                   : run ? `Recorded "${run.action}" for ${recorded.length}`
                     : <>{o ? `Record "${o.action}" for ${picked.length}` : `Record for ${picked.length}`}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
@@ -1362,7 +1362,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
         {(routes.workers || routes.decisions) && (
           <p className="flex gap-4 text-[13.5px]" data-empty-links="">
             {routes.workers && <button type="button" onClick={() => go?.('/workers')} className={LINK}>See workers</button>}
-            {routes.decisions && <button type="button" onClick={() => go?.('/decisions')} className={LINK}>
+            {routes.decisions && <button type="button" data-place="/decisions" onClick={() => go?.('/decisions')} className={LINK}>
               See decisions taken{Number.isSafeInteger(snapshot?.decisions?.count) ? ` (${snapshot.decisions.count})` : ''}
             </button>}
           </p>
