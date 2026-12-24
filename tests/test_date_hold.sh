@@ -155,7 +155,7 @@ q set R-3 state=done
 q release R-1
 node "$B/pass.mjs" >/dev/null 2>&1
 check "DS-1865 releasing the prerequisite starts it alone" '[ "$(field R-1 state)" = "\"running\"" ] && [ "$(field R-2 state)" = "\"parked\"" ]'
-q set R-1 state=done result.pr=9 merged_at=2026-12-24T00:00:00Z
+q set R-1 state=done result.pr=9 merged_at=2026-12-24T00:00:00Z 'pr_status={"pr":9,"state":"MERGED"}'
 node "$B/pass.mjs" >/dev/null 2>&1
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1865 AC2 its prerequisite merged and the queue read afresh, the release hold stands" \
