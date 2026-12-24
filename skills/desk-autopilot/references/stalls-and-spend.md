@@ -64,10 +64,12 @@ day for the last seven days, then its fee and overage per month. The cash comes 
 **Plan cost per verified task** (`usage-ledger.mjs plan-cost <YYYY-MM> [--rates <file.json>]`, which
 only a person runs) splits each subscription's entered fee for a finished UTC month over the tasks accepted in it, as JSON. Retries,
 failed tasks and the unused part of the allowance are in the figure; use beyond desk's own runs is shown
-apart and charged to no task. Tasks compare within one repo and one size. The overage, the quota in
+apart and charged to no task. What no reading shows as used or unused could be either, so the cost is a
+low and a high figure (`estimated`), or one (`measured`) where nothing is unread. Tasks compare within one repo and one size. The overage, the quota in
 points, the API-price value of the runs and the accepted tasks are separate fields. A figure that
 cannot be known is `insufficient_evidence` with its reasons. Those are no accepted task, unlike
-workloads added together, a run with no quota reading, or a fee not entered. Pounds need a rate in the
+workloads added together, a run with no quota reading (a task whose reviews ran on a second plan has none for that plan), or a fee
+not entered. Pounds need a rate in the
 file's `fx`. Each subscription also carries a forecast of how many more attempts it has room for in the
 next seven days, with the window that limits it, its assumptions and what is uncertain.
 

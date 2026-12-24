@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { inUse } from './claude-logins.mjs';
-import { noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
+import { CODEX_WINDOWS, noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf } from './day-keys.mjs';
 import { deskConfigRoot, expandHome, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
@@ -190,7 +190,8 @@ export function readingsOf({ snapshots, billing }) {
 }
 
 // ---- a month's use of an allowance ---------------------------------------------------------------
-const WINDOW_MS = { five_hour: 5 * 3_600_000, seven_day: 7 * DAY_MS };
+// Every tool's 5-hour and 7-day windows last as long as Codex's, given in minutes.
+const WINDOW_MS = Object.fromEntries(Object.entries(CODEX_WINDOWS).map(([k, minutes]) => [k, minutes * 60_000]));
 // Subscription `name`'s (its keyOf) use of its 7-day limit over UTC month `month`, in points (100 a full
 // window). Readings are a day or more apart, so what was used between a window's last reading and its reset
 // is not seen: `low` is the use its readings show, `high` that with every such stretch used in full.
@@ -209,8 +210,10 @@ export function monthUse(snapshots, name, month) {
   const end = all.findIndex((r) => r.at >= to);
   const reads = all.slice(start, end < 0 ? undefined : end + 1); // cut-ok: a list
   if (reads.length < 2) return { why: 'too_few_readings', readings: reads.length };
-  // The most that windows nobody read, wholly between two times, can have held.
+  // The most that windows nobody read can have held between two times: at an end of the month one may run past
+  // it, and between two windows that were read only whole ones fit.
   const unseen = (a, b) => 100 * Math.ceil(Math.max(0, b - a) / week);
+  const unseenWhole = (a, b) => 100 * Math.floor(Math.max(0, b - a + SAME_WINDOW_S * 1000) / week);
   const [first, last] = [reads[0], reads.at(-1)];
   let low = 0, high = 0;
   if (first.at > from) {
@@ -223,7 +226,7 @@ export function monthUse(snapshots, name, month) {
     low += rise;
     // The new window's use is all of `rise` only where the window changed.
     const changed = b.used < a.used || Math.abs(b.resets - a.resets) > SAME_WINDOW_S * 1000;
-    high += rise + (changed ? 100 - a.used + unseen(a.resets, b.resets - week) : 0);
+    high += rise + (changed ? 100 - a.used + unseenWhole(a.resets, b.resets - week) : 0);
   }
   if (last.at < to) high += 100 - last.used + unseen(last.resets, to);
   const capacity = Math.max(100 * (to - from) / week, low);

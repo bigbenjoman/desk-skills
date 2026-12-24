@@ -124,6 +124,9 @@ const NOV = [week('2026-11-01T00:00:00Z', 0, W1), week('2026-11-07T23:00:00Z', 6
 const month = (rows, m = '2026-11') => S.monthUse(rows, 'claude plan', m);
 // Unseen: 40 left of the first week, all of the second, 60 left of the third and all of the fourth.
 t('DS-1876 AC3 a month\'s use is a range: what was read, and that with every unread stretch used in full', month(NOV), { low: 100, high: 400, capacity: 428.6, readings: 5 });
+const hourGaps = [week('2026-11-01T00:00:00Z', 0, W1), week('2026-11-07T23:00:00Z', 60, W1), week('2026-11-09T00:00:00Z', 5, '2026-11-15T01:00:00Z'), week('2026-11-14T00:00:00Z', 100, '2026-11-15T01:00:00Z'),
+  week('2026-11-22T00:00:00Z', 100, '2026-11-22T02:00:00Z'), week('2026-11-29T01:00:00Z', 100, '2026-11-29T03:00:00Z'), week('2026-12-01T00:00:00Z', 0, '2026-12-06T03:00:00Z')];
+t('DS-1876 AC3 an hour between two windows has no room for another: only the 40 left of the first is unread', month(hourGaps), { low: 360, high: 400, capacity: 428.6, readings: 7 });
 t('DS-1876 a reading recorded twice, or another subscription\'s, changes nothing', month([...NOV, NOV[1], { ...NOV[1], name: 'other', windows: { seven_day: { used: 99, resets_at: W1 } } }]), month(NOV));
 t('DS-1876 AC3 days before the first reading and after the last are unread, not unused', month([week('2026-11-10T00:00:00Z', 20, W2), week('2026-11-12T00:00:00Z', 30, W2)]), { low: 30, high: 428.6, capacity: 428.6, readings: 2 });
 t('DS-1876 what a window opened before the month held may be the month before\'s', month([week('2026-11-02T00:00:00Z', 20, '2026-11-05T00:00:00Z'), week('2026-11-04T00:00:00Z', 30, '2026-11-05T00:00:00Z')]).low, 10);
