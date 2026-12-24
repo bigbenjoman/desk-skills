@@ -612,7 +612,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     const bench = (base) => writeFileSync(providers, JSON.stringify({ providers: { 'opencode-go': { base_url: 'https://opencode.example/anthropic', key_file: join(keys, `${base}.key`) } } }));
     const lines = (text, change) => text.split('\n').flatMap(change).join('\n');
     const noRow = (text) => lines(text, (l) => (l.includes('`theirs-go`') ? [] : [l]));
-    const badRow = (text) => lines(text, (l) => [l.startsWith('| `opencode-go` | `theirs-go` |') ? l.replace('`unused`', '`secret`') : l]);
+    // A Go row's Rule cell may hold any word, so it is a missing cell that makes one unreadable.
+    const badRow = (text) => lines(text, (l) => [l.startsWith('| `opencode-go` | `theirs-go` |') ? l.replace(/ `unused` \|$/, '') : l]);
     writeFileSync(env.DESK_SUBSCRIPTIONS, goFile('work-kimi'));
     const withGo = JSON.parse(JSON.stringify({ v: 1, owner: 'employer', ...none, models: [e.model(2, 'secret-model')], routes: [e.route(13, 2, 'anthropic', 'secret/path', 'high'), e.route(14, 2, 'openai', 'secret/codex', 'high'), { ...e.route(15, 2, 'opencode-go', 'secret/go', 'high'), harness: 'opencode' }],
       pools: [e.pool(22, 'anthropic'), e.pool(23, 'openai'), e.pool(24, 'opencode-go')], entitlements: [e.draws(33, 13, 22, 'claude', 'work'), e.draws(34, 14, 23, 'codex', 'cx1'), e.draws(35, 15, 24, 'opencode-go', 'theirs-go')] }));
