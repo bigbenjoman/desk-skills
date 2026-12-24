@@ -8246,7 +8246,7 @@ if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
       ...EPIC_HANDLERS,
       unpromoted: (a) => unpromotedBase(a.key, a.into),
       'on-base': (a) => blockerTruth(a.key, a.base, REPO_DEFAULT).onBase,
-      running:() => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
+      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
       transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
     },
     report,
