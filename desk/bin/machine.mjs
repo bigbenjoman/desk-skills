@@ -134,7 +134,8 @@ export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
 export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
 // While the Claude coding default is at its usage limit, new coding work of the repos following it moves
 // to the vendors of vendor-fallback-order in turn: one subscription per vendor, never another Claude
-// login. Off unless the row is exactly `on`: those repos wait for Claude's reset.
+// login. A repo pinned to Token Pass moves the same way while its credit is used up. Off unless the row is
+// exactly `on`: those repos wait for the reset.
 export const VENDOR_FALLBACK_KEY = 'vendor-fallback';
 export const vendorFallbackOn = (v) => String(v ?? '').trim() === 'on';
 // The vendors vendor-fallback moves to, in order, each at most once, or `none`. Unset is go,codex.

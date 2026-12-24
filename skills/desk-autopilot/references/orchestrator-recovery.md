@@ -270,7 +270,12 @@ re-running a ticket from scratch.
   vendor passed over named with why. Resumes, handoffs, fix and Fable tries, reviews and cloud sessions
   wait for Claude; a worker paused on Claude is requeued onto OpenCode Go from its transcript
   (`writeMoveHandoff`), never onto Codex. Every vendor full holds the batch until the first reset.
-  Usage pacing never starts it, and a pinned repo is unchanged. The pass says each switch and each
+  Usage pacing never starts it, and a pinned repo is unchanged, but for one pinned to Token Pass.
+  With that pin's credit read as used up or under the start minimum, its new coding work starts on the
+  first vendor in the order usable, on that vendor's configured subscription and model, until the credit
+  is back; everything else it has, and a credit that cannot be read, waits. The worker policy
+  (`desk/bin/worker-policy.mjs`) allows that start only on the pass's record of it (`pinned`), with the
+  pin, the setting, the order and the subscription read again. The pass says each switch and each
   return under ADVANCED (`fallback: ...`) and records the state in `fallback-state.json`, with the
   login the limit is on. Once the default is another login, that record and a `usage_hold` naming the
   old one hold nothing: the next pass writes the record lifted and clears the hold.

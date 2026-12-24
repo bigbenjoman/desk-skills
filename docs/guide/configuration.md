@@ -169,7 +169,10 @@ it now, dollars left of the grant and the reset day, or `credit unknown` while V
 balance (never `$0`), and the daily quota snapshot records the same. Its models are Token Pass's
 featured ones, benched or not. A worker starts on it only for a model the repo's config §3
 `vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
-content is sent to it.
+content is sent to it. With the credit used up or under $5, new tickets of a repo pinned to it wait for
+the reset day, or, with `desk-env subscription fallback` on, start on the first provider in that order
+that can take them, on its configured subscription and model, until the credit is back. A worker already
+running stays where it started. No other pin moves.
 
 Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
 and an OpenCode Go subscription with no model or no key.
