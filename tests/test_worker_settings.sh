@@ -777,7 +777,13 @@ check "DS-463 AC8 a worker on another login is granted the default login's memor
 settings '`bash tests/run.sh`' '' "$(rows3 codex-review=yes)"; cp "$T/ws.json" "$T/ws-codex-off.json"
 check "DS-445 AC7 codex lever off: desk-codex is not allowed, and codex keeps its rules" \
   '[ $rc -eq 0 ] && no "desk-codex probe" && ok "codex exec --sandbox read-only --skip-git-repo-check '"'x'"'" "codex exec --sandbox read-only -m gpt-5 '"'x'"'" && no "codex exec --sandbox workspace-write '"'x'"'"'
+# Every bare probe install.sh and the skills give turns hooks off, and a worker may run it as written.
+PROBES="$(cat "$SRC/install.sh" "$SRC"/skills/*/SKILL.md "$SRC"/skills/*/references/*.md | grep -oE 'codex exec [^"\]*\\?"Reply with exactly: CODEX_OK\\?"' | tr -d '\\')"
+probesOk(){ local p; [ "$(grep -c . <<< "$PROBES")" = 7 ] || { out="found: $PROBES"; return 1; }
+  while IFS= read -r p; do [[ "$p" == *" --disable hooks "* ]] && ok "$p" </dev/null || { out="not covered: $p"; return 1; }; done <<< "$PROBES"; }
+check "DS-1927 AC5 codex lever off: every bare codex probe carries --disable hooks and is allowed" 'probesOk'
 settings '`bash tests/run.sh`' "$(lever3b codex)" "$(rows3 codex-review=yes)"
+check "DS-1927 AC5 codex lever on: the same" 'probesOk'
 check "DS-445 AC6 codex lever on: every codex deny rule the lever off has is kept" \
   '[ $rc -eq 0 ] && jq -e --slurpfile off "$T/ws-codex-off.json" "(\$off[0].permissions.deny - .permissions.deny) == []" "$T/ws.json" >/dev/null'
 check "DS-445 AC6 codex lever on: exactly the model, profile and output deny rules are added" \

@@ -667,8 +667,8 @@ fi
 
 # After the clean clone, so the run that prints the "Skipped (no terminal)" summary is the one that asks.
 if [ "$CHECK_ONLY" = 0 ] && has codex && PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
-    "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
-  if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
+    "codex exec --sandbox read-only --disable hooks \"Reply with exactly: CODEX_OK\" </dev/null"; then
+  if out="$(cd "$SRC" && codex exec --sandbox read-only --disable hooks "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
       && grep -q CODEX_OK <<< "$out"; then
     ok "codex answered"
   else
