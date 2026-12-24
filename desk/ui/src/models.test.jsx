@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Models } from './models.jsx';
-import { CREDIT_SITES, inScope, linkOf, rowsOf } from './models-catalogue.js';
+import { CREDIT_SITES, effortWhy, inScope, linkOf, rowsOf } from './models-catalogue.js';
 import { readPages } from './resources.js';
 import { json, stubServer } from './test-server.js';
 
@@ -300,6 +300,15 @@ describe('AC6 every effort', () => {
     expect(document.querySelectorAll('[data-best]')).toHaveLength(1);
     expect(document.querySelector('main').textContent).toContain('Pro 5 at Max costs 6.7 times as much as at Medium, for 2 more points.');
     expect(document.querySelector('[data-credit]').textContent).toContain('Coding counts for 50% of the balance, cost 25% and time 25%.');
+  });
+});
+
+describe('AC6 what the highest effort costs', () => {
+  it('is never read from a result with no effort set', () => {
+    const [medium, max, unset] = [effort('medium', 50, 1, 10, 70), effort('max', 52, 8, 50, 40), effort(null, 51, 3, 20, 60)];
+    expect(effortWhy([model('Pro 5', [medium, unset, max])])).toBe('Pro 5 at Max costs 8 times as much as at Medium, for 2 more points.');
+    expect(effortWhy([model('Pro 5', [medium, unset])])).toBe('');
+    expect(effortWhy([model('Pro 5', [unset, max])])).toBe('');
   });
 });
 

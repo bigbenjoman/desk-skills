@@ -160,8 +160,9 @@ export function pickWhy(best, items) {
 // What the first model whose highest effort costs much more than its best one gains by it.
 export function effortWhy(items) {
   for (const m of items) {
-    const best = m.efforts[0], most = m.efforts.filter((e) => e.score != null).sort(byEffort).at(-1);
-    if (best?.score == null || most === best || most.cost_micro < 2 * best.cost_micro) continue;
+    // A result with no effort set is neither a higher effort nor a lower one.
+    const best = m.efforts[0], most = m.efforts.filter((e) => e.score != null && e.effort != null).sort(byEffort).at(-1);
+    if (best?.score == null || best.effort == null || most === best || most.cost_micro < 2 * best.cost_micro) continue;
     const more = Number((most.coding_index - best.coding_index).toFixed(1));
     return `${m.release} at ${effortName(most.effort)} costs ${round(most.cost_micro / best.cost_micro)} times as much as at ${effortName(best.effort)}, for ${more > 0 ? plural(more, 'more point') : 'no more points'}.`;
   }
