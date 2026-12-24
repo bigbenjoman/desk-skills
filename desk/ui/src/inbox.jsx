@@ -1127,6 +1127,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const first = items.find((i) => i.production_broken) ?? (items.length === 1 ? items[0] : null);
     if (first) { setSel(first.id); picked.current = true; }
   }, [data]);
+  // A failed bring-back whose item is in neither list has nothing left to open, so no late notice offers
+  // it. It runs on `results` too: the failure can come back after the read that dropped the item.
+  useEffect(() => {
+    if (!data) return;
+    const listed = new Set([...(data.items ?? []), ...offItems].map((i) => i.id));
+    const ended = ([id, x]) => x.bringing && ['failed', 'refused'].includes(x.phase) && !listed.has(id);
+    setResults((r) => (Object.entries(r).some(ended) ? Object.fromEntries(Object.entries(r).filter((e) => !ended(e))) : r));
+  }, [data, results]);
 
   // The list as shown, for an item list: the same filters and order as `shown`.
   function shownOf(list) {
@@ -1364,7 +1372,9 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const active = [repoF && ['repo', repoF, () => setRepoF('')], kindF && ['kind', kindF, () => setKindF('')], sort !== 'oldest' && ['sort', SORTS[sort], () => setSort('oldest')]].filter(Boolean);
   const clear = () => { setRepoF(''); setKindF(''); setSort('oldest'); };
   const oldest = items.reduce((m, i) => (!m || hoursOf(i) > hoursOf(m) ? i : m), null);
-  const current = offItems.find((i) => i.id === sel) ?? items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
+  // An answered item stays open from its result; one being brought back does not, as a put-off item has no
+  // `actions` for Detail to draw.
+  const current = offItems.find((i) => i.id === sel) ?? items.find((i) => i.id === sel) ?? (results[sel]?.bringing ? null : results[sel]?.item) ?? null;
   const gh = data?.github;
   // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
   // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.

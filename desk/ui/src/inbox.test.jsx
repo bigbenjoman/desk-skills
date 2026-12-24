@@ -171,6 +171,53 @@ describe('viewing put-off items (DS-1847)', () => {
     expect(screen.getByRole('article', { name: 'DS-800 detail' }).querySelector('[data-outcome]')).toBeNull();
   });
 
+  describe('a failed bring-back whose item is then in neither list', () => {
+    // As the server sends them (needs-you-put-off.mjs's offJson): no `actions`, nor the rest of an Inbox item.
+    const sent = off.map(({ id, kind, repo, batch, key, ticket, question, put_off_at, until, entry_key }) => ({ id, kind, repo, batch, key, ticket, question, by: 'ben', put_off_at, until, entry_key }));
+    const without = () => listOf([], { put_off: 2, put_off_items: sent.slice(1) });
+    const refusal = () => json({ error: { code: 'bring-back', message: 'Nothing is put off for DS-800.' } }, 400);
+    const start = async () => {
+      const s = await open({ list: listOf([], { put_off: 3, put_off_items: sent }) });
+      fireEvent.click(screen.getByRole('button', { name: 'Put off · 3' }));
+      fireEvent.click(row('DS-800'));
+      return s;
+    };
+
+    it('closes the open item, and the Inbox still draws', async () => {
+      const s = await start();
+      s.answerFor = () => Promise.resolve(refusal());
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('Nothing is put off for DS-800.');
+      s.list = without();
+      key('r');
+      await screen.findByRole('button', { name: 'Put off · 2' });
+      expect(screen.queryByRole('article')).toBeNull();
+      fireEvent.click(row('DS-801'));
+      expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+      expect(document.querySelector('[data-late-failure]')).toBeNull();
+    });
+
+    for (const first of ['refusal', 'read']) it(`takes the late notice and its Review away, the ${first} coming first`, async () => {
+      const s = await start();
+      let answer;
+      s.write = new Promise((r) => { answer = r; });
+      fireEvent.click(screen.getByRole('button', { name: 'Bring back' }));
+      fireEvent.click(row('DS-801'));
+      const refuse = () => act(async () => { answer(refusal()); });
+      const read = async () => { s.list = without(); key('r'); await screen.findByRole('button', { name: 'Put off · 2' }); };
+      if (first === 'refusal') {
+        await refuse();
+        expect(within(document.querySelector('[data-late-failure]')).getByRole('button', { name: 'Review' })).toBeTruthy();
+        await read();
+      } else {
+        await read();
+        await refuse();
+      }
+      expect(document.querySelector('[data-late-failure]')).toBeNull();
+      expect(screen.getByRole('article', { name: 'DS-801 detail' })).toBeTruthy();
+    });
+  });
+
   it('bringing back an item just put off with E takes its toast and Undo away', async () => {
     const live = item('DS-700', 'desk-skills', 1);
     const s = await open({ list: listOf([live], { put_off: 3, put_off_items: off }) });
