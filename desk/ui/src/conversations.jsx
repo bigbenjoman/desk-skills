@@ -55,9 +55,9 @@ const SKILL_IN = [{ id: 'desk', label: 'Desk' }, { id: 'terminal', label: 'Termi
 export const skillFor = (kind) => (kind === 'session' ? 'desk-ticket' : null);
 const TAG = 'inline-flex h-5 items-center rounded-full px-2 text-[11.5px] font-medium text-muted-fg ring-1 ring-inset ring-border';
 
-function RadioCard({ on, disabled = false, title, aside, recommended = false, children, onPick }) {
+function RadioCard({ on, disabled = false, title, aside, recommended = false, place, children, onPick }) {
   return (
-    <button type="button" role="radio" aria-checked={on} aria-disabled={disabled || undefined} onClick={disabled ? undefined : onPick}
+    <button type="button" role="radio" data-place={place} aria-checked={on} aria-disabled={disabled || undefined} onClick={disabled ? undefined : onPick}
       className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-left ${on ? 'border-foreground' : 'border-border'} ${disabled ? 'cursor-not-allowed opacity-55' : on ? '' : 'hover:bg-subtle'}`}>
       <span aria-hidden="true" className={`mt-0.5 size-4 shrink-0 rounded-full border ${on ? 'border-4 border-foreground' : 'border-input'}`} />
       <span className="flex min-w-0 flex-col gap-0.5">
@@ -250,7 +250,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
             <span id="run-on" className="text-xs font-medium text-muted-fg">Run this conversation on</span>
             <div role="radiogroup" aria-labelledby="run-on" className="flex flex-col gap-2">
               {choices.map(({ s, ok, recommended, signedOut }) => (
-                <RadioCard key={s.name} on={chosen === s.name} disabled={!ok} recommended={recommended} onPick={() => setPick(s.name)}
+                <RadioCard key={s.name} place={`subscription-${s.name}`} on={chosen === s.name} disabled={!ok} recommended={recommended} onPick={() => setPick(s.name)}
                   title={`${s.name} · ${s.email ?? s.label}`} aside={s.off ? 'off' : signedOut ? 'not signed in' : usedText(s)}>
                   {s.off ? 'Off: desk won’t pick it for new work.'
                     : s.limit ? `At its limit too${s.limit.at != null ? `, until ${dayTime(s.limit.at)}` : ''}.`
@@ -258,7 +258,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
                       : `This conversation only. ${name} stays on ${repo?.source === 'default' ? 'the default' : sub.name}, and its workers still wait for ${resetAt ?? 'its limit to lift'}.`}
                 </RadioCard>
               ))}
-              <RadioCard on={chosen === 'wait'} title="Wait for the reset" onPick={() => setPick('wait')}>
+              <RadioCard place="wait" on={chosen === 'wait'} title="Wait for the reset" onPick={() => setPick('wait')}>
                 {`Start on ${owns(name)} subscription after ${resetAt ?? 'its limit lifts'}.`}
               </RadioCard>
             </div>
@@ -415,7 +415,7 @@ function SeededQuote({ quotes }) {
     <figure className="flex flex-col gap-1.5 border-l-2 border-border pl-3 text-muted-fg" data-quote="">
       <figcaption className="flex items-center gap-2 text-[12.5px]">
         <span className="font-medium">{QUOTE_HEAD}</span>
-        <Button variant="ghost" className="h-6 px-1.5 text-[12.5px]" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide' : 'Show'}</Button>
+        <Button variant="ghost" data-place="quote" className="h-6 px-1.5 text-[12.5px]" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide' : 'Show'}</Button>
       </figcaption>
       {open && quotes.map((q, i) => (
         <blockquote key={i} className="flex flex-col gap-0.5 text-[12.5px]">
@@ -508,7 +508,7 @@ function ToolCard({ item, name, onHandoff }) {
   }
   return (
     <div className="flex flex-col gap-1" data-tool={item.name}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex min-w-0 items-center gap-2 text-left text-[12.5px] text-muted-fg hover:text-foreground">
+      <button type="button" data-place="tool" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex min-w-0 items-center gap-2 text-left text-[12.5px] text-muted-fg hover:text-foreground">
         <span aria-hidden="true">{open ? '▾' : '▸'}</span>
         <span className="font-medium">{item.name}</span>
         <code className="truncate font-mono">{argOf(item.input)}</code>
