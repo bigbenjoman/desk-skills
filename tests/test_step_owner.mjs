@@ -1,6 +1,8 @@
 // suite: whose step it is: credentials an environment needs, code reviewers, and the approvals a pass asks for
 // layer: L1
 // covers: desk/bin/env-access.mjs desk/bin/step-owner.mjs desk/bin/pass/ask-approvals.mjs
+import { readAsks } from '../desk/bin/asks.mjs';
+import { newHolds, writeHoldAsks } from '../desk/bin/new-holds.mjs';
 import { envsNeeded, lackedEnv, lackedEnvs } from '../desk/bin/env-access.mjs';
 import { decideAskApprovals } from '../desk/bin/pass/ask-approvals.mjs';
 import { causedReport } from '../desk/bin/pass/causes.mjs';
@@ -270,6 +272,25 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
   t('AC2 an ask for a step on another person\'s ticket is listed as theirs', ask({ on: 'A-1' }), [true, 'Chris Anthony', "Move it to Done. This is Chris Anthony's step, not yours: its ticket is assigned to them in Jira."]);
   t('AC2 one on the person\'s ticket, one of no queue and one naming none stay theirs', [ask({ on: 'B-1' }), ask({ on: 'Z-1' }), ask({})].map((x) => x[0]), [false, false, false]);
   t('AC2 a merge ask is too, under its hold', ask({ on: 'A-1', hold: APPLY }).slice(0, 2), [true, 'Chris Anthony']);
+  // Three pushes to the person's own PR: it opens under a hold that is no approval, a second push adds a file
+  // under a code owner's, which is when the merge is asked for, and a third reverts the first file.
+  {
+    const state = scratch('desk-hold-ask-');
+    const ci = { glob: '.github/**', why: 'workflow change', files: ['.github/workflows/ci.yml'] }, db = { glob: 'db/**', why: 'a code owner must approve it', files: ['db/m.sql'] };
+    let own = { ...gated('acme-dev', []), state: 'done' };
+    const push = (head, holds) => {
+      const r = newHolds(own, { state: 'OPEN', pr: 1, head, base: 'main' }, { defaultBranch: 'main', read: () => ({ head, holds }) });
+      own = { ...own, hold_read: writeHoldAsks(state, r), new_holds: r.holds };
+    };
+    const listed = (more = {}) => readAsks(state).map((a) => { const i = handAsk(SLUG, a, item, [{ slug: SLUG, q: { tickets: { 'K-1': { ...own, ...more } } } }], () => null); return [a.hold, i.owner ?? null]; });
+    const WORKFLOW = 'merge hold: workflow change — `.github/**`';
+    push('a1', [ci]);
+    push('b2', [ci, db]);
+    t('AC1 a merge ask under a hold that is no approval is the person\'s', listed(), [[WORKFLOW, null]]);
+    push('c3', [db]);
+    t('AC1 once a push leaves only the code owner\'s hold, that ask is the reviewer\'s, on a draft and under the merge driver\'s note', [listed(), listed({ merge_blocked: APPROVE })], Array(2).fill([[WORKFLOW, 'Chris Anthony']]));
+    t('AC1 with no hold on the ticket now, the ask goes by the one it was raised under', listed({ hold_read: null }), [[WORKFLOW, null]]);
+  }
   // `on` or not, an ask's own words say whether it needs credentials the person lacks; a choice, and one desk settles, stay theirs.
   const DRY_RUN = { text: 'run the staging dry run and paste its output' };
   t('AC3 an ask needing credentials the person lacks is their owner\'s, naming a ticket or not; a choice and desk\'s own are not',
