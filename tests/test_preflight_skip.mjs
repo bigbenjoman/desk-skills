@@ -385,7 +385,7 @@ say('reply', result(GOOD));
 ## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | ${TP} tp | - |\n`);
   const machine = join(T, 'tp-machine.md');
   writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `vendor-fallback` | `on` | x |\n| `vendor-fallback-order` | `go` | x |\n');
-  const pin = { DESK_CONFIG_ROOT: ROOT, DESK_CONFIG: tpConfig, DESK_SUBSCRIPTIONS: subs, DESK_MACHINE: machine, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' };
+  const pin = { DESK_CONFIG_ROOT: ROOT, DESK_CONFIG: tpConfig, DESK_SUBSCRIPTIONS: subs, DESK_MACHINE: machine, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', DESK_TEST_VERCEL_GATEWAY_URL: 'http://127.0.0.1:9' };
   const chain = join(T, 'state', 'fallback-state.json');
   const start = (extra) => { for (const f of [record, join(T, 'endpoint-env')]) rmSync(f, { force: true }); return preflight({ ...pin, ...extra }); };
   const held = (x) => [x.status, x.passed, x.calls.length, /Worker held/.test(x.out)];

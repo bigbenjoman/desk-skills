@@ -171,8 +171,10 @@ featured ones, benched or not. A worker starts on it only for a model the repo's
 `vercel-token-pass` row names (`<model> <region> zero-retention`); with the row `no` or unset, no repo
 content is sent to it. With the credit used up or under $5, new tickets of a repo pinned to it wait for
 the reset day, or, with `desk-env subscription fallback` on, start on the first provider in that order
-that can take them, on its configured subscription and model, until the credit is back. A worker already
-running stays where it started. No other pin moves.
+that can take them, on its configured subscription and model, until the credit is back. Codex is passed
+over where config §3 `codex-review` is not `yes`. A ticket that started on OpenCode Go finishes there,
+its handoffs, fix tries and resumes included; one that started on Codex runs its later sessions on Token
+Pass, once that has credit. No other pin moves.
 
 Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
 and an OpenCode Go subscription with no model or no key.

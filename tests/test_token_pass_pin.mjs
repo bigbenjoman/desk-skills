@@ -1,6 +1,6 @@
 // suite: a repo pinned to Token Pass (its workers start there, and new work moves along the fallback order while its credit is used up)
 // layer: L3
-// budget: 60 DS-1926 (21 CPU s here for eight passes; no CI runs yet)
+// budget: 60 DS-1926 (41 CPU s here for twelve passes; no CI runs yet)
 // covers: desk/bin/pass/limit-chain-run.mjs desk/bin/worker-policy.mjs
 // The real pass.mjs against a local stand-in for Vercel's credits read (vercel-gateway.mjs) and a stub
 // spawn-worker.sh that asks the real worker policy, as the real one does, and records what it was given.
@@ -31,11 +31,12 @@ delete env.CLAUDE_CONFIG_DIR;
 
 for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) symlinkSync(join(BIN, f), join(deskHome, 'bin', f));
 writeFileSync(join(deskHome, 'bin', 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
-writeFileSync(join(deskHome, 'bin', 'spawn-worker.sh'), `model="$(node "${BIN}/worker-policy.mjs" </dev/null)" || { echo "[preflight] FAILED"; exit 1; }
-printf '%s|%s|%s|%s\\n' "$1" "$([ "$3" = preflight ] && echo preflight || echo start)" "$model" "\${AUTOPILOT_GO_KEY-}" >> "${CALLS}"
+writeFileSync(join(deskHome, 'bin', 'spawn-worker.sh'), `model="$(node "${BIN}/worker-policy.mjs" "$@" </dev/null)" || { echo "[preflight] FAILED"; exit 1; }
+how="\${AUTOPILOT_START_STAGE:+stage \$AUTOPILOT_START_STAGE}\${AUTOPILOT_TASK:+task}\${AUTOPILOT_RESUME:+resume}"
+printf '%s|%s|%s|%s\\n' "$1" "$([ "$3" = preflight ] && echo preflight || echo "\${how:-start}")" "$model" "\${AUTOPILOT_GO_KEY-}" >> "${CALLS}"
 if [ "$3" = preflight ]; then echo "[preflight] pass"; else echo "[spawn] ticket=$1"; fi\n`);
 writeFileSync(join(stub, 'claude'), '#!/bin/sh\ncase "$1" in agents) echo "[]" ;; auth) echo \'{"loggedIn":true,"email":"me@example.com"}\' ;; esac\n');
-writeFileSync(join(stub, 'gh'), '#!/bin/sh\nexit 0\n');
+writeFileSync(join(stub, 'gh'), '#!/bin/sh\ncase "$*" in *"pr view"*) echo \'{"state":"OPEN","headRefOid":"0000000000000000000000000000000000000009"}\' ;; esac\nexit 0\n');
 for (const f of ['claude', 'gh']) chmodSync(join(stub, f), 0o755);
 writeFileSync(env.GIT_CONFIG_GLOBAL, '[user]\n  email = t@example.com\n  name = t\n');
 spawnSync('git', ['init', '-q', '-b', 'main', repo], { env });
@@ -44,8 +45,8 @@ writeFileSync(CONFIG, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(T, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |',
   '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |',
-  `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` |`, '',
-  '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', '| Worker models | `default` | `default finder=haiku text=haiku` |','| Usage pacing headroom (points) | `5` | `off` |', ''].join('\n'));
+  `| \`${TP}\` | The Token Pass models that may be sent repo content | \`no\` | \`zai/glm-5.3 us zero-retention\` \`zai/glm-5.2 us zero-retention\` |`, '',
+  '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `9 / 9` | `9 / 9` |', '| Worker models | `default` | `default finder=haiku text=haiku` |','| Usage pacing headroom (points) | `5` | `off` |', ''].join('\n'));
 const key = (name, text) => { const p = join(T, name); writeFileSync(p, `${text}\n`, { mode: 0o600 }); return p; };
 const tpKey = key('tp.key', 'vck-pin'), goKey = key('go.key', 'sk-go');
 writeFileSync(env.DESK_SUBSCRIPTIONS, `| Tool | Name | Folder | Rule |
@@ -79,11 +80,11 @@ writeFileSync(plans, JSON.stringify({ plans: [{ provider: 'OpenCode', plan: 'Go 
 const arm = (a, model) => ({ arm: a, model, ran: ['t1'], accepted: 1, rejected: 0, failed: 0, gbp_per_task: 1 });
 writeFileSync(join(usage, 'bench-results.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), report: '/r.md', plans, baseline: 'opus', arms: [arm('opus', 'opus'), arm('go', GO_MODEL)] })}\n`);
 
-const credits = { pin: TPFX.active };
-const { server, url } = await startGateway({ keys: { pin: 'vck-pin' }, credits });
+const credits = { pin: TPFX.active }, standard = [];
+const { server, url } = await startGateway({ keys: { pin: 'vck-pin' }, credits, standard });
 env.DESK_TEST_VERCEL_GATEWAY_URL = url;
 const pass = () => new Promise((done) => { execFile('node', [join(BIN, 'pass.mjs')], { env, cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 }, (_e, out, err) => done(`${out}${err}`)); });
-const fallback = (on) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`go\` | x |\n`);
+const fallback = (on, order = 'go') => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`vendor-fallback\` | \`${on}\` | x |\n| \`vendor-fallback-order\` | \`${order}\` | x |\n`);
 // Pinned to the worker-model lever's baseline, as tickets are while it is on trial.
 const NEW = (k) => ({ key: k, state: 'triaged', open_questions: 0, branch: `fix/${k}`, levers: { set: [], values: { 'worker-model': 'config' }, at: '2026-12-20T00:00:00.000Z' } });
 const queue = () => JSON.parse(readFileSync(QF, 'utf8'));
@@ -116,7 +117,7 @@ add('Y-2');
 out = await pass();
 t('AC5 credit available again: the next new ticket starts on Token Pass', [started('Y-2'), calls('Y-2')], [['running', 'tp'], on(TP_MODEL, tpKey)]);
 t('AC5 and the worker already running on the other provider is left there', [started('Y-1'), calls('Y-1').length], [['running', 'plus'], 2]);
-t('AC5 the return is said', /fallback: new coding work goes back to #\d+ Token Pass, which has credit again; workers already running on OpenCode Go finish their stage there/.test(out), true);
+t('AC5 the return is said', /fallback: new coding work goes back to #\d+ Token Pass, which has credit again; tickets that started on OpenCode Go finish there/.test(out), true);
 
 world('off', 'exhausted');
 out = await pass();
@@ -131,6 +132,72 @@ t('AC4 no provider in the order usable: nothing starts, and the report names the
 world('on', 'remaining_null');
 out = await pass();
 t('credit that cannot be read moves nothing', [started('Y-1'), calls('Y-1'), /only credit read as used up moves its work to another provider/.test(out)], [['triaged', null], [], true]);
+
+// DS-1932: tickets as an earlier session on `login` left them, each waiting for the session `next` names,
+// asked of the real worker policy.
+writeFileSync(goKey, 'sk-go\n', { mode: 0o600 });
+const own = (login) => ({ name: 'default', config_dir: null, ...login });
+const TP_LOGIN = own({ go: { n: 2, name: 'tp', key_file: tpKey, model: TP_MODEL, label: '#2 Token Pass' } });
+const GO_LOGIN = own({ go: { n: 3, name: 'plus', key_file: goKey, model: GO_MODEL, label: '#3 Go Plus' } });
+const CX_LOGIN = own({ codex: { name: 'cx' } });
+const HANDOFF = { handoff: 'pending', handoff_stage: '4b' };
+const FIX = { fix: { pr: 9, try: 1, of: 2, kind: 'checks', what: 'red: tests', checks: [{ name: 'tests', url: null }] } };
+const RESUME = { resume: 'usage', resume_why: 'its credit reset' };
+const later = async (answer, rows) => {
+  world('on', answer);
+  mkdirSync(join(state, 'handoffs'), { recursive: true });
+  const tickets = {};
+  for (const [k, [login, next]] of Object.entries(rows)) {
+    const wt = join(T, 'wt', k);
+    if (!existsSync(wt)) spawnSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', `fix/${k}`, wt], { env });
+    writeFileSync(join(state, 'handoffs', `${k}.json`), JSON.stringify({ ticket: k, criteria: ['AC1: it works'] }));
+    tickets[k] = { ...NEW(k), lane: 'A', worktree: wt, session_id: `sid-${k}`, model: login.go?.model ?? 'opus', login, ...next };
+  }
+  writeFileSync(QF, JSON.stringify({ version: 1, batch: slug, tickets }));
+  out = await pass();
+};
+const about = (k) => out.split('\n').filter((l) => l.includes(k));
+const went = (k, how, model, file, name) => {
+  const want = ['running', [`preflight|${model}|${file}`, `${how}|${model}|${file}`]];
+  t(`DS-1932 ${name}`, [queue().tickets[k].state, calls(k)], want);
+  if (queue().tickets[k].state !== 'running') console.log(about(k).join('\n'));
+};
+const stayed = (k, state_, why, name) => t(`DS-1932 ${name}`, [queue().tickets[k].state, calls(k), why.test(out) || about(k)], [state_, [], true]);
+
+// The credit is back, so no move is recorded. X-1 ran on a model its subscription no longer codes with.
+await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME], 'M-1': [GO_LOGIN, HANDOFF], 'M-2': [GO_LOGIN, FIX], 'M-3': [GO_LOGIN, RESUME],
+  'C-1': [CX_LOGIN, HANDOFF], 'X-1': [own({ go: { ...TP_LOGIN.go, model: `${TP}/zai/glm-5.2` } }), RESUME] });
+went('P-1', 'stage 4b', TP_MODEL, tpKey, 'AC1 a handoff of a ticket on the pin starts on its key and model');
+went('P-2', 'task', TP_MODEL, tpKey, 'AC2 so does a fix try');
+went('P-3', 'resume', TP_MODEL, tpKey, 'AC3 and a resume');
+went('M-1', 'stage 4b', GO_MODEL, goKey, 'AC4 a handoff of a ticket that moved starts where the ticket did');
+went('M-2', 'task', GO_MODEL, goKey, 'AC4 so does its fix try');
+went('M-3', 'resume', GO_MODEL, goKey, 'AC4 and its resume');
+went('C-1', 'stage 4b', TP_MODEL, tpKey, 'a ticket that moved to Codex hands off to the pin');
+stayed('X-1', 'parked', /X-1: .* its session was not started: Worker held: .*glm-5\.2/, 'AC9 a resume the start check refuses parks with the reason, not failed');
+
+await later('exhausted', { 'P-1': [TP_LOGIN, HANDOFF], 'P-3': [TP_LOGIN, RESUME], 'M-1': [GO_LOGIN, HANDOFF], 'C-1': [CX_LOGIN, HANDOFF] });
+went('M-1', 'stage 4b', GO_MODEL, goKey, 'a ticket that moved carries on there while the credit is out');
+stayed('P-1', 'triaged', /new work waits for #\d+ Token Pass, which is at its credit limit/, 'one on the pin waits for its credit, saying so');
+stayed('C-1', 'triaged', /new work waits for #\d+ Token Pass, which is at its credit limit/, 'so does one that moved to Codex');
+stayed('P-3', 'triaged', /P-3: its session runs on #2 Token Pass .* is at its credit limit/, 'and a resume');
+
+standard.push('pin');
+await later('active', { 'P-1': [TP_LOGIN, HANDOFF], 'P-2': [TP_LOGIN, FIX], 'P-3': [TP_LOGIN, RESUME] });
+for (const [k, what] of [['P-1', 'a handoff'], ['P-2', 'a fix try'], ['P-3', 'a resume']]) {
+  stayed(k, 'triaged', k === 'P-3' ? /P-3: its session runs on .*only a Token Pass-scoped key is accepted/ : /codes on #\d+ Token Pass, which has .*only a Token Pass-scoped key is accepted.*so nothing new starts for/,
+    `AC6 ${what} never starts on a key not scoped to Token Pass, and waits with the reason`);
+}
+standard.length = 0;
+
+const SUBS = readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+const cx = join(T, 'cx');
+mkdirSync(cx, { recursive: true });
+world('on', 'exhausted');
+fallback('on', 'codex');
+writeFileSync(env.DESK_SUBSCRIPTIONS, SUBS.replace('\n\n## Vercel', `\n| codex | cx | ${cx} | default |\n\n## Vercel`));
+out = await pass();
+t('DS-1932 AC7 codex-review not yes: Codex is passed over, and the pass says why', [started('Y-1'), calls('Y-1'), /no provider in the fallback order can take it \(#\d+ Codex.* is not allowed here \(config §3 codex-review is no\)\)/.test(out)], [['triaged', null], [], true]);
 
 server.close();
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
