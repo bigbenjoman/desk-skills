@@ -32,8 +32,6 @@ import { attemptOutcomes, planCosts, readLines, readUsageLog, runUsd, spendsOf, 
 
 export { MIN_ATTEMPTS };
 export const ACTIVITIES = ['build', 'review'];
-export const HOSTS = ['mac', 'cloud'];
-export const HARNESSES = ['claude', 'codex'];
 const REWORK = { 'review round': 'review', 'CI red': 'checks', conflict: 'conflict', 'base fix': 'base' };
 // A cohort's outcomes that are no result yet.
 const UNSETTLED = ['open', 'unverified'];
