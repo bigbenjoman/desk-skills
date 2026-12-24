@@ -685,7 +685,7 @@ function ambiguousOf(nodes, named) {
 // -> { v, entries: { id: entry }, reviews, computed: [ids computed, not kept] }. An entry:
 //   { id, key, repo, batch, ready, since: when it was added, hours: its slot time by size,
 //     path: the hours of the longest chain of tickets waiting on it, its own included,
-//     waits: [{ kind, why, key?, to?, path? }], deps: [{ key, repo, base, commits, landed }], part }
+//     waits: [{ kind, why, key?, to?, path? }], deps: [{ key, repo, base, commits, tip?, landed }], part }
 // `reviews` lists what a person must settle, each once: { kind: 'cycle', path } with its witness, and
 // { kind: 'review', id, why, key?, to? } (an ambiguous key, a cycle in Jira's links, an open question).
 const READINESS_V = 1;
@@ -750,13 +750,16 @@ function factsOf(n, nodes, named, was, { onBase, tipOf }) {
   for (const key of new Set([...held, ...before.keys(), ...triaged])) {
     const ids = named(n.stateDir, key), of = ids.map((id) => nodes.get(id));
     const through = of.every((m) => !m.outside && blockerThrough(m.t));
-    const kept = before.get(key);
+    // Let go with no merge commit here to look for: in no batch, and not named by the ticket's own hold.
+    const letGo = of.every((m) => m.outside) && !blockersOf(t).includes(key);
+    // A base's tip kept for one let go (`tip`) never shows that it landed, so it goes once that is not so.
+    const last = before.get(key), kept = last?.tip && !letGo ? undefined : last;
     if (!held.has(key) && !kept && !through) {
-      // Neither holding it nor merged: triage or a person let it go. One in no batch has no merge commit
-      // here, so it was let go on the base as it is now: that tip is what the base must keep.
-      if (of.every((m) => m.outside)) {
+      // Neither holding it nor merged: triage or a person let it go. One in no batch was let go on the base
+      // as it is now, so that tip is what the base must keep.
+      if (letGo) {
         const at = { repo: n.repo ?? null, base: b?.q?.base ?? null }, sha = tipOf(at);
-        if (sha) deps.push({ key, ...at, commits: [sha], landed: true });
+        if (sha) deps.push({ key, ...at, commits: [sha], tip: true, landed: true });
         else waits.push({ kind: 'blocks', why: 'base not read', key, to: ids });
       }
       continue;
@@ -770,7 +773,7 @@ function factsOf(n, nodes, named, was, { onBase, tipOf }) {
     // One of another repo lands on that repo's default branch, never on its own batch's base alone. A
     // merged one whose batch has gone since is read by what was kept of it.
     const read = through ? of.map((m) => ({ key, repo: m.repo ?? null, base: m.repo === n.repo ? b?.q?.base ?? null : null, commits: commitsOf(m) }))
-      : kept && of.every((m) => m.outside) ? [{ key, repo: kept.repo, base: kept.base, commits: kept.commits }] : null;
+      : kept && of.every((m) => m.outside) ? [kept] : null;
     const got = read?.map((d) => ({ ...d, landed: onBase(d) }));
     if (got) deps.push(...got);
     // One gone round again since it merged stays a dependency, so its next merge is checked too.

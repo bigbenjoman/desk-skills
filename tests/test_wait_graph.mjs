@@ -890,7 +890,17 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     const out = (b = {}) => buildGraph([on(batch('acme__app', '/s/a', { 'A-2': todo(), ...b }, { triage: { 'A-2': { blockers: [{ key: 'OUT-1' }] } } }), 'main')]);
     const let1 = readiness(out(), { landed: has({ main: [OLD] }), tip: () => OLD });
     t('DS-1892 AC1 a ticket released from a blocker in no batch is ready, checked by the base\'s commit then', `${ready(let1)} ${j(let1.entries['/s/a\tA-2'].deps)}`,
-      `${j(['A-2'])} ${j([{ key: 'OUT-1', repo: 'acme__app', base: 'main', commits: [OLD], landed: true }])}`);
+      `${j(['A-2'])} ${j([{ key: 'OUT-1', repo: 'acme__app', base: 'main', commits: [OLD], tip: true, landed: true }])}`);
+    // The base's commit then never shows the blocker landed: held behind it since, or admitted to a batch.
+    const onOld = { landed: has({ main: [OLD] }), tip: () => OLD };
+    const since = (b) => readiness(out(b), { prev: JSON.parse(j(let1)), ...onOld });
+    const queued = readiness(out({ 'A-2': { state: 'queued' } }), onOld);
+    const heldNow = [let1, queued].map((prev) => readiness(out({ 'A-2': held('OUT-1', { held_outside: 'OUT-1' }) }), { prev: JSON.parse(j(prev)), ...onOld }));
+    t('DS-1892 AC1 held behind that blocker since, released or still queued before, it waits for the blocker itself', j(heldNow.map((r) => [ready(r), why(r, '/s/a\tA-2'), r.entries['/s/a\tA-2'].deps])), j(Array(2).fill([j([]), j(['blocks not merged']), []])));
+    t('DS-1892 AC1 and let go again it is checked by the base\'s commit then', j(readiness(out(), { prev: heldNow[0], landed: has({ main: [NEW] }), tip: () => NEW }).entries['/s/a\tA-2'].deps[0].commits), j([NEW]));
+    const covered = { state: 'parked', held_by: 'OUT-1', held_outside: 'OUT-1', park: { question: 'mostly covered by OUT-9: build it, or close it?' } };
+    t('DS-1892 AC1 one parked on its own question, its hold beside it, keeps no such commit', j(readiness(out({ 'A-2': covered }), onOld).entries['/s/a\tA-2'].deps), j([]));
+    t('DS-1892 a blocker let go, then admitted to a batch, holds nothing until it merges', j(['running', 'done'].map((state) => ready(since({ 'OUT-1': state === 'done' ? merged(3, NEW) : { state } })))), j([j(['A-2']), j([])]));
     const later = (sha) => readiness(out(), { prev: JSON.parse(j(let1)), landed: has({ main: [sha] }), tip: () => sha });
     t('DS-1892 AC1 and is held once the base is rewritten without it, not checked by the new tip', `${ready(later(NEW))} ${why(later(NEW), '/s/a\tA-2')}`, `${j([])} ${j(['blocks not on the base'])}`);
     t('DS-1892 AC1 with the base unread it is held, and nothing is kept to check it by', j([null, () => { throw new Error('git failed'); }].map((tip) => { const r = readiness(out(), { tip }); return [ready(r), r.entries['/s/a\tA-2'].deps.length]; })), j([[j([]), 0], [j([]), 0]]));
