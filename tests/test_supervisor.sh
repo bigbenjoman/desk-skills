@@ -518,7 +518,12 @@ check "DS-1812 AC1 control: this tick starts no driver of its own accord" '[ "$(
 echo '{"lines":["asked for: restart the merge driver b7"],"driver":true}' > "$T/unblock-step.json"
 out=$(tick)
 check "DS-1812 AC1: a step that asks for the merge driver has the same tick start it, after its line" '[ "$(started)" = $((was + 1)) ] && [ "$(grep -n "unblock pass: asked for: restart the merge driver b7$" "$LOG" | tail -1 | cut -d: -f1)" -lt "$(grep -n "^merge driver: started" "$LOG" | tail -1 | cut -d: -f1)" ]'
+check "DS-1812 AC1: and has the start recorded, for no batch by name, as no pass asked" 'tail -1 "$T/unblock-starting.calls" | grep -qE "^[0-9]+ --since=[0-9T:.Z-]+$"'
 rm -f "$T/unblock-step.json"
+# The pass itself leaves a ticket to merge, and the step asks for nothing.
+queue true '{}' '{"A":{"key":"A","state":"triaged"}}' b8; verdict "$NOTHING"
+: > "$T/unblock-starting.calls"; waitlines "$T/driver.batches" "$(started)"; was=$(started); before=$(count "$T/driver.batches"); out=$(tick)
+check "DS-1812 AC1: a driver a pass asks for is recorded for that batch, before it starts" '[ "$(started)" = $((was + 1)) ] && [ "$(count "$T/unblock-starting.calls")" = 1 ] && grep -qE "^$before --since=[0-9T:.Z-]+ --wanted=standing$" "$T/unblock-starting.calls"'
 queue true '{}' "$DONE" b2
 
 # ---- DS-269: an idle batch rechecks on a timer, and any answer to a park wakes it -------------------

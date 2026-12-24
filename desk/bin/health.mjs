@@ -128,7 +128,8 @@
 // command, ok, passed, tried } }), so a later run of the same streak runs nothing, in any batch of the
 // repo (standingFix). Batches' passes can overlap, so a fix is run under one lock for the repo (fixLock)
 // and recorded before it is let go, and a pass that finds another ran it, or saw the check pass, since its
-// own checks began checks again before it runs anything. The check passing
+// own checks began checks again before it runs anything. A fix run, and each check's last pass (`ok_at`), is
+// dated when the check answered, not when its health run began. The check passing
 // ends the streak, and the next failure runs it again. A hold past 2 hours is told again at each
 // check-in by repo-stall.mjs, with its age and fix.
 //
@@ -1163,6 +1164,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   let shared = null;
   let runnerAnswered = false;
   const calls = {};
+  // When each check run now last answered. Batches' passes overlap, so which came first, one's check passing
+  // or another's fix, is told by these times and never by when either run started.
+  const answeredAt = {};
   // The §4 Health fixes run for each check's current failure streak, and the checks whose fix ran now.
   const fixRuns = {};
   const fixedNow = [];
@@ -1206,8 +1210,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const held = heldBoth.length ? uniqueSets(heldBoth) : null;
     const deployAge = now - Date.parse(prev?.deploy?.checked ?? '');
     const deployKept = deployAge >= 0 && deployAge < DEPLOY_TTL_MS ? prev.deploy : null;
+    const noteAnswer = (id) => (r) => { answeredAt[id] = new Date().toISOString(); return r; };
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
-      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now, remedy))),
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now, remedy).then(noteAnswer(id)))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
       repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
@@ -1251,7 +1256,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // never kept, so this one is made afresh), and a failing database still capped where it was. The
     // container restart this run made stays on the database's result, which the health line reads.
     const checkAgain = async (id, r, started) => {
-      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, { started });
+      const ran = await runCheck(id, env, timeoutMs, retryMs, false, now, { started }).then(noteAnswer(id));
       return id === 'claude' ? real('claude', own, ran)
         : id === 'database' ? { ...ran, ...(!ran.ok && r.capped ? { capped: true } : {}), ...(r.restart ? { restart: r.restart } : {}) } : ran;
     };
@@ -1292,7 +1297,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
         const tried = `desk ran its §4 Health fixes command (${command})${f.ok ? '' : `, which failed (${f.why})`}, and the check ${again.ok ? 'passed' : `still failed (${again.why})`}`;
         // A fix that cleared it is the line's `fixed:` note, below, not one more thing desk tried.
         results[id] = again.ok ? { ...again, ...(r.tried?.length ? { tried: r.tried } : {}) } : { ...again, tried: [...(r.tried ?? []), tried] };
-        fixRuns[id] = { since: streakSince, at: iso, command, ok: f.ok, ...(f.ok ? {} : { why: f.why }), passed: again.ok, tried };
+        // Dated when the check after it answered, so a pass seen before then never reads as one since the fix.
+        fixRuns[id] = { since: streakSince, at: answeredAt[id], command, ok: f.ok, ...(f.ok ? {} : { why: f.why }), passed: again.ok, tried };
         fixedNow.push(id);
         // Recorded while the lock is held, not only with the rest of this run below, so the pass that takes
         // it next sees it.
@@ -1364,7 +1370,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
     const since = Object.fromEntries(holding.map((id) => [id, failedSince(id) ?? at]));
     // When each check last passed, kept through the failures after it, as a check not run now keeps its own.
-    const okAt = Object.fromEntries(wanted.map((id) => [id, results[id].ok && !waiting.has(id) ? at : prev?.ok_at?.[id]]).filter(([, t]) => t));
+    const okAt = Object.fromEntries(wanted.map((id) => [id, results[id].ok && !waiting.has(id) ? answeredAt[id] : prev?.ok_at?.[id]]).filter(([, t]) => t));
     const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
     writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, ok_at: okAt, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...fixed, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a

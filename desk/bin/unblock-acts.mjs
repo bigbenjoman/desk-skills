@@ -19,8 +19,9 @@
 //              it clears, but with `split` one for each line, and may be given only the first of them.
 //              `driver`: it asks for the merge driver
 //   takeActs({ records, todo })         -> { entries, driver, left }: takes them, at most MAX_ACTS with
-//              what is already done, and gives the lines with their results. `driver`: start the driver;
-//              `left`: how many wait for the next tick
+//              what is already done, though the driver's ask, first of them, never waits, and gives the lines
+//              with their results. `driver`: start the driver; `left`: how many wait for the next tick
+//   driverStarts({ slug, past, since, idle, wanted }) -> the lines of a driver start the step did not ask for
 // A `result` is asked (the driver, not yet seen running), cleared or failed. A failed try is not made again
 // while its `inputs` stand.
 import { createHash } from 'node:crypto';
@@ -59,6 +60,19 @@ async function heldAsPass(stateDir, fn) {
 
 const live = (slug, b) => E.mergeDriverHolder(b.stateDir) != null || E.mergeDriverHolder(E.batchPaths(slug).state, E.REPO_DRIVER_LOCK) != null;
 
+// The ledger's line for each batch whose stopped driver is to be started: none for one found idle, unless it
+// is `wanted`, one the supervisor starts the driver for whatever its record says.
+function stopped({ slug, mine, rootOf, idle, wanted = [] }) {
+  return mine.flatMap((b) => {
+    const name = nameOf(b), asks = wanted.includes(name);
+    if (!asks && (b.driver?.state !== 'dead' || idle.includes(name) || foundIdle(b.stateDir, b.q))) return [];
+    // The map has a root only where a ticket waits on the driver, which a batch's PRs alone do not make.
+    const root = `driver:${slug}:${name}`, r = rootOf(root), action = `restart the merge driver ${name}`;
+    if (!r && !asks && !driverOwed({ name: b.batch, state: b.stateDir }, b.q, E.mergeGrant(b.q)).length) return [];
+    return [entry({ root, kind: 'driver', key: `driver ${name}`, batch: b.batch ?? null, action, frees: freesOf(r), since: r?.since ?? b.driver?.since ?? null, inputs: print('driver', action) })];
+  });
+}
+
 function drivers({ slug, mine, rootOf, past, now, idle }) {
   // The last ask since one was seen to work.
   const asked = (b) => {
@@ -69,13 +83,18 @@ function drivers({ slug, mine, rootOf, past, now, idle }) {
     const { at: _, mode: _m, ...e } = asked(b);
     return { ...e, result: 'cleared', detail: 'the merge driver is running' };
   });
-  const entries = mine.filter((b) => b.driver?.state === 'dead' && !idle.includes(nameOf(b)) && !foundIdle(b.stateDir, b.q)).flatMap((b) => {
-    // The map has a root only where a ticket waits on the driver, which a batch's PRs alone do not make.
-    const root = `driver:${slug}:${nameOf(b)}`, r = rootOf(root), action = `restart the merge driver ${nameOf(b)}`;
-    if (!r && !driverOwed({ name: b.batch, state: b.stateDir }, b.q, E.mergeGrant(b.q)).length) return [];
-    return [entry({ root, kind: 'driver', key: `driver ${nameOf(b)}`, batch: b.batch ?? null, action, frees: freesOf(r), since: r?.since ?? b.driver.since, inputs: print('driver', action) })];
-  });
+  const entries = stopped({ slug, mine, rootOf, idle });
   return { records, todo: entries.length ? [{ entries, driver: true, run: (es) => es.map((e) => ({ ...e, result: 'asked', detail: 'asked the supervisor to start it' })) }] : [] };
+}
+
+// The lines of a driver start the supervisor is about to make, for the batches with none of theirs in the
+// ledger since `since` (ms), when its round began: the step has not asked for those.
+export function driverStarts({ slug, past, since, now = Date.now(), batches = loadBatches().batches, idle = [], wanted = [] }) {
+  let map = null;
+  const rootOf = (id) => (map ??= viewOf(batches, slug, now)).roots.find((r) => r.id === id) ?? null;
+  const had = new Set(past.filter((e) => e.result === 'asked' && Date.parse(e.at) >= since).map((e) => e.root));
+  return stopped({ slug, mine: batches.filter((b) => b.repo === slug), rootOf, idle, wanted }).filter((e) => !had.has(e.root))
+    .map((e) => ({ ...e, result: 'asked', detail: 'the supervisor starts it' }));
 }
 
 // ---- failing checks ----------------------------------------------------------------------------
@@ -218,7 +237,8 @@ export async function takeActs({ records, todo }) {
   const entries = [...records];
   let room = Math.max(0, MAX_ACTS - records.length), left = 0, driver = false;
   for (const a of todo) {
-    const wants = a.split ? a.entries.length : 1, take = Math.min(wants, room);
+    // The supervisor starts a stopped driver in this tick however much else was done, so its ask never waits.
+    const wants = a.split ? a.entries.length : 1, take = a.driver ? 1 : Math.min(wants, room);
     if (!take) { left += wants; continue; }
     const mine = a.split ? a.entries.slice(0, take) : a.entries; // cut-ok: a list
     let done;
@@ -226,7 +246,7 @@ export async function takeActs({ records, todo }) {
     if (!done) { left += wants; continue; }
     left += wants - take;
     if (!done.length) continue;
-    room -= take;
+    room = Math.max(0, room - take);
     driver ||= a.driver === true;
     entries.push(...done);
   }

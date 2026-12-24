@@ -102,13 +102,17 @@ console.log(JSON.stringify(d));
 EOF
 # The unblock pass (DS-1130, DS-1810): `push`, which an idle tick runs, gives whatever $T/unblock.json holds,
 # else nothing to push; `step`, which every tick runs, whatever $T/unblock-step.json holds, else no line. Each
-# step's arguments go in unblock-step.calls.
+# step's arguments go in unblock-step.calls. `starting`, run before the merge driver starts, says nothing, and
+# its arguments go in unblock-starting.calls after how many drivers had started by then.
 cat > "$T/bin/unblock-pass.mjs" <<EOF
 import { appendFileSync, readFileSync } from 'node:fs';
-const push = process.argv[2] === 'push';
-if (!push) appendFileSync('$T/unblock-step.calls', \`\${process.argv.slice(2).join(' ')}\\n\`);
+const [cmd, ...rest] = process.argv.slice(2), push = cmd === 'push', starting = cmd === 'starting';
+let calls = 0;
+try { calls = readFileSync('$T/driver.batches', 'utf8').trim().split('\\n').length; } catch {}
+if (starting) appendFileSync('$T/unblock-starting.calls', \`\${calls} \${rest.join(' ')}\\n\`);
+else if (!push) appendFileSync('$T/unblock-step.calls', \`\${process.argv.slice(2).join(' ')}\\n\`);
 let d = push ? { push: null } : { lines: [] };
-try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : '$T/unblock-step.json', 'utf8')); } catch {}
+if (!starting) try { d = JSON.parse(readFileSync(push ? '$T/unblock.json' : '$T/unblock-step.json', 'utf8')); } catch {}
 console.log(JSON.stringify(d));
 EOF
 # The maintenance step an idle tick runs: no window.

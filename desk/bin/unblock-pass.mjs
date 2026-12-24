@@ -9,6 +9,11 @@
 //                                        just found that batch (`standing`: the standing one) idle, which its
 //                                        state may not record. `driver`: the caller is to start the repo's
 //                                        merge driver
+//   node unblock-pass.mjs starting --since=<time> [--idle=<batch>]... [--wanted=<batch>]...
+//                                        the supervisor is about to start the merge driver: at `on` keeps a
+//                                        line for each batch it is for that no step asked for since <time>, when
+//                                        its round began, and prints JSON { lines }. --wanted: a batch it
+//                                        starts the driver for whatever the batch's PRs say
 //   node unblock-pass.mjs push           the one item to push while nothing runs: prints JSON
 //                                        { push: {key, text} | null }
 // Nothing is read from GitHub: both are built from the batches' own state, but for the machine's checks
@@ -39,7 +44,7 @@ import { collect, forInfo } from './needs-you.mjs';
 import { itemTicket } from './needs-you-shared.mjs';
 import { runningSince } from './pass-metrics.mjs';
 import { appendTrimmed } from './supervisor-ticks.mjs';
-import { takeActs, tierOne } from './unblock-acts.mjs';
+import { driverStarts, takeActs, tierOne } from './unblock-acts.mjs';
 import { ledgerFile, ledgerLines } from './unblock-ledger.mjs';
 import { unblockView } from './unblock-view.mjs';
 
@@ -167,6 +172,19 @@ async function step({ busy, idle, now = Date.now() }) {
   return { lines: [...did.lines, ...would], ...(did.driver ? { driver: true } : {}) };
 }
 
+// Records at `on` that the supervisor is starting the merge driver, for each batch it is started for that no
+// step has asked for since `since`: { lines }, what the ledger now says. A queue that cannot be read keeps no
+// other batch's line back.
+function starting({ since, idle, wanted, now = Date.now() }) {
+  const mode = passMode(E.configValue('unblock-pass'));
+  if (mode !== 'on') return { lines: [] };
+  const dir = E.repoStateOf(E.stateDir()), file = ledgerFile(dir);
+  mkdirSync(dir, { recursive: true });
+  const entries = driverStarts({ slug: E.repoSlug(), past: ledgerLines(file), since, now, idle, wanted });
+  logDone(file, entries, { mode, now });
+  return { lines: entries.map((e) => didLine(e, now)) };
+}
+
 // ---- the one item pushed while nothing runs --------------------------------------------------------
 
 // Of what needs the person in this repo (needs-you.mjs collect), those waiting UNBLOCK_AFTER_MS or more,
@@ -228,11 +246,13 @@ const isMain = (() => {
 
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  const idle = rest.filter((a) => a.startsWith('--idle=')).map((a) => a.replace('--idle=', ''));
-  if (cmd === 'step' && rest.every((a) => a === '--busy' || a.startsWith('--idle='))) console.log(JSON.stringify(await step({ busy: rest.includes('--busy'), idle })));
+  const all = (name) => rest.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.replace(`--${name}=`, ''));
+  const idle = all('idle'), since = Date.parse(all('since')[0] ?? '');
+  if (cmd === 'starting' && Number.isFinite(since) && rest.every((a) => /^--(since|idle|wanted)=/.test(a))) console.log(JSON.stringify(starting({ since, idle, wanted: all('wanted') })));
+  else if (cmd === 'step' && rest.every((a) => a === '--busy' || a.startsWith('--idle='))) console.log(JSON.stringify(await step({ busy: rest.includes('--busy'), idle })));
   else if (cmd === 'push' && !rest.length) console.log(JSON.stringify(push()));
   else {
-    console.error('usage: unblock-pass.mjs step [--busy] [--idle=<batch>]... | push');
+    console.error('usage: unblock-pass.mjs step [--busy] [--idle=<batch>]... | starting --since=<time> [--idle=<batch>]... [--wanted=<batch>]... | push');
     process.exit(2);
   }
 }

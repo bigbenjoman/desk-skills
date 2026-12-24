@@ -196,6 +196,34 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   t('DS-1812 AC1 nor where the map still has a ticket waiting on that driver', [step().driver, did()], [undefined, []]);
   rmSync(sup);
 
+  // The supervisor starts the driver, whether or not the step asked for it.
+  const starting = (...args) => run('unblock-pass.mjs', 'starting', `--since=${ago(0)}`, ...args);
+  reset();
+  row('report');
+  t('DS-1812 AC5 at report a driver the supervisor starts is not recorded', [starting('--wanted=standing'), did()], [{ lines: [] }, []]);
+  row('on');
+  const begun = starting();
+  t('DS-1812 AC1 a driver started with no step is recorded, with what waits on it', [begun.lines?.length, ledger().map((e) => [e.result, e.root, e.mode, e.frees.startable])], [1, [['asked', `driver:${SLUG}:standing`, 'on', ['D-2']]]]);
+  reset();
+  step();
+  t('DS-1812 AC1 one the step asked for in the same round is recorded once', [starting().lines, did()], [[], ['asked driver:standing']]);
+  t('DS-1812 AC1 and again when a later round starts it', [run('unblock-pass.mjs', 'starting', `--since=${new Date(Date.now() + 1).toISOString()}`).lines?.length, did().length], [1, 2]);
+  // A pass asks for the driver where the queue has no ticket's unmerged PR yet.
+  reset();
+  queue({ 'D-3': { state: 'queued' } });
+  t('DS-1812 AC1 a batch whose pass asked for the driver is recorded though none of its PRs is open', [starting().lines, starting('--wanted=standing').lines?.length, did()], [[], 1, ['asked driver:standing']]);
+  // Another batch's queue cannot be read: the step does nothing, and the driver still starts for this one.
+  reset();
+  queue(stopped);
+  queue({}, 'B-8');
+  writeFileSync(join(queueDir, 'batches', 'B-8', 'queue.json'), '{ not json');
+  t('DS-1812 AC1 a queue that cannot be read keeps no other batch\'s start out of the ledger', [step().driver, did(), starting().lines?.length, did()], [undefined, [], 1, ['asked driver:standing']]);
+  reset();
+  restIdle();
+  t('DS-1812 AC1 a start for another batch records none for an idle one', [starting('--wanted=B-7').lines, did()], [[], []]);
+  rmSync(sup);
+  t('DS-1812 a start with no round time is a usage error', run('unblock-pass.mjs', 'starting').status, 2);
+
   // A check whose fix a pass has run: health.mjs keeps the run while the streak lasts.
   reset();
   queue({ 'H-1': { state: 'queued' } });
@@ -264,7 +292,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   step();
   health({ at: ago(0.4), failing: ['database'], holding: ['database'], since: { database: ago(0.4) }, ok_at: { database: ago(0.5) } }, other);
   const again = runHealth(), kept = JSON.parse(readFileSync(join(state, 'health.json'), 'utf8'));
-  t('DS-1812 AC2 the check passing in any batch since ends the streak, so the next failure runs it', [again.status, fixes(), kept.ok_at.database === kept.at], [0, ['database'], true]);
+  t('DS-1812 AC2 the check passing in any batch since ends the streak, so the next failure runs it', [again.status, fixes(), kept.ok_at.database >= kept.at], [0, ['database'], true]);
   step();
   t('DS-1812 AC3 and that run is a line of its own, not the old streak\'s', did(), ['failed health:database', 'cleared health:database']);
   // Two batches' passes at once, whose checks both fail before either's fix has run: the fix waits until both
@@ -285,6 +313,25 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   t('DS-1812 AC2 two passes at once run a fix once, and the one that waited finds the check passing', [once.codes, once.asked, fixes(), once.recs.map((r) => r.holding), once.recs.filter((r) => r.fix_runs).length], [[0, 0], 2, ['database'], [[], []], 1]);
   const stuck = await both(false);
   t('DS-1812 AC2 nor twice where it does not clear the check, and both keep that one run', [stuck.codes, stuck.asked, fixes(), stuck.recs.map((r) => r.holding), new Set(stuck.recs.map((r) => r.fix_runs?.database?.at)).size], [[0, 0], 2, ['database'], [['database'], ['database']], 1]);
+  // The other batch sees the check pass once this run's has begun, so this run checks again, and its fix clears
+  // nothing: the next run is in the same streak.
+  resting(['database']);
+  const passes = join(T, 'passes.mjs'), seen = join(T, 'passed-there');
+  writeFileSync(passes, `import { writeFileSync } from 'node:fs';\nconst at = new Date().toISOString();\nwriteFileSync(${JSON.stringify(join(other, 'health.json'))}, JSON.stringify({ at, results: {}, failing: [], holding: [], since: {}, ok_at: { database: at } }));\n`);
+  rmSync(join(other, 'health.json'));
+  fake('docker', `[ "$1" != exec ] || { [ -f "${seen}" ] || { touch "${seen}"; "${process.execPath}" "${passes}"; }; false; }`);
+  fake('fix-it', `echo "$1" >> "${calls}"`);
+  runHealth();
+  const first = [fixes(), recOf(state).fix_runs?.database?.at > recOf(other).ok_at.database];
+  runHealth();
+  t('DS-1812 AC2 a fix run after another batch\'s pass is dated after it, so the next run of the streak runs none', [first, fixes()], [[['database'], true], ['database']]);
+  // A check that answers a while after its run began has its pass dated then, so a fix that failed in between
+  // is of the streak that pass ended.
+  resting([]);
+  fake('docker', '[ "$1" != exec ] || sleep 0.5');
+  health({ at: ago(1), failing: ['database'], holding: ['database'], since: { database: ago(3) } });
+  runHealth();
+  t('DS-1812 AC2 a pass is dated when the check answered, not when its run began', Date.parse(recOf(state).ok_at.database) - Date.parse(recOf(state).at) >= 500, true);
   fake('docker', `[ "$1" != exec ] || [ -f "${T}/up-database" ]`);
   fake('fix-it', `echo "$1" >> "${calls}"; touch "${T}/up-$1"`);
   rmSync(join(queueDir, 'batches'), { recursive: true });
@@ -329,6 +376,8 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const act = (n) => ({ entries: [{ root: `r${n}` }], run: (es) => es.map((e) => ({ ...e, result: 'cleared' })) });
   const took = await takeActs({ records: [{ root: 'done' }], todo: [1, 2, 3].map(act) });
   t('DS-1812 AC4 a repair already made this tick is one of the 3', [MAX_ACTS, took.entries.map((e) => e.root), took.left], [3, ['done', 'r1', 'r2'], 1]);
+  const full = await takeActs({ records: ['a', 'b', 'c'].map((root) => ({ root })), todo: [{ ...act(0), driver: true }, act(1)] });
+  t('DS-1812 AC1 the merge driver, which starts this tick whatever else was done, is recorded with 3 already made', [full.driver, full.entries.map((e) => e.root), full.left], [true, ['a', 'b', 'c', 'r0'], 1]);
   const threw = await takeActs({ records: [], todo: [{ entries: [{ root: 'r' }], run: () => { throw new Error('disk full'); } }] });
   t('DS-1812 a repair that throws is recorded as failed', threw.entries, [{ root: 'r', result: 'failed', detail: 'disk full' }]);
 
