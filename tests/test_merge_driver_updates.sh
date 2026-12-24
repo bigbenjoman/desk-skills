@@ -435,8 +435,6 @@ check "DS-1903 AC4: the next loop asks nothing and logs the same hold, not that 
 echo "2000-01-01 4" > "$SD/update-count-1944"; stloop config-up.md
 check "DS-1903 AC4: a new UTC day asks again" '[ "$(ups 1944)" = 5 ]'
 
-# ---- DS-1903: an update that lands in time -----------------------------------------------------------
-SHA944L=f944a10000000000000000000000000000000000; SHA944M=f944a20000000000000000000000000000000000
 head944(){ jq --arg a "$1" --arg m "$2" '.["1944"].sha = $a | .["1944"].mergeState = $m | del(.["1944"].update_refused)' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; }
 # AC4: the request that reaches the cap (its lift used above) is accepted and never lands.
 SHA944K=f944a00000000000000000000000000000000000
@@ -450,12 +448,6 @@ check "DS-1903 AC4: the next loop asks nothing and logs the same hold" \
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "$lost944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944K")" = 0 ]'
 echo "2000-01-01 3" > "$SD/update-count-1944"; stloop config-up.md
 check "DS-1903 AC4: a new UTC day asks for the lost update once more" '[ "$(ups 1944)" = 2 ] && [ -f "$SD/updated-1944-$SHA944K" ]'
-head944 "$SHA944L" BEHIND; rm -f "$SD/update-count-1944" "$SD/backoff-1944"; : > "$T/gh.log"; stloop config-up.md; stloop config-up.md
-check "DS-1903: a first request is made once, then HELD, saying it is asked once more past the bound" \
-  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qE "#1944 BEHIND; update already requested at f944a1000 \([0-9:]{5}Z\) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more$" && [ "$(stalls944 "$SHA944L")" = 0 ]'
-head944 "$SHA944M" CLEAN; stloop config-up.md; stloop config-up.md
-check "DS-1903: once the update lands, its new head is not held for it, and merges" \
-  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -q "#1944 MERGED" && ! echo "$out" | grep -qF "update already requested"'
 
 # ---- DS-1903 AC4: the same two holds where §4 Format is set, once a lost sync try sent the update to gh ----
 # lostsync944 <head>: one request below the day's cap, its lift used, and the sync try asked at the head gone.
@@ -490,5 +482,14 @@ check "DS-1903 AC4: under §4 Format, one that never landed with the cap used is
 stloop config-format.md
 check "DS-1903 AC4: under §4 Format, the next loop asks nothing and logs that hold again" \
   '[ "$(ups 1944)" = 1 ] && [ ! -f "$SD/format-sync-1944-$SHA944G" ] && echo "$out" | grep -qF "$lostf944" && ! echo "$out" | grep -qF "not next in order" && [ "$(stalls944 "$SHA944G")" = 0 ]'
+
+# ---- DS-1903: an update that lands in time (last: it merges #1944) -----------------------------------
+SHA944L=f944a10000000000000000000000000000000000; SHA944M=f944a20000000000000000000000000000000000
+head944 "$SHA944L" BEHIND; rm -f "$SD/update-count-1944" "$SD/backoff-1944"; : > "$T/gh.log"; stloop config-up.md; stloop config-up.md
+check "DS-1903: a first request is made once, then HELD, saying it is asked once more past the bound" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qE "#1944 BEHIND; update already requested at f944a1000 \([0-9:]{5}Z\) — HELD for it to land; with no new head 45 minutes after the request, it is asked once more$" && [ "$(stalls944 "$SHA944L")" = 0 ]'
+head944 "$SHA944M" CLEAN; stloop config-up.md; stloop config-up.md
+check "DS-1903: once the update lands, its new head is not held for it, and merges" \
+  '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -q "#1944 MERGED" && ! echo "$out" | grep -qF "update already requested"'
 
 finish reruns
