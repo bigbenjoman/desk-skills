@@ -162,6 +162,13 @@ const later = (o) => ({ kind: 'resumed', path: 'handoff', ...o });
   ticket(c, 'TR-13', [{ stop: HANDOFF }, later({ stop: short[0] }), later({ stop: LIMIT }), later()]);
   t('AC4 a later stage that failed, stalled or stopped short and was started again was not accepted first time', [ask(c, {}, { settings: small }).tickets, ask(c, {}, { settings: small }).accepted], [4, 0]);
 
+  // One that wrote its handoff briefing and then failed, or hung and was ended, never handed off.
+  const f = batch();
+  const unsaid = (over) => stopRowOf({ handoffWritten: true, at: iso(daysAgo(10) + HOUR / 2), ...over });
+  ticket(f, 'TR-14', [{ stop: unsaid({ actions: [{ type: 'fail' }], after: { state: 'failed' } }) }, { kind: 'restarted' }]);
+  ticket(f, 'TR-15', [{ stop: unsaid({ actions: [{ type: 'kill' }], after: { state: 'parked', park: {} } }) }, { kind: 'restarted' }]);
+  t('AC4 nor is one whose first session wrote a handoff but failed or hung before saying so', [ask(f, {}, { settings: small }).tickets, ask(f, {}, { settings: small }).accepted], [2, 0]);
+
   // A try told to change no code sends nothing back; one that follows it still does.
   const d = batch();
   ticket(d, 'TR-20', [{}, { kind: 'fix', fix: 'rereview' }, { kind: 'fix', fix: 'capture', stop: LIMIT }]);

@@ -50,7 +50,8 @@ const LEFT_OUT = Object.freeze({
   several_models: 'its first attempt ran on more than one model',
   route_unrecorded: 'its first start left no start record',
 });
-// The stop-row classes (stop-row.mjs) of a session whose work the next start goes on with.
+// The stop-row classes (stop-row.mjs) of a session whose work the next start goes on with, where it said so
+// itself: one that wrote its handoff and then failed or hung is inferred a handoff, and handed nothing on.
 const CARRIED = Object.freeze(['handoff', 'parked']);
 const DAY_MS = 86_400_000;
 const ms = (iso) => Date.parse(iso ?? '');
@@ -93,7 +94,7 @@ export function ticketResult({ ticket, attempts, outcomes, starts, ended }) {
     if (!a.started || cause || a.kind === NO_CODE) continue;
     if (tries.length === 1 && carries === null && a.kind !== 'fix') unrecorded = true;
     if (carries && a.kind !== 'fix') tries.at(-1).push(a); else tries.push([a]);
-    carries = a.result ? CARRIED.includes(a.result.class) : null;
+    carries = a.result ? CARRIED.includes(a.result.class) && !a.result.inferred : null;
   }
   const base = { ticket, finished: merged?.at ?? last?.result?.at ?? last?.at ?? null, stopped };
   const leave = (left) => ({ ...base, left });

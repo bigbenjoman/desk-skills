@@ -202,6 +202,7 @@ import {
 } from './handoff.mjs';
 import {
   followOnPending,
+  hostFault,
   lastStage,
   logStage,
   postMergeUnmade,
@@ -1020,7 +1021,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     if (found.unreadable.length) appendNotes(found.unreadable.map((u) => noteLine(key, unreadableNote(u))), stateDir());
   }
   save(q);
-  if (parkedStop) stopRow(t, parkedStop.sid, p.text, [], parkedStop.after, 'requeue');
+  // A park made because the computer could not run commands names that, as the pass's does (pass/advance.mjs hostPark).
+  if (parkedStop) stopRow(t, parkedStop.sid, p.text, hostFault(p.text) ? [{ type: 'park', key, cause: 'machine' }] : [], parkedStop.after, 'requeue');
   if (pausedStop) stopRow(t, pausedStop.sid, pausedStop.text, pausedStop.actions, t, 'requeue');
   if (pausedWip?.error) process.exitCode = EXIT.SHOW_PERSON;
   // Pushed after the save, which lets the queue lock go before a call to the remote. The pass lock is

@@ -204,9 +204,9 @@ export function stopCause(row) {
 }
 
 // How each session of `key` ended, from its stop rows (worker-stop.mjs writeStopRow): the last row a
-// session left, however many it did.  -> Map session -> { class, at, cut (stopCause) }
+// session left, however many it did.  -> Map session -> { class, inferred (it printed no end marker), at, cut (stopCause) }
 function stopResults(state, key) {
-  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, at: d.at ?? null, cut: stopCause(d) }]));
+  return new Map(jsonlRows(stopsFile(join(state, 'workers', `${key}.exit.json`))).filter((d) => typeof d.session === 'string' && d.session).map((d) => [d.session, { class: d.class ?? null, inferred: d.end_marker_inferred === true, at: d.at ?? null, cut: stopCause(d) }]));
 }
 
 // `key`'s attempts, oldest first, each once: its launch evidence, the model its init event proved (null
