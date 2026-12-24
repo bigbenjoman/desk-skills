@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { readQueue } from './batch-state.mjs';
+import { driverOwed } from './batches.mjs';
 import { envRows } from './codex-publish.mjs';
 import * as E from './desk-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
@@ -67,8 +68,10 @@ function drivers({ slug, mine, rootOf, past, now }) {
     return { ...e, result: 'cleared', detail: 'the merge driver is running' };
   });
   const entries = mine.filter((b) => b.driver?.state === 'dead').flatMap((b) => {
-    const r = rootOf(`driver:${slug}:${nameOf(b)}`);
-    return r ? [entry({ root: r.id, kind: r.kind, key: r.key, batch: r.batch, action: r.action, frees: freesOf(r), since: r.since, inputs: print('driver', r.action) })] : [];
+    // The map has a root only where a ticket waits on the driver, which a batch's PRs alone do not make.
+    const root = `driver:${slug}:${nameOf(b)}`, r = rootOf(root), action = `restart the merge driver ${nameOf(b)}`;
+    if (!r && !driverOwed({ name: b.batch, state: b.stateDir }, b.q, E.mergeGrant(b.q)).length) return [];
+    return [entry({ root, kind: 'driver', key: `driver ${nameOf(b)}`, batch: b.batch ?? null, action, frees: freesOf(r), since: r?.since ?? b.driver.since, inputs: print('driver', action) })];
   });
   return { records, todo: entries.length ? [{ entries, driver: true, run: (es) => es.map((e) => ({ ...e, result: 'asked', detail: 'asked the supervisor to start it' })) }] : [] };
 }

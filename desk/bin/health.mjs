@@ -846,14 +846,13 @@ export function healthFixes() {
   try { return parseHealthFixes([].concat(E.configValues('health-fixes') ?? [])).fixes; } catch { return []; }
 }
 // The §4 Health fixes run that stands for check `id`'s failure streak, from the health.json records `recs`
-// of the repo's batches, as the machine they check is one: the newest that did not clear it, unless a
-// record made since has the check passing, which ended the streak. A GitHub login check kept from an earlier
-// run (ghKept) is as old as that run.
+// of the repo's batches, as the machine they check is one: the newest that did not clear it, unless the check
+// has passed in any of them since (`ok_at`, when it last did), which ended the streak.
 export function standingFix(recs, id) {
   const f = recs.map((r) => r?.fix_runs?.[id]).filter((x) => x && !x.passed).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const readAt = (r) => Date.parse((id === 'gh' && r.gh_at) || r.at);
-  return f && !recs.some((r) => r?.results?.[id]?.ok && readAt(r) > Date.parse(f.at)) ? f : null;
+  return f && !passedSince(recs, id, f.at) ? f : null;
 }
+const passedSince = (recs, id, at) => recs.some((r) => Date.parse(r?.ok_at?.[id] ?? '') > Date.parse(at));
 const repoRecords = (state, slug) => {
   let states = [];
   try { states = listBatches(slug).map((b) => b.state); } catch { /* this batch's alone */ }
@@ -1155,6 +1154,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // GitHub login check's, while ghKept.
   let waiting = new Set();
   let ghKeptNow = false;
+  // Since when check `id` has failed, from this batch's last record: null where it did not fail then, or
+  // has passed in another of the repo's batches since.
+  const recs = repoRecords(state, slug);
+  const failedSince = (id) => (prev?.failing?.includes(id) && prev.since?.[id] && !passedSince(recs, id, prev.since[id]) ? prev.since[id] : null);
   // The database container's restarts on today's local date, and which failing run in a row this
   // would be for the database check.
   const today = localDay(new Date(now));
@@ -1231,7 +1234,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
       // Kept on every failing run, one that may run no fix included (a dry run, a server error, a used-up
       // limit): dropped there, the next run would run the fix again. One that cleared its check ended its
       // streak, so a failure after it is a new one.
-      const was = standingFix(repoRecords(state, slug), id);
+      const was = standingFix(recs, id);
       if (was) fixRuns[id] = was;
       if (waiting.has(id) || HOLDS_NO_SPAWN.has(id) || ['limit', 'server'].includes(r.kind)) continue;
       // Run already: what it did stays named while the check keeps failing.
@@ -1240,7 +1243,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
         continue;
       }
       if (env.AUTOPILOT_DRY_RUN || (mayFix && !mayFix.includes(id))) continue;
-      const streakSince = prev?.failing?.includes(id) && prev.since?.[id] ? prev.since[id] : iso;
+      const streakSince = failedSince(id) ?? iso;
       const f = await runCommand(['/bin/sh', '-c', command], timeoutMs * 3, undefined, false, fixCwd());
       // Checked again as the first run was: Claude's sign-in through a real call too (a refused call is
       // never kept, so this one is made afresh), and a failing database still capped where it was. The
@@ -1317,9 +1320,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     // When the GitHub login check last ran, which ghKept reads.
     const gh = !wanted.includes('gh') ? {} : waiting.has('gh') ? { gh_at: prev?.gh_at, gh_identity: prev?.gh_identity } : { gh_at: at, gh_identity: identityOf(env) };
     // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
-    const since = Object.fromEntries(holding.map((id) => [id, prev?.since?.[id] && prev?.failing?.includes(id) ? prev.since[id] : at]));
+    const since = Object.fromEntries(holding.map((id) => [id, failedSince(id) ?? at]));
+    // When each check last passed, kept through the failures after it, as a check not run now keeps its own.
+    const okAt = Object.fromEntries(wanted.map((id) => [id, results[id].ok && !waiting.has(id) ? at : prev?.ok_at?.[id]]).filter(([, t]) => t));
     const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
-    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...fixed, ...actions });
+    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, ok_at: okAt, fixes, streak, failing_runs: runs, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...fixed, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {

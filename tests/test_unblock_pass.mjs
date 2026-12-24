@@ -175,6 +175,11 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const third = step();
   t('DS-1812 AC1 a driver that does not come up is asked for and recorded on every tick', [did().filter((x) => x === 'asked driver:standing').length, third.driver], [4, true]);
 
+  // With no ticket behind the PR, the map has no root for its driver.
+  reset();
+  queue({ 'D-1': stopped['D-1'] });
+  t('DS-1812 AC1 a stopped driver no ticket waits on is asked for and recorded too', [step().driver, did()], [true, ['asked driver:standing']]);
+
   // A check whose fix a pass has run: health.mjs keeps the run while the streak lasts.
   reset();
   queue({ 'H-1': { state: 'queued' } });
@@ -235,10 +240,16 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
   const runHealth = () => spawnSync(process.execPath, ['--input-type=module', '-e', `const { health } = await import(${JSON.stringify(join(HERE, '..', 'desk', 'bin', 'health.mjs'))}); await health({ state: ${JSON.stringify(state)}, slug: ${JSON.stringify(SLUG)} });`], { cwd: join(T, 'repo'), encoding: 'utf8', env: { ...process.env, DESK_REPO_OVERRIDE: 'acme/mill' } });
   const ran = runHealth();
   t('DS-1812 AC2 a pass does not run again the fix another batch ran this streak, and keeps its run', [ran.status, fixes(), JSON.parse(readFileSync(join(state, 'health.json'), 'utf8')).fix_runs?.database?.at], [0, [], failedThere.fix_runs.database.at]);
-  health({ at: ago(0.5), results: { database: { ok: true } } }, other);
+  // The other batch saw it pass, then failed it itself with no fix run, while this one's record still holds
+  // the old failed run, which the ledger has.
   resting(['database']);
-  runHealth();
-  t('DS-1812 AC2 the check passing in any batch since ends the streak, so the next failure runs it', fixes(), ['database']);
+  health({ at: ago(1), ...failedThere });
+  step();
+  health({ at: ago(0.4), failing: ['database'], holding: ['database'], since: { database: ago(0.4) }, ok_at: { database: ago(0.5) } }, other);
+  const again = runHealth(), kept = JSON.parse(readFileSync(join(state, 'health.json'), 'utf8'));
+  t('DS-1812 AC2 the check passing in any batch since ends the streak, so the next failure runs it', [again.status, fixes(), kept.ok_at.database === kept.at], [0, ['database'], true]);
+  step();
+  t('DS-1812 AC3 and that run is a line of its own, not the old streak\'s', did(), ['failed health:database', 'cleared health:database']);
   rmSync(join(queueDir, 'batches'), { recursive: true });
   row('report');
   resting(['database']);
