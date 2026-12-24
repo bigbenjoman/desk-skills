@@ -31,7 +31,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
+import { capacityHold, readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
@@ -298,7 +298,8 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // to the standing batch. Any other is the person's: after a closed promotion (the epic abandoned), a
   // park the move would not carry over (queue.mjs transfer re-admits from the triage record), a hold
   // (transfer carries its Jira blockers but leaves this batch's own holds behind and refuses the
-  // person's, so whether it moves is theirs to say), or a refused move. Each is parked under the archive's own question as it is handed, its earlier park
+  // person's, so whether it moves is theirs to say), or a refused move. One held for capacity moves with its
+  // hold, and stays on it where the move is refused, as no pass starts it. Each other is parked under the archive's own question as it is handed, its earlier park
   // kept in the text: a pass releases a hold, a clears-when or a recommended take with no person, and
   // would start it in the finished batch.
   const moved = [];
@@ -306,7 +307,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   for (const t of left) {
     const by = blockersOf(t);
     const why = ps === 'CLOSED' ? `batch ${b.name}'s promotion PR #${p} was closed, so its epic may be abandoned`
-      : !ready(t) ? `it is ${t.state}${t.held_outside ? `, held behind ${String(t.held_outside).split('|').join(', ')} outside every batch, so whether it moves with its hold is the person's call` : by.length ? `, held behind ${by.join(', ')}, so whether it moves with its hold is the person's call` : ', which a move would not carry over'}`
+      : !ready(t) && !capacityHold(t) ? `it is ${t.state}${t.held_outside ? `, held behind ${String(t.held_outside).split('|').join(', ')} outside every batch, so whether it moves with its hold is the person's call` : by.length ? `, held behind ${by.join(', ')}, so whether it moves with its hold is the person's call` : ', which a move would not carry over'}`
         : move(b, t.key);
     if (why) stay.push({ t, why }); else moved.push(t.key);
   }
@@ -316,7 +317,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
     const leftPrefix = shut ? `${LEFT_PREFIX}${b.name} after its promotion PR #${p} ` : `${LEFT_PREFIX}${b.name} after its base ${q.base} `;
     for (const { t, why } of stay) {
       const was = String(t.park?.question ?? '');
-      if (!['triaged', 'queued', 'parked'].includes(t.state) || was.startsWith(leftPrefix)) continue;
+      if (!['triaged', 'queued', 'parked'].includes(t.state) || capacityHold(t) || was.startsWith(leftPrefix)) continue;
       const r = park(b, t.key, `${leftPrefix}${shut ? ps.toLowerCase() : `held no commit ${def} lacks`}, and not moved to the standing batch (${why})${was ? `; it was parked: ${was}` : ''}`);
       if (r) lines.push(`archive: ${t.key} in batch ${b.name} could not be parked (${r}): a pass may start it`);
     }
