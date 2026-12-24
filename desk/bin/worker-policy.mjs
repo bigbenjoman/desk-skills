@@ -136,8 +136,10 @@ function mcpRestrictions(home, cwd, env) {
 
 // Reject competing switches, including overrides supplied by JSON callers.
 // The prompt after -- is data. Only the verified native adapter and model can run, with
-// the existing policy layers and delegated inference tools disabled.
-export function fixedExec(args, env, cwd, review = false) {
+// the existing policy layers and delegated inference tools disabled. With `profile`, a permission
+// profile's `-c` items (triage-profile.mjs), the call runs under it in place of a `--sandbox`: Codex
+// drops the profile where one is passed or a config layer sets `sandbox_mode`, so either is refused.
+export function fixedExec(args, env, cwd, review = false, profile = null) {
   if (!Array.isArray(args) || args[0] !== 'exec' || args.at(-2) !== '--' || inheritedHold(env)) return null;
   const codingWorker = env.DESK_AUTOPILOT_WORKER === '1' && !review;
   if (codingWorker) {
@@ -145,7 +147,7 @@ export function fixedExec(args, env, cwd, review = false) {
     if (!qualifiedRoute(route, env.CODEX_HOME) && !qualifiedRoute(movedRoute(route), env.CODEX_HOME)) return null;
   }
   let model;
-  let sandbox;
+  let sandbox = profile ? 'read-only' : undefined;
   for (let i = 1; i < args.length - 2; i++) {
     const flag = args[i];
     if (flag === '--skip-git-repo-check') continue;
@@ -165,10 +167,11 @@ export function fixedExec(args, env, cwd, review = false) {
   if (!sandbox || (review && sandbox !== 'read-only')) return null;
   if (!cfg || !isFixedNativeModel(model) || !readCatalog({ CODEX_HOME: home }).models?.includes(model)) return null;
   if (codingWorker && model !== cfg.model) return null;
+  if (profile && cfg.sandboxMode !== false) return null;
   // Keep all existing rules; remove access to external tool adapters and delegated agents for this invocation.
   const mcp = mcpRestrictions(home, cwd, env);
   if (!mcp) return null;
-  const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp];
+  const restrictions = ['model_provider="openai"', 'notify=[]', ...mcp, ...(profile ?? [])];
   return ['exec', '--no-subagents', ...disabledFeatures, ...restrictions.flatMap((item) => ['-c', item]), ...args.slice(1)];
 }
 

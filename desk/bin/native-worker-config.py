@@ -50,6 +50,7 @@ except (OSError, subprocess.SubprocessError):
 project_dirs = [p for p in [cwd, *cwd.parents] if p.is_relative_to(root)]
 paths += [directory / '.codex/config.toml' for directory in project_dirs]
 servers = set()
+sandbox_mode = False  # whether any layer sets one: Codex then drops a permission profile
 model = None
 model_pattern = re.compile(sys.argv[3])
 review_model = sys.argv[4] if len(sys.argv) > 4 else None
@@ -65,6 +66,7 @@ for path in dict.fromkeys(paths):
         raise ValueError('custom approval policy')
     if config.get('sandbox_mode', 'workspace-write') != 'workspace-write':
         raise ValueError('custom sandbox policy')
+    sandbox_mode = sandbox_mode or 'sandbox_mode' in config
     refuse_app_settings(config, login=path == user)
     if path == user:
         model = config.get('model')
@@ -83,4 +85,4 @@ if (home / 'hooks.json').exists():
 auth = json.loads((home / 'auth.json').read_text())
 if auth.get('auth_mode') != 'chatgpt':
     raise ValueError('not subscription authentication')
-print(json.dumps({'model': review_model or model, 'servers': sorted(servers)}))
+print(json.dumps({'model': review_model or model, 'servers': sorted(servers), 'sandboxMode': sandbox_mode}))
