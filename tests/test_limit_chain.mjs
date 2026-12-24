@@ -194,7 +194,7 @@ t('a repo whose coding default is Codex is unaffected', chainApplies({ source: '
 // DS-1926: a repo pinned to Token Pass moves its new coding work along the order while its credit is used up.
 {
   const pinned = { tool: 'vercel-token-pass', name: 'tp', dir: '/keys/tp', folder: '~/keys/tp', model: 'vercel-token-pass/zai/glm-5.3', n: 7 };
-  const spent = { sub: pinned, why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', spent: true, resetsAt: Date.parse('2027-01-17T00:00:00Z') / 1000 };
+  const spent = { sub: pinned, why: 'at its credit limit (Vercel Token Pass has $0.00 of credit left, under the $5.00 reserve, until it resets 2027-01-17)', kind: 'limit', spent: true, resetsAt: Date.parse('2027-01-17T00:00:00Z') / 1000 }; // fixture-date-ok: a Token Pass reset is only printed, never compared with a clock
   const open = { sub: pinned, why: null, kind: null, resetsAt: null };
   const w = await walk(['go', 'codex']);
   const go = decidePinned({ gate: spent, fallback: on(['go', 'codex']), walk: w, prev: null });
