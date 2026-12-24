@@ -53,6 +53,8 @@ process.exitCode = v.code;
 EOF
 echo "console.log(JSON.stringify({ status: 'not_due', push: null }));" > "$T/bin/digest.mjs"
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
+# The unblock map's refresh each tick runs: nothing to build (test_supervisor_batches.sh runs the real one).
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
 link_bin "$B" "$T/bin"
 # The fake claude: its arguments one per line in claude.args.<n>, then whatever $T/claude.mode says:
 # requeue <KEY> (un-park it and say so), hand (hand every item on), hang, or none (no result line).
