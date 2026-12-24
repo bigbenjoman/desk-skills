@@ -23,10 +23,10 @@
 // `cost_per_task` in `micro` of its currency, `time_per_task` in `seconds`. An order weighs them by
 // ORDERS, cost and time on a log scale, each placed between the best and worst of the models the owner
 // can run, or of every model where those do not differ or none can be run. A model beyond them ranks by how far, and its score
-// is shown as 0 or 100. Only one source's results of one benchmark version, basis (models-store.mjs BASES) and
-// currency are ranked: an independent benchmark's before a provider's own, then the newest observed. A model with
-// a figure missing, or measured otherwise, has no score and comes last. An estimate, or a figure whose source's
-// rights have ended, is evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
+// is shown as 0 or 100. Only results measured alike (models-store.mjs unlike) and in one currency are ranked: an
+// independent benchmark's before a provider's own, then the newest observed. A model with a figure missing, or
+// measured otherwise, has no score and comes last. An estimate, or a figure whose source's rights have ended, is
+// evidence of its model alone: it is no measurement, in the ranks, a comparison or a verdict.
 //
 // A local run is an observation of `local_total_speed` in `tokens_per_second` with its `run`
 // (models-store.mjs RUN). view=local gives every open-weight model one verdict for LOCAL.
@@ -34,7 +34,7 @@ import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { over as past, site } from './models-common.mjs';
 import { sessionOwner } from './models-owner.mjs';
-import { LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels } from './models-store.mjs';
+import { LIFECYCLES, TRUST, UUID, effortAt, readCrosswalk, readModels, unlike } from './models-store.mjs';
 import { usageDir } from './usage-files.mjs';
 
 const V = 1;
@@ -122,29 +122,33 @@ const sourceOf = (o) => ({ site: site(o.source.url), licence: o.source.licence, 
 const newer = (a, b) => byText(b.as_of, a.as_of) || byText(b.captured_at, a.captured_at) || byText(a.id, b.id);
 const isMeasured = (o, now) => o.basis !== 'estimate' && !past(o.source.rights_until, now);
 
-// What was measured of each model at each effort, by model id: a row for each source, basis, harness, benchmark
-// version and route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
+// What was measured of each model at each effort, by model id: a row for each source, basis, harness and its
+// version, benchmark version and route, its figures the newest of each kind. A figure with no value is left out, never read as zero.
 function measured(observations, now) {
   const kindOf = (o) => Object.keys(FIGURES).find((k) => FIGURES[k][0] === o.metric && FIGURES[k][1] === o.unit && (k === 'cost') === (o.currency != null));
   const usable = observations.filter((o) => isMeasured(o, now)).map((o) => ({ o, kind: o.value == null ? null : kindOf(o) })).filter((x) => x.kind);
-  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.metric_version, o.route_id, o.basis, site(o.source.url)])).entries()].map(([key, xs]) => {
+  const rows = [...Map.groupBy(usable, ({ o }) => JSON.stringify([o.model_id, o.effort, o.harness, o.harness_version, o.metric_version, o.route_id, o.basis, o.source.url])).entries()].map(([key, xs]) => {
     const pick = (k) => xs.filter((x) => x.kind === k).map((x) => x.o).sort(newer)[0] ?? null;
     const [index, cost, time] = ['coding_index', 'cost', 'time'].map(pick);
     const used = [index, cost, time].filter(Boolean);
     return { key, model_id: used[0].model_id, route_id: used[0].route_id, effort: used[0].effort, harness: used[0].harness, version: used[0].metric_version, basis: used[0].basis ?? 'unstated',
+      missing: { version: used[0].missing?.metric_version, harness: used[0].missing?.harness },
       coding_index: index?.value ?? null, cost_micro: cost?.value ?? null, currency: cost?.currency ?? null, time_s: time?.value ?? null,
       as_of: oldest(used.map((o) => o.as_of)), read_at: oldest(used.map((o) => o.captured_at)), source: sourceOf(used[0]), dates: { index: index?.as_of ?? null, cost: cost?.as_of ?? null } };
   });
   return Map.groupBy(rows, (r) => r.model_id);
 }
-// Whether row `r` is of the source, basis and benchmark version ranked.
-const alike = (r, ranked) => r.version === ranked.version && r.basis === ranked.basis && r.source.site === ranked.site;
-// The source, basis, benchmark version and currency ranked, of all the rows.
+// Whether row `r` was measured as `basis` (basisOf) was, where anything is ranked.
+const alike = (r, basis) => !!basis && !unlike([r, basis]).length;
+// The row every one ranked must be like, with the currency ranked, or null where none can be. Of those measured on
+// one day, it is one that the most others are like.
 function basisOf(rows) {
+  const kindOf = (r) => JSON.stringify([r.source.site, r.version, r.basis, r.harness]);
+  const sizes = Map.groupBy(rows, kindOf), size = (r) => sizes.get(kindOf(r)).length;
   const last = (list, date) => list.filter((r) => r.dates[date]).sort((a, b) => TRUST.indexOf(a.basis) - TRUST.indexOf(b.basis) || byText(b.dates[date], a.dates[date]) || byText(b.version, a.version)
-    || byText(a.source.site, b.source.site) || byText(a.currency, b.currency))[0];
-  const top = last(rows, 'index'), ranked = { version: top?.version ?? null, basis: top?.basis ?? null, site: top?.source.site ?? null };
-  return { ...ranked, currency: last(rows.filter((r) => alike(r, ranked)), 'cost')?.currency ?? null };
+    || size(b) - size(a) || byText(kindOf(a), kindOf(b)) || byText(a.currency, b.currency))[0];
+  const top = last(rows.filter((r) => alike(r, r)), 'index');
+  return top ? { ...top, currency: last(rows.filter((r) => alike(r, top)), 'cost')?.currency ?? null } : null;
 }
 // A cost or time of zero has no place on a log scale, so it ranks as missing.
 const rankable = (r, basis) => alike(r, basis) && r.coding_index != null && r.cost_micro > 0 && r.currency === basis.currency && r.time_s > 0;
@@ -245,7 +249,7 @@ function catalogue(s, { order, view, provider, weights, runnable, lifecycle }, n
   const used = scale.length ? [...scale, ...kept.flatMap((x) => x.rows.filter((r) => rankable(r, basis)))] : [];
   return {
     items: items.map(({ exact, item }, i) => (order ? { ...item, rank: exact == null ? null : i + 1 } : item)),
-    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis.version, basis: basis.basis, currency: basis.currency,
+    more: order ? { ranking: { order, weights: ORDERS[order], log_scale: ['cost', 'time'], over, version: basis?.version ?? null, basis: basis?.basis ?? null, harness: basis?.harness ?? null, currency: basis?.currency ?? null,
       scores_read_at: oldest(used.map((r) => r.read_at)), sources: [...new Set(used.map((r) => r.source.site))].sort(byText) } } : {},
   };
 }
@@ -270,17 +274,17 @@ function oneModel(s, id) {
 // Routes side by side, each with what was measured on it, else of its model at its effort. `differs` names what
 // keeps their figures from being compared, and then nothing ranks them.
 function compared(s, ids, now) {
-  const byModel = measured(s.observations, now), basis = basisOf([...byModel.values()].flat());
+  const byModel = measured(s.observations, now), basis = basisOf([...byModel.values()].flat()), found = [];
   const items = ids.map((id) => {
     const r = s.routes.find((x) => x.id === id);
     if (!r) throw notFound();
     const rows = (byModel.get(r.model_id) ?? []).filter((x) => x.effort === r.effort);
     const own = rows.filter((x) => x.route_id === id);
     const got = effortsOf(own.length ? own : rows.filter((x) => x.route_id === null), [], basis).best[0];
+    if (got) found.push(got);
     return { ...routeFull(r), model: { id: r.model.id, publisher: r.model.publisher, release: r.model.release, weights: r.model.weights }, figures: got ? figuresOf(got) : { effort: r.effort, ...UNMEASURED } };
   });
-  const values = (f) => new Set(items.filter((i) => i.figures.measured).map((i) => f(i.figures)).filter((v) => v !== undefined)).size;
-  const differs = Object.entries({ version: (x) => x.version, source: (x) => x.source.site, basis: (x) => x.basis, currency: (x) => x.currency ?? undefined }).filter(([, f]) => values(f) > 1).map(([k]) => k);
+  const differs = found.length < 2 ? [] : [...unlike(found).map((d) => d.field), ...(new Set(found.map((r) => r.currency).filter(Boolean)).size > 1 ? ['currency'] : [])];
   return { items, more: { differs, unmeasured: items.filter((i) => !i.figures.measured).map((i) => i.id) } };
 }
 

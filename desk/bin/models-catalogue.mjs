@@ -81,7 +81,7 @@ export const refuse = (code) => { throw new Refused(code); };
 export const NO_LICENCE = /^(unknown|unlicen[sc]ed|none|n\/?a|tbc|tbd|todo|-|\?)$/i;
 
 // Refuses a source whose rights are not recorded or have ended.
-export function checkRights({ licence, attribution, rights_until: until }, now) {
+function checkRights({ licence, attribution, rights_until: until }, now) {
   if (!text(licence) || NO_LICENCE.test(licence) || !text(attribution) || (until !== null && !time(until))) refuse('rights_missing');
   if (over(until, now)) refuse('rights_expired');
 }
@@ -270,7 +270,18 @@ export async function refresh(owner, id, { usage, env = process.env, fetch = glo
 
 // ---- an import -------------------------------------------------------------------------------------------
 export const only = (o, keys) => isObject(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
-export const webAddress = (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } };
+const webAddress = (v) => { try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; } };
+// The licensed document `data` is the text of: { v: 1, source, … } of exactly `keys`, its source of exactly `sourceKeys`,
+// from a web address and under rights that stand at `now`. Any other is refused.
+export function licensedDocument(data, now, keys, sourceKeys) {
+  if (Buffer.byteLength(data) > MAX_BYTES) refuse('response_too_large');
+  let d;
+  try { d = JSON.parse(data); } catch { refuse('invalid_schema'); }
+  if (d?.v !== 1 || !isObject(d.source)) refuse('invalid_schema');
+  checkRights({ rights_until: undefined, ...d.source }, now);
+  if (!only(d, keys) || !only(d.source, sourceKeys) || !webAddress(d.source.url)) refuse('invalid_schema');
+  return d;
+}
 
 // Takes a licensed document, given as its text, checked as a feed is:
 //   { v: 1, source: { id, provider, url, licence, attribution, rights_until }, as_of, effective_from, effective_to, rows }
@@ -279,14 +290,9 @@ export const webAddress = (v) => { try { const u = new URL(v); return u.protocol
 export function importDocument(owner, data, { usage, now = Date.now() } = {}) {
   try {
     checkedDir(owner, usage);
-    if (Buffer.byteLength(data) > MAX_BYTES) refuse('response_too_large');
-    let d;
-    try { d = JSON.parse(data); } catch { refuse('invalid_schema'); }
-    if (d?.v !== 1 || !isObject(d.source)) refuse('invalid_schema');
-    checkRights({ rights_until: undefined, ...d.source }, now);
-    if (!only(d, ['v', 'source', 'as_of', 'effective_from', 'effective_to', 'rows']) || !only(d.source, ['id', 'provider', 'url', 'licence', 'attribution', 'rights_until'])) refuse('invalid_schema');
-    const { source, as_of, effective_from, effective_to, rows } = d;
-    if (!NAME.test(source.id) || !text(source.provider) || !webAddress(source.url)) refuse('invalid_schema');
+    const { source, as_of, effective_from, effective_to, rows } = licensedDocument(data, now, ['v', 'source', 'as_of', 'effective_from', 'effective_to', 'rows'],
+      ['id', 'provider', 'url', 'licence', 'attribution', 'rights_until']);
+    if (!NAME.test(source.id) || !text(source.provider)) refuse('invalid_schema');
     if (Object.hasOwn(FEEDS, source.id)) refuse('identity_changed');
     if (!time(as_of) || !time(effective_from) || (effective_to !== null && !time(effective_to)) || !over(as_of, now)) refuse('invalid_schema');
     if (!over(effective_from, now)) refuse('not_yet_effective');

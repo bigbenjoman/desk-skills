@@ -54,6 +54,7 @@ import {
   sha256,
   text,
   time,
+  within,
   writePinned,
   writePointer,
   writing as writingIn,
@@ -73,7 +74,7 @@ const texts = (v) => Array.isArray(v) && v.every(text) && new Set(v).size === v.
 const subscription = (v) => isObject(v) && Object.keys(v).length === 2 && Object.hasOwn(PROVIDER_OF, v.kind) && text(v.name);
 // An imported source (models-benchmarks.mjs) also says who to credit and when its rights end, null where they do not.
 const SOURCE = ['url', 'sha256', 'licence', 'attribution', 'rights_until'];
-const source = (v) => isObject(v) && Object.keys(v).every((k) => SOURCE.includes(k)) && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence)
+const source = (v) => within(v, SOURCE) && text(v.url) && /^[0-9a-f]{64}$/.test(v.sha256) && text(v.licence)
   && (v.attribution === undefined || text(v.attribution)) && (v.rights_until == null || time(v.rights_until));
 // What a local run was measured under. A figure its source does not give is null.
 const RUN = { host: text, build: text, agents: (v) => Number.isSafeInteger(v) && v > 0, context_per_agent: amount, weights_gb: amount, context_gb: amount };
@@ -83,6 +84,16 @@ export const localRun = (v) => isObject(v) && Object.keys(v).length === RUN_FIEL
 export const BASES = ['provider', 'independent', 'estimate'];
 // Whose figure is gone by first. `unstated` is one kept before an observation said whose it was.
 export const TRUST = ['independent', 'provider', 'unstated', 'estimate'];
+// What results must share before one is ranked against another.
+const ALIKE = { source: (r) => r.source.site, version: (r) => r.version, basis: (r) => r.basis, harness: (r) => r.harness };
+// The `fields` that keep `results` from being ranked: those they differ in, and those one of them does not tell. A
+// value nobody gave is no proof they share it, unless it does not apply, and an estimate was never measured.
+//   -> [{ field, values: [per result] }]
+export function unlike(results, fields = ALIKE) {
+  const untold = (field, v) => v == null || (field === 'basis' && ['unstated', 'estimate'].includes(v));
+  return Object.entries(fields).map(([field, of]) => ({ field, values: results.map(of) }))
+    .filter(({ field, values }) => new Set(values).size > 1 || results.some((r, i) => untold(field, values[i]) && r.missing?.[field] !== 'not_applicable'));
+}
 const must = (ok) => ({ ok });
 const may = (ok) => ({ ok, nullable: true });
 const optional = (field) => ({ ...field, optional: true });

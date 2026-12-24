@@ -30,9 +30,9 @@
 //                                                                       rank can be given
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { MAX_BYTES, NO_LICENCE, Refused, checkRights, only, refuse, webAddress } from './models-catalogue.mjs';
-import { MISSING, checkedDir, isObject, iso, over, sha256, site, text, time } from './models-common.mjs';
-import { BASES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, weightsOf } from './models-store.mjs';
+import { MAX_BYTES, NO_LICENCE, Refused, licensedDocument, only, refuse } from './models-catalogue.mjs';
+import { MISSING, checkedDir, iso, over, sha256, site, text, time, within } from './models-common.mjs';
+import { BASES, LIFECYCLES, RUN_FIELDS, TRUST, amend, effortAt, localRun, readModels, unlike, weightsOf } from './models-store.mjs';
 import { same } from './queue-store.mjs';
 
 // ---- a document's results --------------------------------------------------------------------------------
@@ -43,7 +43,6 @@ const unitsOf = (metric) => (Object.hasOwn(UNITS, metric) ? UNITS[metric] : PART
 // No task takes no time or money, so a zero of these is a source's blank.
 const NEVER_ZERO = ['cost_per_task', 'time_per_task', 'local_total_speed'];
 const DETAILS = ['version', 'harness', 'harness_version', 'effort'];
-const within = (o, keys) => isObject(o) && Object.keys(o).every((k) => keys.includes(k));
 const figureKey = (f) => (f.token_class ? `${f.metric}.${f.token_class}` : f.metric);
 
 function figureFault(f, local) {
@@ -73,6 +72,7 @@ function resultFault(r) {
 }
 function modelFault(m) {
   if (!only(m, ['publisher', 'release', 'lifecycle', 'weights', 'licence']) || !text(m.publisher) || !text(m.release)) return 'invalid_model';
+  if (!LIFECYCLES.includes(m.lifecycle)) return 'invalid_lifecycle';
   if (!['open', 'closed'].includes(m.weights)) return 'invalid_weights';
   if (m.weights === 'open' ? !text(m.licence) || NO_LICENCE.test(m.licence) : m.licence !== null) return 'weight_licence';
   return null;
@@ -89,14 +89,14 @@ const resultKey = (o) => [o.model_id, o.route_id, o.source.url, Date.parse(o.as_
 // Adds document model `m` to snapshot `s`, or fills in the weights the one it holds did not know.  -> why not, or null
 function takeModel(s, ever, m, base) {
   const licence = m.weights === 'open' ? { weight_licence: m.licence } : { weight_licence: null, missing: { weight_licence: 'not_applicable' } };
-  let i = s.models.findIndex((x) => nameOf(x) === nameOf(m));
-  if (i < 0) {
-    const old = ever.find((e) => e.table === 'models' && nameOf(e.record) === nameOf(m))?.record;
-    i = s.models.push(old ?? { id: idFrom(base.owner, 'model', m.publisher, m.release), version: 1, ...base, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, ...licence }) - 1;
-  }
-  const now = s.models[i], known = weightsOf(now);
-  if (known === 'unknown') s.models[i] = { ...now, missing: {}, ...licence, version: now.version + 1, captured_at: base.captured_at };
-  return known === 'unknown' || known === m.weights ? null : 'weights_conflict';
+  const i = s.models.findIndex((x) => nameOf(x) === nameOf(m));
+  const old = s.models[i] ?? ever.find((e) => e.table === 'models' && nameOf(e.record) === nameOf(m))?.record;
+  const known = old ? weightsOf(old) : m.weights;
+  if (known !== 'unknown' && known !== m.weights) return 'weights_conflict';
+  const record = !old ? { id: idFrom(base.owner, 'model', m.publisher, m.release), version: 1, ...base, publisher: m.publisher, release: m.release, lifecycle: m.lifecycle, ...licence }
+    : known === 'unknown' ? { ...old, missing: {}, ...licence, version: old.version + 1, captured_at: base.captured_at } : old;
+  if (i < 0) s.models.push(record); else s.models[i] = record;
+  return null;
 }
 function observationsOf(r, model_id, source, as_of, base) {
   const shared = { ...base, model_id, route_id: null, source, as_of, basis: r.basis, harness: r.harness ?? null, harness_version: r.harness_version ?? null, effort: r.effort ?? null, metric_version: r.version ?? null, ...(r.run ? { run: r.run } : {}) };
@@ -118,13 +118,8 @@ export function importBenchmarks(owner, data, { usage, now = Date.now() } = {}) 
   checkedDir(owner, usage);
   let set_aside = [];
   try {
-    if (Buffer.byteLength(data) > MAX_BYTES) refuse('response_too_large');
-    let d;
-    try { d = JSON.parse(data); } catch { refuse('invalid_schema'); }
-    if (d?.v !== 1 || !isObject(d.source)) refuse('invalid_schema');
-    checkRights({ rights_until: undefined, ...d.source }, now);
-    if (!only(d, ['v', 'source', 'as_of', 'models', 'results']) || !only(d.source, ['url', 'licence', 'attribution', 'rights_until']) || !webAddress(d.source.url)
-      || !time(d.as_of) || !over(d.as_of, now) || !Array.isArray(d.models) || !Array.isArray(d.results)) refuse('invalid_schema');
+    const d = licensedDocument(data, now, ['v', 'source', 'as_of', 'models', 'results'], ['url', 'licence', 'attribution', 'rights_until']);
+    if (!time(d.as_of) || !over(d.as_of, now) || !Array.isArray(d.models) || !Array.isArray(d.results)) refuse('invalid_schema');
     const hash = sha256(data), base = { owner, captured_at: iso(now) }, source = { ...d.source, sha256: hash };
     const named = d.models.filter((m) => !modelFault(m)).map(nameOf);
     if (new Set(named).size !== named.length) refuse('duplicate_record');
@@ -142,8 +137,9 @@ export function importBenchmarks(owner, data, { usage, now = Date.now() } = {}) 
       if (new Set(next.map(([o]) => JSON.stringify(resultKey(o)))).size !== next.length) refuse('duplicate_record');
       const before = new Map(ever.filter((e) => e.table === 'observations').map((e) => [e.record.id, e.record])), at = new Map(s.observations.map((o, i) => [o.id, i]));
       for (const o of next.flat()) {
+        // One put back in force is this document's, so that withdrawing it takes it out again.
         const old = before.get(o.id);
-        const record = !old ? o : same(reading(old), reading(o)) ? old : { ...o, version: old.version + 1 };
+        const record = !old ? o : at.has(o.id) && same(reading(old), reading(o)) ? old : { ...o, version: old.version + 1 };
         if (at.has(o.id)) s.observations[at.get(o.id)] = record; else s.observations.push(record);
       }
       return s;
@@ -172,29 +168,33 @@ export function withdraw(owner, hash, { usage, now = Date.now() } = {}) {
 
 // ---- the read model ----------------------------------------------------------------------------------------
 const HEADLINES = ['coding_index', 'cost_per_task', 'time_per_task'];
-const valued = (r, k) => r.figures[k]?.value != null;
+const usable = (f) => f?.value != null && !f.lapsed;
+const valued = (r, k) => usable(r.figures[k]);
 const newest = (a, b) => Date.parse(b.as_of) - Date.parse(a.as_of) || Date.parse(b.read_at) - Date.parse(a.read_at) || (a.id < b.id ? -1 : 1);
 
+// Its figures may be of several `documents`, one having corrected another, each under its own rights: one whose
+// rights have ended is `lapsed`. What is said of the whole is the last one's.
 function resultOf(key, live, all, modelOf, now) {
-  const from = live.length ? live : all, [o] = from;
-  const figures = Object.fromEntries([...from].sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at)).map((f) => [figureKey(f), { value: f.value, unit: f.unit, currency: f.currency, missing: f.missing?.value ?? null }]));
+  const from = [...(live.length ? live : all)].sort((a, b) => Date.parse(a.captured_at) - Date.parse(b.captured_at)), o = from.at(-1);
+  const lapsed = (f) => over(f.source.rights_until, now);
+  const figures = Object.fromEntries(from.map((f) => [figureKey(f), { value: f.value, unit: f.unit, currency: f.currency, missing: f.missing?.value ?? null, ...(lapsed(f) ? { lapsed: true } : {}) }]));
   const { weights_gb, context_gb } = o.run ?? {};
   const { publisher, release } = modelOf.get(o.model_id) ?? {};
-  return { id: sha256(key).slice(0, 16), model_id: o.model_id, publisher, release, route_id: o.route_id, basis: o.basis ?? 'unstated', source: { ...o.source, site: site(o.source.url) }, as_of: o.as_of, read_at: o.captured_at,
+  return { id: sha256(key).slice(0, 16), model_id: o.model_id, publisher, release, route_id: o.route_id, basis: o.basis ?? 'unstated', source: { ...o.source, site: site(o.source.url) }, documents: [...new Set(from.map((f) => f.source.sha256))], as_of: o.as_of, read_at: o.captured_at,
     version: o.metric_version, harness: o.harness, harness_version: o.harness_version ?? null, effort: o.effort, figures,
     ...(o.run ? { run: { ...o.run, memory_gb: weights_gb == null || context_gb == null ? null : weights_gb + context_gb } } : {}),
     missing: { ...(o.missing?.metric_version ? { version: o.missing.metric_version } : {}), ...Object.fromEntries(DETAILS.filter((k) => o.missing?.[k]).map((k) => [k, o.missing[k]])) },
-    held: [...(live.length ? [] : ['retired']), ...(over(o.source.rights_until, now) ? ['rights_expired'] : [])] };
+    held: [...(live.length ? [] : ['retired']), ...(from.every(lapsed) ? ['rights_expired'] : [])] };
 }
 // A model's row at each effort one of its results or routes has: the figures of one result, never mixed from
-// several, an independent one's before a provider's and either before an estimate's, then the newest.
+// several, an independent one's before a provider's, then one with an index, then the newest. An estimate measures nothing.
 function effortsOf(results, routes) {
   const trust = (r) => TRUST.indexOf(r.basis);
   const mine = results.filter((r) => !r.run);
   return [...new Set([...mine, ...routes].map((x) => x.effort))].sort((a, b) => effortAt(a) - effortAt(b) || (a < b ? -1 : 1)).map((effort) => {
-    const best = mine.filter((r) => r.effort === effort && !r.held.length && HEADLINES.some((k) => valued(r, k)))
-      .sort((a, b) => valued(b, 'coding_index') - valued(a, 'coding_index') || trust(a) - trust(b) || newest(a, b))[0];
-    return { effort, state: best ? 'measured' : 'not_measured', result: best?.id ?? null, ...Object.fromEntries(HEADLINES.map((k) => [k, best?.figures[k] ?? null])) };
+    const best = mine.filter((r) => r.effort === effort && r.basis !== 'estimate' && !r.held.length && HEADLINES.some((k) => valued(r, k)))
+      .sort((a, b) => trust(a) - trust(b) || valued(b, 'coding_index') - valued(a, 'coding_index') || newest(a, b))[0];
+    return { effort, state: best ? 'measured' : 'not_measured', result: best?.id ?? null, ...Object.fromEntries(HEADLINES.map((k) => [k, best?.figures[k]?.lapsed ? null : best?.figures[k] ?? null])) };
   });
 }
 
@@ -221,9 +221,7 @@ export function readBenchmarks(owner, { usage, now = Date.now() } = {}) {
 }
 
 // ---- a comparison ------------------------------------------------------------------------------------------
-// What two results must share before either ranks above the other, and what is only said where it differs. A value
-// nobody gave is no proof they share it, unless it does not apply.
-const ALIKE = { source: (r) => r.source.site, version: (r) => r.version, basis: (r) => (r.basis === 'unstated' ? null : r.basis), harness: (r) => r.harness };
+// What local runs must share beyond what any results must (models-store.mjs unlike), and what is only said where it differs.
 const RUN_ALIKE = Object.fromEntries(['host', 'agents', 'context_per_agent'].map((k) => [k, (r) => r.run?.[k] ?? null]));
 const SAID = { harness_version: (r) => r.harness_version, effort: (r) => r.effort, as_of: (r) => r.as_of };
 
@@ -231,21 +229,13 @@ const SAID = { harness_version: (r) => r.harness_version, effort: (r) => r.effor
 // for a figure not every result has in one unit and currency; `ranks` is null as a whole unless the results are `comparable`.
 //   -> { comparable, differs: [{ field, blocks, values: [per result] }], ranks: { <figure>: [per result] | null } | null, results }
 export function compareResults(results) {
-  const differs = [];
-  const look = (fields, blocks) => {
-    for (const [field, of] of Object.entries(fields)) {
-      const values = results.map(of);
-      const unknown = blocks && results.some((r, i) => values[i] == null && r.missing[field] !== 'not_applicable');
-      if (new Set(values).size > 1 || unknown) differs.push({ field, blocks, values });
-    }
-  };
-  look({ ...ALIKE, ...(results.some((r) => r.run) ? RUN_ALIKE : {}) }, true);
-  look(SAID, false);
+  const differs = [...unlike(results), ...(results.some((r) => r.run) ? unlike(results, RUN_ALIKE) : [])].map(({ field, values }) => ({ field, blocks: true, values }));
+  for (const [field, of] of Object.entries(SAID)) { const values = results.map(of); if (new Set(values).size > 1) differs.push({ field, blocks: false, values }); }
   if (results.some((r) => r.held.length)) differs.push({ field: 'held', blocks: true, values: results.map((r) => r.held) });
   const comparable = !differs.some((d) => d.blocks);
   const rank = (key) => {
     const fs = results.map((r) => r.figures[key]);
-    if (fs.some((f) => f?.value == null) || new Set(fs.map((f) => `${f.unit} ${f.currency}`)).size > 1) return null;
+    if (!fs.every(usable) || new Set(fs.map((f) => `${f.unit} ${f.currency}`)).size > 1) return null;
     const low = ['cost_per_task', 'time_per_task'].includes(key);
     return fs.map((f) => 1 + fs.filter((g) => (low ? g.value < f.value : g.value > f.value)).length);
   };

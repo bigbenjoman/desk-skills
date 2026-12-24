@@ -42,7 +42,7 @@ const route = (n, m, provider, path, effort) => rec(n, { model_id: id(m), provid
 const entitlement = (n, r, pool, kind, name, more = {}) => rec(n, { route_id: id(r), pool_id: id(pool), subscription: { kind, name }, source: 'subscriptions file', status: 'active', observed_at: AT, expires_at: LATER, ...more });
 let next = 1000;
 const observed = (m, effort, metric, value, unit, more = {}) => rec(next++, { model_id: id(m), route_id: null, source: { url: 'https://bench.example/agents?key=1', sha256: 'a'.repeat(64), licence: 'CC-BY-4.0' }, as_of: AT, harness: 'claude', effort,
-  metric, metric_version: '2.1', value, unit, currency: null, token_class: null, tier: null, ...more,
+  metric, metric_version: '2.1', value, unit, currency: null, token_class: null, tier: null, basis: 'independent', ...more,
   missing: { route_id: 'not_applicable', token_class: 'not_applicable', tier: 'not_applicable', ...(more.currency ? {} : { currency: 'not_applicable' }), ...(value === null ? { value: 'not_observed' } : {}), ...(effort === null ? { effort: 'not_applicable' } : {}) } });
 const scores = (m, effort, index, usd, seconds, more = {}) => [observed(m, effort, 'coding_index', index, 'points', more), observed(m, effort, 'cost_per_task', usd * 1e6, 'micro', { currency: 'USD', ...more }), observed(m, effort, 'time_per_task', seconds, 'seconds', more)];
 const local = (m, value, agents, weights, context = 12) => observed(m, null, 'local_total_speed', value, 'tokens_per_second',
@@ -149,7 +149,7 @@ t('AC4 quality', await ranked('quality'), [['pro', 'high', 80], ['open', 'high',
 t('AC4 cost', await ranked('cost'), [['open', 'high', 65], ['pro', 'medium', 55]]);
 t('AC4 speed', await ranked('speed'), [['pro', 'medium', 80], ['open', 'high', 40]]);
 const balance = await read('/api/models?order=balance');
-t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'unstated', currency: 'USD',
+t('AC4 the reply names the weights, the version and when the scores were read', balance.ranking, { order: 'balance', weights: { coding_index: 50, cost: 25, time: 25 }, log_scale: ['cost', 'time'], over: 'runnable', version: '2.1', basis: 'independent', harness: 'claude', currency: 'USD',
   scores_read_at: AT, sources: ['bench.example'] });
 t('AC4 a model better than any that can be run scores no more than 100', balance.items[0].release === 'far' && balance.items[0].efforts[0].score, 100);
 const pro = balance.items.find((i) => i.release === 'pro');
@@ -236,16 +236,22 @@ const [lone, best] = [await read('/api/models?order=cost'), await read('/api/mod
 t('AC4 with one model that can be run the orders still differ, over every model', [lone.items[0].release, best.items[0].release, lone.ranking.over], ['cheap', 'far', 'all']);
 // Whose figure one is, and whether it may still be used: all of these would come first if they were ranked.
 const fourth = structuredClone(third);
-for (const o of fourth.observations) Object.assign(o, { basis: 'independent', version: 2 });
 const lapsed = { url: 'https://bench.example/agents', sha256: 'b'.repeat(64), licence: 'Example terms', attribution: 'Example Bench', rights_until: AT };
-fourth.observations.push(...scores(CHEAP, 'max', 100, 0.01, 1, { basis: 'estimate' }), ...scores(MID, 'max', 100, 0.01, 1, { basis: 'independent', source: lapsed }),
-  ...scores(FAR, 'max', 100, 0.01, 1, { basis: 'provider' }), ...scores(PLAIN, 'max', 100, 0.01, 1, { basis: 'independent', source: { ...lapsed, url: 'https://other.example/agents', rights_until: null } }));
-for (const [m, more] of [[LOCALS.untested, { basis: 'estimate' }], [LOCALS.few, { basis: 'independent', source: lapsed }]]) fourth.observations.push({ ...local(m, 9000, 8, 50), ...more });
-t('a fourth, saying whose each figure is, is sound', publish('acme', fourth, { subs, now }), { rev: 4, problems: [] });
+const NEW = 8;
+fourth.models.push(model(NEW, 'new', null));
+fourth.observations.push(...scores(CHEAP, 'max', 100, 0.01, 1, { basis: 'estimate' }), ...scores(MID, 'max', 100, 0.01, 1, { source: lapsed }),
+  ...scores(FAR, 'max', 100, 0.01, 1, { basis: 'provider' }), ...scores(PLAIN, 'max', 100, 0.01, 1, { source: { ...lapsed, url: 'https://other.example/agents', rights_until: null } }),
+  ...scores(NEW, 'max', 100, 0.01, 1, { harness: 'codex' }), ...scores(NEW, 'high', 100, 0.01, 1, { basis: undefined }));
+// One effort measured on two versions of a harness, each better at something.
+fourth.observations.push(...scores(NEW, 'low', 70, 9, 9000, { harness_version: '1' }), ...scores(NEW, 'low', 20, 1, 100, { harness_version: '2' }));
+for (const [m, more] of [[LOCALS.untested, { basis: 'estimate' }], [LOCALS.few, { source: lapsed }]]) fourth.observations.push({ ...local(m, 9000, 8, 50), ...more });
+t('a fourth, saying whose each figure is, is sound', publish('acme', JSON.parse(JSON.stringify(fourth)), { subs, now }), { rev: 4, problems: [] });
 const whose = await read('/api/models?order=quality');
-const top = (release) => { const e = whose.items.find((i) => i.release === release).efforts.find((x) => x.effort === 'max'); return e ? [e.basis, e.source.site, e.score] : null; };
-t('only one source\'s independent figures are ranked, and no estimate or figure whose rights have ended', [whose.ranking.basis, whose.ranking.sources, ['cheap', 'mid', 'far', 'plain'].map(top), whose.items[0].release],
-  ['independent', ['bench.example'], [null, null, ['provider', 'bench.example', null], ['independent', 'other.example', null]], 'far']);
+const effortOf = (release, effort) => whose.items.find((i) => i.release === release).efforts.find((x) => x.effort === effort);
+const top = (release, effort = 'max') => { const e = effortOf(release, effort); return e ? [e.basis, e.harness, e.source.site, e.score] : null; };
+t('only results measured alike are ranked, and no estimate or figure whose rights have ended', [whose.ranking.basis, whose.ranking.harness, whose.ranking.sources, ['cheap', 'mid', 'far', 'plain', 'new'].map((r) => top(r)), top('new', 'high'), whose.items[0].release],
+  ['independent', 'claude', ['bench.example'], [null, null, ['provider', 'claude', 'bench.example', null], ['independent', 'claude', 'other.example', null], ['independent', 'codex', 'bench.example', null]], ['unstated', 'claude', 'bench.example', null], 'far']);
+t('a row is one harness version\'s figures, never the best of two', [[70, 9e6, 9000], [20, 1e6, 100]].some((w) => JSON.stringify(w) === JSON.stringify(['coding_index', 'cost_micro', 'time_s'].map((k) => effortOf('new', 'low')[k]))), true);
 const said = (await read(`/api/models/${id(MID)}`)).items[0].observations.find((o) => o.effort === 'max');
 t('both are still in the model\'s evidence, with whose they are, whom to credit and when their rights ended', [(await read(`/api/models/${id(CHEAP)}`)).items[0].observations.filter((o) => o.basis === 'estimate').length, said.basis, said.source.attribution, said.source.rights_until],
   [3, 'independent', 'Example Bench', AT]);

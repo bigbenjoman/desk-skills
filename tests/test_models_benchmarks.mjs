@@ -112,6 +112,13 @@ a.take(doc([result(CLOSED, 'high', three(35, 1500000, 100), { version: '5.0' })]
   t('nor a provider\'s own for an independent one, which qualifies the model', [efforts(d.model(OPEN)), d.read().unqualified], [[['high', 'measured', 55, 4, 4]], [d.model(CLOSED).id]]);
 }
 
+{
+  const d = desk(), estimate = { basis: 'estimate' };
+  d.take(doc([result(OPEN, 'high', three(99, 1, 1), estimate), result(CLOSED, 'high', three(98, 1, 1), estimate), result(OPEN, 'low', three(97, 1, 1), estimate), result(OPEN, 'low', [fig('cost_per_task', 7)])]));
+  t('an effort only an estimate gives is not measured, and an estimate\'s index does not hide what an independent one measured', efforts(d.model(OPEN)), [['low', 'measured', null, 7, null], ['high', 'not_measured', null, null, null]]);
+  t('two estimates are not ranked', compareResults([OPEN, CLOSED].map((m) => d.find(m, 'high'))).ranks, null);
+}
+
 // ---- AC3: what a later reading leaves out
 {
   const n = a.all().length;
@@ -196,6 +203,11 @@ for (const [code, more] of Object.entries(faults)) {
   t(`a result with ${code} is set aside, and the rest kept`, [d.take(doc([result(OPEN, 'max', three(2, 2, 2)), { ...good[0], ...more }])).set_aside, d.all().length], [[{ in: 'results', index: 1, code }], 1]);
 }
 t('a harness nobody named needs its reason', desk().take(doc([{ ...good[0], harness: null }])).set_aside, [{ in: 'results', index: 0, code: 'missing_reason' }]);
+{
+  const d = desk();
+  t('a model of a lifecycle nobody knows is set aside with its results, and the rest kept', [d.take(doc([result(OPEN, 'low', three(1, 1, 1)), result(CLOSED, 'low', three(1, 1, 1))], { models: [{ ...OPEN, lifecycle: 'beta' }, CLOSED] })).set_aside, d.all().length],
+    [[{ in: 'models', index: 0, code: 'invalid_lifecycle' }, { in: 'results', index: 0, code: 'unknown_model' }], 1]);
+}
 t('open weights need their licence named', desk().take(doc(good, { models: [{ ...OPEN, licence: 'unknown' }] })).set_aside[0], { in: 'models', index: 0, code: 'weight_licence' });
 
 // ---- rights that end, and a document taken back out
@@ -212,6 +224,32 @@ t('open weights need their licence named', desk().take(doc(good, { models: [{ ..
   t('one that gave nothing in force is said', throws(() => withdraw(d.owner, sha256, { now: T0 })), `no result in force came from ${sha256}`);
   d.take(doc([result(OPEN, 'high', three(60, 1, 1))], { source: { ...SOURCE, rights_until: isoAt(T0 + DAY) } }));
   t('imported again it is the same record, in force', [d.find(OPEN, 'high').held, d.all().length], [[], 2]);
+}
+{
+  const d = desk();
+  const a1 = d.take(doc([result(OPEN, 'low', three(50, 1, 1)), result(OPEN, 'high', three(60, 1, 1))]));
+  withdraw(d.owner, a1.sha256, { now: T0 });
+  const b1 = d.take(doc([result(OPEN, 'low', three(50, 1, 1)), result(OPEN, 'high', three(61, 1, 1))]));
+  t('a corrected document that puts withdrawn figures back takes them all out again when it is withdrawn', [withdraw(d.owner, b1.sha256, { now: T0 }).withdrawn, d.all().map((r) => r.held)], [6, [['retired'], ['retired']]]);
+}
+{
+  const d = desk();
+  const ending = { source: { ...SOURCE, rights_until: isoAt(T0 + DAY) } };
+  const one = d.take(doc([result(OPEN, 'high', three(60, 1, 1)), result(CLOSED, 'high', three(70, 2, 2))], ending));
+  d.now += 1;
+  const two = d.take(doc([result(OPEN, 'high', [fig('coding_index', 61)]), result(CLOSED, 'high', [fig('coding_index', 71)])], { source: { ...SOURCE, rights_until: isoAt(T0 + 9 * DAY) } }));
+  d.now = T0 + 2 * DAY;
+  const r = d.find(OPEN, 'high'), { ranks } = compareResults([r, d.find(CLOSED, 'high')]);
+  t('a result two documents made says both, and once one\'s rights end its figures alone are out of use', [r.held, r.documents, r.figures.coding_index.lapsed ?? false, r.figures.cost_per_task.lapsed, efforts(d.model(OPEN)), ranks.coding_index, ranks.cost_per_task],
+    [[], [one.sha256, two.sha256], false, true, [['high', 'measured', 61, null, null]], [2, 1], null]);
+}
+{
+  const d = desk();
+  d.take(doc([result(OPEN, 'high', three(60, 1, 1))]));
+  const { snapshot } = JSON.parse(readFileSync(join(modelsDir(d.owner), JSON.parse(readFileSync(join(modelsDir(d.owner), 'current.json'), 'utf8')).file), 'utf8'));
+  publish(d.owner, { ...snapshot, models: [], observations: [] }, { subs: parseSubscriptions(''), now: T0 });
+  const got = d.take(doc([result(CLOSED, 'high', three(1, 1, 1))], { models: [{ ...OPEN, weights: 'closed', licence: null }, CLOSED] }));
+  t('a retired model whose weights a document disputes is set aside and stays retired', [got.set_aside, readModels(d.owner, { now: T0 }).models.map((m) => m.release)], [[{ in: 'models', index: 0, code: 'weights_conflict' }], ['harbour-2']]);
 }
 t('a snapshot with a basis or run nobody knows is refused', (() => {
   const { observations: [o], models } = readModels(b.owner, { now: T0 });
