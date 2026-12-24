@@ -185,6 +185,26 @@ t('AC2 not before the last rerun has had its gap', fixCall(tk(), both, ctx({ coo
 t('issue-1747 nothing reruns: requeued before any rerun', fixCall(tk(), both, ctx({ rerunsRun: false, reruns: () => 0, cooledDown: false }))?.call, 'requeue');
 t('issue-1747 nothing reruns: still not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx({ rerunsRun: false, reruns: () => 0 })), null);
 t('issue-1747 a driver that reruns: still waits for its reruns', fixCall(tk(), both, ctx({ rerunsRun: true, reruns: () => 0 })), null);
+// DS-1934: a red the merge driver found no rerun can change (`no_rerun` at this head) waits on none.
+{
+  const OVER = 'desk/bin/pass.mjs is 10524 lines, over its recorded 10520';
+  const over = (o = {}) => pr([{ ...red('plan', '901'), jobId: '1', errors: [OVER] }, { ...red('tests', '901'), jobId: '2', errors: [], log_errors: ['plan: failure'] }], o);
+  const fixed = (o = {}) => tk({ no_rerun: { head: HEAD, checks: ['plan', 'tests'], ...o } });
+  const fresh = ctx({ rerunsRun: true, reruns: () => 0, cooledDown: false });
+  const c = fixCall(fixed(), over(), fresh);
+  t('DS-1934 AC3 it goes to a fix worker with no rerun made and a cooldown from an older head still on', `${c?.call} ${c?.fix.try}/${c?.fix.of}`, 'requeue 1/2');
+  const brief = fixBrief(tk({ fix: c.fix }));
+  t('DS-1934 AC3 its brief gives the check\'s message, and says no rerun or earlier try was made',
+    `${brief.includes(`- plan: ${OVER}`)} ${brief.includes('which no rerun changes')} ${brief.includes('two reruns')} ${brief.includes('Earlier fix tries')}`, 'true true false false');
+  t('DS-1934 AC4 with no such record, the rerun is waited for as before', fixCall(tk(), over(), fresh), null);
+  t('DS-1934 a record of an older head counts for nothing', fixCall(fixed({ head: 'b'.repeat(40) }), over(), fresh), null);
+  t('DS-1934 nor does one that names only some of the red checks', fixCall(fixed({ checks: ['plan'] }), over(), fresh), null);
+  t('DS-1934 a try already made at this head is not made again', fixCall(tk({ no_rerun: fixed().no_rerun, fix_tries: [{ try: 1, head: HEAD, kind: 'checks', what: 'red: plan' }], fix: null }), over(), fresh)?.fix?.extra, true);
+  // Two PRs over the same count give one error line once its numbers are out, which is no platform failing.
+  const two = (noRerun) => [701, 702].map((n) => ({ t: { key: `T-${n}`, ...(noRerun ? { no_rerun: { head: HEAD, checks: ['plan', 'tests'] } } : {}) }, s: over({ pr: n }) }));
+  const lists = { required: ['tests'], advisory: [] };
+  t('DS-1934 the same such red on two PRs is no outage, though its line alone reads as one', `${outageChecks(two(true), lists).size} ${outageChecks(two(false), lists).size > 0}`, '0 true');
+}
 t('AC2 not while a check still runs', fixCall(tk(), pr([...both.checks, { name: 'e2e', status: 'in_progress', conclusion: null }]), ctx()), null);
 t('AC2 not when the driver waives it as a known flaky check', fixCall(tk(), both, ctx({ waived: () => true })), null);
 t('AC2 a green PR is nothing to fix', fixCall(tk(), pr([ok('tests')]), ctx()), null);
