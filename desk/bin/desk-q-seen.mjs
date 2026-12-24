@@ -8,6 +8,7 @@ import { endedNormally, tailText } from './harvest.mjs';
 import { forgetParsed, parsedFile } from './parse-cache.mjs';
 import * as PM from './pass-metrics.mjs';
 import { attachArchive } from './queue-store.mjs';
+import { triageEnded } from './triage-log.mjs';
 import { usageLimit } from './usage-limit.mjs';
 
 // After a change desk-q made itself: every held read is stale, and every parsed file and the session
@@ -21,10 +22,13 @@ export function changedHere() {
 // A triage log's last 64 KB holds the result line and the usage-limit event before it.
 const TRIAGE_TAIL = 64 * 1024;
 // How the triage log `file` ended: null while it runs, else { limit, resetsAt } (usage-limit.mjs), limit
-// true where Claude refused it at a limit it never resumed from.
+// true where a usage limit stopped it. triage.sh writes how it ended (triage-log.mjs); a log from before it
+// did is read for the event Claude ended on.
 export const triageEnd = (file) => parsedFile('triage end', file, () => {
   let text = '';
   try { text = tailText(file, TRIAGE_TAIL); } catch { /* unread: taken as running */ }
+  const end = triageEnded(text);
+  if (end) return end;
   const l = /** @type {{ kind: string, resumed?: boolean, resetsAt?: number | null } | null} */ (usageLimit(text).last);
   return l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
 });
