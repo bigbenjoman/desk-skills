@@ -245,8 +245,9 @@ const stateOfQ = (batches, q) => batches.find((b) => b.q === q)?.stateDir ?? OUT
 //               ticket whose PR was closed unmerged waits on them itself
 //   session     such a ticket whose step only an interactive session takes (needsSession)
 //   put-off     a row or PR that is put off, whatever its kind (offOf), waits on the owner the put-off
-//               names (`by`), else the person, in place of its person or session edge; its source is
-//               the not-now register. A design park put off keeps its design edge beside it
+//               names (`by`), else the person, in place of its person or session edge, whose `why` it
+//               keeps; its source is the not-now register. A design park put off keeps its design edge
+//               beside it (`why` design)
 //   relay       a ticket approved (`approved`) where the approval only came relayed from another session
 //               (`approved_relayed_from`) waits on that session, and on the person for their own
 //   health      each ready ticket (queued or triaged) of a repo waits on each check holding new spawns
@@ -393,13 +394,14 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     const off = offOf(n, k);
     n.row = needs ? (off ? 'Put off' : 'Needs you') : groupOf(k) === 'waiting' ? 'Waiting' : null;
     if (needs || k === 'finishing') vacant.add(n.id);
-    const putOff = (from, at) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by });
+    const why = () => (needs ? needsWhy(t, k) : t.state);
+    const putOff = (from, at, asks) => add(from, { to: personNode(off.by ?? meOf(b)).id, kind: 'put-off', source: b?.registerFile ?? src, since: off.at ?? at, by: off.by, why: asks });
     if (t.state === 'parked' && designHold(q)) {
       const urls = designParkUrls(q) ?? [];
       const d = typed(`design:${n.repo ?? ''}`, { kind: 'design', key: `designs${n.repo ? ` ${n.repo}` : ''}`, repo: n.repo ?? null, batch: null, actor: 'session', urls: [] });
       for (const u of urls) if (!d.urls.includes(u)) d.urls.push(u);
       add(n, { to: d.id, kind: 'design', source: src, since, urls });
-      if (off) putOff(n, since);
+      if (off) putOff(n, since, 'design');
       continue;
     }
     for (const c of n.conds ?? []) add(n, { to: c, kind: 'condition', source: src, since, condition: t.park?.clears_when?.kind ?? null });
@@ -414,7 +416,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     // An open PR waits on the person itself, by the same context desk-q reads it with.
     if (t.state === 'done' && ps?.state === 'OPEN') {
       const pr = prNode(b, t.result.pr), at = ps.head_at ?? ps.at ?? b?.queueAt ?? null;
-      if (off) putOff(pr, at);
+      if (off) putOff(pr, at, 'pr');
       else if (prWhy?.({ q: b?.q, ctx: b?.ctx }, t)) add(pr, { to: personNode(meOf(b)).id, kind: 'person', source: src, since: at, role: 'you', why: 'pr' });
       continue;
     }
@@ -422,7 +424,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
     // row does only with nothing else to wait on, as a held one with nothing left is the pass's to
     // release and one with waits is explained by them.
     if (!needs && (!['parked', 'failed'].includes(t.state) || n.edges.length || n.waits.length || isHeld(t))) continue;
-    if (off) { putOff(n, since); continue; }
+    if (off) { putOff(n, since, why()); continue; }
     if (!needs && ownerOf(n, batches, person, prWhy) !== 'person') continue;
     if (n.edges.some((e) => e.kind === 'person')) continue;
     if (t.state === 'parked' && needsSession(t)) {
@@ -430,7 +432,7 @@ function holdEdges(tickets, batches, { add, typed, prNode, person, prWhy, rows }
       continue;
     }
     const a = actor(n);
-    add(n, { to: personNode(a.name).id, kind: 'person', source: src, since, role: a.role, why: needs ? needsWhy(t, k) : t.state });
+    add(n, { to: personNode(a.name).id, kind: 'person', source: src, since, role: a.role, why: why() });
   }
 
   const byRepo = new Map();

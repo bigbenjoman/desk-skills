@@ -17,26 +17,34 @@
 //                  person:<name>, session:<name>, or outside (a ticket in no batch)
 //     desk_may_act yes, ask or no: the same, for a reader that only asks whether desk may
 //     frees        { count, startable, closes, later }, ticket keys. startable: those that can take a worker
-//                  once it clears, a chain behind it included; closes: the Needs-you and Put-off rows it
-//                  ends, some of them startable too; later: those another root holds as well. count is the
-//                  tickets in startable or closes
+//                  once it clears, a chain behind it included; closes: the rows it ends, but for a Waiting
+//                  one it only lets start, some of them startable too; later: those another root holds as
+//                  well. count is the tickets in startable or closes
 //   path         the steps in the order to take them, each { step, action, who, authority, desk_may_act,
 //                roots, items, holds_worker, frees, starts, then, after }. Person roots of one action are one
 //                step, `items` naming each ticket or PR it settles. starts: what can start as soon as the
 //                step is done; then: [{ key, frees }], what each ticket it frees releases once it merges, in
 //                order; after: the steps that must come first
 //   items        a row per blocked ticket: { key, batch, state, what, held_by, root, roots, who_acts }, root
-//                the highest-ranked of roots
+//                the highest-ranked of roots, and held_by null for one that waits on nothing itself
 //   unexplained  rows no root holds: { key, batch, row, why }
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isHeld } from './batch-state.mjs';
-import { listBatches } from './batches.mjs';
+import { isHeld, promotionReadiness, routedOpen } from './batch-state.mjs';
+import { archiveMarker, listBatches } from './batches.mjs';
+import { ADMIT_FILE } from './candidates.mjs';
 import * as E from './desk-env.mjs';
+import { ownHolds } from './desk-q-merge-holds.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { intakePath } from './intake.mjs';
+import { inputsPrint } from './log-fingerprints.mjs';
+import { notNowPath } from './not-now.mjs';
+import { metricsPath } from './pass-metrics.mjs';
+import { keysOf as keysIn } from './pass/shared.mjs';
+import { MERGE_ROW, MODE_ROW, PROD_ROW, mergeCovered, mergeOn, ownerMode, prodOff } from './promotion-owner.mjs';
 import { archivePath } from './queue-store.mjs';
+import { approvalCovers } from './standing.mjs';
 import { buildGraph, graphOptions, loadBatches } from './wait-graph.mjs';
 
 const VERSION = 1;
@@ -49,8 +57,8 @@ const LOCK_WAIT_MS = 10_000;
 // ---- roots -------------------------------------------------------------------------------------
 
 const ACTORS = new Set(['person', 'session']);
-// The reasons a person edge gives that only restate the ticket's own wait: with another edge beside it, the
-// person is not a second thing to clear.
+// The reasons a person or put-off edge gives that only restate the ticket's own wait: with another edge
+// beside it, the person is not a second thing to clear.
 const RESTATES = new Set(['stuck', 'parked', 'hold']);
 const WORKABLE = new Set(['queued', 'triaged', 'parked', 'failed']);
 
@@ -62,7 +70,7 @@ function split(nodes, n) {
   const waits = edges.filter((e) => !isActor(e)), acts = edges.filter(isActor);
   // Parked on a question of its own with holds kept beside it: the answer and the blockers are both owed.
   const both = n.t?.state === 'parked' && !isHeld(n.t) && n.waits.length > 0;
-  return { waits, acts: waits.length && !both ? acts.filter((e) => e.kind === 'person' && !RESTATES.has(e.why)) : acts };
+  return { waits, acts: waits.length && !both ? acts.filter((e) => ['person', 'put-off'].includes(e.kind) && !RESTATES.has(e.why)) : acts };
 }
 
 // What each root waits for as one action, by its question's words: two people-shaped asks with the same
@@ -79,9 +87,13 @@ export const actionOf = (question) => ACTIONS.find(([, re]) => re.test(String(qu
 
 const mayAct = (authority) => (authority === 'desk-auto' ? 'yes' : authority === 'desk-ask' ? 'ask' : 'no');
 
+const MERGES = 'one round of merges';
+// What a PR asks of the person by desk-q's reason for it (prWhy's code), where two PRs can share it.
+const PR_ASKS = { green: ['merge', MERGES], running: ['merge', MERGES], approval: ['approve', 'one round of PR approvals'] };
+
 // Who clears root `n` and what they do: { who, authority, action, together }. `together` is the action it
-// can share with other roots of the same person, or null.
-function clearing(n, { acts, incoming, nodes, graph, me, mayMerge }) {
+// can share with other roots of the same person, or null. `prOf(n)` is what is known of a PR node (buildView).
+function clearing(n, { acts, incoming, nodes, graph, me, prOf }) {
   const person = (name, action, together = null) => ({ who: name, authority: `person:${name}`, action, together });
   const desk = (action, authority = 'desk-auto') => ({ who: 'desk', authority, action, together: null });
   if (acts.length) {
@@ -89,21 +101,28 @@ function clearing(n, { acts, incoming, nodes, graph, me, mayMerge }) {
     const e = acts.find((x) => nodes.get(x.to).kind === 'person') ?? acts[0];
     const to = nodes.get(e.to), together = actionOf(n.t?.park?.question);
     if (to.kind === 'session') return { who: to.key, authority: `session:${to.key}`, action: `take ${n.key} in ${to.key}`, together: null };
-    if (n.kind === 'pr') return person(to.key, `settle ${n.key}`);
+    if (n.kind === 'pr') {
+      const [verb, shared] = PR_ASKS[prOf(n).why] ?? ['settle', null];
+      return person(to.key, `${verb} ${n.key}`, shared);
+    }
     if (e.why === 'unadmitted') return person(to.key, `admit ${n.key}`, 'one admit');
     if (e.why === 'approval') return person(to.key, `approve ${n.key} yourself`, 'one approval');
-    if (e.why === 'failed') return person(to.key, `requeue or drop ${n.key}`);
-    if (e.why === 'pr-closed') return person(to.key, `say what replaces ${n.key}'s closed PR`);
-    if (e.why === 'worktree') return person(to.key, `free ${n.key}'s worktree`);
+    if (e.why === 'failed') return person(to.key, `requeue or drop ${n.key}`, 'one round of requeue or drop');
+    if (e.why === 'pr-closed') return person(to.key, `say what replaces ${n.key}'s closed PR`, 'one round of closed PRs to replace');
+    if (e.why === 'worktree') return person(to.key, `free ${n.key}'s worktree`, 'one round of worktrees to free');
     return person(to.key, `answer ${n.key}`, together);
   }
   switch (n.kind) {
     case 'pr': {
+      const { routed, after, held, say } = prOf(n);
+      if (routed) return person(routed.to, `settle the review gaps of ${n.key}`, 'one round of review gaps');
       const epic = incoming.some((e) => e.kind === 'epic-merge');
       const states = [...new Set(incoming.flatMap((e) => (e.kind === 'pr-state' ? e.states : [])))];
       if (states.length) return desk(`clear ${n.key} (${states.join(', ')})`);
-      const may = mayMerge(n), action = `merge ${epic ? 'epic ' : ''}${n.key}`;
-      return may === 'no' ? person(me, action) : desk(action, may === 'yes' ? 'desk-auto' : 'desk-ask');
+      if (after?.steps.length) return person(me, `take your step ${after.steps.join(', ')}, which ${n.key} merges after`);
+      if (after?.admit.length) return person(me, `admit ${after.admit.join(', ')}, which ${n.key} merges after`);
+      const action = `merge ${epic ? 'epic ' : ''}${n.key}`;
+      return held || say === 'no' ? person(me, action, MERGES) : desk(action, say === 'yes' ? 'desk-auto' : 'desk-ask');
     }
     case 'epic': return desk(`open the epic PR of ${n.key}`);
     case 'driver': return desk(`restart the merge ${n.key}`);
@@ -115,7 +134,10 @@ function clearing(n, { acts, incoming, nodes, graph, me, mayMerge }) {
       if (owner === 'person') return person(me, `finish ${n.key}`);
       return { who: owner === 'unknown' ? 'owner unknown' : owner, authority: 'outside', action: `finish ${n.key}, in no batch`, together: null };
     }
-    default: return graph.ownerFrom(n.stateDir, n.key).owner === 'person' ? person(me, `clear ${n.key}`) : desk(`finish ${n.key}`);
+    default:
+      // Finished with no PR, nothing of it will merge: only the person lets what waits on it start.
+      if (n.t?.state === 'done' && n.t.result?.pr == null) return person(me, `let the tickets behind ${n.key} start`, 'one round of releases');
+      return graph.ownerFrom(n.stateDir, n.key).owner === 'person' ? person(me, `clear ${n.key}`) : desk(`finish ${n.key}`);
   }
 }
 
@@ -123,7 +145,7 @@ const RANK = ['desk-auto', 'desk-ask', 'person', 'session', 'outside'];
 const rankOf = (authority) => RANK.indexOf(authority.split(':')[0]);
 // Highest first: what holds a worker now, then by tickets it lets start, then by rows it closes, then desk's
 // before the person's, then the oldest.
-const byRank =(a, b) => Number(b.holds_worker) - Number(a.holds_worker)
+const byRank = (a, b) => Number(b.holds_worker) - Number(a.holds_worker)
   || b.frees.startable.length - a.frees.startable.length
   || b.frees.closes.length - a.frees.closes.length
   || rankOf(a.authority) - rankOf(b.authority)
@@ -132,7 +154,7 @@ const byRank =(a, b) => Number(b.holds_worker) - Number(a.holds_worker)
 const earliest = (list) => list.filter((s) => Number.isFinite(Date.parse(s ?? ''))).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 
 // The map of repo `slug` over `graph`.
-function repoView(slug, graph, { now, me, mayMerge, dead }) {
+function repoView(slug, graph, { now, me, prOf, dead }) {
   const { nodes } = graph;
   const parts = new Map();
   const of = (id) => { if (!parts.has(id)) parts.set(id, split(nodes, nodes.get(id))); return parts.get(id); };
@@ -184,7 +206,7 @@ function repoView(slug, graph, { now, me, mayMerge, dead }) {
     const held = [...new Set(ids.flatMap((id) => behind.get(id) ?? []))];
     const mine = held.filter((n) => n.kind === 'ticket' && (!set.has(n.id) || of(n.id).acts.length));
     const sole = mine.filter((n) => [...rootsOf(n.id)].every((r) => set.has(r)));
-    const startable = sole.filter((n) => WORKABLE.has(n.t.state)), closes = sole.filter((n) => n.row && n.row !== 'Waiting');
+    const startable = sole.filter((n) => WORKABLE.has(n.t.state)), closes = sole.filter((n) => n.row && (n.row !== 'Waiting' || !WORKABLE.has(n.t.state)));
     const starts = startable.filter((n) => [...nextOf(n.id)].every((x) => set.has(x) && !asks(x)));
     return {
       startable, starts,
@@ -201,7 +223,7 @@ function repoView(slug, graph, { now, me, mayMerge, dead }) {
     // An open PR that nothing but its own merge waits on holds no row.
     if (!f.frees.count && !f.frees.later.length && !f.holdsWorker) continue;
     const into = incoming.get(id) ?? [], acts = of(id).acts;
-    const c = clearing(n, { acts, incoming: into, nodes, graph, me, mayMerge });
+    const c = clearing(n, { acts, incoming: into, nodes, graph, me, prOf });
     const since = earliest((acts.length ? acts : into).map((e) => e.since));
     const epic = n.kind === 'pr' && into.some((e) => e.kind === 'epic-merge');
     roots.push({ id, kind: epic ? 'epic-pr' : n.kind, key: n.key, label: `${epic ? 'epic ' : ''}${n.key}`, repo: n.repo ?? null, batch: n.batch ?? null, action: c.action, who: c.who, authority: c.authority,
@@ -237,11 +259,11 @@ function repoView(slug, graph, { now, me, mayMerge, dead }) {
   for (const n of rows) {
     const mine = [...rootsOf(n.id)].filter((id) => place.has(id)).sort((a, b) => place.get(a) - place.get(b));
     if (!mine.length) {
-      unexplained.push({ key: n.key, batch: n.batch ?? null, row: n.row, why: n.edges.length ? 'its waits go round in a circle' : 'it waits on nothing the graph reads' });
+      unexplained.push({ key: n.key, batch: n.batch ?? null, row: n.row, why: rootsOf(n.id).size ? 'it waits on nothing the graph reads' : 'its waits go round in a circle' });
       continue;
     }
-    const { waits, acts } = of(n.id), r = roots[place.get(mine[0])];
-    items.push({ key: n.key, batch: n.batch ?? null, state: n.row, what: n.b?.triage?.(n.key)?.summary ?? null, held_by: nodes.get((waits[0] ?? acts[0]).to).key, root: r.id, roots: mine, who_acts: r.who });
+    const { waits, acts } = of(n.id), r = roots[place.get(mine[0])], by = waits[0] ?? acts[0];
+    items.push({ key: n.key, batch: n.batch ?? null, state: n.row, what: n.b?.triage?.(n.key)?.summary ?? null, held_by: by ? nodes.get(by.to).key : null, root: r.id, roots: mine, who_acts: r.who });
   }
 
   const count = (row) => rows.filter((n) => n.row === row).length;
@@ -273,14 +295,27 @@ function chainOf(list, nextOf) {
     .sort((a, b) => a.depth - b.depth || b.frees.length - a.frees.length).map(({ depth: _, ...x }) => x);
 }
 
-// Whether desk may merge PR `pr` of batch `b`: `yes` where the config grants it or the batch's tap covers
-// the PR, `ask` where one yes would let it, `no` where the person merges.
+const prTicket = (b, pr) => Object.values(b.q?.tickets ?? {}).find((t) => t?.result?.pr != null && Number(t.result.pr) === Number(pr)) ?? null;
+
+// Whether desk may merge PR `pr` of batch `b`, by the rules its merge driver reads before a merge: `yes`
+// where the config grants it, or the batch's tap covers its head and target; `ask` where one yes would let
+// it; `no` where the person merges. The batch's own promotion or epic PR needs §3b Promotion merge's too
+// (promotion-owner.mjs mergeCovered), at the head and target the driver last recorded.
 export function mergeSay(b, pr) {
-  const orUnset = (id) => E.repoPermissionOrUnset(b.repo, id);
   try {
-    const { by } = E.mergeGrant(b.q, orUnset);
-    if (by === 'config' || (by === 'batch' && b.q?.approved?.merge?.heads?.[pr] != null)) return 'yes';
-    return by === 'batch' || E.mergeGrant({ approved: { merge: true } }, orUnset).by ? 'ask' : 'no';
+    const { state } = E.mergeGrantState(b.q, (id) => E.repoPermissionOrUnset(b.repo, id));
+    if (state === 'off') return 'no';
+    const own = promotionReadiness(b.q), t = prTicket(b, pr);
+    let head = t?.pr_status?.head ?? null, target = t?.pr_status?.base ?? null;
+    if (own && Number(own.pr) === Number(pr)) {
+      const row = (id) => E.repoConfigValue(b.repo, id), o = b.q.promotion.owner;
+      [head, target] = o?.pr === own.pr ? [o.head ?? null, o.target ?? null] : [null, null];
+      const mode = ownerMode(row(MODE_ROW)), merge = mergeOn(row(MERGE_ROW));
+      const c = mergeCovered({ kind: own.kind, pr, head, target, source: row('default-branch') || 'main', mode, merge, prodOff: prodOff(row(PROD_ROW)), approval: b.q.promotion_approval ?? null, carried: own.carried });
+      if (own.carried.length || (!c.ok && !(mode === 'on' && merge))) return 'no';
+      if (!c.ok) return 'ask';
+    } else if (!t && state !== 'config') return 'no'; // a PR no ticket owns merges only on the config's own grant
+    return state === 'config' || (state === 'batch' && approvalCovers(b.q, pr, head, target).ok) ? 'yes' : 'ask';
   } catch { return 'no'; }
 }
 
@@ -293,28 +328,35 @@ export function buildView(batches, { now = Date.now(), slugs = [], person = null
     const off = graph.nodes.get(id).edges?.find((e) => e.kind === 'put-off');
     return deadOf.get(id) ?? (off ? { why: 'put off', by: off.by ?? null, at: off.since ?? null } : null);
   };
-  const mayMerge = (n) => { const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch); return b ? mergeOf(b, n.pr) : 'no'; };
+  // PR node `n` as its batch has it: `why` it needs the person, who its review gaps are `routed` to, what it
+  // merges `after` (desk-q-model.mjs holdContext afterKinds), whether a §4 Merge hold makes it theirs
+  // (`held`), and mergeOf's answer, `say`.
+  const prOf = (n) => {
+    const b = batches.find((x) => x.repo === n.repo && (x.batch ?? null) === n.batch), t = b && prTicket(b, n.pr);
+    return { why: t ? prWhy?.({ q: b.q, ctx: b.ctx }, t)?.code ?? null : null, routed: routedOpen(t), after: keysIn(t?.merge_after).length ? b.ctx?.afterKinds?.(t) ?? null : null,
+      held: ownHolds(t).length > 0, say: b ? mergeOf(b, n.pr) : 'no' };
+  };
   const all = [...new Set([...slugs, ...batches.map((b) => b.repo)])].filter((s) => s != null);
-  return { v: VERSION, at: new Date(now).toISOString(), repos: all.map((slug) => repoView(slug, graph, { now, mayMerge, dead, me: batches.find((b) => b.repo === slug && b.me)?.me ?? person ?? 'you' })) };
+  return { v: VERSION, at: new Date(now).toISOString(), repos: all.map((slug) => repoView(slug, graph, { now, prOf, dead, me: batches.find((b) => b.repo === slug && b.me)?.me ?? person ?? 'you' })) };
 }
 
 // ---- the kept view -----------------------------------------------------------------------------
 
-const unblockDir =() => join(E.HOME, '.desk-autopilot', 'unblock');
+const unblockDir = () => join(E.HOME, '.desk-autopilot', 'unblock');
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 
 // The files the view is read from, by batch: its queue and archive, and in its state folder what the graph
-// and a ticket's row read.
-const STATE_FILES = ['health.json', 'intake.json', 'candidate-admit.json', 'not-now.jsonl', 'archive-driver-stopped.json', 'passes.jsonl'];
-const STATE_DIRS = ['triage', 'orchestrators'];
-function inputFiles(repos = E.configuredRepos()) {
+// and a ticket's row read (a running ticket's log says its worker finished).
+const stateFiles = (s) => [join(s, 'health.json'), intakePath(s), join(s, ADMIT_FILE), notNowPath(s), archiveMarker(s), metricsPath(s)];
+const STATE_DIRS = ['triage', 'orchestrators', 'logs'];
+function inputFiles(repos) {
   const files = [];
   for (const { slug, config } of repos) {
     files.push(config);
     let list = [];
     try { list = listBatches(slug); } catch { /* loadBatches names it unread */ }
     for (const b of list) {
-      files.push(b.queue, archivePath(b.queue), ...STATE_FILES.map((f) => join(b.state, f)));
+      files.push(b.queue, archivePath(b.queue), ...stateFiles(b.state));
       for (const d of STATE_DIRS) {
         try { files.push(...readdirSync(join(b.state, d)).sort().map((f) => join(b.state, d, f))); } catch { /* none kept */ }
       }
@@ -322,26 +364,24 @@ function inputFiles(repos = E.configuredRepos()) {
   }
   return files;
 }
-// The inputs' names, sizes and times, with this code's own path, which each release changes.
-function fingerprint(repos) {
-  const parts = inputFiles(repos).map((f) => { try { const s = statSync(f); return `${f}\t${s.mtimeMs}\t${s.size}`; } catch { return `${f}\t-`; } });
-  return createHash('sha256').update([fileURLToPath(import.meta.url), ...parts].join('\n')).digest('hex').slice(0, 16); // cut-ok: a hash
-}
+// The inputs, with this code's own path, which each release changes, and the person's name, which depends
+// on where the caller runs.
+const fingerprint = (repos, person) => inputsPrint(inputFiles(repos), [fileURLToPath(import.meta.url), person ?? '']);
 
 // The view of every configured repo: the kept one while no input has changed and it is under REBUILD_MS old,
 // else one built now and kept. A build another process is making is waited for up to `waitMs`, then made
 // here without being kept.
 export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOCK_WAIT_MS } = {}) {
-  const repos = E.configuredRepos(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
+  const repos = E.configuredRepos(), options = graphOptions(), file = join(dir, 'view.json'), held = join(dir, 'build.lock');
   const kept = (fp) => {
     const v = readJson(file), age = now - Date.parse(v?.at ?? '');
     return v?.v === VERSION && v.fingerprint === fp && age >= 0 && age < REBUILD_MS ? v : null;
   };
   const build = (fp) => {
     const { batches, unread } = loadBatches({ slugs: repos.map((r) => r.slug) });
-    return { ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...graphOptions() }), fingerprint: fp, unread };
+    return { ...buildView(batches, { now, slugs: repos.map((r) => r.slug), ...options }), fingerprint: fp, unread };
   };
-  let fp = fingerprint(repos);
+  let fp = fingerprint(repos, options.person);
   const last = kept(fp);
   if (last) return last;
   mkdirSync(dir, { recursive: true });
@@ -349,7 +389,7 @@ export function unblockView({ now = Date.now(), dir = unblockDir(), waitMs = LOC
   try {
     // Another process may have built it while this one waited. Read before the build, so a file that
     // changes during it makes the next view a new one.
-    fp = fingerprint(repos);
+    fp = fingerprint(repos, options.person);
     const theirs = kept(fp);
     if (theirs) return theirs;
     const view = build(fp);

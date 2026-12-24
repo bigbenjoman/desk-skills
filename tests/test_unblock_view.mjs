@@ -15,6 +15,7 @@ process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'deskhome');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const { REBUILD_MS, actionOf, buildView, mergeSay, unblockView } = await import('../desk/bin/unblock-view.mjs');
+const { NOBODY } = await import('../desk/bin/desk-q-model.mjs');
 const { loadBatches } = await import('../desk/bin/wait-graph.mjs');
 const { putOffEntry } = await import('../desk/bin/not-now.mjs');
 let fails = 0;
@@ -84,6 +85,9 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('AC3 negative control: two unlike questions stay two steps', v.path.filter((s) => s.items.includes('C-3') || s.items.includes('C-4')).map((s) => s.items), [['C-3'], ['C-4']]);
   const two = view(batch({ 'C-1': asks('A phone session for this one'), 'C-2': asks('A phone session with Joni Park for this one') }, { people: { designer: 'Joni Park' } }));
   t('AC3 negative control: the same action by another person is a step of its own', two.path.map((s) => s.who).sort(), ['Joni Park', 'Sam Person']);
+  const done = (n) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head_at: '2026-12-20T08:00:00.000Z' } });
+  const more = view(batch({ 'D-1': done(7), 'D-2': done(8), 'H-1': held('D-1'), 'H-2': held('D-2'), 'F-1': { state: 'failed' }, 'F-2': { state: 'failed' } }), { mergeOf: () => 'no' });
+  t('AC3 two PRs the person merges are one step, and so are two failed tickets', more.path.map((s) => s.items).sort(), [['#7', '#8'], ['F-1', 'F-2']]);
   t('an action is read from the question\'s own words', [actionOf('Approve the grant on production'), actionOf('The production copy reads well; which word?'), actionOf('Which colour?'), actionOf(null)], ['one round of production OKs', null, null, null]);
 }
 
@@ -107,10 +111,50 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
 
 // mergeSay: the config's grant, a tap that covers the PR, a yes away, and the person's.
 {
-  const conf = (slug, answer) => { mkdirSync(join(T, 'config', 'repos', slug), { recursive: true }); writeFileSync(join(T, 'config', 'repos', slug, 'config.md'), `## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`${answer}\` |\n`); };
+  const conf = (slug, answer, more = '') => { mkdirSync(join(T, 'config', 'repos', slug), { recursive: true }); writeFileSync(join(T, 'config', 'repos', slug, 'config.md'), `## 3. Permissions\n\n| Key | Your setting |\n|---|---|\n| \`standing-merge\` | \`${answer}\` |\n${more}`); };
   conf('acme__yes', 'yes'); conf('acme__tap', 'tap'); conf('acme__no', 'no');
-  const of = (repo, approved) => mergeSay({ repo, q: { approved } }, 7);
-  t('desk may merge by the config, by a tap naming the PR, after a yes, or not', [of('acme__yes'), of('acme__tap', { merge: { heads: { 7: 'abc' } } }), of('acme__tap', { merge: { heads: { 8: 'abc' } } }), of('acme__no')], ['yes', 'yes', 'ask', 'no']);
+  const [A, B] = ['a', 'b'].map((c) => c.repeat(40));
+  const tickets = { 'D-1': { key: 'D-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', head: A, base: 'main' } } };
+  const tap = (heads, target = 'main') => ({ merge: { target, heads } });
+  const of = (repo, approved, q = { tickets }) => mergeSay({ repo, q: { ...q, approved } }, 7);
+  t('desk may merge by the config, by a tap covering the PR, after a yes, or not', [of('acme__yes'), of('acme__tap', tap({ 7: A })), of('acme__tap', tap({ 8: A })), of('acme__no')], ['yes', 'yes', 'ask', 'no']);
+  t('a tap covers a PR only at the head and into the target it was given for', [of('acme__tap', tap({ 7: B })), of('acme__tap', tap({ 7: A }, 'release'))], ['ask', 'ask']);
+  t('a PR no ticket owns merges only on the config\'s own grant', [of('acme__yes', null, {}), of('acme__tap', tap({ 7: A }), {})], ['yes', 'no']);
+  // The batch's own promotion or epic PR under §3b Promotion merge.
+  const rows = (prod) => `\n## 3b. Limits and budgets\n\n| Setting | Value |\n|---|---|\n| Promotion owner | \`on\` |\n| Promotion merge | \`yes\` |\n\n## 4. Facts\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${prod}\` |\n`;
+  conf('acme__prod', 'yes', rows('yes')); conf('acme__free', 'yes', rows('no'));
+  const feature = (extra = {}) => ({ feature: true, base: 'feat/x', tickets: {}, promotion: { pr: 7, owner: { pr: 7, head: A, target: 'main' } }, ...extra });
+  t('a promotion PR is desk\'s where merging deploys nothing or its head is approved, after a yes where it deploys, and the person\'s with the row unset',
+    [of('acme__free', null, feature()), of('acme__prod', null, feature({ promotion_approval: { pr: 7, head: A, target: 'main' } })), of('acme__prod', null, feature({ promotion_approval: { pr: 7, head: B, target: 'main' } })), of('acme__yes', null, feature())], ['yes', 'yes', 'ask', 'no']);
+}
+
+// ---- what each root asks, where the plain wait would name the wrong one
+{
+  const done = (n, extra = {}, ps = {}) => ({ state: 'done', result: { pr: n }, pr_status: { pr: n, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head_at: '2026-12-20T08:00:00.000Z', ...ps }, ...extra });
+  const who = (v, key) => { const r = root(v, key); return r && [r.who, r.desk_may_act, r.action]; };
+  // A queued ticket waits on nothing the graph reads, and is a Waiting row itself.
+  const queued = view(batch({ 'Q-1': { state: 'queued' }, 'H-1': held('Q-1') }));
+  t('a Waiting ticket that waits on nothing itself is still the root of what waits behind it', [who(queued, 'Q-1'), queued.items.filter((i) => i.key === 'Q-1').map((i) => [i.held_by, i.root === root(queued, 'Q-1').id])], [['desk', 'yes', 'finish Q-1'], [[null, true]]]);
+  // Finished with no PR: only the person can let what waits on it start.
+  const none = view(batch({ 'D-1': { state: 'done' }, 'H-1': held('D-1'), 'H-2': held('D-1') }));
+  t('AC4 a blocker finished with no PR is the person\'s to release, not desk\'s to finish', [who(none, 'D-1'), root(none, 'D-1')?.frees.startable], [['Sam Person', 'no', 'let the tickets behind D-1 start'], ['H-1', 'H-2']]);
+  // A PR desk may merge by the grant, but not by what holds this one.
+  const v = view(batch({ 'D-1': done(7, { hold_read: { pr: 7, files: ['infra/x.tf'] } }), 'H-1': held('D-1'), 'D-2': done(8, { merge_after: 'S-1' }), 'H-2': held('D-2'), 'D-3': done(9, { gap_step: { pr: 9, routed: { to: 'Dana Ops', role: 'designer', at: '2026-12-20T09:00:00.000Z', ask: 'which icon?' } } }) },
+    { ctx: { ...NOBODY, afterKinds: () => ({ steps: ['S-1'], admit: [], order: [], gate: [] }) } }));
+  t('AC4 a PR a merge hold covers is the person\'s to merge', who(v, '#7'), ['Sam Person', 'no', 'merge #7']);
+  t('AC4 a PR that merges after the person\'s step names the step', who(v, '#8'), ['Sam Person', 'no', 'take your step S-1, which #8 merges after']);
+  t('AC4 a PR whose review gaps went to someone else is theirs, and its row is explained', [who(v, '#9'), v.items.find((i) => i.key === 'D-3')?.who_acts, v.unexplained], [['Dana Ops', 'no', 'settle the review gaps of #9'], 'Dana Ops', []]);
+}
+// A put-off beside another wait: clearing the other alone frees nothing behind it.
+{
+  const off = (ticket, cause, inputs) => putOffEntry({ ticket, cause, subject: '', question: `${ticket} ${cause}`, inputs: { ticket, ...inputs }, by: 'Joni Park', at: '2026-12-19T10:00:00Z', days: 3650 });
+  const pr = view(batch({ 'D-1': { state: 'done', result: { pr: 7 }, added_at: '2026-12-19T08:00:00.000Z', pr_status: { pr: 7, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', checks: [], head: 'aaa', at: '2026-12-20T08:00:00.000Z' } }, 'H-1': held('D-1') },
+    { driver: { state: 'dead', since: '2026-12-20T09:00:00.000Z' }, register: [off('D-1', 'pr', { 'pr-head': 'aaa' })] }));
+  t('a PR put off behind a dead merge driver is a root beside it, and the driver alone frees nothing', [root(pr, '#7')?.dead?.by, root(pr, '#7')?.who, root(pr, 'driver standing')?.frees.startable, root(pr, 'driver standing')?.holds_worker], ['Joni Park', 'Joni Park', [], false]);
+  const health = { at: '2026-12-20T13:00:00.000Z', holding: ['disk'], since: { disk: '2026-12-20T12:00:00.000Z' }, fixes: {} };
+  const v = view(batch({ 'U-1': { state: 'queued', added_at: '2026-12-19T08:00:00.000Z' } }, { health, ctx: { ...NOBODY, unadmitted: () => true },
+    register: [off('U-1', 'unadmitted', { need: 'not admitted: its queue entry has stayed queued past a pass, and no pass starts a queued ticket' })] }));
+  t('an unadmitted ticket put off under a health hold is a root beside the hold', [v.counts.putoff, root(v, 'U-1')?.dead?.why, root(v, 'health disk')?.frees.later], [1, 'put off', ['U-1']]);
 }
 
 // ---- the path's order, and rows no root holds
@@ -136,6 +180,14 @@ writeFileSync(join(T, 'config', 'repos', 'acme__shop', 'config.md'), '## 0. This
   t('AC5 with no input changed, the last view is reused and nothing is written', [at(NOW + 60_000) === first, statSync(file).mtimeMs === wrote], [true, true]);
   writeFileSync(queue, readFileSync(queue, 'utf8').replace('"ABC-52": { "key": "ABC-52"', '"ABC-52": { "key": "ABC-52", "notes": "x"'));
   t('AC5 a changed queue builds a new one', at(NOW + 120_000), new Date(NOW + 120_000).toISOString());
+  const logs = join(process.env.HOME, '.desk-autopilot', 'acme__shop', 'logs');
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, 'ABC-52.log'), 'x\n');
+  t('AC5 so does a worker\'s log, which says when it finished', at(NOW + 130_000), new Date(NOW + 130_000).toISOString());
+  process.env.DESK_JIRA_NAME = 'Someone Else';
+  t('AC5 so does another caller\'s name, by which an outside ticket is theirs', at(NOW + 120_000 + 20_000), new Date(NOW + 140_000).toISOString());
+  delete process.env.DESK_JIRA_NAME;
+  at(NOW + 120_000 + 30_000);
   t(`AC5 one ${REBUILD_MS / 60_000} minutes old is built again, as a wait can turn a row with no file changed`, at(NOW + 120_000 + REBUILD_MS), new Date(NOW + 120_000 + REBUILD_MS).toISOString());
 }
 

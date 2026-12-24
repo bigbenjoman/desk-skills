@@ -1325,6 +1325,14 @@ export function mergeGrant(q = readQueueOrNull(), orUnset = (id) => permissionOr
   if (m === true || (m && typeof m === 'object')) return { by: 'batch', why: `${asked}, and merging was approved for this batch${pinned}` };
   return { by: null, why: `${asked}${m === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
 }
+// The same grant with what one yes would change: `state` is 'config' or 'batch' where the batch's green PRs
+// merge already, 'ask' where a batch grant would let them, 'off' where the config never does. `why` is
+// mergeGrant's.
+export function mergeGrantState(q, orUnset) {
+  const now = mergeGrant(q, orUnset);
+  if (now.by) return { state: now.by, why: now.why };
+  return { state: mergeGrant({ ...q, approved: { ...(q?.approved ?? {}), merge: true } }, orUnset).by ? 'ask' : 'off', why: now.why };
+}
 
 // The value a row's reader here falls back to when the row is unset: its schema entry's default.
 const rowDefault = (id) => ROWS.find((e) => e.id === id).default;
