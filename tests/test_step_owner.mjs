@@ -302,8 +302,13 @@ t('AC1 desk pushes it as asking the reviewer until a review is asked for, then n
     t('AC1 a merge ask under a hold that is no approval is the person\'s, also where the merge driver\'s note names the approval and only counts that hold',
       [listed(), listed({ merge_blocked: COUNTED })], Array(2).fill([[WORKFLOW, null]]));
     push('c3', [db]);
-    t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED, { merge_blocked_head: 'c3' }), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
-    t('AC1 a note that counts a hold at a later commit than the pass read, or at one not recorded, stays the person\'s', [itself(COUNTED, { merge_blocked_head: 'd4' }), itself(COUNTED)], Array(2).fill([null, 0, null]));
+    t('AC1 it is the reviewer\'s once both holds want an approval, a count in the note or not', [itself(APPROVE), itself(COUNTED, { merge_blocked_approval: true }), itself(WORKFLOW)], [['Chris Anthony', 1, 'Chris Anthony'], ['Chris Anthony', 1, 'Chris Anthony'], [null, 0, null]]);
+    // §4 Merge holds edited with no push: the driver counts a hold the pass's read of the same commit does not have.
+    for (const [what, hold] of [['no hold', null], ['only the approval', APPROVE]]) {
+      const read = { ...own.hold_read, head: 'c3', hold };
+      t(`AC1 a counted note stays the person's where the pass recorded ${what} at the same commit, unless the merge driver recorded that every hold wants an approval`,
+        [{}, { merge_blocked_approval: false }, { merge_blocked_approval: true }].map((x) => itself(COUNTED, { hold_read: read, ...x })), [[null, 0, null], [null, 0, null], ['Chris Anthony', 1, 'Chris Anthony']]);
+    }
     t('AC1 the review an ask says the next pass requests is requested, though the merge driver has written no note', itself(null), ['Chris Anthony', 1, 'Chris Anthony']);
     t('AC1 a note counting a hold no pass has read stays the person\'s', itself(COUNTED, { hold_read: null }), [null, 0, null]);
     t('AC1 on a PR put back to draft, the merge driver\'s old note keeps no ask on the person\'s list; out of draft its note counts', [listed(asDraft(WORKFLOW)), listed(asDraft(WORKFLOW, false))], [[[WORKFLOW, 'Chris Anthony']], [[WORKFLOW, null]]]);

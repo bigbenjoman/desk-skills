@@ -863,10 +863,10 @@ EPIC_KEY=""
 TICKETLESS=""
 # A Dependabot PR is one of those too, set beside it.
 DEPENDABOT_PR=""
-queue_note(){ # queue_note <key> <note|null> [<sha the note counts its holds at>, kept as merge_blocked_head]
+queue_note(){ # queue_note <key> <note|null> [<true|false: every hold the note counts wants only an approval>, kept as merge_blocked_approval]
   [ -n "$1" ] || return 0
   if [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ]; then node "$Q" set-batch "promotion.merge_blocked=$2" >/dev/null 2>&1 || true
-  else node "$Q" set "$1" "merge_blocked=$2" ${3:+"merge_blocked_head=$3"} >/dev/null 2>&1 || true; fi
+  else node "$Q" set "$1" "merge_blocked=$2" ${3:+"merge_blocked_approval=$3"} >/dev/null 2>&1 || true; fi
 }
 # A PR held for unresolved threads on two loops in a row, green or not, is recorded naming the first
 # thread: the hold is why it is not merging (a red one is not rerun either), so desk-q and needs-you say
@@ -2440,11 +2440,12 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
       if [ -n "$hold_checks" ]; then check_off_note "$key" "$hold_checks" "it also touches a hold no check clears: $(printf '%s' "$bare" | head -1)"
       else
         # The note quotes the first hold; any others it touches are counted, so no reader takes the
-        # first one's step for the PR's last (needs-you never says only the merge is left).
+        # first one's step for the PR's last (needs-you never says only the merge is left). Recorded with it:
+        # whether each of them wants only an approval, so the step is the reviewer's (step-owner.mjs approvalHold).
         nbare=$(printf '%s\n' "$bare" | grep -c .)
         bare_more=""
         if [ "$nbare" -gt 1 ]; then bare_more=" (and $((nbare - 1)) more merge hold(s))"; fi
-        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$sha"
+        queue_note "$key" "merge hold: $(printf '%s' "$bare" | head -1)$bare_more" "$(printf '%s' "$g" | jq '[.holds[].approval == true] | all')"
       fi
       held_rerun "$n" "$sha" "$g" "$state" "$key"
       return 1

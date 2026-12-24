@@ -29,7 +29,7 @@ import {
   personGapsIn,
   stuckFindings,
 } from './fix-tries.mjs';
-import { approvalFiles, isCodeOwnerHold } from './gate.mjs';
+import { approvalFiles, holdWantsApproval } from './gate.mjs';
 import { andList } from './needs-you-contract.mjs';
 import {
   ROLES,
@@ -119,13 +119,10 @@ export function approverOf(slug, t) {
 }
 const approverRow = (slug) => row(slug, 'code-reviewer') ?? row(slug, 'product-owner');
 
-// A merge hold whose reason is an approval of the PR itself, not a sign-off elsewhere: a code owner's
-// (gate.mjs isCodeOwnerHold, in any spelling), or one of these.
-const HOLD_APPROVAL = /\breviewers?\b.{0,40}\bapprov|\bapproving review\b|\bapproval (?:on|of) (?:the|this|its) PR\b/i;
 // What the merge hold in a ticket's merge note wants the PR approved for, or null where it wants no approval.
 export function holdApproval(note) {
   const why = one(parseHoldNote(note)?.why);
-  return isCodeOwnerHold({ why }) || HOLD_APPROVAL.test(why) ? why : null;
+  return holdWantsApproval(why) ? why : null;
 }
 // The merge holds read on ticket t's PR, as notes: the merge driver's, which names one hold and counts the rest,
 // and the one the pass chose over every hold but those a desk check clears (new-holds.mjs hold_read). The driver
@@ -135,11 +132,12 @@ const beyondApproval = (t) => holdsOn(t).find((n) => !holdApproval(n)) ?? null;
 // The hold ticket t's PR is judged by: one that wants more than an approval, else any. null with none.
 export const holdNote = (t) => beyondApproval(t) ?? holdsOn(t)[0] ?? null;
 // What ticket t's PR wants approving for where approvals are all that its merge holds want, or null. A note that
-// counts other holds does not say what they want, so it is that only where the pass read every hold at the
-// commit the driver counted them at (merge_blocked_head).
+// counts other holds does not say what they want, so it is that only where the driver recorded, with the note,
+// that every hold it counted wants an approval (merge_blocked_approval). The pass's read cannot say so: it is of
+// the holds §4 gave when it read the commit.
 function approvalHold(t) {
-  const held = holdsOn(t), read = !!t.merge_blocked_head && t.hold_read?.head === t.merge_blocked_head;
-  return beyondApproval(t) || (!read && held.some((n) => parseHoldNote(n).more)) ? null : holdApproval(held[0]);
+  const held = holdsOn(t), unsaid = t.merge_blocked_approval !== true && held.some((n) => parseHoldNote(n).more);
+  return beyondApproval(t) || unsaid ? null : holdApproval(held[0]);
 }
 // Ticket t with its PR under merge hold note `hold` alone.
 const underHold = (t, hold) => ({ ...t, merge_blocked: hold, hold_read: { pr: t.result?.pr, hold } });
