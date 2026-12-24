@@ -1900,11 +1900,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // The Models reads, each made in a worker thread: a full snapshot takes long enough to check to hold up
-  // every other request. Desk's own results are read from a month of runs, so they have a thread to themselves.
+  // every other request. What desk's own runs came to, for Compare or My performance, is read from a month of them,
+  // so those reads have a thread to themselves.
   const [modelsRead, resultsRead] = Array.from({ length: 2 }, () => offThread(new URL('./desk-ui-models.mjs', import.meta.url), 'modelsRead'));
   async function modelsAnswer(res, path, query) {
     try {
-      const { body, refuse: no } = await (new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
+      const { body, refuse: no } = await (path === '/api/performance' || new URLSearchParams(query).get('basis') === 'desk' ? resultsRead : modelsRead)(path, query, clock());
       return no ? refuse(res, ...no) : send(res, 200, body);
     } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
