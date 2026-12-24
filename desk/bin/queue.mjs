@@ -931,7 +931,7 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
   // goes only with a new admission or plan. A ticket on an open PR of its own started on a triage that
   // finished, and its tries work from that PR, so a later triage's failure holds only a restart: --fresh
   // now, or one sent back so that no worker has run since (running_at, which its requeue cleared and only a
-  // start sets), parked or failed meanwhile or not, whose mark (requeued_fresh) this requeue would clear.
+  // start sets), parked or failed meanwhile or not, whose mark (requeued_fresh) this requeue keeps.
   // Said before its open questions, which answering would not free it from.
   const unverified = unfinishedPark(t);
   const restarting = fresh || (!!t.requeued_fresh && t.running_at == null && t.state !== 'done');
@@ -1011,8 +1011,8 @@ function requeue(q, key, { handedBack = false, fresh = false, movedOff = false }
     ...(loginMove?.handoff ? { handoff_stage: loginMove.stage } : {}),
     // The move off a login at a usage limit this requeue made, or null for any other requeue.
     login_moved: loginMove,
-    // Sent to start over (--fresh): the pass then records it on no open PR of its own (pass/stuck-prs.mjs).
-    requeued_fresh: fresh || null,
+    // Sent to start over (--fresh), kept until its worker runs: the pass records it on no open PR of its own (pass/stuck-prs.mjs).
+    requeued_fresh: restarting || null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.

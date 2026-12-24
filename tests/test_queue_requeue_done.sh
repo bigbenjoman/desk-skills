@@ -124,7 +124,7 @@ q requeue U-2
 check "DS-1864 AC3: a try on the ticket's open PR still goes"             '[ $rc -eq 0 ] && [ "$(f U-2 state)" = "\"triaged\"" ]'
 done_on U-3 1981 'pr_status={"pr":1981,"state":"OPEN"}'; aside U-3; q requeue U-3 --fresh
 check "DS-1864 AC3: a restart of it does not"                             '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(f U-3 state)" = "\"done\"" ]'
-# Sent back with --fresh, then a later triage fails: a plain requeue would clear the mark that holds it.
+# Sent back with --fresh, then a later triage fails: a plain requeue is refused.
 done_on U-6 1983 'pr_status={"pr":1983,"state":"OPEN"}'; q requeue U-6 --fresh; aside U-6
 before=$(sum); q requeue U-6
 check "DS-1864 AC3: nor a plain requeue of a restart not yet started"     '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(sum)" = "$before" ] && [ "$(f U-6 requeued_fresh)" = true ]'
@@ -137,6 +137,13 @@ check "DS-1864 AC3: one whose worker ran, then parked, still goes"        '[ $rc
 done_on U-7 1984 'pr_status={"pr":1984,"state":"OPEN"}' requeued_fresh=true 'fix={"try":1,"of":2,"pr":1984,"kind":"checks","what":"a red check"}'; aside U-7
 q requeue U-7
 check "DS-1864 AC3: and so does a try on the PR it finished on"           '[ $rc -eq 0 ] && [ "$(f U-7 state)" = "\"triaged\"" ]'
+# The plain requeue comes first, while its triage is finished: it keeps the mark, so the later failure holds it.
+done_on U-8 1985 'pr_status={"pr":1985,"state":"OPEN"}'; q requeue U-8 --fresh; q park U-8 "worktree setup failed"; q requeue U-8
+check "DS-1864 AC3: a parked restart requeued before a triage fails keeps its mark" '[ $rc -eq 0 ] && [ "$(f U-8 state)" = "\"triaged\"" ] && [ "$(f U-8 requeued_fresh)" = true ]'
+aside U-8; before=$(sum); q requeue U-8
+check "DS-1864 AC3: so the later failure holds it"                        '[ $rc -ne 0 ] && [[ "$out" == *"last triage did not finish"* ]] && [ "$(sum)" = "$before" ]'
+rm "$T/state/triage/U-8.earlier.json"; q set U-8 running_at=2026-12-01T01:00:00Z; q park U-8 "which copy ships?"; q requeue U-8
+check "DS-1864 AC3: and a requeue once its worker has run clears the mark" '[ $rc -eq 0 ] && [ "$(f U-8 requeued_fresh)" = null ]'
 done_on U-4 1982 'pr_status={"pr":1982,"state":"CLOSED"}'; aside U-4; q requeue U-4
 check "DS-1864 AC3: nor a ticket whose PR closed"                         '[ $rc -ne 0 ] && [ "$(f U-4 state)" = "\"done\"" ]'
 # plan-batch's park (batch-state.mjs unfinishedParkText) keeps its place beside a hold, so no release frees it.
