@@ -132,7 +132,9 @@ export function tickable(repo, cmd, args) {
 }
 // The pass's answer to `cmd args` without running it, or undefined: from what it read already (`own`,
 // pr-reads.mjs), then the tick, then the reads kept between passes (`kept`, pr-changes.mjs, or null), then
-// the tick with that PR read into it. `keep` false goes no further than the tick.
+// the tick with that PR read into it, then, for what none of those may answer (a body or comments), a kept
+// read on a change read just made (`proven`). So a step that names nothing never reads an unchanged PR
+// live: it must ask for that (`fresh`). `keep` false goes no further than the tick.
 export function heldAnswer({ repo, own, tick, kept }, cmd, args, opts, keep) {
   const ticked = () => tickAnswer(tick, repo, cmd, args, opts);
   const had = own.before(cmd, args) ?? ticked();
@@ -141,7 +143,8 @@ export function heldAnswer({ repo, own, tick, kept }, cmd, args, opts, keep) {
   if (stood !== undefined) return stood;
   const n = tickable(repo, cmd, args);
   const topped = n != null && tick.topUp([n]) ? ticked() : undefined;
-  if (topped !== undefined) kept.after(args, topped);
+  if (topped === undefined) return kept.before(args, { proven: true });
+  kept.after(args, topped);
   return topped;
 }
 // The branch PR `n` is from, by the tick or else the pass's open list (`lists()`, pr-lists.mjs), or null.

@@ -173,6 +173,7 @@ import {
   otherRunningBatches,
   repoBatchKeys,
   repoTickets,
+  viewPrsBy,
 } from './batches.mjs';
 import { isEndpointModel } from './bench-gate.mjs';
 import {
@@ -1681,7 +1682,7 @@ const HELD = { repo: GH_REPO, own: PR_READS, tick: PR_TICK, kept: KEPT }, LIVE =
 // `fresh: true` on a read that decides a write: it is always made, as the PR may have changed since
 // outside the pass (a background base gate, the merge driver, a person), and what it reads is kept.
 // `proven: true` on one a step repeats every pass while it waits: made as a fresh read is, unless GitHub has just said the PR
-// is unchanged since an earlier pass read it (KEPT). `keep: false` on a branch's PR list that decides whether one is opened.
+// is unchanged since an earlier pass read it (KEPT). A read naming neither takes any kept answer (PRR.heldAnswer). `keep: false` on a branch's PR list that decides whether one is opened.
 // Counts the git calls that may move a ref, so what was read from one (pass/budget.mjs treeOf) is read
 // again after.
 let refsMoved = 0;
@@ -1692,15 +1693,17 @@ const beforeRun = (cmd, args, { fresh, proven, keep }, opts) => {
   if (proven) return KEPT?.before(args, { proven });
   return fresh ? undefined : PRR.heldAnswer(HELD, cmd, args, opts, keep);
 };
-const afterRun = (cmd, args, out, proven) => { PR_READS.after(cmd, args, out); if (cmd === 'gh') KEPT?.after(args, out, { proven }); };
+const afterRun = (cmd, args, out) => { PR_READS.after(cmd, args, out); if (cmd === 'gh') KEPT?.after(args, out, { proven: true }); };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
 // GitHub budget (gh-calls.mjs, DESK_GH_CONFIRM); every other read a background pass makes may be held.
-const confirming = (cmd, fresh, opts) => (cmd === 'gh' && fresh ? { ...opts, env: { ...(opts.env ?? process.env), DESK_GH_CONFIRM: '1' } } : opts);
+// Every script the pass runs is told of its kept reads (child-reads.mjs), so none has to be handed them where it is called.
+const confirming = (cmd, fresh, opts) => (cmd === 'gh' && fresh ? { ...opts, env: { ...(opts.env ?? process.env), DESK_GH_CONFIRM: '1' } }
+  : cmd === 'node' && KEPT ? { ...opts, env: { ...(opts.env ?? process.env), ...childEnv(KEPT_IN, KEPT) } } : opts);
 // A git call that reaches a remote is bounded (remote-git.mjs), so a hung remote costs a pass one limit.
 const sh = (cmd, args, { fresh, proven = false, keep = true, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, { fresh, proven, keep }, opts);
   if (kept !== undefined) return kept;
-  try { const out = execGit(cmd, args, confirming(cmd, fresh || proven, { encoding: 'utf8', ...opts })).trim(); afterRun(cmd, args, out, proven); return out; }
+  try { const out = execGit(cmd, args, confirming(cmd, fresh || proven, { encoding: 'utf8', ...opts })).trim(); afterRun(cmd, args, out); return out; }
   catch (e) { return opts.tolerant ? '' : `ERROR: ${e.message}`; }
 };
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
@@ -1717,7 +1720,7 @@ function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }
 // `unreached`: a remote call that got no answer in time, or was not tried after one did not. Fixed-commit git answers are kept (gitText).
 const shOut = (cmd, args, { fresh, proven = false, keep = true, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, { fresh, proven, keep }, opts); if (kept !== undefined) return { ok: true, out: kept };
-  try { const out = gitText(cmd, args, opts.env, () => execGit(cmd, args, confirming(cmd, fresh || proven, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }))).trim(); afterRun(cmd, args, out, proven); return { ok: true, out }; }
+  try { const out = gitText(cmd, args, opts.env, () => execGit(cmd, args, confirming(cmd, fresh || proven, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }))).trim(); afterRun(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}), ...(e.code === 'ETIMEDOUT' ? { timedOut: true } : {}) }; }
 };
 // Whether a blocker landed (intake.mjs blockerTruth) is read through the pass's own lists and kept reads.
@@ -1733,6 +1736,8 @@ const readOrThrow = (what, cmd, args, opts) => {
   if (!r.ok) throw new Error(`${what}: ${r.out.split('\n').pop()}`);
   return r.out;
 };
+// Whether a batch is finished or its promotion merged (batches.mjs) is read through the kept reads too, whichever step asks.
+if (TICKED) viewPrsBy(keptPr);
 // The report lines of one queue-writer.mjs flush: each change a refused write did not record, or each
 // field another writer had changed meanwhile, whose value stays; and done tickets left unarchived.
 // LEDGER_LEGACY counts the legacy_set events record mode appended for them, which record mode keeps.
@@ -8113,7 +8118,7 @@ runSteps({
 // (--assign no): an unassigned ticket is admitted unassigned there, and assigned only at `yes`.
 const intakeAdmit = (key, extra = []) => {
   flushQueue();
-  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra], { env: { ...process.env, ...childEnv(KEPT_IN, KEPT) } });
+  const r = shOut('node', [join(BIN, 'intake.mjs'), 'admit', key, '--by', 'pass', '--json', '--assign', 'no', ...extra]);
   let res = null;
   try { res = JSON.parse(r.out.split('\n').filter((line) => line.startsWith('{')).pop() ?? ''); } catch { /* said below as its output */ }
   const said = (Array.isArray(res?.lines) ? res.lines : r.out.split('\n')).filter((line) => line && !isProgress(line));

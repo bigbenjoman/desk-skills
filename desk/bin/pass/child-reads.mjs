@@ -1,6 +1,9 @@
-// The pass's kept PR reads (pr-changes.mjs, pr-lists.mjs) for the scripts it starts: queue.mjs, intake.mjs
-// and the triage-rules.mjs intake runs. A step the pass tries again every pass, such as a refused admit or
-// move, runs in one of these, and would otherwise read the same unchanged PRs from GitHub each time.
+// The pass's kept PR reads (pr-changes.mjs, pr-lists.mjs) for the scripts it starts: queue.mjs, intake.mjs,
+// the triage-rules.mjs intake runs, and gate.mjs held. A step the pass tries again every pass, such as a
+// refused admit or move, runs in one of these, and would otherwise read the same unchanged PRs from GitHub
+// each time. Every script the pass's runner starts is given them (pass.mjs confirming), so a new one only
+// has to read its PRs here. One that outlives the pass (the merge driver, the base gate, a worker) reads
+// GitHub itself.
 //
 // The pass names its cache directory in CHILD_ENV (childEnv), with what it has written to GitHub so far,
 // which is read live here as it is there. Set only for a pass that keeps reads: with mirror reads off, and
@@ -8,10 +11,10 @@
 // kept only on a change read under PROVEN_MS old, and kept in the same files, so the pass, its next one and
 // their scripts share it. A step that then writes to the PR reads it live first.
 import { spawnSync } from 'node:child_process';
-import { keptIn } from './pr-changes.mjs';
+import { CHILD_ENV, keptByPass, readsOfPass } from './pr-changes.mjs';
 import { listsPath, prLists } from './pr-lists.mjs';
 
-export const CHILD_ENV = 'DESK_PASS_READS';
+export { CHILD_ENV };
 
 // What a pass adds to the environment of a script it starts: its cache directory `dir` and its kept reads
 // `kept` (keptReads), or nothing for a pass that keeps none.
@@ -26,9 +29,8 @@ const ghRun = (args, opts) => spawnSync('gh', args, { encoding: 'utf8', maxBuffe
 //   gh(args)             -> what `gh args` prints, or null where it failed
 //   inState(repo, state) -> prLists' inState of `repo`; throws where they are unread
 export function childReads(own, { env = process.env, run = ghRun } = {}) {
-  let set = null;
-  try { set = JSON.parse(env[CHILD_ENV] ?? 'null'); } catch { /* not one a pass wrote */ }
-  if (!set?.dir) return null;
+  const set = readsOfPass(env);
+  if (!set) return null;
   const live = (what, args, opts) => {
     const r = run(args, opts);
     if (r.status !== 0) throw new Error(`${what}: ${String(r.stderr || r.error?.message || 'gh failed').trim().split('\n').pop()}`);
@@ -37,7 +39,7 @@ export function childReads(own, { env = process.env, run = ghRun } = {}) {
   const repos = new Map();
   const of = (repo) => {
     if (!repos.has(repo)) {
-      const reads = keptIn(set.dir, repo, { run, written: set.written });
+      const reads = keptByPass(repo, { env, run });
       repos.set(repo, { reads, lists: prLists({ repo, path: listsPath(set.dir, repo), changes: reads.changes, run: live }) });
     }
     return repos.get(repo);

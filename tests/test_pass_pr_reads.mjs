@@ -1,5 +1,6 @@
 // suite: pass-pr-reads (the real pass.mjs's GitHub reads in a supervisor tick)
 // layer: L3
+// budget: 100 DS-1915 (11 whole passes of the real pass.mjs over four queues; 37 CPU s on an M5 Pro, 2026-12-24)
 // covers: desk/bin/pass.mjs desk/bin/pr-status-batch.mjs desk/bin/pr-reads.mjs desk/bin/pass/pr-read.mjs desk/bin/pass/pr-changes.mjs desk/bin/pass/child-reads.mjs
 // AC4: a pass the supervisor starts, its queue holding N tickets with open PRs (one a draft),
 // against a fake gh that logs every call, with the tick's batched read (pr-status-batch.mjs) named in
@@ -7,140 +8,33 @@
 // undraft read, come from the batched read. Each ready PR's review threads are read once, then kept
 // while the tick shows the PR unchanged, so a second pass in a later tick makes no GitHub read at all.
 // Scratch directory only: nothing touches GitHub.
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { scratch } from './scratch.mjs';
+import { NOW, PRS, W, batchAt, config, envSays, iso, jiraBug, jiraConfig, pass, prReads, stub, triageLimited, view, views } from './pass_reads_setup.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
-const T = scratch('pass-pr-reads-');
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k === 'GH_TOKEN' || k === 'GITHUB_TOKEN') delete process.env[k];
-process.env.HOME = join(T, 'home');
-process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
-process.env.DESK_CONFIG_ROOT = join(T, 'config');
-const B = await import('../desk/bin/pr-status-batch.mjs');
+const main = batchAt('batch');
+writeFileSync(main.q, JSON.stringify({ version: 1, batch: 'batch', tickets: Object.fromEntries(PRS.map((pr, i) => [`A-${i + 1}`, { key: `A-${i + 1}`, state: 'done', branch: `b${pr}`, result: { pr } }])) }));
+const kinds =(calls) => calls.map((l) => (l.startsWith('api graphql') ? `graphql n=${/-F n=(\d+)/.exec(l)?.[1] ?? '?'}` : l.split(' ').slice(0, 3).join(' ')));
 
-const iso = (ms) => new Date(ms).toISOString();
-const NOW = Date.now();
-const view = (n, { draft = false } = {}) => ({
-  state: 'OPEN', url: `https://github.com/acme/widgets/pull/${n}`, mergedAt: null, isDraft: draft, reviewDecision: '', reviews: [],
-  mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: `h${n}`, headRefName: `b${n}`, baseRefName: 'main', baseRefOid: 'b1',
-  author: { login: 'me' }, mergeCommit: null, commits: [{ oid: `h${n}`, committedDate: iso(NOW - 3600000) }], updatedAt: iso(NOW - 3600000),
-  statusCheckRollup: [{ __typename: 'CheckRun', name: 'tests', workflowName: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: iso(NOW - 600000),
-    completedAt: iso(NOW - 300000), detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1' }],
-  // As the batched read's viewOf gives them.
-  body: `PR ${n}`, createdAt: iso(NOW - 86400000), comments: [],
-});
-
-const stub = join(T, 'stub');
-const views = join(T, 'views');
-mkdirSync(stub, { recursive: true });
-mkdirSync(views, { recursive: true });
-writeFileSync(join(stub, 'gh'), `#!${process.execPath}
-const fs = require('fs');
-const a = process.argv.slice(2);
-fs.appendFileSync(process.env.GH_LOG, a.join(' ').replace(/\\s+/g, ' ') + '\\n'); // one line a call, a query's own lines joined
-if (a[0] === 'pr' && a[1] === 'view') {
-  const f = ${JSON.stringify(views)} + '/' + a[2] + '.json';
-  if (!fs.existsSync(f)) process.exit(1);
-  const v = JSON.parse(fs.readFileSync(f, 'utf8'));
-  const want = a[a.indexOf('--json') + 1].split(',');
-  console.log(a.includes('--jq') ? v[a[a.indexOf('--jq') + 1].slice(1)] : JSON.stringify(Object.fromEntries(want.filter((k) => k in v).map((k) => [k, v[k]]))));
-} else if (a[0] === 'pr' && a[1] === 'list' && a[a.indexOf('--state') + 1] === 'merged' && !a.includes('--head')) {
-  const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => ({ number: Number(f.split('.')[0]), title: 'PR', files: [{ path: 'src/x.mjs' }], ...JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8')) }));
-  console.log(JSON.stringify(all.filter((v) => v.state === 'MERGED')));
-} else if (a[0] === 'api' && String(a[1]).startsWith('repos/acme/widgets/pulls?')) {
-  // The newest-updated PRs, as REST gives them, and a 304 to the ETag of the same answer.
-  const all = fs.readdirSync(${JSON.stringify(views)}).map((f) => [f.split('.')[0], JSON.parse(fs.readFileSync(${JSON.stringify(views)} + '/' + f, 'utf8'))]);
-  const body = JSON.stringify(all.map(([n, v]) => ({ number: Number(n), state: v.state === 'OPEN' ? 'open' : 'closed', title: 'PR ' + n, html_url: v.url, body: v.body, created_at: v.createdAt, updated_at: v.updatedAt,
-    merged_at: v.mergedAt, user: { login: 'me', type: 'User' }, head: { ref: v.headRefName, sha: v.headRefOid, repo: { full_name: 'acme/widgets' } }, base: { ref: v.baseRefName, repo: { full_name: 'acme/widgets' } } }))
-    .sort((x, y) => (x.updated_at < y.updated_at ? 1 : -1)));
-  const etag = '"' + require('crypto').createHash('sha256').update(body).digest('hex') + '"';
-  if (a.includes('If-None-Match: ' + etag)) { process.stdout.write('HTTP/2.0 304 Not Modified\\r\\nEtag: ' + etag + '\\r\\n\\r\\n'); process.exit(1); }
-  process.stdout.write('HTTP/2.0 200 OK\\r\\nEtag: ' + etag + '\\r\\n\\r\\n' + body);
-} else if (a[1] === 'graphql' && a.some((x) => x.includes('pullRequest(number: '))) {
-  // The tick's batched query, as a pass makes it for the PRs its tick lacks.
-  const asked = [...a.join(' ').matchAll(/pr(\\d+): pullRequest/g)].map((m) => m[1]);
-  const node = (n) => { const f = ${JSON.stringify(views)} + '/' + n + '.json'; if (!fs.existsSync(f)) return null; const v = JSON.parse(fs.readFileSync(f, 'utf8'));
-    return { ...v, author: { __typename: 'User', login: 'me' }, reviews: { totalCount: 0, nodes: [] }, comments: { totalCount: 0, nodes: [] }, commits: { nodes: [{ commit: { oid: v.headRefOid, statusCheckRollup: null } }] } }; };
-  console.log(JSON.stringify({ data: { rateLimit: { cost: 1 }, repository: Object.fromEntries(asked.map((n) => ['pr' + n, node(n)])) } }));
-} else if (a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads'))) {
-  console.log(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: 'h' + (a.find((x) => x.startsWith('n=')) || '').slice(2), reviewDecision: '', author: { login: 'me' },
-    reviews: { nodes: [] }, comments: { nodes: [] }, reviewThreads: { nodes: [] } } } } }));
-} else console.log('[]');
-`, { mode: 0o755 });
-writeFileSync(join(stub, 'claude'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
-
-const W = join(T, 'pass');
-const bin = join(process.env.DESK_HOME, 'bin');
-mkdirSync(bin, { recursive: true });
-for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) { try { symlinkSync(join(BIN, f), join(bin, f)); } catch { /* there already */ } }
-const repo = join(W, 'repo');
-const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
-writeFileSync(gitEnv.GIT_CONFIG_GLOBAL, '[user]\n  email = t@example.com\n  name = t\n');
-spawnSync('git', ['init', '-q', '-b', 'main', repo], { env: gitEnv });
-spawnSync('git', ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'init'], { env: gitEnv });
-const config = join(W, 'config.md');
-writeFileSync(config, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
-  '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, ''].join('\n'));
-
-const PRS = [11, 12, 13, 14];
-for (const n of PRS) writeFileSync(join(views, `${n}.json`), JSON.stringify(view(n, { draft: n === 12 })));
-const tickFile = join(W, B.TICK_FILE);
-const tick = () => B.writeTick(tickFile, { repo: 'acme/widgets', at: iso(Date.now()), prs: Object.fromEntries(PRS.map((n) => [n, view(n, { draft: n === 12 })])), queries: [{ prs: PRS, cost: 1 }] });
-
-const state = join(W, 'batch');
-mkdirSync(join(state, 'logs'), { recursive: true });
-mkdirSync(join(state, 'locks'), { recursive: true });
-// The ETA history a repo builds once, from one merged-PR list, is built already.
-writeFileSync(join(state, 'eta-history.jsonl'), '');
-const q = join(state, 'queue.json');
-writeFileSync(q, JSON.stringify({ version: 1, batch: 'batch', tickets: Object.fromEntries(PRS.map((pr, i) => [`A-${i + 1}`, { key: `A-${i + 1}`, state: 'done', branch: `b${pr}`, result: { pr } }])) }));
-const log = join(state, 'gh.log');
-const main = { state, q, log };
-// One pass in a fresh tick: the gh calls it made.
-const pass = ({ state, q, log, config: cfg = config } = main) => {
-  tick();
-  writeFileSync(log, '');
-  const r = spawnSync(process.execPath, [join(BIN, 'pass.mjs'), '--json'], { encoding: 'utf8', cwd: repo, timeout: 120000,
-    env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
-      DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
-      AUTOPILOT_PORT_FLOOR: '49900', DESK_MIRROR_DIR: join(T, 'no-mirror'), DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: log, [B.TICK_ENV]: tickFile } });
-  // Its ready PRs have no merge driver, so it ends showing the person (exit 11), the code a crash exits
-  // with too: its verdict, the last stdout line, tells them apart as status `error`.
-  let v = null;
-  try { v = JSON.parse(String(r.stdout ?? '').trim().split('\n').pop()); } catch { /* no verdict: it did not end */ }
-  const ended = !!v?.status && v.status !== 'error' && v.code === r.status;
-  if (!ended) console.log(String(r.stdout).slice(-3000), String(r.stderr).slice(-3000));
-  const calls = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => /^(pr|api|run|repo|issue) /.test(l)) : [];
-  return { ended, calls, out: String(r.stdout) };
-};
-const kinds = (calls) => calls.map((l) => (l.startsWith('api graphql') ? `graphql n=${/-F n=(\d+)/.exec(l)?.[1] ?? '?'}` : l.split(' ').slice(0, 3).join(' ')));
-
-const first = pass();
+const first = pass(main);
 t('AC4 the pass ran to its end', first.ended, true);
 t('AC4 a pass with 4 open ticket PRs makes no per-PR gh pr view and no gh pr list', first.calls.filter((l) => /^pr (view|list) /.test(l)), []);
 // The queue starts with no undraft record, so one on the draft's ticket is the undraft step's decision.
-const draftUndraft = JSON.parse(readFileSync(q, 'utf8')).tickets['A-2'].undraft ?? null;
+const draftUndraft = JSON.parse(readFileSync(main.q, 'utf8')).tickets['A-2'].undraft ?? null;
 t('AC4 it read the draft from the tick: the undraft step decided on it and recorded that', typeof draftUndraft?.at, 'string');
 t('its only GraphQL reads are the 3 ready PRs\' review threads, none kept yet', kinds(first.calls).filter((k) => k.startsWith('graphql')), ['graphql n=11', 'graphql n=13', 'graphql n=14']);
-const second = pass();
+const second = pass(main);
 t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read at all: the threads are kept', [second.ended, kinds(second.calls).filter((k) => k.startsWith('graphql') || /^pr (view|list)/.test(k))], [true, []]);
 
 // Tickets that wait on PRs the tick does not hold, each a read every pass while it waits: a park on
 // another's open PR, a park whose branch has no PR, and a cloud session with no PR yet.
 {
-  const st = join(W, 'waiting');
-  mkdirSync(join(st, 'logs'), { recursive: true });
-  mkdirSync(join(st, 'locks'), { recursive: true });
-  writeFileSync(join(st, 'eta-history.jsonl'), '');
+  const waiting = batchAt('waiting'), st = waiting.state;
   const now = iso(Date.now());
   const parked = (key, branch, cond) => ({ key, state: 'parked', branch, park: { question: 'waits on a PR', since: now, clears_when: cond } });
-  const waiting = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log') };
   writeFileSync(join(views, '50.json'), JSON.stringify(view(50)));
   writeFileSync(waiting.q, JSON.stringify({ version: 1, batch: 'waiting', tickets: {
     'W-1': { key: 'W-1', state: 'done', branch: 'b11', result: { pr: 11 } },
@@ -149,8 +43,7 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
     'W-4': { key: 'W-4', state: 'running', location: 'cloud', branch: 'b70', spawned_at: now, cloud: { session: 'session_x', url: 'https://claude.ai/code/session_x', started: now } },
   } }));
   // A ticket held on an epic whose batch was archived with its epic PR closed and no merge recorded.
-  const standing = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue)`],
-    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: config } }).stdout.trim();
+  const standing = envSays(config, 'E.batchPaths(E.repoSlug()).queue');
   const archive = join(dirname(standing), 'batches', '.done', 'E-10');
   mkdirSync(archive, { recursive: true });
   writeFileSync(join(archive, 'queue.json'), JSON.stringify({ epic: 'E-10', base: 'feat/w', feature: false, promotion: { pr: 40 }, tickets: {} }));
@@ -201,21 +94,16 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
 // A standing batch with a slot free and both §3b free-slot rows on: the listing, and the admit's own, ask
 // for a running epic's PR, the open PRs and the merged ones. Its interval is up at every pass here.
 {
-  const st = join(W, 'free-slot');
-  mkdirSync(join(st, 'logs'), { recursive: true });
-  mkdirSync(join(st, 'locks'), { recursive: true });
-  writeFileSync(join(st, 'eta-history.jsonl'), '');
   const cfg = join(W, 'config-free-slot.md');
+  const free = { ...batchAt('free-slot'), config: cfg }, st = free.state;
   writeFileSync(cfg, `${readFileSync(config, 'utf8')}\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Propose candidates for a free slot | \`off\` | \`on\` |\n| Admit candidates for a free slot | \`off\` | \`on\` |\n
 ## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira project | \`J\` |\n| Ticket key pattern | \`J-[0-9]+\` |\n`);
   const issue = (key, type, more = {}) => ({ key, fields: { summary: `Fix ${key}`, issuetype: { name: type }, status: { statusCategory: { key: 'new' } }, issuelinks: [], description: 'The total in src/x.mjs is wrong.', ...more } });
   writeFileSync(join(st, 'found.json'), JSON.stringify({ issues: [issue('J-95', 'Bug'), issue('J-96', 'Task', { parent: { key: 'J-20' } })] }));
   writeFileSync(join(st, 'J-95.json'), JSON.stringify(issue('J-95', 'Bug')));
   writeFileSync(join(stub, 'desk-jira'), `#!/bin/sh\n[ "$1" = get ] && exec cat '${st}/'"$2.json"\ncase "$*" in *"assignee is EMPTY"*) cat '${st}/found.json' ;; *) echo '{"issues":[]}' ;; esac\n`, { mode: 0o755 });
-  const free = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log'), config: cfg };
   writeFileSync(free.q, JSON.stringify({ version: 1, batch: 'free-slot', supervised: true, tickets: {} }));
-  const [standing, cache] = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue); console.log(E.cacheDir())`],
-    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: cfg } }).stdout.trim().split('\n');
+  const [standing, cache] = envSays(cfg, '[E.batchPaths(E.repoSlug()).queue, E.cacheDir()].join("\\n")').split('\n');
   const epic = join(dirname(standing), 'batches', 'J-20', 'queue.json');
   mkdirSync(dirname(epic), { recursive: true });
   writeFileSync(epic, JSON.stringify({ version: 1, batch: 'J-20', epic: 'J-20', base: 'feat/e', promotion: { pr: 41 }, tickets: { 'J-21': { key: 'J-21', state: 'done', merged_at: iso(NOW - 3600000) } } }));
@@ -223,7 +111,6 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   rmSync(join(cache, 'pr-lists'), { recursive: true, force: true }); // each list is to be read here, not kept from the passes above
   const kept = ['candidates.json', 'candidate-admit.json'].map((f) => join(st, f));
   const due = () => kept.forEach((f) => rmSync(f, { force: true }));
-  const prReads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l));
   const listed = () => kept.every((f) => existsSync(f)) && [/possible overlap with #50/, /J-96 \(a child of epic J-20, whose feature batch is running\)/].map((x) => x.test(readFileSync(kept[0], 'utf8')));
   const one = pass(free);
   t('DS-1915 both free-slot listings ran, on the merged PR\'s files and the running epic\'s PR', [one.ended, listed()], [true, [true, true]]);
@@ -244,19 +131,8 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
 // the batch), an outside blocker whose triage a usage limit cuts off, a built ticket whose move to its
 // blocker's base is refused, and a parked ticket whose PR body names none of its screenshots.
 {
-  const st = join(W, 'refused');
-  for (const d of ['logs', 'locks', 'triage', 'images/J-34']) mkdirSync(join(st, d), { recursive: true });
-  writeFileSync(join(st, 'eta-history.jsonl'), '');
-  for (const f of readdirSync(BIN)) { try { symlinkSync(join(BIN, f), join(bin, f)); } catch { /* there already */ } }
-  const cfg = join(W, 'config-refused.md');
-  writeFileSync(cfg, `${readFileSync(config, 'utf8')}
-## 1. Who you are\n| Field | Value |\n|---|---|\n| GitHub handle | \`me\` |\n
-## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |\n| \`pr-images\` | Upload PR screenshots | \`yes\` | \`yes\` |\n
-## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Auto-unblock | \`off\` | \`on\` |\n
-## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira project | \`J\` |\n| Ticket key pattern | \`J-[0-9]+\` |\n`);
-  const routing = join(process.env.HOME, '.agents', 'skills', 'desk-ticket', 'references', 'desk-ticket-routing.md'); // triage.sh wants it
-  mkdirSync(dirname(routing), { recursive: true });
-  writeFileSync(routing, '');
+  const cfg = jiraConfig('config-refused.md');
+  const refused = { ...batchAt('refused', ['triage', 'images/J-34']), config: cfg }, st = refused.state;
   const old = new Date(NOW - 86400000), at = iso(NOW - 86400000);
   const record = (key, more = {}) => {
     const f = join(st, 'triage', `${key}.json`);
@@ -282,20 +158,14 @@ t('AC4 a pass in the next tick, the PRs unchanged, makes no GitHub GraphQL read 
   writeFileSync(join(views, '42.json'), JSON.stringify(view(42)));
   // J-92's code merged into feat/j30, the base of the running epic batch J-30, whose promotion PR 42 is open.
   writeFileSync(join(views, '45.json'), JSON.stringify({ ...view(45), title: 'fix: J-92 done', state: 'MERGED', mergedAt: iso(NOW - 7200000), headRefName: 'fix/J-92', baseRefName: 'feat/j30', mergeCommit: { oid: 'c'.repeat(40) } }));
-  const standing = spawnSync(process.execPath, ['--input-type=module', '-e', `const E = await import(${JSON.stringify(join(BIN, 'desk-env.mjs'))}); console.log(E.batchPaths(E.repoSlug()).queue)`],
-    { encoding: 'utf8', cwd: repo, env: { ...gitEnv, DESK_CONFIG: cfg } }).stdout.trim();
+  const standing = envSays(cfg, 'E.batchPaths(E.repoSlug()).queue');
   const epic = join(dirname(standing), 'batches', 'J-30', 'queue.json');
   mkdirSync(dirname(epic), { recursive: true });
   writeFileSync(epic, JSON.stringify({ version: 1, batch: 'J-30', epic: 'J-30', base: 'feat/j30', supervised: true, promotion: { pr: 42 }, tickets: { 'J-31': { key: 'J-31', state: 'done', merged_at: iso(NOW - 3600000) }, 'J-37': { key: 'J-37', state: 'triaged' } } }));
-  writeFileSync(join(st, 'J-91.json'), JSON.stringify({ key: 'J-91', fields: { summary: 'Fix J-91', issuetype: { name: 'Bug' }, status: { name: 'To Do', statusCategory: { key: 'new' } }, issuelinks: [], labels: [], updated: at, description: 'The total in src/x.mjs is wrong.' } }));
-  writeFileSync(join(stub, 'desk-jira'), `#!/bin/sh\n[ "$1" = get ] && [ -f '${st}/'"$2.json" ] && exec cat '${st}/'"$2.json"\n[ "$1" = get ] && exit 1\necho '{"issues":[]}'\n`, { mode: 0o755 });
-  // Claude refuses the triage at a usage limit; the session list, the only other call, stays empty.
-  writeFileSync(join(stub, 'claude'), `#!/bin/sh\ncase " $* " in *" -p "*) echo x >> '${st}/triaged'; echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day","resetsAt":1900000000}}'; echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude AI usage limit reached"}'; exit 1 ;; esac\n[ "$1" = auth ] && { echo '{"loggedIn":true,"email":"me@example.com"}'; exit 0; }\necho '[]'\n`, { mode: 0o755 });
-  const refused = { state: st, q: join(st, 'queue.json'), log: join(st, 'gh.log'), config: cfg };
+  jiraBug(st, 'J-91');
+  const triaged = triageLimited(st);
   writeFileSync(refused.q, JSON.stringify({ version: 1, batch: 'refused', supervised: true, tickets: ticketsNow }));
-  const prReads = (r) => r.calls.filter((l) => /^pr (view|list) /.test(l));
   const one = pass(refused);
-  const triaged = () => (existsSync(join(st, 'triaged')) ? readFileSync(join(st, 'triaged'), 'utf8').length / 2 : 0);
   // The steps that ran: both queued admits refused (said once each), the triage cut off, the move refused.
   const steps = (r) => [/J-91 again once the limit lifts/.test(r.out), /moving it there was refused \(queue: PR #44's head/.test(r.out)];
   const refusals = ['J-32', 'J-33'].map((k) => JSON.parse(readFileSync(refused.q, 'utf8')).tickets[k].admit_refused);

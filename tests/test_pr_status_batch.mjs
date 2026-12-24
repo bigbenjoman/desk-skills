@@ -152,6 +152,21 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   t('and is counted', r.queries.map((q) => q.prs), [[21, 22], [21], [21]]);
   t('a head that moved between pages, or a page not read, leaves the PR to a live read, the others kept',
     [Object.keys(read([{ ...pages[0], headRefOid: 'moved' }]).r.views), Object.keys(read([null]).r.views)], [['22'], ['22']]);
+  // However many pages it has: a limit would leave the PR to a live read in every pass while it is open.
+  const LONG = 31;
+  const long = { ...gql(spec(21)), reviews: { totalCount: LONG, pageInfo: { startCursor: 'L0' }, nodes: [review('r0')] } };
+  const longRead = (page) => {
+    let n = 0;
+    return [B.readStatuses({ repo: REPO, numbers: [21], run: () => {
+      const pr21 = n === 0 ? long : page(n);
+      n += 1;
+      return { status: 0, stdout: JSON.stringify({ data: { rateLimit: { cost: 1 }, repository: { pr21 } } }) };
+    } }).views[21]?.reviews.length ?? null, () => n];
+  };
+  const [whole, asks] = longRead((n) => ({ headRefOid: 'h21', reviews: { totalCount: LONG, pageInfo: { startCursor: `L${n}` }, nodes: [review(`r${n}`)] } }));
+  t('DS-1915 AC1 a PR with 30 further pages is read whole in the tick', [whole, asks()], [LONG, LONG]);
+  const [stalled, asked2] = longRead(() => ({ headRefOid: 'h21', reviews: { totalCount: LONG, pageInfo: { startCursor: 'L0' }, nodes: [] } }));
+  t('and a page that adds nothing ends the read, leaving the PR to a live one', [stalled, asked2()], [null, 2]);
 }
 
 // ---- AC4: the batched read gives the same status, and the same pass decisions, as readPrStatus's read ----

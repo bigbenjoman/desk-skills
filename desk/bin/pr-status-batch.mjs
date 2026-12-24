@@ -5,8 +5,8 @@
 //
 // Each PR is kept as `gh pr view --json <the pass's fields>` prints it (viewOf), so the pass turns it
 // into a status exactly as it does a live read (pass/pr-status.mjs statusOfView). A PR whose checks,
-// reviews or comments run past one page has the rest read here, up to MORE_PAGES; one past those is left
-// out, and so read live. Other `gh pr view` reads of the pass take the fields the tick holds from it too (pass.mjs
+// reviews or comments run past one page has the rest read here; one whose pages could not all be read is
+// left out, and so read live. Other `gh pr view` reads of the pass take the fields the tick holds from it too (pass.mjs
 // tickAnswer), so a pass with N open ticket PRs makes this one batched read and no per-PR view.
 //
 // The file: { repo, at, prs: { <n>: view }, queries: [{ prs: [n], cost, error? }] }. A file for another
@@ -74,14 +74,15 @@ function rollupNode(c) {
 const contextsOf = (node) => node?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
 const cut = (list) => (list?.totalCount ?? 0) > (list?.nodes ?? []).length;
 const whole = (node) => !contextsOf(node)?.pageInfo?.hasNextPage && !cut(node.reviews) && !cut(node.comments);
-// The further pages of one PR a tick reads, so a PR with hundreds of reviews is still read once a tick
-// rather than live by every step of every pass. Past them it is left out.
-export const MORE_PAGES = 10;
+const nodesIn = (node) => (node.reviews?.nodes ?? []).length + (node.comments?.nodes ?? []).length + (contextsOf(node)?.nodes ?? []).length;
 // `node` with the rest of its reviews, comments and checks, `ask(fields)` giving the PR's node with
-// those alone, or null where they could not all be read, or its head moved between two pages.
+// those alone, or null where they could not all be read, or its head moved between two pages. Read to the
+// end however many pages there are, as a live read of the PR is: one left out would be read live, those
+// same pages again, by every pass. A page that adds nothing ends it.
 function completed(node, ask) {
-  let x = node;
-  for (let i = 0; i < MORE_PAGES && !whole(x); i++) {
+  let x = node, had = -1;
+  while (!whole(x) && nodesIn(x) > had) {
+    had = nodesIn(x);
     const parts = { reviews: cut(x.reviews) && x.reviews.pageInfo?.startCursor, comments: cut(x.comments) && x.comments.pageInfo?.startCursor,
       checks: contextsOf(x)?.pageInfo?.hasNextPage && contextsOf(x).pageInfo.endCursor };
     const wanted = Object.entries(parts).filter(([, cursor]) => cursor);

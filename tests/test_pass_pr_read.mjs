@@ -113,6 +113,27 @@ t('a ticket with no log has an unknown finish, 0', finishedAt(join(T, 'state'), 
   t('only a view of fields the batched read gives is one it can answer', [ask('state,statusCheckRollup'), ask('state,title'), ask('body'), ask('commits'), ask('state', 'o/x')], [5, null, null, null, null]);
 }
 
+// A step that says nothing of how fresh its read must be takes a kept one, a body's too: only a read that
+// asks to be live is (`fresh`, which never comes here), so no call site can forget to ask for the kept one.
+{
+  const { heldAnswer, PrTick } = await import('../desk/bin/pass/pr-read.mjs');
+  const { keptIn } = await import('../desk/bin/pass/pr-changes.mjs');
+  let at = new Date(Date.now() - 3600000).toISOString();
+  const run = () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: "x"\r\n\r\n${JSON.stringify([{ number: 7, title: 'x', state: 'open', updated_at: at, created_at: at, merged_at: null, user: { login: 'me', type: 'User' }, head: { ref: 'b7', sha: 's', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } }])}` });
+  const body = ['pr', 'view', '7', '--repo', 'o/r', '--json', 'body'];
+  // One pass's read of the body, as pass.mjs makes it: what it was answered from.
+  const pass = (keep = true) => {
+    const { kept } = keptIn(join(T, 'cache'), 'o/r', { run });
+    const had = heldAnswer({ repo: 'o/r', own: { before: () => undefined }, tick: new PrTick(new Map()), kept }, 'gh', body, {}, keep);
+    if (had === undefined) kept.after(body, '{"body":"as it is"}', { proven: true });
+    return had === undefined ? 'live' : had;
+  };
+  t('DS-1915 AC1 a body no step asked to have kept is read live once, then stands while the PR is unchanged', [pass(), pass(), pass()], ['live', '{"body":"as it is"}', '{"body":"as it is"}']);
+  t('and is read live where the step refuses a kept answer', pass(false), 'live');
+  at = new Date().toISOString();
+  t('and again once the PR changed', pass(), 'live');
+}
+
 // The reads a step acts on: of the PRs the shared open list names, asked again in one tick query.
 {
   const { PrTick, onBranchPr, openPrsNow, mergeAnswers, branchIn } = await import('../desk/bin/pass/pr-read.mjs');

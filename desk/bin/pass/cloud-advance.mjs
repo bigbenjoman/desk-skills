@@ -99,7 +99,7 @@ export function advanceCloud(ctx, t) {
     try { const l = list(); return Array.isArray(l) ? l : l.prs; } catch { return []; }
   });
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
-  const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
+  const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...(t.branch ? read(['--head', t.branch]) : []), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
   if (!pr && unread) {
     report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);

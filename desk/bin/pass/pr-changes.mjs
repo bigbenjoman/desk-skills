@@ -52,6 +52,17 @@ export function keptIn(dir, repo, more = {}) {
   } };
 }
 
+// How a script a pass started is told of that pass's kept reads (child-reads.mjs childEnv): { dir, written },
+// or null for any other script. `keptByPass` is keptIn of `repo` on them, or null.
+export const CHILD_ENV = 'DESK_PASS_READS';
+export function readsOfPass(env = process.env) {
+  try { const set = JSON.parse(env[CHILD_ENV] ?? 'null'); return set?.dir ? set : null; } catch { return null; /* not one a pass wrote */ }
+}
+export function keptByPass(repo, { env = process.env, ...more } = {}) {
+  const set = readsOfPass(env);
+  return set && keptIn(set.dir, repo, { ...more, written: set.written });
+}
+
 // The change reads of `repo` (owner/name), its ETag kept in `path`. One read serves a pass until
 // `again()` (the pass wrote to GitHub) or `within(ms)` finds it older than that.
 //   mark()       -> what to keep a read under, taken before the read is made; null where unread
