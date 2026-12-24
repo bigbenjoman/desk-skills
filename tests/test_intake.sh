@@ -150,6 +150,8 @@ process.exitCode = 10;
 EOF
 printf "import { appendFileSync } from 'node:fs';\nappendFileSync('%s/digest.calls', 'checkin\\\\n');\nconsole.log(JSON.stringify({ status: 'not_due', push: null }));\n" "$T" > "$T/bin/digest.mjs"
 echo "console.log(JSON.stringify({ hold: false, lines: [] }));" > "$T/bin/maintenance.mjs"
+# The unblock map's refresh each tick runs: nothing to build (test_supervisor_batches.sh runs the real one).
+echo "console.log(JSON.stringify({ ran: false, why: 'up_to_date' }));" > "$T/bin/unblock-refresh.mjs"
 link_bin "$B" "$T/bin"
 printf '#!/bin/sh\necho "$@" >> "%s/driver.calls"\n' "$T" > "$T/bin/merge-driver.sh"
 # A PR list is whatever $T/prs.json holds (none by default); one by --head and --base is the PRs in
