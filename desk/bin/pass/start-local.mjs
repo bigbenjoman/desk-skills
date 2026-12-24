@@ -93,6 +93,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+// Why killed worker `t`'s session may not resume here: another computer owns the account it started on.
+export const resumePool = (ctx, t) => poolWhy(ctx, { ...t.login, login: loginOf(ctx.loginDirOf(t)) });
+
 // A killed worker resumes in its own session, worktree, branch and log, through spawn-worker.sh and
 // so inside the worker sandbox, with AUTOPILOT_RESUME as its next prompt. Its briefing is the one it
 // was spawned with. A worker that exited at the usage limit (resume=usage) resumes the same way, but
@@ -139,8 +142,6 @@ export async function resumeKilled(ctx, t) {
     report.parked.push(`${t.key}: ${line}`);
     return undefined;
   }
-  const pool = poolWhy(ctx, { login, email: t.login?.email, go, codex: t.login?.codex });
-  if (pool) { sayWait('rerun', `${t.key}: ${pool}; it waits to resume`); return undefined; }
   // The model its session started on, and the drawn model it fell back from, if it did.
   let model = safeWorkerModel(t.model);
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its

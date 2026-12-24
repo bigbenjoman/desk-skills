@@ -519,7 +519,7 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     const ahead = order.slice(i + 1);
     const s = { t: tk, at: 'now', dry: true, stop: false, attempts, slots: ledger.slots(tk, ahead, { ticketSlots, localSlots, attempts }),
       cloudAttempts, cloudSlots, personUse, rerun: false, resume: toResume(tk), handoff: toHandoff(tk), dbDown: false, dbUp: true, fetchLimit: '60',
-      ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}), ...(tk.archiveWait ? { archiveWait: tk.archiveWait } : {}) };
+      pool: tk.pool ?? null, ...(tk.cloudFix ? { cloudFix: tk.cloudFix } : {}), ...(tk.archiveWait ? { archiveWait: tk.archiveWait } : {}) };
     const answer = { ...base, ...(reads[tk.key] ?? {}) };
     const handlers = Object.fromEntries([...Object.keys(answer), 'set', 'report', 'busy-held', 'lock-queue-held', 'place', 'skip', 'start', 'park']
       .map((type) => [type, () => answer[type]]));
@@ -546,6 +546,8 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     j(spawnPass(byKey(F(), triaged('A', { handoff: 'pending' }), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0, reads: { A: { busy: { why: 'x', cause: 'step' } } } }).started), j(['F', 'B']));
   t('issue-1975 AC1 a fronted start placed in a cloud session swaps nothing: the handoff keeps its local slot',
     j(spawnPass(byKey(F('F', { cloud_ok: true }), triaged('H', { handoff: 'pending' })), { ticketSlots: 1, localSlots: 0, cloudSlots: 1, personUse: true }).started), j(['F', 'H']));
+  t('DS-1894 AC1 a resume another computer\'s account holds takes no slot: with one, the new ticket behind it starts',
+    j(spawnPass(byKey(triaged('R', { resume: 'pending', pool: 'another computer owns it' }), triaged('N'))).started), j(['N']));
   const sendA = () => triaged('A', { handoff: 'pending', cloudFix: 'send', fix: { pr: 9, kind: 'conflict' } });
   t('issue-1975 AC1 a handoff whose fix try is sent to its cloud session backs no swap and spends none: F and it start, the next handoff waits',
     j(spawnPass(byKey(F(), sendA(), triaged('B', { handoff: 'pending' })), { ticketSlots: 3, localSlots: 0 }).started), j(['F', 'A']));

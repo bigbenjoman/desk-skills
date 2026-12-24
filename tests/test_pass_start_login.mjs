@@ -234,6 +234,9 @@ const reviewCtx = (limited) => {
   const pooled = limitPreflight(audit.ctx, 'audit.DS-9', auditPick, (vars) => { auditRuns.push(vars); return { failure: null, limit: false, cost: {} }; });
   t('DS-1894 AC1 a review waits, with no preflight, while another computer owns the account it would spend', j([pooled.wait, pooled.pool, auditRuns.length]), j(['another computer owns it', true, 1]));
   t('DS-1894 AC1 the coding start beside it is checked on the Go subscription, and starts', j([poolWhy(audit.ctx, pick), asked]), j([null, [['claude', '/own'], ['opencode-go', pick.go.key_file]]]));
+  const accounts = [];
+  poolWhy({ subs: { logins: [], go: [go] }, poolHeld: (sub) => { accounts.push(sub.account); return null; } }, { login: own, go: pick.go });
+  t('DS-1894 AC1 a Go session recorded with no email is checked on its key file\'s account', j(accounts), j(['ben@x.io']));
   const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
   t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));

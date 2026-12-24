@@ -162,7 +162,7 @@ is sized at the 95th percentile of the worker process trees the supervisor sampl
 swap, disk or the workers' trees) cannot be read or the last sample is over 15 minutes old; swap in use
 grew over 0.5 GB within 15 minutes; or memory is under the reserve, or free disk under §3b "Free disk
 floor". Growing swap also lowers the most workers the computer runs to one under those running, and
-memory or disk running short lowers it to those running. That number, shared by every repo, comes back
+a figure that cannot be read, or memory or disk running short, lowers it to those running. That number, shared by every repo, comes back
 by one after each 15 minutes of clear readings. Running workers and every other process are never
 touched, and tickets that can run in the cloud still start there. The report, desk-q and the pass's
 recorded hold name the reading (`host pressure: …`). Processor load stays `load-limit-per-core`'s.

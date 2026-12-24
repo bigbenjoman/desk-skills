@@ -314,9 +314,11 @@ export function limitPreflight(ctx, key, pick, run) {
   return { pre, pick, wait: `its preflight was refused at ${limitName(pre.limitDetails?.type)} on login ${pick.login.name}` };
 }
 // Why no session may start on `pick` ({ login, email, go, codex }, a pick or a session's own login): another
-// computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null.
+// computer owns the account it spends (pool-owner.mjs, through `ctx.poolHeld(sub)`), or null. A Go session
+// recorded with no email spends the account of the subscription with its key file.
 export function poolWhy(ctx, { login, email = null, go = null, codex = null }) {
-  const sub = go ? { tool: GO, name: go.name, dir: go.key_file, account: email } : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
+  const goAccount = () => email ?? (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === GO && x.dir === go.key_file)?.account : null) ?? null;
+  const sub = go ? { tool: GO, name: go.name, dir: go.key_file, account: goAccount() } : codex ? { tool: 'codex', name: codex.name, dir: codex.folder }
     : { ...login, account: email ?? login.account ?? null };
   return ctx.poolHeld?.(sub) ?? null;
 }

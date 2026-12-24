@@ -5,7 +5,7 @@
 //
 // A reading is one of:
 //   unknown  no sample in the last LOAD_FRESH_MS, one with a figure missing, or none before it to read swap
-//            growth from: no start until it is read
+//            growth from: no start until it is read, and the budget drops to the workers running
 //   swap     swap in use grew over SWAP_GROWTH_GB within LOAD_FRESH_MS: no start, and the budget drops to
 //            one under the workers running, once per sample
 //   short    available memory is under the reserve, or free disk under its floor: no start, and the budget
@@ -75,7 +75,6 @@ export function nextBudget(prev, r, { cap, running, now = Date.now() }) {
   const at = new Date(now).toISOString();
   const was = Math.min(prev?.budget ?? Infinity, cap);
   const keep = (budget, clearSince) => ({ budget: budget < cap ? budget : null, clear_since: clearSince, sample_at: r.at ?? prev?.sample_at ?? null, seen_at: at });
-  if (r.state === 'unknown') return keep(was, null);
   if (r.state !== 'clear') {
     const low = Math.min(was, running);
     return keep(r.state === 'swap' && r.at !== prev?.sample_at ? Math.max(0, low - 1) : low, null);
